@@ -5,24 +5,13 @@
 //! or the obligation it names. A row that relates the class to another class,
 //! its lower bounds that are classes, its upper bounds and its parts, is no
 //! field: it is an edge between the two, which whoever holds the classes keeps.
-//!
-//! What the text gives that is of no class is recorded and decided as a class
-//! is, in a record and a decision of its own:
-//!
-//! - whether the values of a class are owned or borrowed, which is told before
-//!   the head of the class is, and by less;
-//! - a projection or a lend, which is of its operand or of its operand's
-//!   target, by whether the operand is borrowed (*Adjustments*, O23);
-//! - a type given a class as an upper bound, which the class is to reach once
-//!   it is decided (O2, O9).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{ItemId, Name};
-use super::adjustment::{Adjustments, Subtyping};
+use super::ItemId;
 use super::domain::Domain;
 use super::refusal::Cause;
-use super::ty::{Mutability, PartKey, Shape, Ty};
+use super::ty::Shape;
 
 /// What registered something, kept so that a refusal names it (*Constraints*,
 /// O22).
@@ -32,24 +21,6 @@ pub type Items = BTreeSet<ItemId>;
 /// of its own, so a head holds none.
 pub type Head = Shape<()>;
 
-/// Whether a value is owned or borrowed. It is all a reference means besides
-/// whether it is shared: there is no pointer and no address (`ANSWERS.md`,
-/// reference).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum Held {
-    Owned,
-    Borrowed,
-}
-
-/// Where a type is given a class as its upper bound (*Upper bounds*).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum Reached {
-    /// At a boundary (O2): the class reaches the type by one change.
-    Boundary,
-    /// At a part (O9): the two are equal, as no change is made at a part.
-    Part,
-}
-
 /// What is recorded of a class before it is decided. Solving only adds to it
 /// (O4).
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -57,31 +28,9 @@ pub struct Record {
     /// The constructor and members of each type the text writes into the class
     /// (*Lower bounds*, "what the text writes"), each a lower bound of it.
     pub written: BTreeMap<Head, Items>,
-    /// The head a signature or a context type writes the class with: the class
-    /// is external, and has that head whatever enters it (O13).
-    pub given: BTreeMap<Head, Items>,
     /// Every domain registered in the class (*Domains*). Its domain is their
     /// intersection (O8).
     pub domains: BTreeMap<Domain, Items>,
-    /// The parts and members the projections on the class require its type to
-    /// have (*Structural constraints*). The head decided has each (O7).
-    pub required: BTreeMap<PartKey, Items>,
-    /// Of a projection and not of a class: the key it names, where it is no
-    /// Deref. It is of its operand's target where the operand is a reference,
-    /// and of its operand otherwise (*Adjustments*, the auto-deref).
-    pub projections: BTreeMap<PartKey, Items>,
-    /// Of a lend and not of a class: the mutability it writes, `&` or `&mut`.
-    /// Its target is its operand's type with the references above it taken
-    /// off (O23).
-    pub lends: BTreeMap<Mutability, Items>,
-    /// Of what tells whether the values of a class are owned or borrowed, and
-    /// not of a class: each thing that tells it, a type the text writes or a
-    /// Deref.
-    pub held: BTreeMap<Held, Items>,
-    /// Of a type given a class as its upper bound, and not of a class: the
-    /// type, and where it is given. Once the class is decided it reaches the
-    /// type or is refused, and the parts below correspond (O9).
-    pub reaches: BTreeMap<(Reached, Ty), Items>,
 }
 
 /// What a class is decided as: its head, decided once (O4).
@@ -96,18 +45,6 @@ pub struct Decision {
     /// Each cause the class is refused by, with what registered the constraints
     /// it fails on (O22).
     pub refused: BTreeMap<Cause, Items>,
-    /// The coercions the lower bounds of the class take to reach its head,
-    /// each with what registered those lower bounds (O10, O24). Of a type
-    /// given at a boundary: the coercions the class takes to reach it (O11).
-    pub coerced: BTreeMap<Subtyping, Items>,
-    /// Of a type given at a boundary: the conversions called there, in their
-    /// order (O12).
-    pub called: BTreeMap<ItemId, Vec<Name>>,
-    /// Of a projection: the adjustments it takes (O24).
-    pub adjusted: Adjustments,
-    /// Of what tells whether the values of a class are owned or borrowed:
-    /// which they are. A class told both is refused (O22).
-    pub held: BTreeMap<Held, Items>,
 }
 
 impl Decision {

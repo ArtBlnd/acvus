@@ -6,21 +6,16 @@
 //! from a node to another ([`Classes::relate`]), and every fact of other
 //! classes, under new ids ([`Classes::embed`]). The classes are the least state
 //! that holds every fact given and is closed under the laws of the relations
-//! ([`Law`]). A law asks, of nodes and edges that are there, that two nodes be
-//! one or that an edge be there, and never that a node be made: so that state
-//! is one, and depends on neither the order the facts are given in nor how
-//! often each is given. Every operation leaves the classes closed.
+//! ([`Law`]). That state is one, as the states closed under the laws are closed
+//! under intersection, so it depends on neither the order the facts are given
+//! in nor how often each is given. Every operation leaves the classes closed.
 //!
 //! Nothing of a node is read while it is in the classes. A node waits on the
 //! nodes the paths of [`Class::WAITS`] lead to, and the nodes that wait on one
 //! another are one group. A group whose members wait on nothing undecided
 //! outside it is taken ([`Classes::take`]): its records leave the classes, with
-//! the decisions of what it waited on, and it is put back ([`Classes::put`]),
-//! each member decided or as it was. A member is left as it was where what
-//! decides it is not all there yet: where deciding another member gives the
-//! classes something first. A decision is never taken back. Between the two
-//! nothing is given the classes: what is decided is decided of classes that are
-//! closed, and what a decision gives them, it gives once it is put back.
+//! the decisions of what it waited on, and a decision of each member is put back
+//! ([`Classes::put`]). A decision is never taken back.
 //!
 //! This is the definition, computed as it is stated: every law is looked for
 //! over all the edges, and every group over all the nodes.
@@ -44,24 +39,15 @@ pub trait Join {
     fn join(&mut self, other: Self);
 }
 
-/// What the edges of a relation ask of the classes: the shapes of them that
-/// make nodes one, and the edges that follow from them.
+/// The shapes of a relation's edges that make nodes one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Law<R>
-where
-    R: 'static,
-{
+pub struct Law {
     /// An edge makes its two ends one.
     pub edge: bool,
     /// Two edges of one key from one node make their targets one.
     pub key: bool,
     /// The edges of a cycle make every node on it one.
     pub cycle: bool,
-    /// The relations the edges are carried along. Where an edge of one of them
-    /// goes from a node to another, every edge of this relation from the first
-    /// is an edge from the second too, of the same key and to the same node,
-    /// with the labels of the two.
-    pub along: &'static [R],
 }
 
 /// The end of an edge a step goes to.
@@ -100,15 +86,14 @@ pub trait Class: Join + Default + Clone + Eq + fmt::Debug {
     /// else.
     const WAITS: &'static [&'static [Step<Self::Relation>]];
 
-    fn law(relation: Self::Relation) -> Law<Self::Relation>;
+    fn law(relation: Self::Relation) -> Law;
 }
 
 /// How the classes of `Source` are made anew among the classes of `Self`.
 ///
 /// `record` and `label` keep joins: the image of a join is the join of the
-/// images, under one context. `relation` gives a relation of the same law,
-/// carried along the images of the same relations, and `key` gives two keys
-/// one image only where they are one key.
+/// images, under one context. `relation` gives a relation of the same law, and
+/// `key` gives two keys one image only where they are one key.
 pub trait Lift<Source>: Class
 where
     Source: Class,
@@ -226,8 +211,6 @@ where
     slots: Arena<Node<C>, Slot<C>>,
     /// Every edge, between roots.
     edges: BTreeMap<EdgeKey<C>, C::Label>,
-    /// Whether something is taken and not put back.
-    taken: bool,
 }
 
 // Written out, as a derive would ask a class to have a default for an empty
@@ -240,7 +223,6 @@ where
         Self {
             slots: Arena::default(),
             edges: BTreeMap::new(),
-            taken: false,
         }
     }
 }
@@ -317,7 +299,6 @@ where
 {
     /// Makes a node, given no record.
     pub fn add(&mut self) -> Node<C> {
-        self.whole();
         self.slots.push(Slot::Root(Entry {
             record: C::default(),
             unseen: true,
@@ -330,7 +311,6 @@ where
     /// Gives `node` the record `record`. A node already decided is taken once
     /// more, with what it was given since.
     pub fn join(&mut self, node: Node<C>, record: C) {
-        self.whole();
         let root = self.find(node);
         let entry = self.entry_mut(root);
         entry.record.join(record);
@@ -343,14 +323,13 @@ where
     /// Making two nodes one is this, of a relation whose law is that an edge
     /// makes its ends one: the label is kept on the node, as what made it one.
     pub fn relate(&mut self, relation: C::Relation, source: Node<C>, key: C::Key, target: Node<C>, label: C::Label) {
-        self.whole();
         let edge = (relation, self.find(source), key, self.find(target));
         self.insert(edge, label);
         self.close();
-        // An end not decided yet is taken with the edge. Where both are, no
+        // An end not taken yet is taken with the edge. Where neither is, no
         // taking to come hands the edge out, so both are taken once more.
         let ends = [self.find(source), self.find(target)];
-        if ends.iter().all(|end| self.entry(*end).decision.is_some()) {
+        if ends.iter().all(|end| self.settled(*end)) {
             for end in ends {
                 self.entry_mut(end).unseen = true;
             }
@@ -373,7 +352,6 @@ where
         S: Class,
         C: Lift<S>,
     {
-        self.whole();
         let mut made = BTreeMap::new();
         for (root, entry) in source.roots() {
             assert!(entry.decision.is_none() && entry.out == 0, "{root:?} of the classes embedded is taken or decided");
@@ -383,14 +361,7 @@ where
         }
         for ((relation, from, key, to), label) in &source.edges {
             let lifted = <C as Lift<S>>::relation(*relation);
-            let (law, of_lifted) = (S::law(*relation), C::law(lifted));
-            let along = |relations: &[C::Relation]| relations.iter().copied().collect::<BTreeSet<C::Relation>>();
-            let carried: Vec<C::Relation> = law.along.iter().map(|along| <C as Lift<S>>::relation(*along)).collect();
-            assert!(
-                (law.edge, law.key, law.cycle) == (of_lifted.edge, of_lifted.key, of_lifted.cycle)
-                    && along(&carried) == along(of_lifted.along),
-                "{relation:?} is lifted to {lifted:?}, of another law",
-            );
+            assert!(S::law(*relation) == C::law(lifted), "{relation:?} is lifted to {lifted:?}, of another law");
             let edge = (lifted, made[from], <C as Lift<S>>::key(key), made[to]);
             self.insert(edge, <C as Lift<S>>::label(label, context));
         }
@@ -410,10 +381,8 @@ where
     /// Where a node is undecided and none is taken, something is due: the
     /// groups wait on one another in no cycle, so one of them waits on none.
     pub fn take(&mut self) -> Option<Taken<C>> {
-        self.whole();
         let steps = Steps::of(&self.edges);
         let due = self.due(&steps)?;
-        self.taken = true;
         let group: BTreeSet<Node<C>> = due.iter().copied().collect();
         let mut waited = BTreeMap::new();
         let mut members = Vec::new();
@@ -456,35 +425,24 @@ where
         })
     }
 
-    /// Puts back what was taken: each member decided as `decide` gives, or as
-    /// it was, with its record, where `decide` gives none. A member decided
-    /// before has the join of the two decisions.
-    ///
-    /// # Panics
-    ///
-    /// Panics where no member is decided: what was taken was due, so something
-    /// of it is decided, or taking it again takes the same.
+    /// Puts back what was taken, each member decided as `decide` gives. A
+    /// member decided before has the join of the two decisions.
     pub fn put<F>(&mut self, mut taken: Taken<C>, mut decide: F)
     where
-        F: FnMut(&Taken<C>, &Member<C>) -> Option<C::Decision>,
+        F: FnMut(&Taken<C>, &Member<C>) -> C::Decision,
     {
-        let decisions: Vec<Option<C::Decision>> = taken.members.iter().map(|member| decide(&taken, member)).collect();
-        taken.put = true;
-        self.taken = false;
-        assert!(decisions.iter().any(Option::is_some), "nothing is decided of what was taken");
-        for (member, decision) in mem::take(&mut taken.members).into_iter().zip(decisions) {
-            let root = self.find(member.node);
+        let decisions: Vec<(Node<C>, C::Decision)> =
+            taken.members.iter().map(|member| (member.node, decide(&taken, member))).collect();
+        for (node, decision) in decisions {
+            let root = self.find(node);
             let entry = self.entry_mut(root);
             entry.out -= 1;
-            match (decision, &mut entry.decision) {
-                (Some(decision), Some(decided)) => decided.join(decision),
-                (Some(decision), none @ None) => *none = Some(decision),
-                (None, _) => {
-                    entry.record.join(member.record);
-                    entry.unseen = true;
-                }
+            match &mut entry.decision {
+                Some(decided) => decided.join(decision),
+                none => *none = Some(decision),
             }
         }
+        taken.put = true;
     }
 
     /// Everything the classes hold, to be looked at. It names a node by a
@@ -552,50 +510,18 @@ where
         None
     }
 
-    /// Holds that nothing is taken and not put back: the classes are given
-    /// something, and something is taken of them, only while they are whole.
-    fn whole(&self) {
-        assert!(!self.taken, "what was taken is put back before the classes are given or asked anything");
+    /// Whether the node at `root` has been taken: no taking of another node
+    /// hands out what it is given from here on.
+    fn settled(&self, root: Node<C>) -> bool {
+        let entry = self.entry(root);
+        entry.decision.is_some() || entry.out > 0
     }
 
-    /// Holds the edges and makes the nodes one that the laws ask for, until
-    /// they ask for no more.
+    /// Makes nodes one until no law asks for more.
     fn close(&mut self) {
-        loop {
-            if let Some((edge, label)) = self.owed() {
-                self.insert(edge, label);
-            } else if let Some((one, other)) = self.asked() {
-                self.unite(one, other);
-            } else {
-                break;
-            }
+        while let Some((one, other)) = self.asked() {
+            self.unite(one, other);
         }
-    }
-
-    /// An edge a law asks for that is not held, or is held with less than the
-    /// label it is to have: an edge carried along another.
-    fn owed(&self) -> Option<(EdgeKey<C>, C::Label)> {
-        for ((relation, source, key, target), label) in &self.edges {
-            for along in C::law(*relation).along {
-                for ((carrier, from, _, to), carried_by) in &self.edges {
-                    if (carrier, from) != (along, source) {
-                        continue;
-                    }
-                    let edge = (*relation, *to, key.clone(), *target);
-                    let mut owed = label.clone();
-                    owed.join(carried_by.clone());
-                    let Some(held) = self.edges.get(&edge) else {
-                        return Some((edge, owed));
-                    };
-                    let mut joined = held.clone();
-                    joined.join(owed.clone());
-                    if joined != *held {
-                        return Some((edge, owed));
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// Two nodes a law makes one that are not one yet.
@@ -706,8 +632,8 @@ impl<S, C> Embedding<S, C> {
 /// member as an end, and the decisions of what the members waited on.
 ///
 /// It is put back ([`Classes::put`]), and never dropped: between the two, the
-/// members are neither in the classes nor decided, and the classes are given
-/// nothing.
+/// members are neither in the classes nor decided, and whatever waits on one
+/// waits for good.
 pub struct Taken<C>
 where
     C: Class,
@@ -850,8 +776,6 @@ mod tests {
         /// The source, a rule not applied yet, is applied by what the target is
         /// decided as.
         Reads,
-        /// The source holds the target, as does every node the source enters.
-        Holds,
     }
 
     const fn step(relation: Relation, toward: Toward) -> Step<Relation> {
@@ -875,12 +799,11 @@ mod tests {
             &[step(Relation::Reads, Toward::Target)],
         ];
 
-        fn law(relation: Relation) -> Law<Relation> {
+        fn law(relation: Relation) -> Law {
             Law {
                 edge: relation == Relation::Same,
-                key: matches!(relation, Relation::Part | Relation::Holds),
+                key: relation == Relation::Part,
                 cycle: relation == Relation::Enter,
-                along: if relation == Relation::Holds { &[Relation::Enter] } else { &[] },
             }
         }
     }
@@ -922,7 +845,7 @@ mod tests {
     fn decide(classes: &mut Classes<Words>, head: &'static str) -> Option<Vec<Node<Words>>> {
         let taken = classes.take()?;
         let members = taken.members().iter().map(|member| member.node).collect();
-        classes.put(taken, |_, _| Some(words([head])));
+        classes.put(taken, |_, _| words([head]));
         Some(members)
     }
 
@@ -1073,7 +996,8 @@ mod tests {
         classes.relate(Relation::Part, owner, "x", part, words([]));
         let taken = classes.take().expect("the owner waits on nothing");
         assert_eq!(taken.members().iter().map(|member| member.node).collect::<Vec<_>>(), [owner]);
-        classes.put(taken, |_, _| Some(words(["Vec"])));
+        assert!(classes.take().is_none(), "the part waits on a node taken and not decided");
+        classes.put(taken, |_, _| words(["Vec"]));
         assert_eq!(decide(&mut classes, "u8"), Some(vec![part]));
         assert_eq!(decide(&mut classes, "none"), None);
     }
@@ -1097,7 +1021,7 @@ mod tests {
         assert_eq!(taken.waited(lower), Some(&words(["u8"])));
         let edges: Vec<_> = taken.edges().iter().map(|edge| (edge.relation, edge.source, edge.target)).collect();
         assert_eq!(edges, [(Relation::Part, owner, part), (Relation::Enter, lower, part)]);
-        classes.put(taken, |_, _| Some(words(["u8"])));
+        classes.put(taken, |_, _| words(["u8"]));
         assert_eq!(classes.snapshot().node(part.index()).record, Words::default(), "a record taken is in the classes no more");
     }
 
@@ -1108,14 +1032,14 @@ mod tests {
         classes.relate(Relation::Part, owner, "x", part, words([]));
         let taken = classes.take().expect("the owner waits on nothing");
         assert_eq!(taken.waited(part), None);
-        classes.put(taken, |_, _| Some(words(["Vec"])));
+        classes.put(taken, |_, _| words(["Vec"]));
         assert_eq!(decide(&mut classes, "u8"), Some(vec![part]));
         // The part is decided now, and the owner, which never waited on it, is
         // still told nothing of it.
         classes.join(owner, words(["late"]));
         let taken = classes.take().expect("the owner was given a record since it was decided");
         assert_eq!(taken.waited(part), None);
-        classes.put(taken, |_, _| Some(words(["Vec"])));
+        classes.put(taken, |_, _| words(["Vec"]));
     }
 
     /// Neither relation has a cycle of its own here, so no law makes the two
@@ -1150,17 +1074,16 @@ mod tests {
         let taken = classes.take().expect("the rule reads a decided node");
         assert_eq!(taken.members().iter().map(|member| member.node).collect::<Vec<_>>(), [rule]);
         assert_eq!(taken.waited(vector), Some(&words(["Vec"])));
-        classes.put(taken, |_, _| Some(words(["applied"])));
-        // What the rule gives, it gives once it is put back: the element is
-        // given its upper bound before anything more is taken.
+        // The rule is applied: the element is given its upper bound.
         classes.join(element, words(["at most u8"]));
+        classes.put(taken, |_, _| words(["applied"]));
 
         let taken = classes.take().expect("the element waits on two decided nodes");
         let [member] = taken.members() else {
             panic!("the element is a group of its own");
         };
         assert_eq!((member.node, &member.record), (element, &words(["at most u8"])));
-        classes.put(taken, |_, _| Some(words(["u8"])));
+        classes.put(taken, |_, _| words(["u8"]));
     }
 
     #[test]
@@ -1184,7 +1107,7 @@ mod tests {
             panic!("a decided node is taken alone");
         };
         assert_eq!((&member.record, &member.decision), (&words(["late"]), &Some(words(["u8"]))));
-        classes.put(taken, |_, _| Some(words(["u8"])));
+        classes.put(taken, |_, _| words(["u8"]));
         assert_eq!(classes.snapshot().node(a.index()).decision, Some(words(["u8"])));
         assert_eq!(decide(&mut classes, "none"), None);
     }
@@ -1192,69 +1115,22 @@ mod tests {
     #[test]
     fn a_node_made_one_with_a_decided_node_is_taken_as_decided() {
         let mut classes = Classes::<Words>::default();
-        let [decided, held] = nodes(&mut classes);
+        let [decided, lower, held] = nodes(&mut classes);
         assert_eq!(decide(&mut classes, "u8"), Some(vec![decided]));
+        // Left undecided, so that `held` is not due on its own.
+        let taken = classes.take().expect("the lower bound waits on nothing");
+        classes.relate(Relation::Enter, lower, "", held, words([]));
         classes.join(held, words(["literal"]));
+        assert!(classes.take().is_none(), "the node waits on a node taken and not decided");
+
         classes.relate(Relation::Same, held, "", decided, words(["let"]));
         let late = classes.take().expect("a decided node waits on nothing");
         let [member] = late.members() else {
             panic!("a decided node is taken alone");
         };
         assert_eq!((member.node, &member.record, &member.decision), (decided, &words(["literal"]), &Some(words(["u8"]))));
-        classes.put(late, |_, _| Some(words(["u8"])));
-        assert_eq!(decide(&mut classes, "none"), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "put back before")]
-    fn the_classes_are_given_nothing_while_something_is_taken() {
-        let mut classes = Classes::<Words>::default();
-        let [a] = nodes(&mut classes);
-        let taken = classes.take().expect("the node waits on nothing");
-        classes.join(a, words(["late"]));
-        classes.put(taken, |_, _| Some(words(["u8"])));
-    }
-
-    #[test]
-    fn an_edge_is_carried_along_the_edges_of_the_relation_its_law_names() {
-        let mut classes = Classes::<Words>::default();
-        let [lower, middle, upper, held, other] = nodes(&mut classes);
-        classes.relate(Relation::Holds, lower, "x", held, words(["write"]));
-        classes.relate(Relation::Enter, lower, "", middle, words(["let"]));
-        classes.relate(Relation::Enter, middle, "", upper, words(["pass"]));
-        let snapshot = classes.snapshot();
-        let held_by = |source: Node<Words>| {
-            let edge = snapshot.edges.iter().find(|edge| edge.relation == Relation::Holds && edge.source == source.index());
-            edge.map(|edge| (edge.key, edge.target, edge.label.clone()))
-        };
-        assert_eq!(held_by(middle), Some(("x", held.index(), words(["let", "write"]))));
-        assert_eq!(held_by(upper), Some(("x", held.index(), words(["let", "pass", "write"]))));
-
-        // What is carried to a node is of one key with what the node holds, and
-        // the two are one node by the law of the key.
-        classes.relate(Relation::Holds, upper, "x", other, words(["read"]));
-        assert_eq!(classes.snapshot().node(held.index()).ids, [held.index(), other.index()]);
-        // A relation of no such law is carried nowhere.
-        classes.relate(Relation::Part, lower, "y", other, words([]));
-        assert!(classes.snapshot().edges.iter().all(|edge| edge.relation != Relation::Part || edge.source == lower.index()));
-    }
-
-    #[test]
-    fn what_is_carried_is_the_same_in_whatever_order_the_facts_are_given() {
-        // 0 and 1 enter 2, so what each holds at `x` is held by 2, and is one.
-        let facts = [
-            Fact::Relate(Relation::Holds, 0, "x", 3, "a"),
-            Fact::Relate(Relation::Holds, 1, "x", 4, "b"),
-            Fact::Relate(Relation::Enter, 0, "", 2, "c"),
-            Fact::Relate(Relation::Enter, 1, "", 2, "d"),
-            Fact::Relate(Relation::Holds, 4, "y", 5, "e"),
-            Fact::Relate(Relation::Enter, 3, "", 5, "f"),
-        ];
-        let expected = given(6, &facts);
-        assert_eq!(expected.node(3).ids, [3, 4]);
-        for order in orders(&facts) {
-            assert_eq!(given(6, &order), expected, "given as {order:?}");
-        }
+        classes.put(late, |_, _| words(["u8"]));
+        classes.put(taken, |_, _| words(["u8"]));
     }
 
     #[test]
@@ -1269,7 +1145,7 @@ mod tests {
         let taken = classes.take().expect("the upper end has an edge it was not taken with");
         assert_eq!(taken.members()[0].node, upper);
         assert_eq!(taken.waited(lower), Some(&words(["u16"])));
-        classes.put(taken, |_, _| Some(words(["u8"])));
+        classes.put(taken, |_, _| words(["u8"]));
         assert_eq!(decide(&mut classes, "u16"), Some(vec![lower]));
         assert_eq!(decide(&mut classes, "none"), None);
 
@@ -1281,7 +1157,7 @@ mod tests {
         let taken = classes.take().expect("what the upper end waits on was decided");
         assert_eq!(taken.members()[0].node, upper);
         assert_eq!(taken.waited(later), Some(&words(["u32"])));
-        classes.put(taken, |_, _| Some(words(["u8"])));
+        classes.put(taken, |_, _| words(["u8"]));
         assert_eq!(decide(&mut classes, "none"), None);
     }
 
@@ -1357,40 +1233,5 @@ mod tests {
         source.add();
         assert!(decide(&mut source, "u8").is_some());
         Classes::<Words>::default().embed(&source, &"use");
-    }
-
-    #[test]
-    fn a_member_put_back_undecided_is_as_it_was_and_is_taken_again() {
-        let mut classes = Classes::<Words>::default();
-        let [first, second] = nodes(&mut classes);
-        classes.relate(Relation::Part, first, "x", second, words([]));
-        classes.relate(Relation::Enter, second, "", first, words([]));
-        classes.join(second, words(["literal"]));
-
-        // The two wait on one another, and only the first is decided now.
-        let taken = classes.take().expect("the two wait on nothing else");
-        assert_eq!(taken.members().iter().map(|member| member.node).collect::<Vec<_>>(), [first, second]);
-        classes.put(taken, |_, member| (member.node == first).then(|| words(["Vec"])));
-        let snapshot = classes.snapshot();
-        assert_eq!(snapshot.node(second.index()).record, words(["literal"]));
-        assert_eq!((snapshot.node(second.index()).decision.clone(), snapshot.node(second.index()).taken), (None, false));
-
-        let taken = classes.take().expect("the second is undecided");
-        let [member] = taken.members() else {
-            panic!("the first is decided, and the second is taken alone");
-        };
-        assert_eq!((member.node, &member.record, &member.decision), (second, &words(["literal"]), &None));
-        assert_eq!(taken.waited(first), Some(&words(["Vec"])));
-        classes.put(taken, |_, _| Some(words(["u8"])));
-        assert_eq!(decide(&mut classes, "none"), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "nothing is decided")]
-    fn what_is_taken_and_put_back_with_no_member_decided_panics() {
-        let mut classes = Classes::<Words>::default();
-        classes.add();
-        let taken = classes.take().expect("the node waits on nothing");
-        classes.put(taken, |_, _| None);
     }
 }

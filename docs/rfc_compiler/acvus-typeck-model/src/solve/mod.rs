@@ -4,29 +4,20 @@
 //! Recording gives the classes what the text gives, on no condition of what is
 //! decided (O18), and reads nothing back. Solving then takes what is due,
 //! decides it by what was taken alone, and puts it back, until nothing is due.
-//! What a decision gives the classes, it gives once it is put back: nothing is
-//! decided of classes that are not closed.
 
-mod change;
 mod graph;
 mod group;
-mod report;
 #[cfg(test)]
 mod tests;
 
-use crate::primitive::{ItemId, Name};
-use crate::primitive::adjustment::{Adjustments, Subtyping};
-use std::collections::BTreeMap;
-
-use crate::primitive::class::{Head, Held, Items, Reached, Record};
+use crate::primitive::ItemId;
+use crate::primitive::class::{Head, Items, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::Id;
-use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
+use crate::primitive::ty::{PartKey, Shape, Ty};
 use crate::store::classes::{Classes, Node, Snapshot};
 
-pub use change::Conversion;
 pub use graph::Relation;
-pub use report::Refusal;
 
 /// A class, as a handle.
 pub type Class = Node<Record>;
@@ -38,8 +29,6 @@ const DEPTH: usize = 64;
 #[derive(Clone, Debug, Default)]
 pub struct Solving {
     classes: Classes<Record>,
-    /// The conversions declared (*Changes*).
-    conversions: Vec<Conversion>,
 }
 
 impl Solving {
@@ -49,14 +38,10 @@ impl Solving {
     }
 
     /// The text writes a type into `class`, as a lower bound of it (*Lower
-    /// bounds*): the constructor and members of `shape`, and a part of `class`
-    /// at each key of `shape`. The part is the class `shape` gives there, and
-    /// a class of its own where it gives none: a type has every part its
-    /// constructor has (*Types*), whether or not the text names it, as `None`
-    /// has a payload.
+    /// bounds*): the constructor and members of `shape`, and each part `shape`
+    /// gives a class as the part of `class` of that key.
     pub fn writes(&mut self, class: Class, shape: &Shape<Option<Class>>, at: ItemId) {
         let head: Head = shape.map(|_| ());
-        self.tells_of(class, &head, at);
         self.classes.join(
             class,
             Record {
@@ -65,15 +50,14 @@ impl Solving {
             },
         );
         for (key, part) in shape.parts() {
-            let part = part.unwrap_or_else(|| self.classes.add());
-            self.classes.relate(Relation::Part, class, Some(key), part, Items::from([at]));
+            if let Some(part) = part {
+                self.classes.relate(Relation::Part, class, Some(key), *part, Items::from([at]));
+            }
         }
     }
 
-    /// A literal with no suffix registers `domain` in `class` (*Domains*). A
-    /// domain holds scalars alone, so its values are owned.
+    /// A literal with no suffix registers `domain` in `class` (*Domains*).
     pub fn registers(&mut self, class: Class, domain: Domain, at: ItemId) {
-        self.tells(class, Held::Owned, at);
         self.classes.join(
             class,
             Record {
@@ -89,338 +73,25 @@ impl Solving {
         self.classes.relate(Relation::Enter, lower, None, upper, Items::from([at]));
     }
 
-    /// `*reference`: a Deref records the structural constraint "a reference to
-    /// `τ`" on its operand, and names `τ` (*Structural constraints*, O7).
-    pub fn derefs(&mut self, reference: Class, at: ItemId) -> Class {
-        self.tells(reference, Held::Borrowed, at);
-        let target = self.classes.add();
-        self.part(reference, PartKey::Target, target, at);
-        target
-    }
-
-    /// `&operand` or `&mut operand`: a lend gives a reference whose target is
-    /// the operand's type with the references above it taken off, exclusive
-    /// where `mutability` and every reference taken off are (O23). Whether
-    /// there is one to take off is told by whether the operand is borrowed, so
-    /// the lend is recorded once that is decided, by what records the text it
-    /// then is: the reference written, of an owned operand, and the operand
-    /// entering the reference, which is the reborrow (O10), of a borrowed one.
-    pub fn lends(&mut self, mutability: Mutability, operand: Class, at: ItemId) -> Class {
-        let lend = self.classes.add();
-        self.classes.join(
-            lend,
-            Record {
-                lends: [(mutability, Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
-        self.of(lend, operand, at)
-    }
-
-    /// `operand.f`, `operand.0`, `operand[i]`, or the payload a pattern names:
-    /// a projection that is no Deref names the class `τ` of the part of `key`,
-    /// and records its structural constraint on its operand's target where the
-    /// operand is a reference, and on its operand otherwise (*Adjustments*).
-    /// Which it is, is told by the operand's head, so the constraint is
-    /// recorded once that is decided. It is then recorded as the text that
-    /// writes it out is: `(*operand).f` as a Deref and a projection of its
-    /// target.
-    pub fn projects(&mut self, operand: Class, key: PartKey, at: ItemId) -> Class {
-        assert!(key != PartKey::Target, "a Deref is recorded as it is written, and takes no adjustment");
-        let projection = self.classes.add();
-        self.classes.join(
-            projection,
-            Record {
-                projections: [(key, Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
-        self.of(projection, operand, at)
-    }
-
-    /// Makes `node`, a projection or a lend, of `operand`: it reads whether
-    /// the operand is borrowed, and gives the class returned.
-    fn of(&mut self, node: Class, operand: Class, at: ItemId) -> Class {
-        let (holding, given) = (self.holding(operand), self.classes.add());
-        self.classes.relate(Relation::Of, node, None, operand, Items::from([at]));
-        self.classes.relate(Relation::Reads, node, None, holding, Items::from([at]));
-        self.classes.relate(Relation::Gives, node, None, given, Items::from([at]));
-        given
-    }
-
-    /// Declares a conversion: a function from `parameter` to `result`, called
-    /// where a class is passed to a type it reaches through it (*Changes*, O12).
-    pub fn converts(&mut self, name: Name, parameter: Ty, result: Ty) {
-        self.conversions.push(Conversion { name, parameter, result });
-    }
-
-    /// A use of a declared function of one candidate, or of a context: its
-    /// signature is made anew as classes, each argument is passed to its
-    /// parameter, and the class of the result type is returned, as the use's
-    /// result is that class (O2, O13, O16).
-    ///
-    /// # Panics
-    ///
-    /// Panics where the arguments are not as many as the parameters.
-    pub fn uses(&mut self, parameters: &[Ty], result: &Ty, arguments: &[(Class, ItemId)], at: ItemId) -> Class {
-        assert_eq!(parameters.len(), arguments.len(), "a use passes one argument to each parameter");
-        let mut made = BTreeMap::new();
-        for (parameter, (argument, of_argument)) in parameters.iter().zip(arguments) {
-            let given = self.anew(parameter, &mut made, at);
-            match parameter {
-                // O2: the argument's class is a lower bound of a hole's class.
-                Ty::Hole(_) => self.enters(*argument, given, *of_argument),
-                // O2: of any other type, a class made anew, whose lower bound is
-                // the argument's class and whose upper bound is that type.
-                Ty::Node(_) => {
-                    let boundary = self.classes.add();
-                    self.enters(*argument, boundary, *of_argument);
-                    self.gives(boundary, given, Reached::Boundary, parameter, &Items::from([*of_argument]));
-                }
-            }
-        }
-        self.anew(result, &mut made, at)
-    }
-
-    /// `operand as _`: a class of its own, which is a lower bound of the
-    /// operand's class at every depth, and is decided by what it is given
-    /// alone (`ANSWERS.md`, `as _`).
-    pub fn taken_as(&mut self, operand: Class, at: ItemId) -> Class {
-        let taken = self.classes.add();
-        self.classes.relate(Relation::As, taken, None, operand, Items::from([at]));
-        taken
-    }
-
-    /// The class of `ty` as a signature writes it, made anew with maximal
-    /// sharing: one class of each type the signature writes, wherever it writes
-    /// it. The class of a hole is free, and every other is external, with the
-    /// head the signature writes (O13).
-    fn anew(&mut self, ty: &Ty, made: &mut BTreeMap<Ty, Class>, at: ItemId) -> Class {
-        if let Some(class) = made.get(ty) {
-            return *class;
-        }
-        let class = self.classes.add();
-        made.insert(ty.clone(), class);
-        if let Ty::Node(shape) = ty {
-            let head: Head = shape.map(|_| ());
-            self.tells_of(class, &head, at);
-            self.classes.join(
-                class,
-                Record {
-                    given: [(head, Items::from([at]))].into(),
-                    ..Record::default()
-                },
-            );
-            for (key, part) in shape.parts() {
-                let part = self.anew(part, made, at);
-                self.classes.relate(Relation::Part, class, Some(key), part, Items::from([at]));
-            }
-        }
-        class
-    }
-
-    /// Gives `lower` the type `ty`, whose class is `given`, as an upper bound.
-    /// What `lower` is to reach is decided once `lower` is, and then the parts
-    /// below are made to correspond.
-    fn gives(&mut self, lower: Class, given: Class, reached: Reached, ty: &Ty, by: &Items) {
-        self.classes.relate(Relation::Given, lower, None, given, by.clone());
-        self.like(lower, given);
-        let reach = self.classes.add();
-        self.classes.join(
-            reach,
-            Record {
-                reaches: [((reached, ty.clone()), by.clone())].into(),
-                ..Record::default()
-            },
-        );
-        self.classes.relate(Relation::Reads, reach, None, lower, by.clone());
-        // At a boundary the class node of a reference reaches its target's
-        // constructor (*Equivalence classes*): the target is given the type's
-        // target, and it is the parts of the target that lie below.
-        let target = match ty {
-            Ty::Node(shape) => match &**shape {
-                Shape::Ref(_, Ty::Node(_)) if reached == Reached::Boundary => Some(()),
-                _ => None,
-            },
-            Ty::Hole(_) => None,
-        };
-        let (below, to) = match target {
-            None => (lower, given),
-            Some(()) => {
-                let (of_lower, of_given) = (self.classes.add(), self.classes.add());
-                self.classes.relate(Relation::Part, lower, Some(PartKey::Target), of_lower, by.clone());
-                self.classes.relate(Relation::Part, given, Some(PartKey::Target), of_given, by.clone());
-                self.classes.relate(Relation::Given, of_lower, None, of_given, by.clone());
-                self.like(of_lower, of_given);
-                self.classes.relate(Relation::Reads, reach, Some(PartKey::Target), of_lower, by.clone());
-                (of_lower, of_given)
-            }
-        };
-        self.classes.relate(Relation::Changes, reach, None, below, by.clone());
-        self.classes.relate(Relation::To, reach, None, to, by.clone());
-    }
-
-    /// The class whose parts lie below the class node of `class`, which is of
-    /// the type `ty`, with the shape those parts are of: the target of a
-    /// reference to a type written out, and the class itself otherwise.
-    fn below(&mut self, class: Class, ty: &Ty, by: &Items) -> Option<(Class, Shape<Ty>)> {
-        let shape = change::below(ty)?.clone();
-        let Ty::Node(written) = ty else {
-            return None;
-        };
-        let class = match &**written {
-            Shape::Ref(_, Ty::Node(_)) => {
-                let target = self.classes.add();
-                self.classes.relate(Relation::Part, class, Some(PartKey::Target), target, by.clone());
-                target
-            }
-            _ => class,
-        };
-        Some((class, shape))
-    }
-
-    /// Makes each part of `lower` whose key is among `keys` correspond to the
-    /// part of that key of `given`, an external class of the shape `shape`: one
-    /// class with a free part, and given an external one as its upper bound at
-    /// a part (O9).
-    fn corresponds(&mut self, lower: Class, keys: &[PartKey], given: Class, shape: &Shape<Ty>, by: &Items) {
-        for (key, ty) in shape.parts() {
-            if !keys.contains(&key) {
-                continue;
-            }
-            let (of_lower, of_given) = (self.classes.add(), self.classes.add());
-            self.classes.relate(Relation::Part, lower, Some(key.clone()), of_lower, by.clone());
-            self.classes.relate(Relation::Part, given, Some(key), of_given, by.clone());
-            match ty {
-                Ty::Hole(_) => self.classes.relate(Relation::Same, of_lower, None, of_given, by.clone()),
-                Ty::Node(_) => self.gives(of_lower, of_given, Reached::Part, ty, by),
-            }
-        }
-    }
-
-    /// Where nothing tells whether `class` is borrowed, it is held as `given`,
-    /// a type given it, is.
-    fn like(&mut self, class: Class, given: Class) {
-        let (of_class, of_given) = (self.holding(class), self.holding(given));
-        self.classes.relate(Relation::Like, of_class, None, of_given, Items::new());
-    }
-
-    /// A type of the head `head` tells whether its values are borrowed, but for
-    /// `!`, which enters every type.
-    fn tells_of(&mut self, class: Class, head: &Head, at: ItemId) {
-        match head {
-            Shape::Never => {}
-            Shape::Ref(..) => self.tells(class, Held::Borrowed, at),
-            _ => self.tells(class, Held::Owned, at),
-        }
-    }
-
-    /// What tells whether the values of `class` are owned or borrowed. A class
-    /// has one, so each one made of it is that one.
-    fn holding(&mut self, class: Class) -> Class {
-        let holding = self.classes.add();
-        self.classes.relate(Relation::Holding, class, None, holding, Items::new());
-        holding
-    }
-
-    /// `at` tells that the values of `class` are `held`.
-    fn tells(&mut self, class: Class, held: Held, at: ItemId) {
-        let holding = self.holding(class);
-        self.classes.join(
-            holding,
-            Record {
-                held: [(held, Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
-    }
-
-    /// The structural constraint that `class` has the part of `key`, which is
-    /// `part` (*Structural constraints*, O7).
-    fn part(&mut self, class: Class, key: PartKey, part: Class, at: ItemId) {
-        self.classes.join(
-            class,
-            Record {
-                required: [(key.clone(), Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
+    /// A projection records a structural constraint on `class`, and names the
+    /// class of the part of `key` (*Structural constraints*, O7).
+    pub fn names(&mut self, class: Class, key: PartKey, at: ItemId) -> Class {
+        let part = self.classes.add();
         self.classes.relate(Relation::Part, class, Some(key), part, Items::from([at]));
+        part
     }
 
     /// Decides every class.
     pub fn solve(&mut self) {
         while let Some(taken) = self.classes.take() {
-            let decided = group::decide(&taken, &self.conversions);
+            let decided = group::decide(&taken);
+            for shared in decided.shared {
+                let part = self.classes.add();
+                for class in shared.of {
+                    self.classes.relate(Relation::Part, class, Some(shared.key.clone()), part, shared.by.clone());
+                }
+            }
             self.classes.put(taken, |_, member| decided.decisions[&member.node].clone());
-            // A class that took its head from its upper bounds has the parts of
-            // that head from here on. They are the parts of the classes it
-            // enters, as any part of a lower bound is.
-            for (class, keys, by) in decided.given {
-                for key in keys {
-                    let part = self.classes.add();
-                    self.classes.relate(Relation::Part, class, Some(key), part, by.clone());
-                }
-            }
-            // A projection whose adjustment is taken is recorded as the text
-            // that writes the adjustment out, by what records that text.
-            for projected in decided.projected {
-                let of = match projected.through {
-                    true => self.derefs(projected.operand, projected.at),
-                    false => projected.operand,
-                };
-                self.part(of, projected.key, projected.part, projected.at);
-            }
-            // And so is a lend: of an owned operand it writes the reference to
-            // it, and of a borrowed one it is the reborrow of the operand,
-            // shared where the lend is.
-            // A class that reached a type given it has the parts below made to
-            // correspond to the type's (O9). Through a conversion its signature,
-            // made anew here (O13), gives the correspondence: the parts
-            // correspond to its parameter's, and its result's to what follows
-            // (O12).
-            for reach in decided.reached {
-                let (mut lower, mut keys) = (reach.lower, reach.keys);
-                for index in &reach.change.converted {
-                    let Some(at) = reach.by.first().copied() else {
-                        continue;
-                    };
-                    let conversion = self.conversions[*index].clone();
-                    let mut made = BTreeMap::new();
-                    let parameter = self.anew(&conversion.parameter, &mut made, at);
-                    let result = self.anew(&conversion.result, &mut made, at);
-                    let (Some((of_parameter, shape)), Some((of_result, of_shape))) =
-                        (self.below(parameter, &conversion.parameter, &reach.by), self.below(result, &conversion.result, &reach.by))
-                    else {
-                        continue;
-                    };
-                    self.corresponds(lower, &keys, of_parameter, &shape, &reach.by);
-                    keys = of_shape.parts().into_iter().map(|(key, _)| key).collect();
-                    lower = of_result;
-                }
-                self.corresponds(lower, &keys, reach.given, &reach.shape, &reach.by);
-            }
-            // The class of `e as _`, once decided, has each of its parts a lower
-            // bound of the part of `e` of that key, in the same way.
-            for (taken, operand, keys, by) in decided.split {
-                for key in keys {
-                    let (of_taken, of_operand) = (self.classes.add(), self.classes.add());
-                    self.classes.relate(Relation::Part, taken, Some(key.clone()), of_taken, by.clone());
-                    self.classes.relate(Relation::Part, operand, Some(key), of_operand, by.clone());
-                    self.classes.relate(Relation::As, of_taken, None, of_operand, by.clone());
-                }
-            }
-            for lent in decided.lent {
-                match lent.borrowed {
-                    false => self.writes(lent.reference, &Shape::Ref(lent.mutability, Some(lent.operand)), lent.at),
-                    true => {
-                        self.enters(lent.operand, lent.reference, lent.at);
-                        if lent.mutability == Mutability::Shared {
-                            self.writes(lent.reference, &Shape::Ref(Mutability::Shared, None), lent.at);
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -430,35 +101,9 @@ impl Solving {
     }
 
     /// The type `class` is decided as, at every depth, or none where a class of
-    /// it has not one head, or is a part of itself.
+    /// it has not one head.
     pub fn ty(&self, class: Class) -> Option<Ty> {
         written(&self.classes.snapshot(), class.index(), DEPTH)
-    }
-
-    /// The adjustments each projection takes (O24).
-    pub fn adjustments(&self) -> Adjustments {
-        let snapshot = self.classes.snapshot();
-        let decisions = snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref());
-        decisions.flat_map(|decision| decision.adjusted.clone()).collect()
-    }
-
-    /// The coercions taken, each with what registered what takes it (O24), and
-    /// the conversions called at each boundary, in their order (O12).
-    pub fn changes(&self) -> (BTreeMap<Subtyping, Items>, BTreeMap<ItemId, Vec<Name>>) {
-        let snapshot = self.classes.snapshot();
-        let (mut coerced, mut called) = (BTreeMap::new(), BTreeMap::new());
-        for decision in snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref()) {
-            for (subtyping, by) in &decision.coerced {
-                coerced.entry(*subtyping).or_insert_with(Items::new).extend(by.iter().copied());
-            }
-            called.extend(decision.called.clone());
-        }
-        (coerced, called)
-    }
-
-    /// Every refusal of the program (O22), each with the refusals it follows.
-    pub fn refusals(&self) -> Vec<Refusal> {
-        report::refusals(&self.classes.snapshot())
     }
 }
 
