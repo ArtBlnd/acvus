@@ -14,6 +14,7 @@ mod report;
 mod tests;
 
 use crate::primitive::ItemId;
+use crate::primitive::adjustment::Adjustments;
 use crate::primitive::class::{Head, Items, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::Id;
@@ -79,9 +80,40 @@ impl Solving {
         self.classes.relate(Relation::Enter, lower, None, upper, Items::from([at]));
     }
 
-    /// A projection records a structural constraint on `class`, and names the
-    /// class of the part of `key` (*Structural constraints*, O7).
-    pub fn names(&mut self, class: Class, key: PartKey, at: ItemId) -> Class {
+    /// `*reference`: a Deref records the structural constraint "a reference to
+    /// `τ`" on its operand, and names `τ` (*Structural constraints*, O7).
+    pub fn derefs(&mut self, reference: Class, at: ItemId) -> Class {
+        let target = self.classes.add();
+        self.part(reference, PartKey::Target, target, at);
+        target
+    }
+
+    /// `operand.f`, `operand.0`, `operand[i]`, or the payload a pattern names:
+    /// a projection that is no Deref names the class `τ` of the part of `key`,
+    /// and records its structural constraint on its operand's target where the
+    /// operand is a reference, and on its operand otherwise (*Adjustments*).
+    /// Which it is, is told by the operand's head, so the constraint is
+    /// recorded once that is decided. It is then recorded as the text that
+    /// writes it out is: `(*operand).f` as a Deref and a projection of its
+    /// target.
+    pub fn projects(&mut self, operand: Class, key: PartKey, at: ItemId) -> Class {
+        assert!(key != PartKey::Target, "a Deref is recorded as it is written, and takes no adjustment");
+        let (projection, part) = (self.classes.add(), self.classes.add());
+        self.classes.join(
+            projection,
+            Record {
+                projections: [(key, Items::from([at]))].into(),
+                ..Record::default()
+            },
+        );
+        self.classes.relate(Relation::Reads, projection, None, operand, Items::from([at]));
+        self.classes.relate(Relation::Gives, projection, None, part, Items::from([at]));
+        part
+    }
+
+    /// The structural constraint that `class` has the part of `key`, which is
+    /// `part` (*Structural constraints*, O7).
+    fn part(&mut self, class: Class, key: PartKey, part: Class, at: ItemId) {
         self.classes.join(
             class,
             Record {
@@ -89,9 +121,7 @@ impl Solving {
                 ..Record::default()
             },
         );
-        let part = self.classes.add();
         self.classes.relate(Relation::Part, class, Some(key), part, Items::from([at]));
-        part
     }
 
     /// Decides every class.
@@ -108,6 +138,15 @@ impl Solving {
                     self.classes.relate(Relation::Part, class, Some(key), part, by.clone());
                 }
             }
+            // A projection whose adjustment is taken is recorded as the text
+            // that writes the adjustment out, by what records that text.
+            for projected in decided.projected {
+                let of = match projected.through {
+                    true => self.derefs(projected.operand, projected.at),
+                    false => projected.operand,
+                };
+                self.part(of, projected.key, projected.part, projected.at);
+            }
         }
     }
 
@@ -120,6 +159,13 @@ impl Solving {
     /// it has not one head, or is a part of itself.
     pub fn ty(&self, class: Class) -> Option<Ty> {
         written(&self.classes.snapshot(), class.index(), DEPTH)
+    }
+
+    /// The adjustments each projection takes (O24).
+    pub fn adjustments(&self) -> Adjustments {
+        let snapshot = self.classes.snapshot();
+        let decisions = snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref());
+        decisions.flat_map(|decision| decision.adjusted.clone()).collect()
     }
 
     /// Every refusal of the program (O22), each with the refusals it follows.

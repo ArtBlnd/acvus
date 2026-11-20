@@ -11,6 +11,23 @@
 - **instantiate**는 호출에서 한다. extern fn도 한다.
 - **Template**은 함수에 상태가 둘 있어서 있는 개념이다. class의 종류(`Classes<T>`)는 의도한 구분이다.
 - **receiver가 있는 호출** `1.plus(2)`는 `plus(1, 2)`와 동치다. receiver의 adjustment는 owned, mut, ref 순서로 바뀌고, 다른 것과 직교다.
+- **adjustment**는 `a.f(..)`에서 `f`의 signature가 `f(A | &A | &mut A, ...)`일 때, upper bound인 `A`, `&mut A`, `&A`를 owned, mut, ref 순서로 확인하며 확정하는 것이다. `f(&mut A)`와 `f(&A)`가 있으면 전자로 결정된다. 확정된 뒤에는 `f(&mut a)`를 넣은 것과 solver 수준에서 완전히 같은 판정이고, 여전히 동시에 풀린다. hole도 마찬가지다. 그래서 그 전에 선제적으로 풀린다고 보면 된다.
+- adjustment와 닿는 순서 중에서는 **adjustment가 먼저**다. 타입 시스템이 아니어도 될 정도로 먼저라서, 2 step으로 풀어도 먼저다. HIR이 생긴다면 HIR이 adjustment를 풀어서 `x.f(..)`를 `f(..x, ..)` 형태로 바꿔 놓을 것이다. syntax sugar를 타입 시스템에서 일관적으로 풀기 위한 장치다.
+- **후보에 닿는 순서**는 exact, coercion, casting이다. `f(&mut a)`는 `f(&A)`에도 coercion으로 닿지만, 타입이 먼저 적용되고 그다음에 upper bound coercion이 일어나므로, adjustment와 직교하는 다른 차원에서 일관적이다.
+
+## reference
+
+- `&T`에는 Send, Sync 같은 것이 붙지 않는다. 동시성 프리미티브가 아예 없어서 그런 의미론이 없다.
+- 빌렸는데 공유하는가, 공유하지 않는가, 아니면 소유했는가. 이것뿐이다. 포인터 같은 시멘틱이 없고, 추상적이다.
+- borrowck, initck, exhaustiveness check 같은 것은 MIR이 끝나고 이루어진다. 타입 시스템은 신경 쓰지 않고 타입에만 집중한다.
+
+## context와 brand
+
+- **context**는 typed-vMMIO로 보면 된다. 메모리 공간이 symbolic하고 typed이고, 명시적인 extern fn op로만 쓰고 읽을 수 있다.
+- context에 대한 op들조차 가상 op다. "비동기인, 지연 있는 읽고 쓰기의 op가 무엇이어야 완전한가"에 대한 답일 뿐이다. `write_buf(&mut @0x0000FFFF, "hello world")`는 op를 만든다: 심볼을 load하고, reference를 만들어 빌리고, `write_buf`에 전달한다. 그것을 실제로 쓰는 asm으로 만드는 것은 backend다. load, reference 같은 것은 추상적이라, 어디까지 alias하고 volatile할지를 lowerer가 보고 정할 수 있게 해 주는 손잡이다.
+- `@context = 0;`은 context 타입인 extern fn 파라미터에 `0`을 넣는 것과 같다. 그래서 extern fn이 아니라 extern type과 상호작용할 때의 법칙을 만든다.
+- **brand**는 branded type이다. `split`은 `Memory<1024, brand(0)>`를 `Memory<512, brand(0)>` 둘로 쪼갠다. 합칠 때는 비용이 들지 않는다. `Arc` 같은 것이 아니라 타입에 `brand(0)`로 같음이 보장되기 때문이다. 중요한 것은 어떤 brand냐가 아니라, hole이 존재하고 그 hole에서 brand가 같은가다.
+- generic은 이 상황에서 invariant다.
 
 ## lambda
 

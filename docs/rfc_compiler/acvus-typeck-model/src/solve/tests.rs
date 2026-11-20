@@ -4,10 +4,11 @@
 
 use std::collections::BTreeSet;
 
+use crate::primitive::adjustment::{Adjustment, Adjustments, Subtyping};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::{Arena, Id};
 use crate::primitive::refusal::Cause;
-use crate::primitive::ty::{PartKey, Scalar, Shape, Ty, VariantOf};
+use crate::primitive::ty::{Mutability, PartKey, Scalar, Shape, Ty, VariantOf};
 use crate::primitive::{ItemId, Name};
 
 use super::{Class, Solving};
@@ -60,6 +61,24 @@ impl Text {
             self.solving.enters(value, place, at);
         }
         place
+    }
+
+    /// `operand.field`.
+    fn field(&mut self, operand: Class, field: &str) -> (Class, ItemId) {
+        let at = self.at();
+        (self.solving.projects(operand, PartKey::Field(Name::new(field)), at), at)
+    }
+
+    /// `&place` or `&mut place`, of a place whose type has no reference above
+    /// it: the lend writes a reference whose target is the place's class
+    /// (*Lower bounds*, O23).
+    fn lend(&mut self, mutability: Mutability, place: Class) -> Class {
+        self.typed(Shape::Ref(mutability, Some(place)))
+    }
+
+    /// `{field: value, ..}`.
+    fn object<const N: usize>(&mut self, fields: [(&str, Option<Class>); N]) -> Class {
+        self.typed(Shape::Object(fields.into_iter().map(|(field, value)| (Name::new(field), value)).collect()))
     }
 
     fn solved(mut self) -> Solving {
@@ -126,7 +145,7 @@ fn example_10_a_structural_constraint_with_nothing_that_gives_a_head() {
     let mut text = Text::default();
     let a = text.solving.class();
     let at = text.at();
-    let field = text.solving.names(a, PartKey::Field(Name::new("x")), at);
+    let field = text.solving.projects(a, PartKey::Field(Name::new("x")), at);
     let zero = text.integer();
     let at = text.at();
     text.solving.enters(zero, field, at);
@@ -336,7 +355,7 @@ fn a_structural_constraint_is_on_the_class_its_projection_is_of_alone() {
     let one = text.typed(Shape::Scalar(Scalar::U8));
     let m = text.meeting([one]);
     let at = text.at();
-    text.solving.names(m, PartKey::Field(Name::new("x")), at);
+    text.solving.projects(m, PartKey::Field(Name::new("x")), at);
     let o = text.meeting([m]);
     let solving = text.solved();
     assert_eq!(refused(&solving, m), [Cause::NotHeld]);
@@ -380,5 +399,125 @@ fn a_part_is_decided_once_the_class_that_makes_it_one_with_another_is_decided() 
     assert_eq!(solving.ty(b), Some(written(vec![("k", of_q.clone())])));
     let of_a = written(vec![("j", scalar(Scalar::U8)), ("k", of_q), ("m", scalar(Scalar::Bool))]);
     assert_eq!(solving.ty(a), Some(of_a));
+    assert_eq!(solving.refusals(), []);
+}
+
+fn fields<const N: usize>(fields: [(&str, Ty); N]) -> Ty {
+    of(Shape::Object(fields.into_iter().map(|(field, ty)| (Name::new(field), ty)).collect()))
+}
+
+/// `let r = if c { &mut x } else { &y };` (O6, O10, O24)
+#[test]
+fn example_3_a_reborrow_within_a_class() {
+    let mut text = Text::default();
+    let x = text.typed(Shape::Scalar(Scalar::U8));
+    let y = text.typed(Shape::Scalar(Scalar::U8));
+    let exclusive = text.lend(Mutability::Exclusive, x);
+    let shared = text.lend(Mutability::Shared, y);
+    let branches = text.solving.class();
+    let (of_exclusive, of_shared) = (text.at(), text.at());
+    text.solving.enters(exclusive, branches, of_exclusive);
+    text.solving.enters(shared, branches, of_shared);
+    let r = text.meeting([branches]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(r), Some(of(Shape::Ref(Mutability::Shared, scalar(Scalar::U8)))));
+    assert_eq!(solving.ty(exclusive), Some(of(Shape::Ref(Mutability::Exclusive, scalar(Scalar::U8)))));
+    let coerced = |class: Class| solving.snapshot().node(class.index()).decision.clone().expect("it is decided").coerced;
+    assert_eq!(coerced(branches), [(Subtyping::Reborrow, BTreeSet::from([of_exclusive]))].into());
+    assert_eq!(coerced(r), [].into(), "the `if` is shared already where it meets `r`");
+    assert_eq!(solving.refusals(), []);
+}
+
+/// *Adjustments*, the auto-deref: `r.f` where `r` is `&{f: u8}` is `(*r).f`
+/// (O24).
+#[test]
+fn a_projection_of_a_reference_is_of_its_target_and_records_the_deref() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let object = text.object([("f", Some(one))]);
+    let r = text.lend(Mutability::Shared, object);
+    let (read, at) = text.field(r, "f");
+    let solving = text.solved();
+    assert_eq!(number(&solving, read), number(&solving, one));
+    assert_eq!(solving.ty(read), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.adjustments(), Adjustments::from([(at, vec![Adjustment::Deref])]));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// *Adjustments*: `p.f` where `p` is `{f: u8}` is as it is written, and takes
+/// no adjustment.
+#[test]
+fn a_projection_of_what_is_no_reference_is_of_it_and_records_nothing() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let p = text.object([("f", Some(one))]);
+    let (read, _) = text.field(p, "f");
+    let solving = text.solved();
+    assert_eq!(number(&solving, read), number(&solving, one));
+    assert_eq!(solving.adjustments(), Adjustments::new());
+    assert_eq!(solving.refusals(), []);
+}
+
+/// A projection whose adjustment is taken is the text that writes it out:
+/// `r.f` with `r` a reference is solved as `(*r).f` written so is.
+#[test]
+fn a_projection_adjusted_is_solved_as_the_text_that_writes_the_adjustment_out() {
+    let solve = |adjusted: bool| {
+        let mut text = Text::default();
+        let one = text.typed(Shape::Scalar(Scalar::U8));
+        let object = text.object([("f", Some(one)), ("g", None)]);
+        let r = text.lend(Mutability::Exclusive, object);
+        let operand = match adjusted {
+            true => r,
+            false => {
+                let at = text.at();
+                text.solving.derefs(r, at)
+            }
+        };
+        let (read, _) = text.field(operand, "f");
+        let (missing, _) = text.field(operand, "h");
+        let solving = text.solved();
+        (solving.ty(r), solving.ty(read), solving.ty(missing), refused(&solving, object))
+    };
+    let (of_r, of_read, of_missing, of_object) = solve(true);
+    assert_eq!(of_read, Some(scalar(Scalar::U8)));
+    assert_eq!(of_missing, Some(of(Shape::Never)));
+    assert_eq!(of_object, [Cause::NotHeld]);
+    assert_eq!(solve(false), (of_r, of_read, of_missing, of_object));
+}
+
+/// `let o = {f: _}; let r = &mut o; r.f = 1u8;`, the field written through the
+/// reference (*Adjustments*, O18): the class of the field is decided only once
+/// the projection is of the object, and what is written through it has entered
+/// the field. Decided before, it has nothing entering it, and is `!`.
+#[test]
+fn a_part_is_decided_once_the_projection_that_names_it_is_of_its_class() {
+    let mut text = Text::default();
+    let object = text.object([("f", None)]);
+    let r = text.lend(Mutability::Exclusive, object);
+    let (written, _) = text.field(r, "f");
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let at = text.at();
+    text.solving.enters(one, written, at);
+    let solving = text.solved();
+    assert_eq!(solving.ty(object), Some(fields([("f", scalar(Scalar::U8))])));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `a.x.y` (*Adjustments*): the operand of the second projection is the class
+/// the first names, which is decided only once the first is of a class.
+#[test]
+fn a_projection_of_what_a_projection_names_waits_on_it() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let inner = text.object([("y", Some(one))]);
+    let inner_lent = text.lend(Mutability::Shared, inner);
+    let outer = text.object([("x", Some(inner_lent))]);
+    let (x, first) = text.field(outer, "x");
+    let (y, second) = text.field(x, "y");
+    let solving = text.solved();
+    assert_eq!(solving.ty(y), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.adjustments(), Adjustments::from([(second, vec![Adjustment::Deref])]));
+    assert!(!solving.adjustments().contains_key(&first));
     assert_eq!(solving.refusals(), []);
 }

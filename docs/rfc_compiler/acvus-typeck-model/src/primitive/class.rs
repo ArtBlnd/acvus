@@ -5,10 +5,16 @@
 //! or the obligation it names. A row that relates the class to another class,
 //! its lower bounds that are classes, its upper bounds and its parts, is no
 //! field: it is an edge between the two, which whoever holds the classes keeps.
+//!
+//! What the text gives that is of no class yet is recorded and decided as a
+//! class is, in a record and a decision of its own: a projection whose operand
+//! is not decided is of the operand or of its target, and which is told by the
+//! operand's head (*Adjustments*).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ItemId;
+use super::adjustment::{Adjustments, Subtyping};
 use super::domain::Domain;
 use super::refusal::Cause;
 use super::ty::{PartKey, Shape};
@@ -34,6 +40,10 @@ pub struct Record {
     /// The parts and members the projections on the class require its type to
     /// have (*Structural constraints*). The head decided has each (O7).
     pub required: BTreeMap<PartKey, Items>,
+    /// Of a projection and not of a class: the key it names, where it is no
+    /// Deref. It is of its operand's target where the operand is a reference,
+    /// and of its operand otherwise (*Adjustments*, the auto-deref).
+    pub projections: BTreeMap<PartKey, Items>,
 }
 
 /// What a class is decided as: its head, decided once (O4).
@@ -48,6 +58,11 @@ pub struct Decision {
     /// Each cause the class is refused by, with what registered the constraints
     /// it fails on (O22).
     pub refused: BTreeMap<Cause, Items>,
+    /// The coercions the lower bounds of the class take to reach its head,
+    /// each with what registered those lower bounds (O10, O24).
+    pub coerced: BTreeMap<Subtyping, Items>,
+    /// Of a projection: the adjustments it takes (O24).
+    pub adjusted: Adjustments,
 }
 
 impl Decision {

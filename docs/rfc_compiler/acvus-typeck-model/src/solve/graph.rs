@@ -25,6 +25,12 @@ pub enum Relation {
     /// From a class to a class it is a lower bound of (O1, and O2 where the
     /// parameter is a hole).
     Enter,
+    /// From a projection to its operand: the class whose head tells what the
+    /// projection is of (*Adjustments*).
+    Reads,
+    /// From a projection to the class of the part it names (*Structural
+    /// constraints*, `τ`).
+    Gives,
 }
 
 impl Join for Items {
@@ -48,6 +54,7 @@ impl Join for Record {
         unite(&mut self.written, other.written);
         unite(&mut self.domains, other.domains);
         unite(&mut self.required, other.required);
+        unite(&mut self.projections, other.projections);
     }
 }
 
@@ -55,6 +62,12 @@ impl Join for Decision {
     fn join(&mut self, other: Self) {
         unite(&mut self.heads, other.heads);
         unite(&mut self.refused, other.refused);
+        unite(&mut self.coerced, other.coerced);
+        // A projection takes its adjustments once, so the two are the same
+        // wherever both have them.
+        for (at, adjustments) in other.adjusted {
+            self.adjusted.entry(at).or_insert(adjustments);
+        }
     }
 }
 
@@ -87,6 +100,45 @@ impl Class for Record {
             relation: Relation::Enter,
             toward: Toward::Target,
         }],
+        // A projection waits on its operand: what it is of is told by the
+        // operand's head (*Adjustments*).
+        &[Step {
+            relation: Relation::Reads,
+            toward: Toward::Target,
+        }],
+        // The class a projection names waits on the projection: only then is
+        // it the part of a class, and one with the part that class has.
+        &[Step {
+            relation: Relation::Gives,
+            toward: Toward::Source,
+        }],
+        // A part of the operand waits on the projection, which may name it.
+        &[
+            Step {
+                relation: Relation::Part,
+                toward: Toward::Source,
+            },
+            Step {
+                relation: Relation::Reads,
+                toward: Toward::Source,
+            },
+        ],
+        // And so does a part of the operand's target, which the projection is
+        // of where the operand is a reference.
+        &[
+            Step {
+                relation: Relation::Part,
+                toward: Toward::Source,
+            },
+            Step {
+                relation: Relation::Part,
+                toward: Toward::Source,
+            },
+            Step {
+                relation: Relation::Reads,
+                toward: Toward::Source,
+            },
+        ],
     ];
 
     fn law(relation: Relation) -> Law<Relation> {
@@ -104,6 +156,13 @@ impl Class for Record {
                 edge: false,
                 key: false,
                 cycle: true,
+                along: &[],
+            },
+            // A projection makes no classes one by what it reads or names.
+            Relation::Reads | Relation::Gives => Law {
+                edge: false,
+                key: false,
+                cycle: false,
                 along: &[],
             },
         }
