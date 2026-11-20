@@ -734,9 +734,9 @@ impl<'a> Group<'a> {
     /// The candidate the use `using` is decided as, or what refuses it, or none
     /// where what is decided of its arguments does not tell yet (O15).
     ///
-    /// A candidate is reached where each argument that is decided goes to its
+    /// A candidate is reached where each argument that has a head goes to its
     /// parameter by a change. The use is the one candidate reached. Where
-    /// several are and every argument is decided, it is the one each argument
+    /// several are and every argument has a head, it is the one each argument
     /// reaches no later than it reaches any other, in the order exact,
     /// coercion, casting (`ANSWERS.md`, 후보에 닿는 순서).
     fn chooses(&self, using: &Use) -> Option<Result<usize, Cause>> {
@@ -748,8 +748,12 @@ impl<'a> Group<'a> {
                 pending = true;
                 continue;
             }
-            // An argument decided with no head tells nothing of the use.
+            // An argument decided with no head tells nothing of the use, as one
+            // not decided yet tells nothing: it is decided so when nothing more
+            // comes to it, and that it was found so before the use was tells
+            // the use nothing either.
             let Some(head) = self.head(*boundary) else {
+                pending = true;
                 continue;
             };
             let class_node = match (&head, using.targets.get(place)) {
@@ -760,7 +764,10 @@ impl<'a> Group<'a> {
                     }
                     match self.head(*target) {
                         Some(of_target) => ClassNode::Reference(*mutability, of_target),
-                        None => continue,
+                        None => {
+                            pending = true;
+                            continue;
+                        }
                     }
                 }
                 _ => ClassNode::Plain(head),
@@ -1192,14 +1199,18 @@ impl<'a> Group<'a> {
             heads: BTreeMap::new(),
             coerced: BTreeMap::new(),
         };
-        // O21: a class of the common part of a use that was not decided.
+        // O21: a class of the common part of a use that was not decided has no
+        // head, by that use and by what bounds it. It is refused by the same
+        // where it was decided as having none before the use was.
+        let unresolved = &self.constraints(node).unresolved;
         if self.undecided(node) && self.is_unresolved(node) {
-            return Some(Decision::refused_by(none(), Cause::UndecidedClass, self.constraints(node).unresolved.clone()));
+            let by = unresolved.iter().copied().chain(self.bounds(node)).collect();
+            return Some(Decision::refused_by(none(), Cause::UndecidedClass, by));
         }
         if !all && self.undecided(node) {
             return None;
         }
-        let decision = match (&member.decision, self.heads.get(&node), self.mismatched.get(&node)) {
+        let mut decision = match (&member.decision, self.heads.get(&node), self.mismatched.get(&node)) {
             (Some(decided), _, _) => decided.clone(),
             (None, Some((head, by)), _) => Decision::of(Kind::Class {
                 heads: BTreeMap::from([(head.clone(), by.clone())]),
@@ -1212,6 +1223,9 @@ impl<'a> Group<'a> {
         let Some(head) = decision.head().cloned() else {
             // A class with no one head is held to nothing. So is what is no
             // class and was decided before: it stays as it was decided.
+            if decision.heads().is_some_and(BTreeMap::is_empty) && !unresolved.is_empty() {
+                decision.refused.entry(Cause::UndecidedClass).or_default().extend(unresolved.iter().copied());
+            }
             return Some(decision);
         };
         let (class, constraints) = (node, self.constraints(node));

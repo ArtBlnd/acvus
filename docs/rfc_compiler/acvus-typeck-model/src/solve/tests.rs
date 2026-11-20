@@ -2,7 +2,7 @@
 //! as the text gives it and solved to the outcome the document states. Each
 //! names the obligations the document says it witnesses.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::primitive::adjustment::{Adjustment, Adjustments, Subtyping};
 use crate::primitive::class::{Candidate, Constraints, Decision, Kind, Record};
@@ -124,10 +124,34 @@ impl Text {
         self.typed(Shape::Object(fields.into_iter().map(|(field, value)| (Name::new(field), value)).collect()))
     }
 
+    /// Solves. What is left as it was when nothing more comes is decided a
+    /// group at a time, and comes to the same in whatever order the groups are
+    /// taken: this is held of every program solved here, by solving it in the
+    /// other order too.
     fn solved(mut self) -> Solving {
+        let made = self.solving.snapshot().nodes.values().map(|seen| seen.ids.len()).sum();
+        let mut reversed = self.solving.clone();
+        reversed.classes.take_what_is_left_in_reverse();
+        reversed.solve();
         self.solving.solve();
+        assert_eq!(come_to(&reversed, made), come_to(&self.solving, made), "what is left is taken a last time in the other order");
         self.solving
     }
+}
+
+/// What a solved program comes to, by what does not name a node made while
+/// solving: the heads of each node of the first `made`, each refusal by its
+/// cause and what it is by, the adjustments and the changes.
+fn come_to(solving: &Solving, made: usize) -> impl PartialEq + std::fmt::Debug {
+    let snapshot = solving.snapshot();
+    let mut heads = BTreeMap::new();
+    for seen in snapshot.nodes.values() {
+        let of_node = seen.decision.as_ref().and_then(Decision::heads).cloned();
+        heads.extend(seen.ids.iter().filter(|id| **id < made).map(|id| (*id, of_node.clone())));
+    }
+    let mut refusals: Vec<_> = solving.refusals().into_iter().map(|refusal| (refusal.cause, refusal.by)).collect();
+    refusals.sort();
+    (heads, refusals, solving.adjustments(), solving.changes())
 }
 
 fn of(shape: Shape<Ty>) -> Ty {
@@ -1641,4 +1665,28 @@ fn a_program_comes_to_the_same_in_whatever_order_its_statements_are_recorded() {
 fn what_is_recorded_of_two_kinds_is_not_made_one() {
     let mut of_class = Record::Class(Constraints::default());
     of_class.join(Record::Holding([].into()));
+}
+
+/// `f(&mut a, b)` with `f(&mut A, i32)` and `f(&A, u8)`, where nothing tells
+/// what `b` is: the first argument reaches the first candidate first, and the
+/// second, which has no head, tells nothing and never will. The use is the one
+/// candidate each argument reaches first once every argument has told (O15),
+/// so it is not decided, whichever of the use and `b` is found so first.
+#[test]
+fn a_use_is_not_decided_by_how_it_is_reached_while_an_argument_has_no_head() {
+    let mut text = Text::default();
+    let a = || vec_of(scalar(Scalar::U8));
+    let candidates = [
+        candidate([reference(Mutability::Exclusive, a()), scalar(Scalar::I32)], unit()),
+        candidate([reference(Mutability::Shared, a()), scalar(Scalar::U8)], unit()),
+    ];
+    let (first, []) = text.call([], a(), []);
+    let of_first = text.lend(Mutability::Exclusive, first);
+    let b = text.solving.class();
+    let (_, _, used) = text.call_one_of(&candidates, [of_first, b]);
+    let solving = text.solved();
+    assert_eq!(chosen(&solving, used), None);
+    assert_eq!(solving.ty(b), None);
+    assert_eq!(refused(&solving, b), [Cause::UndecidedClass]);
+    assert!(refused_at(&solving, used).contains(&Cause::UndecidedClass));
 }

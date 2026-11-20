@@ -210,8 +210,9 @@ where
 {
     /// What was given the node and has not been taken.
     record: C,
-    /// Whether the node has something no taking has handed out: a record, or
-    /// an edge that lies between it and another decided node.
+    /// Whether the node has something no taking has handed out: a record, an
+    /// edge that lies between it and another decided node, or what a node it
+    /// was made one with had.
     unseen: bool,
     /// Whether the node is taken and not put back.
     out: bool,
@@ -241,6 +242,11 @@ where
     edges: BTreeMap<EdgeKey<C>, C::Label>,
     /// Whether something is taken and not put back.
     taken: bool,
+    /// Whether, of what is left as it was, the last in the order of the roots
+    /// is taken a last time first, and not the first. A test of what is built
+    /// on the classes sets it, to hold that the order does not tell.
+    #[cfg(test)]
+    left_in_reverse: bool,
 }
 
 // Written out, as a derive would ask a class to have a default for an empty
@@ -254,6 +260,8 @@ where
             slots: Arena::default(),
             edges: BTreeMap::new(),
             taken: false,
+            #[cfg(test)]
+            left_in_reverse: false,
         }
     }
 }
@@ -558,6 +566,11 @@ where
         Snapshot { nodes, edges }
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_what_is_left_in_reverse(&mut self) {
+        self.left_in_reverse = true;
+    }
+
     /// The members of what is due, the first in the order of the roots.
     /// Also whether they are taken a last time: nothing is due but what was
     /// left as it was and has nothing it was not handed.
@@ -567,8 +580,8 @@ where
         // nothing, so no step leaves one.
         let pending = |from: Node<C>| steps.waited(from).into_iter().filter(|on| !decided(*on));
         // Whether a node has something no taking handed it: a record, an edge
-        // between it and another decided node, or the decision of a node it
-        // waits on or watches.
+        // between it and another decided node, what a node it was made one with
+        // had, or the decision of a node it waits on or watches.
         let has_news = |node: Node<C>| {
             let entry = self.entry(node);
             let handed: BTreeSet<Node<C>> = entry.handed.iter().map(|on| self.find(*on)).collect();
@@ -598,6 +611,11 @@ where
             }
             if group.iter().any(|member| has_news(*member)) {
                 return Some((group.into_iter().collect(), false));
+            }
+            #[cfg(test)]
+            if self.left_in_reverse {
+                left = Some(group);
+                continue;
             }
             left.get_or_insert(group);
         }
@@ -688,7 +706,9 @@ where
         };
         let entry = self.entry_mut(kept);
         entry.record.join(left.record);
-        entry.unseen |= left.unseen;
+        // Neither was handed what the other had: its record, its edges, and
+        // what it was decided as.
+        entry.unseen = true;
         entry.out |= left.out;
         entry.handed.extend(left.handed);
         match (&mut entry.decision, left.decision) {
@@ -1506,5 +1526,48 @@ mod tests {
         let taken = classes.take().expect("the node was left as it was");
         assert!(taken.is_last());
         classes.put(taken, |_, _| None);
+    }
+
+    /// A node made one with another by a law, where no edge is given between
+    /// the two, has what the other had as news: a node left as it was is taken
+    /// again with it, and not a last time, and a decided node is handed what
+    /// was recorded of the node it was made one with.
+    #[test]
+    fn a_node_made_one_with_another_is_taken_with_what_the_other_had() {
+        // `decided` is given what its decision is, and none where it is left
+        // as it was. Each of the two is held by a node of its own, and is made
+        // one with the other once those two are.
+        let after = |decided: Option<&'static str>| {
+            let mut classes = Classes::<Words>::default();
+            let [owner, other, first, second] = nodes(&mut classes);
+            classes.relate(Relation::Holds, owner, "k", first, words([]));
+            classes.relate(Relation::Holds, other, "k", second, words([]));
+            classes.join(second, words(["bool"]));
+            for (node, decision) in [(owner, Some("o")), (other, Some("o")), (first, decided), (second, None)] {
+                let taken = classes.take().expect("each waits on nothing");
+                assert_eq!(taken.members()[0].node, node);
+                classes.put(taken, |_, _| decision.map(|word| words([word])));
+            }
+            classes.relate(Relation::Same, owner, "", other, words([]));
+            let mut handed = Vec::new();
+            while let Some(taken) = classes.take() {
+                let member = &taken.members()[0];
+                handed.push((member.node, member.record.clone(), member.decision.clone(), taken.is_last()));
+                classes.put(taken, |_, member| Some(member.decision.clone().unwrap_or(words(["late"]))));
+            }
+            (handed, owner, first)
+        };
+        let (handed, owner, one) = after(Some("u8"));
+        assert_eq!(
+            handed,
+            [(owner, words([]), Some(words(["o"])), false), (one, words(["bool"]), Some(words(["u8"])), false)],
+            "a decided node is handed what was recorded of the node left"
+        );
+        let (handed, owner, one) = after(None);
+        assert_eq!(
+            handed,
+            [(owner, words([]), Some(words(["o"])), false), (one, words(["bool"]), None, false)],
+            "two nodes left are taken as one with news, and not a last time"
+        );
     }
 }
