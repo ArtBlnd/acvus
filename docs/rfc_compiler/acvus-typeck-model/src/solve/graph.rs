@@ -66,6 +66,17 @@ pub enum Relation {
     /// once it is reached, and to the external class whose parts those are.
     Changes,
     To,
+    /// From a use of several candidates to the boundary's class of each
+    /// argument, by the place of its parameter, and to the target of that
+    /// class, which its class node reaches where it is a reference.
+    Passes,
+    PassesTarget,
+    /// From such a use to the class its common part has at each parameter and
+    /// at the result (O14).
+    Common,
+    /// From such a use to each class its common part puts where the candidates
+    /// differ (*Common part*).
+    Open,
 }
 
 const fn step(relation: Relation, toward: Toward) -> Step<Relation> {
@@ -93,6 +104,9 @@ impl Join for Record {
         unite(&mut self.written, other.written);
         unite(&mut self.given, other.given);
         unite(&mut self.reaches, other.reaches);
+        unite(&mut self.uses, other.uses);
+        unite(&mut self.offers, other.offers);
+        self.unresolved.join(other.unresolved);
         unite(&mut self.domains, other.domains);
         unite(&mut self.required, other.required);
         unite(&mut self.projections, other.projections);
@@ -107,6 +121,10 @@ impl Join for Decision {
         unite(&mut self.refused, other.refused);
         unite(&mut self.coerced, other.coerced);
         unite(&mut self.held, other.held);
+        unite(&mut self.offers, other.offers);
+        for (at, chose) in other.chose {
+            self.chose.entry(at).or_insert(chose);
+        }
         // A projection takes its adjustments once, so the two are the same
         // wherever both have them.
         for (at, adjustments) in other.adjusted {
@@ -199,7 +217,17 @@ impl Class for Record {
             step(Relation::Part, Toward::Source),
             step(Relation::To, Toward::Source),
         ],
+        // A class the common part of a use puts where its candidates differ
+        // waits on the use: it is the class the candidate the use is decided as
+        // writes there, and joins what enters it only then (O14, O18).
+        &[step(Relation::Open, Toward::Source)],
     ];
+
+    /// A use is decided by what is decided of its arguments (O15): it watches
+    /// the boundary's class of each and that class's target, and waits on
+    /// neither, as an argument may itself wait on the use.
+    const WATCHES: &'static [&'static [Step<Relation>]] =
+        &[&[step(Relation::Passes, Toward::Target)], &[step(Relation::PassesTarget, Toward::Target)]];
 
     fn law(relation: Relation) -> Law<Relation> {
         match relation {
@@ -242,7 +270,11 @@ impl Class for Record {
             | Relation::As
             | Relation::Like
             | Relation::Changes
-            | Relation::To => Law {
+            | Relation::To
+            | Relation::Passes
+            | Relation::PassesTarget
+            | Relation::Common
+            | Relation::Open => Law {
                 edge: false,
                 key: false,
                 cycle: false,

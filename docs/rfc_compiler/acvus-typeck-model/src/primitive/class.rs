@@ -14,7 +14,9 @@
 //! - a projection or a lend, which is of its operand or of its operand's
 //!   target, by whether the operand is borrowed (*Adjustments*, O23);
 //! - a type given a class as an upper bound, which the class is to reach once
-//!   it is decided (O2, O9).
+//!   it is decided (O2, O9);
+//! - a use of several candidates, which is decided as one of them (O15), and
+//!   what it gives the classes of its common part until then (O14).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,6 +41,13 @@ pub type Head = Shape<()>;
 pub enum Held {
     Owned,
     Borrowed,
+}
+
+/// A candidate of a use: the signature one declared function writes (O13).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Candidate {
+    pub parameters: Vec<Ty>,
+    pub result: Ty,
 }
 
 /// Where a type is given a class as its upper bound (*Upper bounds*).
@@ -82,6 +91,17 @@ pub struct Record {
     /// type, and where it is given. Once the class is decided it reaches the
     /// type or is refused, and the parts below correspond (O9).
     pub reaches: BTreeMap<(Reached, Ty), Items>,
+    /// Of a use of several candidates, and not of a class: its candidates
+    /// (O13, O15).
+    pub uses: BTreeMap<Vec<Candidate>, Items>,
+    /// Of what a use not yet decided gives a class of its common part, and not
+    /// of a class: each head a candidate writes in that class's place, and
+    /// none, which is every head, where a candidate writes a hole there
+    /// (*Upper bounds*).
+    pub offers: BTreeMap<Option<Head>, Items>,
+    /// The uses of whose common part the class is a class that were not
+    /// decided when solving ended: the class has no head (O21).
+    pub unresolved: Items,
 }
 
 /// What a class is decided as: its head, decided once (O4).
@@ -108,6 +128,11 @@ pub struct Decision {
     /// Of what tells whether the values of a class are owned or borrowed:
     /// which they are. A class told both is refused (O22).
     pub held: BTreeMap<Held, Items>,
+    /// Of what a use not yet decided gives: the heads it gives.
+    pub offers: BTreeMap<Option<Head>, Items>,
+    /// Of a use of several candidates: the candidate it is decided as, by its
+    /// place among them (O15).
+    pub chose: BTreeMap<ItemId, usize>,
 }
 
 impl Decision {

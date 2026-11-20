@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use crate::primitive::adjustment::{Adjustment, Adjustments, Subtyping};
+use crate::primitive::class::Candidate;
 use crate::primitive::domain::Domain;
 use crate::primitive::id::{Arena, Id};
 use crate::primitive::refusal::Cause;
@@ -91,6 +92,15 @@ impl Text {
             let (from, to) = (reference(mutability, vec_of(hole("T"))), reference(mutability, slice_of(hole("T"))));
             self.solving.converts(Name::new(name), from, to);
         }
+    }
+
+    /// `name(arguments)`, of a function of several candidates. Returns the
+    /// class of the result, the item of each argument, and that of the use.
+    fn call_one_of<const N: usize>(&mut self, candidates: &[Candidate], arguments: [Class; N]) -> (Class, [ItemId; N], ItemId) {
+        let of_arguments = arguments.map(|_| self.at());
+        let passed: Vec<(Class, ItemId)> = arguments.into_iter().zip(of_arguments).collect();
+        let at = self.at();
+        (self.solving.uses_one_of(candidates, &passed, at), of_arguments, at)
     }
 
     /// `operand as _`.
@@ -890,5 +900,179 @@ fn a_class_goes_through_a_chain_of_conversions() {
     let solving = text.solved();
     assert_eq!(solving.changes().1, [(shown, vec![Name::new("as_slice"), Name::new("utf8")])].into());
     assert_eq!(solving.ty(bytes), Some(vec_of(scalar(Scalar::U8))), "the element is `u8` through both signatures");
+    assert_eq!(solving.refusals(), []);
+}
+
+fn candidate<const N: usize>(parameters: [Ty; N], result: Ty) -> Candidate {
+    Candidate {
+        parameters: parameters.into(),
+        result,
+    }
+}
+
+/// The candidate each use is decided as.
+fn chosen(solving: &Solving, at: ItemId) -> Option<usize> {
+    let snapshot = solving.snapshot();
+    snapshot.nodes.values().find_map(|seen| seen.decision.as_ref()?.chose.get(&at).copied())
+}
+
+/// `let a; g(&a); k(&a);` with `g(&[u8])` and `k(&str)` (O19, O21): refused
+/// at `a`.
+#[test]
+fn example_8_upper_bounds_that_give_no_one_head() {
+    let mut text = Text::default();
+    let a = text.solving.class();
+    let (first, second) = (text.lend(Mutability::Shared, a), text.lend(Mutability::Shared, a));
+    text.call([reference(Mutability::Shared, slice_of(scalar(Scalar::U8)))], unit(), [first]);
+    text.call([reference(Mutability::Shared, of(Shape::Str))], unit(), [second]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(a), None);
+    assert_eq!(refused(&solving, a), [Cause::UndecidedClass]);
+}
+
+/// ```text
+/// let mut x = 1u8;
+/// let y = 2u8;
+/// let p = &mut x;
+/// let r = if c { p } else { &y };
+/// touch(p);                // touch(&mut u8)
+/// ```
+/// (O1, O10): accepted; `r` is `&u8`, and `p` is `&mut u8`.
+#[test]
+fn example_25_a_value_that_meets_in_a_place_keeps_its_own_class() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let x = text.meeting([one]);
+    let two = text.typed(Shape::Scalar(Scalar::U8));
+    let y = text.meeting([two]);
+    let of_x = text.lend(Mutability::Exclusive, x);
+    let p = text.meeting([of_x]);
+    let of_y = text.lend(Mutability::Shared, y);
+    let branches = text.meeting([p, of_y]);
+    let r = text.meeting([branches]);
+    text.call([reference(Mutability::Exclusive, scalar(Scalar::U8))], unit(), [p]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(r), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
+    assert_eq!(solving.ty(p), Some(reference(Mutability::Exclusive, scalar(Scalar::U8))));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `let y = pick(0);` with `pick(i32) -> i32` and `pick(String) -> String`
+/// (O14, O19): `y` is `i32`.
+#[test]
+fn example_18_a_literal_passed_to_overloaded_candidates() {
+    let mut text = Text::default();
+    let zero = text.integer();
+    let candidates = [candidate([scalar(Scalar::I32)], scalar(Scalar::I32)), candidate([of(Shape::String)], of(Shape::String))];
+    let (picked, _, used) = text.call_one_of(&candidates, [zero]);
+    let y = text.meeting([picked]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(zero), Some(scalar(Scalar::I32)));
+    assert_eq!(solving.ty(y), Some(scalar(Scalar::I32)));
+    assert_eq!(chosen(&solving, used), Some(0));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `let y = pick(0);` with `pick(i32) -> i32` and `pick(u8) -> u8` (O17,
+/// O21): refused at `0`, at `y` and at the use. Fallback, which would give
+/// `i32`, does not reach the class of `0`, whose dimension is upper.
+#[test]
+fn example_19_two_candidates_in_one_domain() {
+    let mut text = Text::default();
+    let zero = text.integer();
+    let candidates = [candidate([scalar(Scalar::I32)], scalar(Scalar::I32)), candidate([scalar(Scalar::U8)], scalar(Scalar::U8))];
+    let (picked, _, used) = text.call_one_of(&candidates, [zero]);
+    let y = text.meeting([picked]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(zero), None);
+    assert_eq!(solving.ty(y), None);
+    assert_eq!(chosen(&solving, used), None);
+    assert_eq!(refused(&solving, zero), [Cause::UndecidedClass]);
+    assert_eq!(refused(&solving, y), [Cause::UndecidedClass]);
+    assert!(refused_at(&solving, used).contains(&Cause::UndecidedClass));
+}
+
+/// `let y; take(y); pick2(0, y);` with `take(u8)`, `pick2(i32, i32)` and
+/// `pick2(u8, u8)` (O19, O21): `y` and `0` are `u8`. `y` decides the use
+/// before `0` is decided, and `0` is decided by the use.
+#[test]
+fn example_20_a_head_that_another_class_s_upper_bounds_settle() {
+    let mut text = Text::default();
+    let y = text.solving.class();
+    text.call([scalar(Scalar::U8)], unit(), [y]);
+    let zero = text.integer();
+    let both = |scalar_of: Scalar| candidate([scalar(scalar_of), scalar(scalar_of)], unit());
+    let (_, _, used) = text.call_one_of(&[both(Scalar::I32), both(Scalar::U8)], [zero, y]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(y), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.ty(zero), Some(scalar(Scalar::U8)));
+    assert_eq!(chosen(&solving, used), Some(1));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `f(&mut a)` with `f(&mut A)` and `f(&A)` (`ANSWERS.md`, 후보에 닿는 순서):
+/// both are reached, the first as it is and the second by the reborrow, and
+/// the use is the first: exact comes before coercion.
+#[test]
+fn a_use_is_the_candidate_reached_first_in_the_order_exact_coercion_casting() {
+    let mut text = Text::default();
+    text.declare_slices();
+    let a = || vec_of(scalar(Scalar::U8));
+    let candidates = [
+        candidate([reference(Mutability::Shared, a())], unit()),
+        candidate([reference(Mutability::Exclusive, a())], unit()),
+        candidate([reference(Mutability::Shared, slice_of(scalar(Scalar::U8)))], unit()),
+    ];
+    let (bytes, []) = text.call([], a(), []);
+    let lent = text.lend(Mutability::Exclusive, bytes);
+    let (_, [passed], used) = text.call_one_of(&candidates, [lent]);
+    let solving = text.solved();
+    assert_eq!(chosen(&solving, used), Some(1));
+    assert_eq!(solving.changes(), ([].into(), [].into()), "it is reached as it is");
+    assert!(refused_at(&solving, passed).is_empty());
+    assert_eq!(solving.refusals(), []);
+
+    // With no exact candidate, the coercion comes before the conversion.
+    let mut text = Text::default();
+    text.declare_slices();
+    let (bytes, []) = text.call([], a(), []);
+    let lent = text.lend(Mutability::Exclusive, bytes);
+    let (_, [passed], used) = text.call_one_of(&[candidates[2].clone(), candidates[0].clone()], [lent]);
+    let solving = text.solved();
+    assert_eq!(chosen(&solving, used), Some(1));
+    assert_eq!(solving.changes(), ([(Subtyping::Reborrow, BTreeSet::from([passed]))].into(), [].into()));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `show(1u8)` with `show(String)` and `show(bool)` (O15, O22): no candidate
+/// is reached, and the use is refused.
+#[test]
+fn a_use_whose_arguments_reach_no_candidate_is_refused() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let candidates = [candidate([of(Shape::String)], of(Shape::String)), candidate([scalar(Scalar::Bool)], scalar(Scalar::Bool))];
+    let (shown, _, used) = text.call_one_of(&candidates, [one]);
+    let solving = text.solved();
+    assert_eq!(refused_at(&solving, used), [Cause::NoChange, Cause::UndecidedClass]);
+    assert_eq!(solving.ty(shown), None);
+    assert_eq!(solving.ty(one), Some(scalar(Scalar::U8)));
+}
+
+/// *Common part*: `push(&mut buf, 1u16)` with `push(&mut Vec⟨T⟩, T)` and
+/// `push(&mut Vec⟨u8⟩, u8)`. The common part is `push(&mut Vec⟨?a⟩, ?a)`: the
+/// constructors both write are kept, and where they differ by the same types
+/// the class is one. `1u16` does not reach `u8`, so the use is the first.
+#[test]
+fn the_common_part_keeps_what_the_candidates_share() {
+    let mut text = Text::default();
+    let (new, []) = text.call([], vec_of(hole("T")), []);
+    let buf = text.meeting([new]);
+    let lent = text.lend(Mutability::Exclusive, buf);
+    let one = text.typed(Shape::Scalar(Scalar::U16));
+    let push = |element: Ty| candidate([reference(Mutability::Exclusive, vec_of(element.clone())), element], unit());
+    let (_, _, used) = text.call_one_of(&[push(hole("T")), push(scalar(Scalar::U8))], [lent, one]);
+    let solving = text.solved();
+    assert_eq!(chosen(&solving, used), Some(0));
+    assert_eq!(solving.ty(buf), Some(vec_of(scalar(Scalar::U16))));
     assert_eq!(solving.refusals(), []);
 }

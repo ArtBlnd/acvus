@@ -22,6 +22,13 @@
 //! nothing is given the classes: what is decided is decided of classes that are
 //! closed, and what a decision gives them, it gives once it is put back.
 //!
+//! A node also watches the nodes the paths of [`Class::WATCHES`] lead to: it
+//! does not wait on them, and is handed the decision of each once that one has
+//! it. A node left as it was is taken again only once it has something it was
+//! not handed: a record, or the decision of a node it waits on or watches. When
+//! nothing is due that way, what was left is taken a last time
+//! ([`Taken::is_last`]), and is then decided: nothing more is to come.
+//!
 //! This is the definition, computed as it is stated: every law is looked for
 //! over all the edges, and every group over all the nodes.
 
@@ -99,6 +106,11 @@ pub trait Class: Join + Default + Clone + Eq + fmt::Debug {
     /// may reach the node is among them: the classes hand a decision nothing
     /// else.
     const WAITS: &'static [&'static [Step<Self::Relation>]];
+
+    /// The paths a node watches along. It is handed the decision of every node
+    /// a path leads to that has one, and waits on none of them: what is decided
+    /// of them so far may be enough to decide it.
+    const WATCHES: &'static [&'static [Step<Self::Relation>]];
 
     fn law(relation: Self::Relation) -> Law<Self::Relation>;
 }
@@ -294,8 +306,27 @@ where
     /// The nodes `node` waits on: where each path of [`Class::WAITS`] leads
     /// from it, the node itself left out.
     fn waited(&self, node: Node<C>) -> BTreeSet<Node<C>> {
-        let mut waited = BTreeSet::new();
-        for path in C::WAITS {
+        self.led(node, C::WAITS)
+    }
+
+    /// The nodes `node` watches: where each path of [`Class::WATCHES`] leads
+    /// from it, the node itself left out.
+    fn watched(&self, node: Node<C>) -> BTreeSet<Node<C>> {
+        self.led(node, C::WATCHES)
+    }
+
+    /// The nodes `node` waits on or watches: those whose decisions it is
+    /// handed.
+    fn read(&self, node: Node<C>) -> BTreeSet<Node<C>> {
+        let mut read = self.waited(node);
+        read.extend(self.watched(node));
+        read
+    }
+
+    /// Where each of `paths` leads from `node`, the node itself left out.
+    fn led(&self, node: Node<C>, paths: &[&[Step<C::Relation>]]) -> BTreeSet<Node<C>> {
+        let mut led = BTreeSet::new();
+        for path in paths {
             let mut at = BTreeSet::from([node]);
             for step in *path {
                 let by = match step.toward {
@@ -304,10 +335,10 @@ where
                 };
                 at = at.iter().filter_map(|from| by.get(&(step.relation, *from))).flatten().copied().collect();
             }
-            waited.extend(at);
+            led.extend(at);
         }
-        waited.remove(&node);
-        waited
+        led.remove(&node);
+        led
     }
 }
 
@@ -404,32 +435,31 @@ where
     }
 
     /// Takes out what is due: a group of undecided nodes that wait on nothing
-    /// undecided outside it, or one decided node that has something no taking
-    /// has handed out. Returns none where nothing is due.
+    /// undecided outside it, or one decided node, that has something no taking
+    /// has handed out. Where nothing is due that way, a group of undecided
+    /// nodes that wait on nothing undecided outside it is taken a last time.
+    /// Returns none where no node is undecided and waits on nothing undecided.
     ///
-    /// Where a node is undecided and none is taken, something is due: the
+    /// Where a node is undecided and none is taken, something is taken: the
     /// groups wait on one another in no cycle, so one of them waits on none.
     pub fn take(&mut self) -> Option<Taken<C>> {
         self.whole();
         let steps = Steps::of(&self.edges);
-        let due = self.due(&steps)?;
+        let (due, last) = self.due(&steps)?;
         self.taken = true;
         let group: BTreeSet<Node<C>> = due.iter().copied().collect();
         let mut waited = BTreeMap::new();
         let mut members = Vec::new();
         for node in due {
-            let (together, outside): (Vec<Node<C>>, Vec<Node<C>>) =
-                steps.waited(node).into_iter().partition(|on| group.contains(on));
-            let decided: Vec<Node<C>> = outside.into_iter().filter(|on| self.entry(*on).decision.is_some()).collect();
+            let read = steps.read(node).into_iter();
+            let decided: Vec<Node<C>> = read.filter(|on| !group.contains(on) && self.entry(*on).decision.is_some()).collect();
             for on in &decided {
                 waited.insert(*on, self.entry(*on).decision.clone().expect("it was found decided"));
             }
             let entry = self.entry_mut(node);
             entry.unseen = false;
             entry.out += 1;
-            // A member it waits on is decided with it, by what is taken here:
-            // that decision is no news to it either.
-            entry.handed.extend(decided.into_iter().chain(together));
+            entry.handed.extend(decided);
             members.push(Member {
                 node,
                 record: mem::take(&mut entry.record),
@@ -452,18 +482,20 @@ where
             members,
             edges,
             waited,
+            last,
             put: false,
         })
     }
 
     /// Puts back what was taken: each member decided as `decide` gives, or as
     /// it was, with its record, where `decide` gives none. A member decided
-    /// before has the join of the two decisions.
+    /// before has the join of the two decisions. A member left as it was is
+    /// taken again once it has something it was not handed.
     ///
     /// # Panics
     ///
-    /// Panics where no member is decided: what was taken was due, so something
-    /// of it is decided, or taking it again takes the same.
+    /// Panics where a member of what was taken last is left as it was: nothing
+    /// more is to come that would decide it.
     pub fn put<F>(&mut self, mut taken: Taken<C>, mut decide: F)
     where
         F: FnMut(&Taken<C>, &Member<C>) -> Option<C::Decision>,
@@ -471,18 +503,24 @@ where
         let decisions: Vec<Option<C::Decision>> = taken.members.iter().map(|member| decide(&taken, member)).collect();
         taken.put = true;
         self.taken = false;
-        assert!(decisions.iter().any(Option::is_some), "nothing is decided of what was taken");
+        assert!(!taken.last || decisions.iter().all(Option::is_some), "what is taken last is decided");
+        // The members decided here are decided together: the decision of one is
+        // no news to another.
+        let together: Vec<Node<C>> =
+            taken.members.iter().zip(&decisions).filter(|(_, decision)| decision.is_some()).map(|(member, _)| member.node).collect();
         for (member, decision) in mem::take(&mut taken.members).into_iter().zip(decisions) {
             let root = self.find(member.node);
             let entry = self.entry_mut(root);
             entry.out -= 1;
             match (decision, &mut entry.decision) {
-                (Some(decision), Some(decided)) => decided.join(decision),
-                (Some(decision), none @ None) => *none = Some(decision),
-                (None, _) => {
-                    entry.record.join(member.record);
-                    entry.unseen = true;
+                (Some(decision), decided) => {
+                    match decided {
+                        Some(decided) => decided.join(decision),
+                        none => *none = Some(decision),
+                    }
+                    entry.handed.extend(together.iter().copied());
                 }
+                (None, _) => entry.record.join(member.record),
             }
         }
     }
@@ -520,20 +558,28 @@ where
     }
 
     /// The members of what is due, the first in the order of the roots.
-    fn due(&self, steps: &Steps<C>) -> Option<Vec<Node<C>>> {
+    /// Also whether they are taken a last time: nothing is due but what was
+    /// left as it was and has nothing it was not handed.
+    fn due(&self, steps: &Steps<C>) -> Option<(Vec<Node<C>>, bool)> {
         let decided = |node: Node<C>| self.entry(node).decision.is_some();
         // What an undecided node still waits on. A decided node waits on
         // nothing, so no step leaves one.
         let pending = |from: Node<C>| steps.waited(from).into_iter().filter(|on| !decided(*on));
+        // Whether a node has something no taking handed it: a record or an
+        // edge, or the decision of a node it waits on or watches.
+        let has_news = |node: Node<C>| {
+            let entry = self.entry(node);
+            let handed: BTreeSet<Node<C>> = entry.handed.iter().map(|on| self.find(*on)).collect();
+            entry.unseen || steps.read(node).into_iter().any(|on| decided(on) && !handed.contains(&on))
+        };
+        let mut left = None;
         for (node, entry) in self.roots() {
             if entry.out > 0 {
                 continue;
             }
             if entry.decision.is_some() {
-                let handed: BTreeSet<Node<C>> = entry.handed.iter().map(|on| self.find(*on)).collect();
-                let news = steps.waited(node).into_iter().any(|on| decided(on) && !handed.contains(&on));
-                if entry.unseen || news {
-                    return Some(vec![node]);
+                if has_news(node) {
+                    return Some((vec![node], false));
                 }
                 continue;
             }
@@ -545,11 +591,15 @@ where
             let ready = group.iter().all(|member| {
                 self.entry(*member).out == 0 && steps.waited(*member).into_iter().all(|on| group.contains(&on) || decided(on))
             });
-            if ready {
-                return Some(group.into_iter().collect());
+            if !ready {
+                continue;
             }
+            if group.iter().any(|member| has_news(*member)) {
+                return Some((group.into_iter().collect(), false));
+            }
+            left.get_or_insert(group);
         }
-        None
+        left.map(|group| (group.into_iter().collect(), true))
     }
 
     /// Holds that nothing is taken and not put back: the classes are given
@@ -715,6 +765,7 @@ where
     members: Vec<Member<C>>,
     edges: Vec<Edge<C>>,
     waited: BTreeMap<Node<C>, C::Decision>,
+    last: bool,
     put: bool,
 }
 
@@ -756,10 +807,18 @@ where
         &self.edges
     }
 
-    /// What `node` is decided as, where a member waits on it and it is no
-    /// member. Of a node no member waits on, nothing is told, decided or not.
+    /// What `node` is decided as, where a member waits on it or watches it and
+    /// it is no member. Of a node no member waits on or watches, nothing is
+    /// told, decided or not.
     pub fn waited(&self, node: Node<C>) -> Option<&C::Decision> {
         self.waited.get(&node)
+    }
+
+    /// Whether this is taken a last time: its members were left as they were,
+    /// nothing has come to them since, and nothing else is due. Each is then
+    /// decided, by what it has.
+    pub fn is_last(&self) -> bool {
+        self.last
     }
 }
 
@@ -852,6 +911,9 @@ mod tests {
         Reads,
         /// The source holds the target, as does every node the source enters.
         Holds,
+        /// The source is decided by what the target is decided as, where that
+        /// is enough, and does not wait for it.
+        Watches,
     }
 
     const fn step(relation: Relation, toward: Toward) -> Step<Relation> {
@@ -874,6 +936,8 @@ mod tests {
             // A rule waits on what it reads.
             &[step(Relation::Reads, Toward::Target)],
         ];
+
+        const WATCHES: &'static [&'static [Step<Relation>]] = &[&[step(Relation::Watches, Toward::Target)]];
 
         fn law(relation: Relation) -> Law<Relation> {
             Law {
@@ -1382,15 +1446,62 @@ mod tests {
         assert_eq!((member.node, &member.record, &member.decision), (second, &words(["literal"]), &None));
         assert_eq!(taken.waited(first), Some(&words(["Vec"])));
         classes.put(taken, |_, _| Some(words(["u8"])));
+        // The first waits on the second, and was decided before it: the
+        // decision of the second is news to it.
+        assert_eq!(decide(&mut classes, "Vec"), Some(vec![first]));
         assert_eq!(decide(&mut classes, "none"), None);
     }
 
     #[test]
-    #[should_panic(expected = "nothing is decided")]
-    fn what_is_taken_and_put_back_with_no_member_decided_panics() {
+    fn a_node_left_as_it_was_is_taken_again_with_news_and_a_last_time_with_none() {
+        let mut classes = Classes::<Words>::default();
+        let [watcher, first, second] = nodes(&mut classes);
+        classes.relate(Relation::Watches, watcher, "", first, words([]));
+        classes.relate(Relation::Watches, watcher, "", second, words([]));
+
+        // It watches and does not wait, so it is taken with nothing decided.
+        let taken = classes.take().expect("the watcher waits on nothing");
+        assert_eq!(taken.members().iter().map(|member| member.node).collect::<Vec<_>>(), [watcher]);
+        assert_eq!((taken.waited(first), taken.is_last()), (None, false));
+        classes.put(taken, |_, _| None);
+
+        // The decision of what it watches is news to it.
+        assert_eq!(decide(&mut classes, "u8"), Some(vec![first]));
+        let taken = classes.take().expect("what the watcher watches was decided");
+        assert_eq!(taken.members()[0].node, watcher);
+        assert_eq!((taken.waited(first), taken.waited(second), taken.is_last()), (Some(&words(["u8"])), None, false));
+        classes.put(taken, |_, _| None);
+
+        // With no news it is not due, and is taken only once nothing else is.
+        let taken = classes.take().expect("the second waits on nothing");
+        assert_eq!(taken.members()[0].node, second);
+        classes.put(taken, |_, _| None);
+        let taken = classes.take().expect("two nodes are left as they were");
+        assert!(taken.is_last());
+        let last = taken.members()[0].node;
+        classes.put(taken, |_, _| Some(words(["decided"])));
+        assert_eq!(last, watcher);
+        // The other was left with nothing new, and the decision of the watcher
+        // is nothing it reads.
+        let taken = classes.take().expect("the second is left as it was");
+        assert_eq!((taken.members()[0].node, taken.is_last()), (second, true));
+        classes.put(taken, |_, _| Some(words(["decided"])));
+        // The watcher is decided, and is still handed what it watches.
+        let taken = classes.take().expect("what the watcher watches was decided");
+        assert_eq!((taken.members()[0].node, taken.waited(second)), (watcher, Some(&words(["decided"]))));
+        classes.put(taken, |_, _| Some(words(["decided"])));
+        assert_eq!(decide(&mut classes, "none"), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "taken last is decided")]
+    fn what_is_taken_last_and_left_as_it_was_panics() {
         let mut classes = Classes::<Words>::default();
         classes.add();
         let taken = classes.take().expect("the node waits on nothing");
+        classes.put(taken, |_, _| None);
+        let taken = classes.take().expect("the node was left as it was");
+        assert!(taken.is_last());
         classes.put(taken, |_, _| None);
     }
 }

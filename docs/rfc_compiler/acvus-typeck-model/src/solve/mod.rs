@@ -8,6 +8,7 @@
 //! decided of classes that are not closed.
 
 mod change;
+mod common;
 mod graph;
 mod group;
 mod report;
@@ -18,7 +19,7 @@ use crate::primitive::{ItemId, Name};
 use crate::primitive::adjustment::{Adjustments, Subtyping};
 use std::collections::BTreeMap;
 
-use crate::primitive::class::{Head, Held, Items, Reached, Record};
+use crate::primitive::class::{Candidate, Head, Held, Items, Reached, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::Id;
 use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
@@ -180,6 +181,125 @@ impl Solving {
             }
         }
         self.anew(result, &mut made, at)
+    }
+
+    /// A use of a function of several candidates. Until it is decided it is
+    /// recorded as a use of their common part: each argument is passed to the
+    /// common part's parameter, which gives it what each candidate writes
+    /// there. It is decided as the one candidate its arguments reach, and that
+    /// candidate is then recorded as at a use of it alone (O13, O14, O15).
+    ///
+    /// # Panics
+    ///
+    /// Panics where there is no candidate, or where the candidates or the
+    /// arguments are not all of one number of parameters.
+    pub fn uses_one_of(&mut self, candidates: &[Candidate], arguments: &[(Class, ItemId)], at: ItemId) -> Class {
+        let [first, rest @ ..] = candidates else {
+            panic!("a use has a candidate");
+        };
+        let count = arguments.len();
+        assert!(candidates.iter().all(|candidate| candidate.parameters.len() == count), "a use passes one argument to each parameter");
+        if rest.is_empty() {
+            return self.uses(&first.parameters, &first.result, arguments, at);
+        }
+        let by = Items::from([at]);
+        let common = common::common(candidates);
+        let mut made = BTreeMap::new();
+        let using = self.classes.add();
+        self.classes.join(
+            using,
+            Record {
+                uses: [(candidates.to_vec(), by.clone())].into(),
+                ..Record::default()
+            },
+        );
+        // What the use gives the class put where the candidates differ: what
+        // each candidate writes there, every head where one writes a hole.
+        let mut offers = BTreeMap::new();
+        for (hole, written) in &common.differing {
+            let (offer, open) = (self.classes.add(), self.anew(&Ty::Hole(hole.clone()), &mut made, at));
+            let heads = written.iter().map(|ty| match ty {
+                Ty::Node(shape) => Some(shape.map(|_| ())),
+                Ty::Hole(_) => None,
+            });
+            self.classes.join(
+                offer,
+                Record {
+                    offers: heads.map(|head| (head, by.clone())).collect(),
+                    ..Record::default()
+                },
+            );
+            // The class is held as the candidates agree it is.
+            let held: Vec<Held> = written
+                .iter()
+                .filter_map(|ty| match ty {
+                    Ty::Node(shape) if matches!(**shape, Shape::Ref(..)) => Some(Held::Borrowed),
+                    Ty::Node(shape) if matches!(**shape, Shape::Never) => None,
+                    Ty::Node(_) => Some(Held::Owned),
+                    Ty::Hole(_) => None,
+                })
+                .collect();
+            if let [first, rest @ ..] = held.as_slice()
+                && held.len() == written.len()
+                && rest.iter().all(|other| other == first)
+            {
+                self.tells(offer, *first, at);
+            }
+            self.classes.relate(Relation::Open, using, None, open, by.clone());
+            offers.insert(hole.clone(), offer);
+        }
+        for (place, (parameter, (argument, of_argument))) in common.parameters.iter().zip(arguments).enumerate() {
+            let class = self.anew(parameter, &mut made, at);
+            self.classes.relate(Relation::Common, using, Some(PartKey::Param(place)), class, by.clone());
+            // A hole every candidate writes is a hole of the use: the argument
+            // enters its class (O2).
+            if let Ty::Hole(hole) = parameter
+                && !offers.contains_key(hole)
+            {
+                self.enters(*argument, class, *of_argument);
+                continue;
+            }
+            let boundary = self.classes.add();
+            self.enters(*argument, boundary, *of_argument);
+            self.classes.relate(Relation::Passes, using, Some(PartKey::Param(place)), boundary, Items::from([*of_argument]));
+            // The class node of a reference reaches its target's constructor,
+            // so the use watches the target where a candidate writes one.
+            let of_reference = |ty: &Ty| matches!(ty, Ty::Node(shape) if matches!(&**shape, Shape::Ref(_, Ty::Node(_))));
+            let target = candidates.iter().any(|candidate| of_reference(&candidate.parameters[place])).then(|| self.classes.add());
+            if let Some(target) = target {
+                self.classes.relate(Relation::Part, boundary, Some(PartKey::Target), target, by.clone());
+                self.classes.relate(Relation::PassesTarget, using, Some(PartKey::Param(place)), target, by.clone());
+            }
+            match parameter {
+                Ty::Hole(hole) => {
+                    let offer = offers[hole];
+                    self.classes.relate(Relation::Given, boundary, None, offer, by.clone());
+                    self.like(boundary, offer);
+                }
+                Ty::Node(shape) => {
+                    self.classes.relate(Relation::Given, boundary, None, class, by.clone());
+                    self.like(boundary, class);
+                    let (Shape::Ref(_, of_target), Some(target)) = (&**shape, target) else {
+                        continue;
+                    };
+                    let given = match of_target {
+                        Ty::Hole(hole) => offers.get(hole).copied(),
+                        Ty::Node(_) => {
+                            let given = self.classes.add();
+                            self.classes.relate(Relation::Part, class, Some(PartKey::Target), given, by.clone());
+                            Some(given)
+                        }
+                    };
+                    if let Some(given) = given {
+                        self.classes.relate(Relation::Given, target, None, given, by.clone());
+                        self.like(target, given);
+                    }
+                }
+            }
+        }
+        let result = self.anew(&common.result, &mut made, at);
+        self.classes.relate(Relation::Common, using, Some(PartKey::Result), result, by);
+        result
     }
 
     /// `operand as _`: a class of its own, which is a lower bound of the
@@ -399,6 +519,44 @@ impl Solving {
                     lower = of_result;
                 }
                 self.corresponds(lower, &keys, reach.given, &reach.shape, &reach.by);
+            }
+            // A use decided as a candidate is recorded as a use of it alone
+            // (O14): each class of the candidate is one with the class the
+            // common part has in its place, and each argument's boundary is
+            // given the candidate's parameter, or enters it where it is a hole.
+            for chosen in decided.chosen {
+                let Some(at) = chosen.by.first().copied() else {
+                    continue;
+                };
+                let mut made = BTreeMap::new();
+                for (place, parameter) in chosen.candidate.parameters.iter().enumerate() {
+                    let class = self.anew(parameter, &mut made, at);
+                    if let Some(common) = chosen.commons.get(&PartKey::Param(place)) {
+                        self.classes.relate(Relation::Same, *common, None, class, chosen.by.clone());
+                    }
+                    let Some((boundary, of_argument)) = chosen.passes.get(&place) else {
+                        continue;
+                    };
+                    match (parameter, of_argument.first()) {
+                        (Ty::Node(_), _) => self.gives(*boundary, class, Reached::Boundary, parameter, of_argument),
+                        (Ty::Hole(_), Some(of_argument)) => self.enters(*boundary, class, *of_argument),
+                        (Ty::Hole(_), None) => {}
+                    }
+                }
+                let result = self.anew(&chosen.candidate.result, &mut made, at);
+                if let Some(common) = chosen.commons.get(&PartKey::Result) {
+                    self.classes.relate(Relation::Same, *common, None, result, chosen.by);
+                }
+            }
+            // The classes of the common part of a use not decided have no head.
+            for (class, by) in decided.unresolved {
+                self.classes.join(
+                    class,
+                    Record {
+                        unresolved: by,
+                        ..Record::default()
+                    },
+                );
             }
             // The class of `e as _`, once decided, has each of its parts a lower
             // bound of the part of `e` of that key, in the same way.
