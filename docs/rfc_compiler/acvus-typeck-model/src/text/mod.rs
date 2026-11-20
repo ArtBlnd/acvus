@@ -33,8 +33,7 @@
 //!
 //! A word that begins with a small letter is a class, a field or a label, and one
 //! that begins with a capital is a type or a variant. [`ast`] is the program,
-//! [`parse`] reads one, a program is written out as it is read, and
-//! [`record::record`] writes one into a store.
+//! [`parse`] reads one, and a program is written out as it is read.
 //!
 //! | Assertion | What solving is to come to |
 //! |---|---|
@@ -42,12 +41,9 @@
 //! | `assert accepted;` | the program is refused by no cause. A program that says neither this nor the next is held to this |
 //! | `assert refused Mismatch, UndecidedClass;` | the causes it is refused by, and no other. `Mismatch, ..`: these at least. `..`: some cause |
 //! | `assert refused Mismatch names first, second;` | the connections that refusal names |
-//! | `assert first takes Deref, Reborrow;` | the adjustments the constraint of the statement labelled `first` takes |
-//! | `assert first at r.x takes Deref;` | those the projection that names `r.x` in that statement takes |
 
 pub mod ast;
 mod print;
-pub mod record;
 
 use lalrpop_util::lalrpop_mod;
 
@@ -69,6 +65,3 @@ pub fn parse(text: &str) -> Result<ast::Program, String> {
         error.map_location(at).to_string()
     })
 }
-
-#[cfg(test)]
-mod tests;

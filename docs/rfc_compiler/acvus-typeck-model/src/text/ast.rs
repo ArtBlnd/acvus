@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::primitive::adjustment::Adjustment;
 use crate::primitive::refusal::Cause;
 use crate::primitive::ty::{Mutability, Scalar};
 
@@ -34,15 +33,6 @@ pub enum Assertion {
     /// `assert refused A names first, second;`: the connections the one refusal
     /// by the cause names are those of the statements labelled so.
     Names { cause: Cause, labels: BTreeSet<String> },
-    /// `assert first takes Deref, Reborrow;`: the adjustments the constraint of
-    /// the statement labelled so takes, in their order. A declared function
-    /// called is written by its name. `assert first at r.x takes Deref;`: those
-    /// the projection that names `r.x` in that statement takes.
-    Takes {
-        label: String,
-        at: Option<Path>,
-        adjustments: Vec<Adjustment>,
-    },
 }
 
 /// One operation, with the label its items are found by, where it has one.

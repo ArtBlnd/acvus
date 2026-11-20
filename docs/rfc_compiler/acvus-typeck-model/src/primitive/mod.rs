@@ -1,9 +1,9 @@
-//! The domain primitives of type checking: types, classes and what they hold,
-//! constraints, adjustments and refusals. The store of classes, and the operations
-//! that solve over it, live outside this module.
+//! The domain primitives of type checking: types, what is recorded of a class
+//! and what one is decided as, domains, scopes, adjustments and the causes of a
+//! refusal. None of them names a class: the classes, what lies between them,
+//! and solving over them live outside this module.
 
 pub mod adjustment;
-pub mod constraint;
 pub mod class;
 pub mod domain;
 pub mod id;
@@ -11,7 +11,7 @@ pub mod refusal;
 pub mod scope;
 pub mod ty;
 
-pub use id::{BrandId, ClassId, ClosureId, ItemId, NameId, ScopeId};
+pub use id::{BrandId, ClosureId, ItemId, ScopeId};
 
 /// The name of a field, a variant, an enum, a module, an extern declaration,
 /// a hole, or a place in the text.

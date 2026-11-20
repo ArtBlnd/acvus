@@ -31,15 +31,10 @@ macro_rules! id {
 }
 
 id! {
-    /// A class. Once classes are unified, several ids name one class;
-    /// `store::classes::Classes::find` gives the one that holds it.
-    ClassId,
     /// What recorded something: a place in the text, or solving itself.
     ItemId,
-    /// A body of the store, with the classes of its parameters and its result.
+    /// A closure: a lambda with the classes its captures are.
     ClosureId,
-    /// A name a function is called by.
-    NameId,
     /// A brand: what a call of a function that makes one made, unlike what any
     /// other call made.
     BrandId,

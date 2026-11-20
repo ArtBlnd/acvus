@@ -48,7 +48,7 @@ pub enum Scalar {
 /// The members and parts are held by the constructor they belong to, so no
 /// combination of members or parts the constructor does not have can be
 /// made. One shape serves several places by its `P`: a type the text writes
-/// is `Shape<Ty>`, and a decided class is `Shape<ClassId>`.
+/// is `Shape<Ty>`, and the head of a class is `Shape<()>`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Shape<P> {
     /// `&T`, `&mut T`. Part: the target.

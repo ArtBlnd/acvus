@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
-use crate::primitive::adjustment::Adjustment;
 use crate::primitive::ty::{Mutability, Scalar};
 
 use super::ast::{Assertion, Brand, Lambda, Op, Path, Program, Segment, Statement, Type, Variant};
@@ -61,23 +60,6 @@ impl Display for Assertion {
                     f.write_str(" ")?;
                 }
                 separated(f, labels, |f, label| f.write_str(label))
-            }
-            Assertion::Takes { label, at, adjustments } => {
-                f.write_str(label)?;
-                if let Some(at) = at {
-                    write!(f, " at {at}")?;
-                }
-                f.write_str(" takes")?;
-                if !adjustments.is_empty() {
-                    f.write_str(" ")?;
-                }
-                separated(f, adjustments, |f, adjustment| match adjustment {
-                    Adjustment::Deref => f.write_str("Deref"),
-                    Adjustment::Lend(Mutability::Shared) => f.write_str("Lend"),
-                    Adjustment::Lend(Mutability::Exclusive) => f.write_str("LendMut"),
-                    Adjustment::Subtype(subtyping) => write!(f, "{subtyping:?}"),
-                    Adjustment::Row(name) => f.write_str(&name.0),
-                })
             }
         }
     }

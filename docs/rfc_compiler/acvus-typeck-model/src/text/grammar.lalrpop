@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use lalrpop_util::ParseError;
 
 use crate::primitive::Name;
-use crate::primitive::adjustment::{Adjustment, Subtyping};
 use crate::primitive::refusal::Cause;
 use crate::primitive::ty::{Mutability, Scalar};
 use crate::text::ast::{Assertion, Brand, Lambda, Op, Parameter, Path, Program, Segment, Statement, Type, Variant};
@@ -51,7 +50,6 @@ Assertion: Assertion = {
         others: others.is_some(),
     },
     "refused" <cause:Cause> "names" <labels:Comma<Lower>> => Assertion::Names { cause, labels: labels.into_iter().collect() },
-    <label:Lower> <at:("at" <Path>)?> "takes" <adjustments:Comma<Adjustment>> => Assertion::Takes { label, at, adjustments },
 };
 
 Cause: Cause = Upper =>? match <>.as_str() {
@@ -64,23 +62,6 @@ Cause: Cause = Upper =>? match <>.as_str() {
     other => Err(ParseError::User {
         error: format!("`{other}` is no cause of a refusal"),
     }),
-};
-
-Adjustment: Adjustment = {
-    Lower => Adjustment::Row(Name::new(<>)),
-    Upper =>? match <>.as_str() {
-        "Deref" => Ok(Adjustment::Deref),
-        "Lend" => Ok(Adjustment::Lend(Mutability::Shared)),
-        "LendMut" => Ok(Adjustment::Lend(Mutability::Exclusive)),
-        "Reborrow" => Ok(Adjustment::Subtype(Subtyping::Reborrow)),
-        "Never" => Ok(Adjustment::Subtype(Subtyping::Never)),
-        "DropFields" => Ok(Adjustment::Subtype(Subtyping::DropFields)),
-        "AddVariants" => Ok(Adjustment::Subtype(Subtyping::AddVariants)),
-        "Unsize" => Ok(Adjustment::Subtype(Subtyping::Unsize)),
-        other => Err(ParseError::User {
-            error: format!("`{other}` is no adjustment"),
-        }),
-    },
 };
 
 Statement: Statement = <label:(<Lower> ":")?> <op:Op> ";" => Statement { label, op };
