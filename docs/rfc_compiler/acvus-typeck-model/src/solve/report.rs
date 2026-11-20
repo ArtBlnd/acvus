@@ -63,9 +63,20 @@ fn occurring(snapshot: &Snapshot<Record>) -> BTreeMap<usize, Items> {
 pub(super) fn refusals(snapshot: &Snapshot<Record>) -> Vec<Refusal> {
     let mut refused: BTreeMap<usize, BTreeMap<Cause, Items>> = BTreeMap::new();
     for (class, seen) in &snapshot.nodes {
-        for (cause, by) in seen.decision.iter().flat_map(|decision| &decision.refused) {
+        let Some(decision) = &seen.decision else {
+            continue;
+        };
+        for (cause, by) in &decision.refused {
             refused.entry(*class).or_default().insert(*cause, by.clone());
         }
+        // Classes decided apart and then made one have every head they were
+        // decided as, and what tells whether they are borrowed every answer: a
+        // class of several is refused by them.
+        let several: Items = match (decision.heads.len(), decision.held.len()) {
+            (0 | 1, 0 | 1) => continue,
+            _ => decision.heads.values().chain(decision.held.values()).flatten().copied().collect(),
+        };
+        refused.entry(*class).or_default().entry(Cause::Mismatch).or_default().extend(several);
     }
     for (class, by) in occurring(snapshot) {
         refused.entry(class).or_default().insert(Cause::Occurs, by);

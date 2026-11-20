@@ -32,15 +32,20 @@ pub enum Relation {
     /// leaves it a reference. So the classes that enter one another have one
     /// such thing.
     Holding,
-    /// From a projection or a lend to its operand.
+    /// From a projection, a lend or a call on a receiver to its operand, or
+    /// its receiver. The operand waits on it.
     Of,
-    /// From a projection or a lend to what tells whether its operand is
-    /// borrowed: that tells what the projection or the lend is of
-    /// (*Adjustments*, O23).
+    /// From what is decided by another node's decision to that node, which it
+    /// waits on: from a projection, a lend or a call on a receiver to what
+    /// tells whether its operand is borrowed (*Adjustments*, O23); from a type
+    /// given to the class it is given, and to that class's target, by the key
+    /// `Target`, where its class node reaches it; and from a call that takes
+    /// its adjustment to its receiver, and its receiver's target likewise.
     Reads,
     /// From a projection to the class of the part it names (*Structural
-    /// constraints*, `τ`), and from a lend to the class of the reference it
-    /// gives.
+    /// constraints*, `τ`), from a lend to the class of the reference it gives,
+    /// and from a call on a receiver to the class of its result. That class
+    /// waits on it.
     Gives,
     /// From a class to a type given it as an upper bound (*Upper bounds*, "the
     /// types given a class"): the type a boundary's class is passed to (O2),
@@ -115,6 +120,28 @@ where
     }
 }
 
+/// Holds every key of both. One node records what an item takes, calls or
+/// chooses, once, so the two agree wherever both hold a key: where they do not,
+/// the lesser is held, whichever is joined into which.
+fn lesser<K, V>(into: &mut BTreeMap<K, V>, from: BTreeMap<K, V>)
+where
+    K: Ord,
+    V: Ord,
+{
+    for (key, value) in from {
+        match into.entry(key) {
+            std::collections::btree_map::Entry::Vacant(free) => {
+                free.insert(value);
+            }
+            std::collections::btree_map::Entry::Occupied(mut held) => {
+                if value < *held.get() {
+                    held.insert(value);
+                }
+            }
+        }
+    }
+}
+
 impl Join for Record {
     fn join(&mut self, other: Self) {
         unite(&mut self.written, other.written);
@@ -139,24 +166,22 @@ impl Join for Decision {
         unite(&mut self.coerced, other.coerced);
         unite(&mut self.held, other.held);
         unite(&mut self.offers, other.offers);
-        for (at, chose) in other.chose {
-            self.chose.entry(at).or_insert(chose);
-        }
+        lesser(&mut self.chose, other.chose);
         // A projection takes its adjustments once, so the two are the same
         // wherever both have them.
-        for (at, adjustments) in other.adjusted {
-            self.adjusted.entry(at).or_insert(adjustments);
-        }
-        for (at, called) in other.called {
-            self.called.entry(at).or_insert(called);
-        }
+        lesser(&mut self.adjusted, other.adjusted);
+        lesser(&mut self.called, other.called);
     }
 }
 
 impl Class for Record {
     type Decision = Decision;
     type Relation = Relation;
-    /// The key of a part, and none between a class and one it enters.
+    /// The key of a part. Also what tells the edges of one node apart where
+    /// they are of no part: `Target` for what is read of a target, and the
+    /// place of a parameter, of the result or of a difference for the edges of
+    /// a use. None where one edge of the relation leaves a node, or the edges
+    /// need not be told apart.
     type Key = Option<PartKey>;
     type Label = Items;
 
@@ -173,8 +198,10 @@ impl Class for Record {
         // And on the classes it is a lower bound of: where nothing enters it,
         // they give it its head (O17, O19).
         &[step(Relation::Enter, Toward::Target)],
-        // A projection or a lend waits on what tells whether its operand is
-        // borrowed (*Adjustments*, O23). It waits on no head.
+        // What is decided by another node's decision waits on that node. A
+        // projection or a lend reads what tells whether its operand is borrowed
+        // (*Adjustments*, O23), and waits on no head. A type given reads the
+        // class it is given, and a call that takes its adjustment its receiver.
         &[step(Relation::Reads, Toward::Target)],
         // The class a projection or a lend gives waits on it: only then is it
         // the part of a class, or written a reference.
@@ -274,12 +301,13 @@ impl Class for Record {
                 along: &[],
             },
             // The classes that enter one another are held alike, so what tells
-            // it of one tells it of the other.
+            // it of one tells it of the other. The class of `e as _` is a lower
+            // bound of the class of `e` as a class that enters it is.
             Relation::Holding => Law {
                 edge: false,
                 key: true,
                 cycle: false,
-                along: &[Relation::Enter],
+                along: &[Relation::Enter, Relation::As],
             },
             // Two classes that are one type are one class.
             Relation::Same => Law {

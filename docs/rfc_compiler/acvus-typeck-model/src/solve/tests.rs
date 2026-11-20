@@ -1331,3 +1331,81 @@ fn a_type_with_a_hole_or_a_reference_is_no_context_type() {
         assert!(refused.is_err(), "{ty:?} is no context type");
     }
 }
+
+/// `let p; p = &root; p.next`, with the projection recorded before the lend
+/// and after it: whether `p` is borrowed is told by the lend, whose reference
+/// enters `p`, so what tells it of `p` waits on the lend in either order.
+#[test]
+fn whether_a_class_is_borrowed_waits_on_a_lend_that_enters_it() {
+    let solve = |lend_first: bool| {
+        let mut text = Text::default();
+        let one = text.typed(Shape::Scalar(Scalar::U8));
+        let root = text.object([("next", Some(one))]);
+        let p = text.solving.class();
+        let record_lend = |text: &mut Text| {
+            let lent = text.lend(Mutability::Shared, root);
+            let at = text.at();
+            text.solving.enters(lent, p, at);
+        };
+        let next = match lend_first {
+            true => {
+                record_lend(&mut text);
+                text.field(p, "next").0
+            }
+            false => {
+                let next = text.field(p, "next").0;
+                record_lend(&mut text);
+                next
+            }
+        };
+        let solving = text.solved();
+        (solving.ty(next), solving.adjustments().len(), solving.refusals())
+    };
+    assert_eq!(solve(true), (Some(scalar(Scalar::U8)), 1, vec![]));
+    assert_eq!(solve(false), solve(true));
+}
+
+/// `f(a, n)` with `f(Vec⟨T⟩, T) -> T`, `a` a `Vec⟨u8⟩` and `n` what a `return`
+/// gives, where `a` and `n` also meet in one `if` (O9): the hole `T` is one
+/// class with the element of `a` once `a` reaches `Vec⟨T⟩`, and is decided only
+/// then, though it is decided with what gives it that.
+#[test]
+fn a_hole_is_decided_once_the_argument_that_reaches_its_type_has_reached_it() {
+    let mut text = Text::default();
+    let (a, []) = text.call([], vec_of(scalar(Scalar::U8)), []);
+    let n = text.typed(Shape::Never);
+    let (result, _) = text.call([vec_of(hole("T")), hole("T")], hole("T"), [a, n]);
+    text.meeting([a, n]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(result), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.ty(a), Some(vec_of(scalar(Scalar::U8))));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// Two classes decided apart and then made one have every head they were
+/// decided as, and a class of several heads is refused by them (O22): `x =
+/// &true; y = id(x); want(y); x = &false;` with `id(T) -> T` and `id(&u8) ->
+/// &u8`, and `want(&u16)`.
+#[test]
+fn a_class_decided_as_several_heads_is_refused() {
+    let mut text = Text::default();
+    let truth = text.typed(Shape::Scalar(Scalar::Bool));
+    let of_truth = text.lend(Mutability::Shared, truth);
+    let x = text.meeting([of_truth]);
+    let shared = |ty: Ty| reference(Mutability::Shared, ty);
+    let id = [candidate([hole("T")], hole("T")), candidate([shared(scalar(Scalar::U8))], shared(scalar(Scalar::U8)))];
+    let (y, _, _) = text.call_one_of(&id, [x]);
+    text.call([shared(scalar(Scalar::U16))], unit(), [y]);
+    let falsity = text.typed(Shape::Scalar(Scalar::Bool));
+    let of_falsity = text.lend(Mutability::Shared, falsity);
+    let at = text.at();
+    text.solving.enters(of_falsity, x, at);
+    let solving = text.solved();
+    let snapshot = solving.snapshot();
+    let several = snapshot.nodes.iter().filter(|(_, seen)| seen.decision.as_ref().is_some_and(|decided| decided.heads.len() > 1));
+    for (class, _) in several {
+        let causes: Vec<Cause> = solving.refusals().into_iter().filter(|refusal| refusal.class == *class).map(|refusal| refusal.cause).collect();
+        assert!(causes.contains(&Cause::Mismatch), "class {class} has several heads and is refused by {causes:?}");
+    }
+    assert!(!solving.refusals().is_empty());
+}

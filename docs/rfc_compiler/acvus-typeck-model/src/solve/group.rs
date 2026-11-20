@@ -11,8 +11,8 @@
 //!
 //! Several kinds of thing are taken: classes, what tells whether a class is
 //! borrowed, projections and lends, types given, uses of several candidates,
-//! and what such a use gives until it is decided. Each is decided by its own
-//! rule.
+//! what such a use gives until it is decided, and calls on a receiver. Each is
+//! decided by its own rule.
 //!
 //! What cannot be decided yet is left as it was. It is taken again when
 //! something comes to it, and a last time when nothing more does: it is then
@@ -42,7 +42,7 @@ pub(super) struct Decided {
     /// Each class that took its head from its upper bounds (O19), with the key
     /// of each part that head has, and what decided it. Nothing the text writes
     /// entered such a class, so nothing gave it its parts.
-    pub given: Vec<(Class, Vec<PartKey>, Items)>,
+    pub took_from_above: Vec<(Class, Vec<PartKey>, Items)>,
     /// Each projection whose adjustment was taken.
     pub projected: Vec<Projected>,
     /// Each lend that was told what it lends.
@@ -54,8 +54,9 @@ pub(super) struct Decided {
     pub split: Vec<(Class, Class, Vec<PartKey>, Items)>,
     /// Each use decided here as one of its candidates (O15).
     pub chosen: Vec<Chosen>,
-    /// Each class of the common part of a use that is not decided when solving
-    /// ends, with what recorded the use.
+    /// Each class of the common part of a use that is not decided as a
+    /// candidate, with what recorded the use: its arguments reach none, or it
+    /// is not decided when solving ends.
     pub unresolved: Vec<(Class, Items)>,
     /// Each call on a receiver that was told whether its receiver is borrowed,
     /// and each whose adjustment was taken.
@@ -150,20 +151,24 @@ struct Group<'a> {
     /// The members whose lower bounds do not join, as what they are decided as.
     mismatched: BTreeMap<Class, Decision>,
     /// The members that took their heads from their upper bounds.
-    given: BTreeSet<Class>,
+    took_from_above: BTreeSet<Class>,
     /// The classes that have each class as a part.
     owners: BTreeMap<Class, Vec<Class>>,
     /// Whether the parts held back are decided as any other class is: nothing
     /// took its head from its upper bounds while they were held back.
     released: bool,
-    /// The members that are projections and lends not decided before.
+    /// The members not decided before that are no classes and are decided by
+    /// what another node is decided as: projections, lends, types given, uses
+    /// and calls on a receiver.
     asked: BTreeMap<Class, Asked>,
     /// Those decided here, each with what it is decided as.
     answered: BTreeMap<Class, Answer>,
-    /// The projections and lends of this group that are of each class, and
-    /// those that give each class.
-    of: BTreeMap<Class, Vec<Class>>,
-    given_by: BTreeMap<Class, Vec<Class>>,
+    /// Those of this group that each class is the operand or the receiver of.
+    asked_of: BTreeMap<Class, Vec<Class>>,
+    /// Those of this group that each class waits on as what they give or pass:
+    /// the class a projection names, the reference a lend gives, the result of
+    /// a call on a receiver, and each argument such a call passes.
+    awaited_by: BTreeMap<Class, Vec<Class>>,
     /// The members that tell whether a class is borrowed.
     holdings: BTreeSet<Class>,
     /// The types given each class, by their classes.
@@ -182,9 +187,13 @@ struct Group<'a> {
     changed_by: BTreeMap<Class, Vec<Class>>,
 }
 
-/// A projection, a lend or a type given: what it is of, what it reads by the
-/// key it reads it at, the class it gives, the class whose parts lie below the
-/// type, and the external class those parts correspond to the parts of.
+/// A member that is no class, by its edges: a projection, a lend, a type given,
+/// a use or a call on a receiver. Each kind has some of these and not the
+/// others.
+///
+/// What it is of (its operand, or its receiver), what it reads by the key it
+/// reads it at, the class it gives, and, of a type given, the external class
+/// whose parts the parts below correspond to.
 #[derive(Clone, Default)]
 struct Asked {
     operand: Option<Class>,
@@ -209,10 +218,11 @@ struct Asked {
     arguments: BTreeMap<usize, (Class, Items)>,
 }
 
-/// What a projection, a lend or a type given is decided as.
+/// What a member that is no class is decided as.
 #[derive(Clone)]
 enum Answer {
-    /// Of a projection or a lend: whether its operand is borrowed.
+    /// Of a projection, a lend, or a call on a receiver not yet told it:
+    /// whether its operand, or its receiver, is borrowed.
     Borrowed(bool),
     /// Of a type given: how the class reaches it, where it does and has a
     /// head, and what refuses it where the class does not.
@@ -268,13 +278,13 @@ impl<'a> Group<'a> {
             uppers: BTreeMap::new(),
             heads,
             mismatched: BTreeMap::new(),
-            given: BTreeSet::new(),
+            took_from_above: BTreeSet::new(),
             owners: BTreeMap::new(),
             released: false,
             asked,
             answered: BTreeMap::new(),
-            of: BTreeMap::new(),
-            given_by: BTreeMap::new(),
+            asked_of: BTreeMap::new(),
+            awaited_by: BTreeMap::new(),
             holdings: BTreeSet::new(),
             givens: BTreeMap::new(),
             likes: BTreeMap::new(),
@@ -307,7 +317,7 @@ impl<'a> Group<'a> {
                     if let Some(asked) = group.asked.get_mut(&edge.source) {
                         asked.operand = Some(edge.target);
                         asked.of_operand = edge.label.clone();
-                        group.of.entry(edge.target).or_default().push(edge.source);
+                        group.asked_of.entry(edge.target).or_default().push(edge.source);
                     }
                 }
                 Relation::Receiver => {
@@ -319,7 +329,7 @@ impl<'a> Group<'a> {
                 Relation::Argument => {
                     if let (Some(asked), Some(PartKey::Param(place))) = (group.asked.get_mut(&edge.source), &edge.key) {
                         asked.arguments.insert(*place, (edge.target, edge.label.clone()));
-                        group.given_by.entry(edge.target).or_default().push(edge.source);
+                        group.awaited_by.entry(edge.target).or_default().push(edge.source);
                     }
                 }
                 Relation::Reads => {
@@ -327,9 +337,13 @@ impl<'a> Group<'a> {
                         asked.reads.insert(edge.key.clone(), edge.target);
                     }
                 }
+                // The parts of the type given are those the parts below
+                // correspond to: a hole's class among them is one with such a
+                // part once the type is reached, and waits on that too.
                 Relation::To => {
                     if let Some(asked) = group.asked.get_mut(&edge.source) {
                         asked.to = Some(edge.target);
+                        group.changed_by.entry(edge.target).or_default().push(edge.source);
                     }
                 }
                 // The parts below a type given, or below the class node of a
@@ -363,7 +377,7 @@ impl<'a> Group<'a> {
                         }
                         (Relation::Open, _, _) => asked.opens.push(edge.target),
                         (Relation::Fills, Some(place), _) => asked.fills.entry(place).or_default().push(edge.target),
-                        _ => {}
+                        (relation, _, key) => unreachable!("an edge of {relation:?} of a use has the key {key:?}"),
                     }
                 }
                 Relation::Given => group.givens.entry(edge.source).or_default().push(edge.target),
@@ -379,7 +393,7 @@ impl<'a> Group<'a> {
                 Relation::Gives => {
                     if let Some(asked) = group.asked.get_mut(&edge.source) {
                         asked.gives = Some(edge.target);
-                        group.given_by.entry(edge.target).or_default().push(edge.source);
+                        group.awaited_by.entry(edge.target).or_default().push(edge.source);
                     }
                 }
             }
@@ -496,7 +510,7 @@ impl<'a> Group<'a> {
     /// is, is decided after it, as of the call written out.
     fn receives(&self, node: Class, asked: &Asked) -> Option<Result<Option<Mutability>, Cause>> {
         let ((candidates, borrowed), _) = self.members[&node].record.receives.iter().next()?;
-        let receiver = *asked.reads.get(&None)?;
+        let receiver = *asked.reads.get(&None).expect("a call that takes its adjustment reads its receiver");
         if !self.is_decided(receiver) {
             return None;
         }
@@ -685,12 +699,12 @@ impl<'a> Group<'a> {
     /// class it is a part of a part of. What the class is one with is told only
     /// once that one is decided and put back.
     fn awaits_asked(&self, class: Class) -> bool {
-        let of = |class: &Class| self.of.contains_key(class);
+        let of = |class: &Class| self.asked_of.contains_key(class);
         let owners = |class: &Class| self.owners.get(class).into_iter().flatten();
         // A part below a type given, or below the class node of a call's
         // receiver, waits on that.
         let below = owners(&class).any(|owner| self.changed_by.contains_key(owner));
-        self.given_by.contains_key(&class) || of(&class) || below || owners(&class).any(|owner| of(owner) || owners(owner).any(of))
+        self.awaited_by.contains_key(&class) || of(&class) || below || owners(&class).any(|owner| of(owner) || owners(owner).any(of))
     }
 
     /// What `holding` tells: whether the values of its class are owned or
@@ -726,7 +740,8 @@ impl<'a> Group<'a> {
     /// change is made at a part (O9).
     fn reached(&self, node: Class, asked: &Asked) -> Option<Result<Option<Reach>, Cause>> {
         let ((reached, ty), by) = self.members[&node].record.reaches.iter().next()?;
-        let (lower, given) = (*asked.reads.get(&None)?, asked.to?);
+        let lower = *asked.reads.get(&None).expect("a type given reads the class it is given");
+        let given = asked.to.expect("a type given is of an external class");
         let Ty::Node(shape) = ty else {
             return Some(Ok(None));
         };
@@ -871,7 +886,10 @@ impl<'a> Group<'a> {
                         (false, _, _) => Answer::Reached(self.reached(*node, asked)?),
                         (_, false, _) => Answer::Chose(self.chooses(*node, asked)?),
                         (_, _, true) => Answer::Received(self.receives(*node, asked)?),
-                        (true, true, false) => Answer::Borrowed(self.borrowed(*asked.reads.get(&None)?)?),
+                        (true, true, false) => {
+                            let holding = asked.reads.get(&None).expect("it reads what tells whether its operand is borrowed");
+                            Answer::Borrowed(self.borrowed(*holding)?)
+                        }
                     };
                     Some((*node, answer))
                 })
@@ -916,7 +934,7 @@ impl<'a> Group<'a> {
             if !taking.is_empty() {
                 for (class, head) in taking {
                     self.takes(class, head, self.bounds(class));
-                    self.given.insert(class);
+                    self.took_from_above.insert(class);
                 }
                 return;
             }
@@ -975,6 +993,11 @@ impl<'a> Group<'a> {
                     ..Decision::default()
                 }),
                 Some(Answer::Borrowed(false) | Answer::Reached(Ok(None))) => Some(Decision::default()),
+                // Where the type is the common part's parameter, what the
+                // change is, is recorded with the candidate's parameter.
+                Some(Answer::Reached(Ok(Some(_)))) if record.reaches.keys().all(|(reached, _)| *reached == Reached::Common) => {
+                    Some(Decision::default())
+                }
                 // O24, O12: the coercions taken and the conversions called
                 // where the class reaches the type.
                 Some(Answer::Reached(Ok(Some(reach)))) => {
@@ -1101,8 +1124,8 @@ pub(super) fn decide(taken: &Taken<Record>, conversions: &[Conversion]) -> Decid
     // What has no head is left as it was while something may still come to
     // it, and is decided as that once this is taken a last time (O21).
     let all = taken.is_last();
-    let given = group
-        .given
+    let took_from_above = group
+        .took_from_above
         .iter()
         .map(|class| {
             let (head, by) = &group.heads[class];
@@ -1130,12 +1153,11 @@ pub(super) fn decide(taken: &Taken<Record>, conversions: &[Conversion]) -> Decid
         // A call on a receiver, as its edges and its record give it.
         let call = || {
             let ((candidates, _), by) = group.members[node].record.receives.iter().next()?;
-            let receiver = (asked.operand?, asked.of_operand.clone());
             Some(Call {
-                receiver,
+                receiver: (asked.operand.expect("a call is on a receiver"), asked.of_operand.clone()),
                 candidates: candidates.clone(),
                 arguments: asked.arguments.clone(),
-                result: asked.gives?,
+                result: asked.gives.expect("a call gives the class of its result"),
                 by: by.clone(),
             })
         };
@@ -1166,9 +1188,8 @@ pub(super) fn decide(taken: &Taken<Record>, conversions: &[Conversion]) -> Decid
                 continue;
             }
         };
-        let (Some(operand), Some(gives)) = (asked.operand, asked.gives) else {
-            continue;
-        };
+        let operand = asked.operand.expect("a projection or a lend is of an operand");
+        let gives = asked.gives.expect("a projection or a lend gives a class");
         let record = &group.members[node].record;
         for (key, by) in &record.projections {
             projected.extend(by.iter().map(|at| Projected {
@@ -1201,7 +1222,7 @@ pub(super) fn decide(taken: &Taken<Record>, conversions: &[Conversion]) -> Decid
     }
     Decided {
         decisions: group.members.keys().map(|class| (*class, group.decision(*class, all))).collect(),
-        given,
+        took_from_above,
         projected,
         lent,
         reached,

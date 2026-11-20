@@ -128,8 +128,9 @@ impl Solving {
     /// a projection that is no Deref names the class `τ` of the part of `key`,
     /// and records its structural constraint on its operand's target where the
     /// operand is a reference, and on its operand otherwise (*Adjustments*).
-    /// Which it is, is told by the operand's head, so the constraint is
-    /// recorded once that is decided. It is then recorded as the text that
+    /// Which it is, is told by whether the operand is borrowed, so the
+    /// constraint is recorded once that is decided. It is then recorded as the
+    /// text that
     /// writes it out is: `(*operand).f` as a Deref and a projection of its
     /// target.
     pub fn projects(&mut self, operand: Class, key: PartKey, at: ItemId) -> Class {
@@ -149,6 +150,11 @@ impl Solving {
     /// the operand is borrowed, and gives the class returned.
     fn of(&mut self, node: Class, operand: Class, at: ItemId) -> Class {
         let (holding, given) = (self.holding(operand), self.classes.add());
+        // Whether the class it gives is borrowed is told only once it is
+        // decided: a lend writes that class a reference, and a projection makes
+        // it one with a part. What tells it is made here, so that it waits on
+        // this, and so does what tells it of each class that one enters.
+        self.holding(given);
         self.classes.relate(Relation::Of, node, None, operand, Items::from([at]));
         self.classes.relate(Relation::Reads, node, None, holding, Items::from([at]));
         self.classes.relate(Relation::Gives, node, None, given, Items::from([at]));
@@ -324,7 +330,7 @@ impl Solving {
                 // common part's parameter as any type: it reaches it, and the
                 // parts below correspond, down to where the candidates differ
                 // (O14).
-                None => self.gives(boundary, class, Reached::Boundary, parameter, &of_boundary),
+                None => self.gives(boundary, class, Reached::Common, parameter, &of_boundary),
             }
         }
         let result = self.anew(&common.result, &mut made, at);
@@ -352,6 +358,9 @@ impl Solving {
         );
         let holding = self.holding(receiver.0);
         let result = self.classes.add();
+        // As of what a projection or a lend gives: whether the result is
+        // borrowed is told once the call is recorded as a use.
+        self.holding(result);
         self.classes.relate(Relation::Of, call, None, receiver.0, Items::from([receiver.1]));
         self.classes.relate(Relation::Reads, call, None, holding, Items::from([at]));
         self.classes.relate(Relation::Gives, call, None, result, Items::from([at]));
@@ -418,7 +427,7 @@ impl Solving {
         // target, and it is the parts of the target that lie below.
         let target = match ty {
             Ty::Node(shape) => match &**shape {
-                Shape::Ref(_, Ty::Node(_)) if reached == Reached::Boundary => Some(()),
+                Shape::Ref(_, Ty::Node(_)) if reached != Reached::Part => Some(()),
                 _ => None,
             },
             Ty::Hole(_) => None,
@@ -556,7 +565,7 @@ impl Solving {
             // A class that took its head from its upper bounds has the parts of
             // that head from here on. They are the parts of the classes it
             // enters, as any part of a lower bound is.
-            for (class, keys, by) in decided.given {
+            for (class, keys, by) in decided.took_from_above {
                 for key in keys {
                     let part = self.classes.add();
                     self.classes.relate(Relation::Part, class, Some(key), part, by.clone());
@@ -571,9 +580,6 @@ impl Solving {
                 };
                 self.part(of, projected.key, projected.part, projected.at);
             }
-            // And so is a lend: of an owned operand it writes the reference to
-            // it, and of a borrowed one it is the reborrow of the operand,
-            // shared where the lend is.
             // A class that reached a type given it has the parts below made to
             // correspond to the type's (O9). Through a conversion its signature,
             // made anew here (O13), gives the correspondence: the parts
@@ -581,19 +587,18 @@ impl Solving {
             // (O12).
             for reach in decided.reached {
                 let (mut lower, mut keys) = (reach.lower, reach.keys);
+                let at = *reach.by.first().expect("a type is given by what recorded it");
                 for index in &reach.change.converted {
-                    let Some(at) = reach.by.first().copied() else {
-                        continue;
-                    };
                     let conversion = self.conversions[*index].clone();
                     let mut made = BTreeMap::new();
                     let parameter = self.anew(&conversion.parameter, &mut made, at);
                     let result = self.anew(&conversion.result, &mut made, at);
-                    let (Some((of_parameter, shape)), Some((of_result, of_shape))) =
-                        (self.below(parameter, &conversion.parameter, &reach.by), self.below(result, &conversion.result, &reach.by))
-                    else {
-                        continue;
-                    };
+                    // A change goes through a conversion by the class nodes its
+                    // parameter and its result write, so neither is a hole.
+                    let (of_parameter, shape) =
+                        self.below(parameter, &conversion.parameter, &reach.by).expect("a conversion's parameter writes a class node");
+                    let (of_result, of_shape) =
+                        self.below(result, &conversion.result, &reach.by).expect("a conversion's result writes a class node");
                     self.corresponds(lower, &keys, of_parameter, &shape, false, &reach.by);
                     keys = of_shape.parts().into_iter().map(|(key, _)| key).collect();
                     lower = of_result;
@@ -643,7 +648,8 @@ impl Solving {
                     Some(mutability) => self.lends(mutability, call.receiver.0, of_receiver),
                 };
                 let mut arguments = vec![(receiver, of_receiver)];
-                arguments.extend(call.arguments.values().filter_map(|(argument, by)| Some((*argument, *by.first()?))));
+                let passed = call.arguments.values();
+                arguments.extend(passed.map(|(argument, by)| (*argument, *by.first().expect("an argument is passed by what recorded it"))));
                 let result = self.uses_one_of(&call.candidates, &arguments, at);
                 self.classes.relate(Relation::Same, call.result, None, result, call.by);
             }
@@ -695,6 +701,9 @@ impl Solving {
                     self.classes.relate(Relation::As, of_taken, None, of_operand, by.clone());
                 }
             }
+            // A lend is recorded as the text it is, as a projection is: of an
+            // owned operand it writes the reference to it, and of a borrowed one
+            // it is the reborrow of the operand, shared where the lend is.
             for lent in decided.lent {
                 match lent.borrowed {
                     false => self.writes(lent.reference, &Shape::Ref(lent.mutability, Some(lent.operand)), lent.at),
@@ -736,7 +745,12 @@ impl Solving {
             for (subtyping, by) in &decision.coerced {
                 coerced.entry(*subtyping).or_insert_with(Items::new).extend(by.iter().copied());
             }
-            called.extend(decision.called.clone());
+            // One type given records what is called where it is reached, so no
+            // two decisions hold one item.
+            for (at, names) in &decision.called {
+                let held = called.insert(*at, names.clone());
+                assert!(held.is_none_or(|held| held == *names), "{at:?} is recorded as calling two chains of conversions");
+            }
         }
         (coerced, called)
     }

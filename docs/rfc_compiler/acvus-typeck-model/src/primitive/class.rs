@@ -57,6 +57,11 @@ pub struct Candidate {
 pub enum Reached {
     /// At a boundary (O2): the class reaches the type by one change.
     Boundary,
+    /// At a boundary of a use not yet decided, where the type is the common
+    /// part's parameter (O14): the class reaches it as at a boundary, for the
+    /// parts below to correspond. What the change is, is recorded where the
+    /// class is given the parameter of the candidate the use is decided as.
+    Common,
     /// At a part (O9): the two are equal, as no change is made at a part.
     Part,
 }
@@ -131,7 +136,8 @@ pub struct Decision {
     /// Of a type given at a boundary: the conversions called there, in their
     /// order (O12).
     pub called: BTreeMap<ItemId, Vec<Name>>,
-    /// Of a projection: the adjustments it takes (O24).
+    /// Of a projection or a call on a receiver: the adjustments it takes
+    /// (O24).
     pub adjusted: Adjustments,
     /// Of what tells whether the values of a class are owned or borrowed:
     /// which they are. A class told both is refused (O22).

@@ -210,10 +210,11 @@ where
 {
     /// What was given the node and has not been taken.
     record: C,
-    /// Whether the node has a record or an edge that no taking has handed out.
+    /// Whether the node has something no taking has handed out: a record, or
+    /// an edge that lies between it and another decided node.
     unseen: bool,
-    /// How many takings of the node have no decision put back yet.
-    out: u32,
+    /// Whether the node is taken and not put back.
+    out: bool,
     decision: Option<C::Decision>,
     /// The nodes whose decisions were handed out with the node.
     handed: BTreeSet<Node<C>>,
@@ -352,7 +353,7 @@ where
         self.slots.push(Slot::Root(Entry {
             record: C::default(),
             unseen: true,
-            out: 0,
+            out: false,
             decision: None,
             handed: BTreeSet::new(),
         }))
@@ -407,7 +408,7 @@ where
         self.whole();
         let mut made = BTreeMap::new();
         for (root, entry) in source.roots() {
-            assert!(entry.decision.is_none() && entry.out == 0, "{root:?} of the classes embedded is taken or decided");
+            assert!(entry.decision.is_none() && !entry.out, "{root:?} of the classes embedded is taken or decided");
             let node = self.add();
             self.join(node, <C as Lift<S>>::record(&entry.record, context));
             made.insert(root, node);
@@ -458,7 +459,7 @@ where
             }
             let entry = self.entry_mut(node);
             entry.unseen = false;
-            entry.out += 1;
+            entry.out = true;
             entry.handed.extend(decided);
             members.push(Member {
                 node,
@@ -511,7 +512,7 @@ where
         for (member, decision) in mem::take(&mut taken.members).into_iter().zip(decisions) {
             let root = self.find(member.node);
             let entry = self.entry_mut(root);
-            entry.out -= 1;
+            entry.out = false;
             match (decision, &mut entry.decision) {
                 (Some(decision), decided) => {
                     match decided {
@@ -535,7 +536,7 @@ where
                     ids: Vec::new(),
                     record: entry.record.clone(),
                     decision: entry.decision.clone(),
-                    taken: entry.out > 0,
+                    taken: entry.out,
                 };
                 (root.index(), seen)
             })
@@ -565,8 +566,9 @@ where
         // What an undecided node still waits on. A decided node waits on
         // nothing, so no step leaves one.
         let pending = |from: Node<C>| steps.waited(from).into_iter().filter(|on| !decided(*on));
-        // Whether a node has something no taking handed it: a record or an
-        // edge, or the decision of a node it waits on or watches.
+        // Whether a node has something no taking handed it: a record, an edge
+        // between it and another decided node, or the decision of a node it
+        // waits on or watches.
         let has_news = |node: Node<C>| {
             let entry = self.entry(node);
             let handed: BTreeSet<Node<C>> = entry.handed.iter().map(|on| self.find(*on)).collect();
@@ -574,7 +576,7 @@ where
         };
         let mut left = None;
         for (node, entry) in self.roots() {
-            if entry.out > 0 {
+            if entry.out {
                 continue;
             }
             if entry.decision.is_some() {
@@ -589,7 +591,7 @@ where
                 .chain([node])
                 .collect();
             let ready = group.iter().all(|member| {
-                self.entry(*member).out == 0 && steps.waited(*member).into_iter().all(|on| group.contains(&on) || decided(on))
+                !self.entry(*member).out && steps.waited(*member).into_iter().all(|on| group.contains(&on) || decided(on))
             });
             if !ready {
                 continue;
@@ -687,7 +689,7 @@ where
         let entry = self.entry_mut(kept);
         entry.record.join(left.record);
         entry.unseen |= left.unseen;
-        entry.out += left.out;
+        entry.out |= left.out;
         entry.handed.extend(left.handed);
         match (&mut entry.decision, left.decision) {
             (Some(decided), Some(decision)) => decided.join(decision),
@@ -756,7 +758,7 @@ impl<S, C> Embedding<S, C> {
 /// member as an end, and the decisions of what the members waited on.
 ///
 /// It is put back ([`Classes::put`]), and never dropped: between the two, the
-/// members are neither in the classes nor decided, and the classes are given
+/// records of the members are out of the classes, and the classes are given
 /// nothing.
 pub struct Taken<C>
 where
@@ -775,7 +777,8 @@ where
     C: Class,
 {
     pub node: Node<C>,
-    /// What the node was given since it was last taken.
+    /// What the node was given since it was last taken, and with it what it
+    /// was taken with then, where it was put back as it was.
     pub record: C,
     /// What the node was decided as, where it was taken before: it is then
     /// taken for what it has been given since, which its decision is put
