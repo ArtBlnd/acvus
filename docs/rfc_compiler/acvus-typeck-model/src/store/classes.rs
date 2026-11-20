@@ -3,17 +3,16 @@
 //! yet.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
+use std::fmt;
 use std::mem;
 
 use crate::primitive::ClassId;
 use crate::primitive::ItemId;
 use crate::primitive::ScopeId;
-use crate::primitive::class::{Class, Connections, Decided, Origin, Part, Pending, Side, State, Undecided, Unplaced};
+use crate::primitive::class::{Class, Connections, Decided, Merged, Origin, Part, Side, State, Undecided};
 use crate::primitive::constraint::ConstraintOf;
 use crate::primitive::domain::Domain;
 use crate::primitive::id::Arena;
-use crate::primitive::refusal::Refused;
 use crate::primitive::scope::Scopes;
 use crate::primitive::ty::{PartKey, Shape};
 
@@ -22,10 +21,10 @@ use super::owners::Owners;
 
 /// Every class made, by id.
 ///
-/// An id stays valid forever, as a handle, but once classes are unified
-/// several ids name one class, and only one of them, the root, holds it.
-/// [`Classes::find`] gives the root as a [`Root`], and a class is read, and
-/// two classes compared, through roots alone.
+/// An id stays valid forever, as a handle, but once classes are merged several
+/// ids name one class, and only one of them, the root, holds it. A class is
+/// read through a [`LentRef`] ([`Classes::lend_ref`]) and changed through a
+/// [`LentMut`] ([`Classes::lend_mut`]), and each of the two finds the root.
 #[derive(Clone, Debug)]
 pub struct Classes<C>
 where
@@ -34,10 +33,12 @@ where
     /// Open to the rest of the store for [`Classes::verify`].
     pub(super) slots: Arena<ClassId, Slot>,
     /// The constraints not finished, and what each has to do with which class.
-    /// It is told of every union and every part named, here and nowhere else.
+    /// It is told of a change to a class where a [`LentMut`] is dropped, and
+    /// nowhere else.
     ledger: Ledger<C>,
-    /// Each undecided class with the parts named on it. It is told of every
-    /// part named and every union, here and nowhere else.
+    /// Each undecided class with the parts named on it. It is told of a change
+    /// to a class where a [`LentMut`] is dropped, and nowhere else. Open to the
+    /// rest of the store for [`Classes::verify`].
     pub(super) owners: Owners<ClassId>,
 }
 
@@ -69,20 +70,21 @@ pub(super) fn parts_in(slots: &Arena<ClassId, Slot>, root: ClassId) -> Vec<Class
     let Slot::Root(class) = slots.get(root) else {
         unreachable!("{root:?} is not a root");
     };
-    class.state.parts().into_iter().map(|part| root_in(slots, part)).collect()
+    class.state.parts().into_iter().map(|(_, part)| root_in(slots, part)).collect()
 }
 
-/// The class itself where the id is a root, or the id it was unified into.
+/// The class itself where the id is a root, or the id it was merged into.
 #[derive(Clone, Debug)]
 pub(super) enum Slot {
     Root(Class),
     Link(ClassId),
 }
 
-/// The id that holds a class now, as [`Classes::find`] gives it.
+/// A class lent to be read, as [`Classes::lend_ref`] gives it: the root that
+/// holds the class now, and the classes it was found in.
 ///
-/// It borrows the classes, so no union can happen while it is held, and it
-/// never names a class that has since been unified into another:
+/// It borrows the classes, so no class changes while it is held, and it never
+/// names a class that has since been merged into another:
 ///
 /// ```compile_fail
 /// use acvus_typeck_model::primitive::ItemId;
@@ -94,14 +96,14 @@ pub(super) enum Slot {
 /// let scopes = Scopes::new();
 /// let mut items: Arena<ItemId, ()> = Arena::default();
 /// let mut classes = Classes::<Constraint>::default();
-/// let a = classes.undecided(scopes.root());
-/// let b = classes.undecided(scopes.root());
-/// let root = classes.find(b);
-/// classes.unify(&scopes, a, b, items.push(()));
-/// classes.get(root);
+/// let a = classes.new_undecided(scopes.root());
+/// let b = classes.new_undecided(scopes.root());
+/// let lent = classes.lend_ref(b);
+/// classes.lend_mut(a).merge(b, &scopes, items.push(()));
+/// lent.get_class();
 /// ```
 ///
-/// A root is found again after a union instead:
+/// A class is lent again after a merge instead:
 ///
 /// ```
 /// use acvus_typeck_model::primitive::ItemId;
@@ -113,112 +115,310 @@ pub(super) enum Slot {
 /// let scopes = Scopes::new();
 /// let mut items: Arena<ItemId, ()> = Arena::default();
 /// let mut classes = Classes::<Constraint>::default();
-/// let a = classes.undecided(scopes.root());
-/// let b = classes.undecided(scopes.root());
-/// classes.unify(&scopes, a, b, items.push(()));
-/// let root = classes.find(b);
-/// assert_eq!(root, classes.find(a));
-/// classes.get(root);
+/// let a = classes.new_undecided(scopes.root());
+/// let b = classes.new_undecided(scopes.root());
+/// classes.lend_mut(a).merge(b, &scopes, items.push(()));
+/// let lent = classes.lend_ref(b);
+/// assert_eq!(lent, classes.lend_ref(a));
+/// lent.get_class();
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Root<'a> {
+pub struct LentRef<'a, C>
+where
+    C: ConstraintOf,
+{
+    /// The root that holds the class.
     id: ClassId,
-    /// The borrow of the classes the root was found in.
-    classes: PhantomData<&'a ()>,
+    /// The classes the root was found in.
+    classes: &'a Classes<C>,
 }
 
-impl Root<'_> {
-    /// The root's id, as a handle to be stored.
+impl<'a, C> LentRef<'a, C>
+where
+    C: ConstraintOf,
+{
+    /// The id of the root, as a handle to be stored.
     pub fn id(self) -> ClassId {
         self.id
     }
+
+    pub fn get_class(self) -> &'a Class {
+        self.classes.root(self.id)
+    }
+
+    /// Whether the class is a part of itself, at any depth.
+    pub fn is_own_part(self) -> bool {
+        self.below().contains(&self.id)
+    }
+
+    /// Every class below the class: its parts, and the parts of those, at any
+    /// depth, each by its root. The class is among them only where it is a part
+    /// of itself.
+    pub fn below(self) -> BTreeSet<ClassId> {
+        let mut found = BTreeSet::new();
+        let mut stack = parts_in(&self.classes.slots, self.id);
+        while let Some(part) = stack.pop() {
+            if found.insert(part) {
+                stack.extend(parts_in(&self.classes.slots, part));
+            }
+        }
+        found
+    }
+
+    /// What the class owns: its parts where it is undecided, and nothing where
+    /// it is decided.
+    pub(super) fn owned(self) -> Vec<ClassId> {
+        if self.get_class().state.is_decided() { Vec::new() } else { parts_in(&self.classes.slots, self.id) }
+    }
+
+    /// The constraints not finished that have the class as an end.
+    pub fn constraints(self) -> impl Iterator<Item = &'a Recorded<C>> {
+        self.classes.ledger.constraints(self.id, Role::End)
+    }
+
+    /// The constraints that wait on the class.
+    pub fn waiting(self) -> impl Iterator<Item = &'a Recorded<C>> {
+        self.classes.ledger.constraints(self.id, Role::Waited)
+    }
+
+    /// Every connection that made the class the class it is: those that made it
+    /// one class, and those that made one class of a class that holds it as a
+    /// part, in turn. Parts of one name are one class because the classes that
+    /// hold them are, so what made those one made these one.
+    pub fn connections(self) -> Connections {
+        let mut holders: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
+        for holder in self.classes.roots() {
+            for part in parts_in(&self.classes.slots, holder.id) {
+                holders.entry(part).or_default().push(holder.id);
+            }
+        }
+        let mut found = Connections::new();
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![self.id];
+        while let Some(class) = stack.pop() {
+            if !seen.insert(class) {
+                continue;
+            }
+            found.extend(self.classes.root(class).connections.iter().copied());
+            stack.extend(holders.get(&class).into_iter().flatten());
+        }
+        found
+    }
 }
 
-/// The one way a class is decided by solving.
-///
-/// A class is decided once, and only when nothing can still be merged into it:
-/// its head is the join of what enters it, and a merge brings more to enter. So a
-/// class is held, and not decided, while a constraint guards it ([`Classes::sleep`]),
-/// and while it is named as a part on an undecided class that it does not hold in
-/// turn. What is held is found once, when this is made, and this borrows the
-/// store for as long as it lives: nothing is recorded and nothing is merged
-/// between that finding and the decisions, and the classes it decides are decided
-/// together.
-///
-/// ```compile_fail
-/// use acvus_typeck_model::primitive::ItemId;
-/// use acvus_typeck_model::primitive::constraint::{Bound, Constraint};
-/// use acvus_typeck_model::primitive::id::Arena;
-/// use acvus_typeck_model::primitive::scope::Scopes;
-/// use acvus_typeck_model::store::classes::Classes;
-///
-/// let scopes = Scopes::new();
-/// let mut items: Arena<ItemId, ()> = Arena::default();
-/// let mut classes = Classes::<Constraint>::default();
-/// let a = classes.undecided(scopes.root());
-/// let b = classes.undecided(scopes.root());
-/// let deciding = classes.deciding();
-/// classes.constrain(Bound::Change { lower: a, upper: b }.into(), items.push(()));
-/// deciding.is_held(a);
-/// ```
-#[derive(Debug)]
-pub struct Deciding<'a, C>
+// Written out: a derive would require `Classes<C>` to implement each of these.
+// A class lent is copied, compared and printed by the id of its root.
+impl<C> Clone for LentRef<'_, C>
+where
+    C: ConstraintOf,
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C> Copy for LentRef<'_, C> where C: ConstraintOf {}
+
+impl<C> PartialEq for LentRef<'_, C>
+where
+    C: ConstraintOf,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl<C> Eq for LentRef<'_, C> where C: ConstraintOf {}
+
+impl<C> fmt::Debug for LentRef<'_, C>
+where
+    C: ConstraintOf,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LentRef").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// A class lent to be changed, as [`Classes::lend_mut`] gives it. A class that
+/// is in the store changes through this alone, and the owners and the ledger
+/// are brought up to date with it where this is dropped.
+pub struct LentMut<'a, C>
 where
     C: ConstraintOf,
 {
     classes: &'a mut Classes<C>,
-    held: BTreeSet<ClassId>,
+    /// The id the class was lent by.
+    given: ClassId,
+    /// The root that holds the class.
+    id: ClassId,
+    /// The parts the class came to have during the loan.
+    named: Vec<ClassId>,
+    /// The root that was merged into the class during the loan.
+    gone: Option<ClassId>,
 }
 
-impl<C> Deciding<'_, C>
+impl<C> LentMut<'_, C>
 where
     C: ConstraintOf,
 {
-    /// The store, to read what a decision goes by.
-    pub fn classes(&self) -> &Classes<C> {
-        self.classes
+    /// The class, lent to be read for as long as this loan is borrowed.
+    pub fn as_ref(&self) -> LentRef<'_, C> {
+        LentRef {
+            id: self.id,
+            classes: self.classes,
+        }
     }
 
-    /// Whether `class` may not be decided now.
-    pub fn is_held(&self, class: ClassId) -> bool {
-        self.held.contains(&self.classes.find(class).id)
-    }
-
-    /// Decides `class` as the head `shape` gives, by `at`. It gives none, and does
-    /// nothing, where the class is held or is decided already.
+    /// The class of the part `key`, named on `side` by `at`.
     ///
-    /// Only the constructor and members of `shape` are taken. The parts of the
-    /// head are the class's own: the part already named on it, or a class made
-    /// anew where none is. A part of what gave the head is another class, to be
-    /// made one type with this one as any two parts are, and not put in its place.
-    pub fn decide<P>(&mut self, scopes: &Scopes, class: ClassId, shape: &Shape<P>, by: BTreeSet<ItemId>, at: ItemId) -> Option<Unified> {
-        if self.is_held(class) || self.classes.is_decided(class) {
+    /// An undecided class keeps the name, and a class is made for the part where
+    /// no part has that key yet. A decided class gives the part its shape has at
+    /// that key, and none where its shape has no such key.
+    pub fn part(&mut self, key: PartKey, side: Side, at: ItemId) -> Option<ClassId> {
+        let class = self.classes.root(self.id);
+        if class.state.is_decided() {
+            return class.state.part(&key);
+        }
+        let class_of_part = match class.state.part(&key) {
+            Some(class_of_part) => class_of_part,
+            None => {
+                let scope = class.scope;
+                let class_of_part = self.classes.new_undecided(scope);
+                self.named.push(class_of_part);
+                class_of_part
+            }
+        };
+        let State::Undecided(undecided) = &mut self.classes.root_mut(self.id).state else {
+            unreachable!("a decided class returned above, and making a class decides none");
+        };
+        let part = undecided.parts.entry(key).or_insert_with(|| Part {
+            class: class_of_part,
+            lower: BTreeSet::new(),
+            upper: BTreeSet::new(),
+        });
+        let items = match side {
+            Side::Lower => &mut part.lower,
+            Side::Upper => &mut part.upper,
+        };
+        items.insert(at);
+        Some(class_of_part)
+    }
+
+    /// Registers `domain` on the class, by `at`. A decided class keeps no domain:
+    /// the domain is returned, for the caller to check against the shape.
+    pub fn domain(&mut self, domain: Domain, at: ItemId) -> Option<(Domain, ItemId)> {
+        match &mut self.classes.root_mut(self.id).state {
+            State::Undecided(undecided) => {
+                undecided.domains.insert((domain, at));
+                None
+            }
+            State::Decided(_) => Some((domain, at)),
+        }
+    }
+
+    /// Decides the class as the head `shape` gives, by `by`: a decided class of
+    /// that head is made, and the class is merged with it. Returns what the
+    /// merge returns, and none, changing nothing, where the class is decided
+    /// already.
+    ///
+    /// Only the constructor and members of `shape` are taken. At each part key of
+    /// the head stands the class of the part the class already has at that key,
+    /// or a class made for it where the class has none. The merged class keeps
+    /// no connection for the decision.
+    pub fn decide<P>(self, scopes: &Scopes, shape: &Shape<P>, by: BTreeSet<ItemId>) -> Option<Merged> {
+        let class = self.classes.root(self.id);
+        if class.state.is_decided() {
             return None;
         }
-        let root = self.classes.find(class).id;
-        let scope = self.classes.root(root).scope;
-        let own = shape.map_keyed(|key, _| match self.classes.root(root).state.part(key) {
+        let (id, scope) = (self.id, class.scope);
+        let own = shape.map_keyed(|key, _| match self.classes.root(id).state.part(key) {
             Some(named) => named,
-            None => self.classes.undecided(scope),
+            None => self.classes.new_undecided(scope),
         });
-        let head = self.classes.decided(scope, own, by);
-        Some(self.classes.unite(scopes, class, head, at))
+        let head = self.classes.new_decided(scope, own, by, Origin::Free);
+        Some(self.unite(head, scopes))
+    }
+
+    /// Merges the class with `other`, by `at`, and returns what [`Class::merge`]
+    /// returns for the two.
+    ///
+    /// The pairs are returned and not merged: the caller compares the heads of
+    /// two decided classes before it merges them, and merges none with a class a
+    /// declaration writes.
+    ///
+    /// The merged class keeps the connection of the two ids as they were given,
+    /// also where the two were one class already.
+    ///
+    /// # Panics
+    ///
+    /// Panics where [`Class::merge`] does: where both classes are decided and
+    /// their shapes differ in constructor or members.
+    pub fn merge(self, other: ClassId, scopes: &Scopes, at: ItemId) -> Merged {
+        let connection = (self.given, other, at);
+        self.classes.root_mut(self.id).connections.insert(connection);
+        self.unite(other, scopes)
+    }
+
+    /// Merges the class with `other`. Of the two roots the smaller is kept as the
+    /// root, and the other links to it.
+    fn unite(mut self, other: ClassId, scopes: &Scopes) -> Merged {
+        let classes = &mut *self.classes;
+        let other = root_in(&classes.slots, other);
+        if other == self.id {
+            return Merged::default();
+        }
+        let (kept, gone) = (self.id.min(other), self.id.max(other));
+        let Slot::Root(gone_class) = mem::replace(classes.slots.get_mut(gone), Slot::Link(kept)) else {
+            unreachable!("{gone:?} is a root");
+        };
+        // The kept slot holds an empty class only while the two merge, which
+        // reads nothing of the store.
+        let empty = Slot::Root(Class {
+            scope: classes.root(kept).scope,
+            state: State::Undecided(Undecided::default()),
+            connections: Connections::new(),
+        });
+        let Slot::Root(kept_class) = mem::replace(classes.slots.get_mut(kept), empty) else {
+            unreachable!("{kept:?} is a root");
+        };
+        let (class, merged) = kept_class.merge(gone_class, scopes);
+        *classes.slots.get_mut(kept) = Slot::Root(class);
+        self.id = kept;
+        self.gone = Some(gone);
+        merged
     }
 }
 
-/// What a union, or a record on a decided class, leaves to its caller.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Unified {
-    pub refusals: Vec<Refused>,
-    pub pending: Vec<Pending>,
-    pub unplaced: Vec<Unplaced>,
+impl<C> Drop for LentMut<'_, C>
+where
+    C: ConstraintOf,
+{
+    /// Tells the owners and the ledger what the loan did to the class: that a
+    /// class was merged into it, or else which parts it came to have.
+    fn drop(&mut self) {
+        let classes = &mut *self.classes;
+        let parts = |class| parts_in(&classes.slots, class);
+        match self.gone {
+            Some(gone) => {
+                classes.ledger.merged(self.id, gone, parts);
+                let owned = classes.lend_ref(self.id).owned();
+                classes.owners.merged(self.id, gone, owned);
+            }
+            None if self.named.is_empty() => {}
+            None => {
+                for part in &self.named {
+                    classes.owners.named(self.id, *part);
+                }
+                classes.ledger.grew(self.id, parts);
+            }
+        }
+    }
 }
 
 impl<C> Classes<C>
 where
     C: ConstraintOf,
 {
-    pub fn undecided(&mut self, scope: ScopeId) -> ClassId {
+    pub fn new_undecided(&mut self, scope: ScopeId) -> ClassId {
         self.slots.push(Slot::Root(Class {
             scope,
             state: State::Undecided(Undecided::default()),
@@ -226,18 +426,7 @@ where
         }))
     }
 
-    /// A class decided from the start, as the text writes it or solving decides
-    /// it.
-    pub fn decided(&mut self, scope: ScopeId, shape: Shape<ClassId>, by: BTreeSet<ItemId>) -> ClassId {
-        self.decided_from(scope, shape, by, Origin::Free)
-    }
-
-    /// A class a declaration or the host writes.
-    pub fn external(&mut self, scope: ScopeId, shape: Shape<ClassId>, by: BTreeSet<ItemId>) -> ClassId {
-        self.decided_from(scope, shape, by, Origin::External)
-    }
-
-    fn decided_from(&mut self, scope: ScopeId, shape: Shape<ClassId>, by: BTreeSet<ItemId>, origin: Origin) -> ClassId {
+    pub fn new_decided(&mut self, scope: ScopeId, shape: Shape<ClassId>, by: BTreeSet<ItemId>, origin: Origin) -> ClassId {
         self.slots.push(Slot::Root(Class {
             scope,
             state: State::Decided(Decided { shape, by, origin }),
@@ -245,52 +434,36 @@ where
         }))
     }
 
-    pub fn find(&self, class: ClassId) -> Root<'_> {
-        Root {
+    /// Lends the class `class` names, to be read.
+    pub fn lend_ref(&self, class: ClassId) -> LentRef<'_, C> {
+        LentRef {
             id: root_in(&self.slots, class),
-            classes: PhantomData,
+            classes: self,
         }
     }
 
-    pub fn get(&self, root: Root<'_>) -> &Class {
-        self.root(root.id)
+    /// Every class, lent to be read, in the order of the ids of their roots.
+    pub fn roots(&self) -> impl Iterator<Item = LentRef<'_, C>> {
+        self.slots
+            .iter()
+            .filter_map(move |(id, slot)| matches!(slot, Slot::Root(_)).then_some(LentRef { id, classes: self }))
     }
 
-    /// Every class, by its root, in the order of their ids.
-    pub fn roots(&self) -> impl Iterator<Item = Root<'_>> {
-        self.slots.iter().filter_map(|(id, slot)| {
-            matches!(slot, Slot::Root(_)).then_some(Root {
-                id,
-                classes: PhantomData,
-            })
-        })
-    }
-
-    /// Whether the class `class` names is a part of itself, at any depth.
-    pub fn is_own_part(&self, class: ClassId) -> bool {
-        self.occurs(self.find(class).id)
-    }
-
-    /// Whether the class `class` names is decided.
-    pub fn is_decided(&self, class: ClassId) -> bool {
-        self.root(self.find(class).id).state.is_decided()
-    }
-
-    /// Whether the class `class` names is one a declaration or the host writes.
-    pub fn is_external(&self, class: ClassId) -> bool {
-        matches!(
-            &self.root(self.find(class).id).state,
-            State::Decided(Decided {
-                origin: Origin::External,
-                ..
-            })
-        )
+    /// Lends the class `class` names, to be changed.
+    pub fn lend_mut(&mut self, class: ClassId) -> LentMut<'_, C> {
+        LentMut {
+            id: root_in(&self.slots, class),
+            classes: self,
+            given: class,
+            named: Vec::new(),
+            gone: None,
+        }
     }
 
     /// Records `constraint`, by `at`, and says whether it was not recorded before.
     /// It is awake, and the store holds it until it is finished.
     pub fn constrain(&mut self, constraint: C, at: ItemId) -> bool {
-        let ends = [self.find(constraint.lower()).id, self.find(constraint.upper()).id];
+        let ends = [root_in(&self.slots, constraint.lower()), root_in(&self.slots, constraint.upper())];
         self.ledger.record(constraint, at, ends)
     }
 
@@ -328,46 +501,9 @@ where
         self.ledger.held()
     }
 
-    /// The constraints not finished that have `class` as an end.
-    pub fn constraints_of(&self, class: ClassId) -> impl Iterator<Item = &Recorded<C>> {
-        self.ledger.constraints(self.find(class).id, Role::End)
-    }
-
-    /// The constraints that wait on `class`.
-    pub fn waiting_on(&self, class: ClassId) -> impl Iterator<Item = &Recorded<C>> {
-        self.ledger.constraints(self.find(class).id, Role::Waited)
-    }
-
     /// The ledger, for [`Classes::verify`].
     pub(super) fn ledger(&self) -> &Ledger<C> {
         &self.ledger
-    }
-
-    /// Every class below `classes`: their parts, and the parts of those, at any
-    /// depth, by root. A class of `classes` is among them only where it is a part
-    /// of one of them.
-    pub fn below<I>(&self, classes: I) -> BTreeSet<ClassId>
-    where
-        I: IntoIterator<Item = ClassId>,
-    {
-        let mut found = BTreeSet::new();
-        let mut stack: Vec<ClassId> = classes
-            .into_iter()
-            .flat_map(|class| self.root(self.find(class).id).state.parts())
-            .collect();
-        while let Some(class) = stack.pop() {
-            let root = self.find(class).id;
-            if found.insert(root) {
-                stack.extend(self.root(root).state.parts());
-            }
-        }
-        found
-    }
-
-    /// The one way a class is decided by solving: see [`Deciding`].
-    pub fn deciding(&mut self) -> Deciding<'_, C> {
-        let held = self.held();
-        Deciding { classes: self, held }
     }
 
     /// Every undecided class that may not be decided now: one a constraint
@@ -378,164 +514,19 @@ where
     /// part holds that class in turn, the order asks nothing of the two, and
     /// they are decided together: a part holds its owner where the owner lies
     /// below it.
-    pub(super) fn held(&self) -> BTreeSet<ClassId> {
-        let mut held: BTreeSet<ClassId> = self.ledger.guarded().filter(|class| !self.is_decided(*class)).collect();
+    pub fn held(&self) -> BTreeSet<ClassId> {
+        let decided = |class: ClassId| self.root(class).state.is_decided();
+        let mut held: BTreeSet<ClassId> = self.ledger.guarded().filter(|class| !decided(*class)).collect();
         for part in self.owners.owned() {
-            if self.is_decided(part) || held.contains(&part) {
+            if decided(part) || held.contains(&part) {
                 continue;
             }
-            let below = self.below([part]);
+            let below = self.lend_ref(part).below();
             if self.owners.of(part).any(|owner| !below.contains(&owner)) {
                 held.insert(part);
             }
         }
         held
-    }
-
-
-    /// What the class at `root` owns: its parts where it is undecided, and
-    /// nothing where it is decided.
-    pub(super) fn owned_by(&self, root: ClassId) -> Vec<ClassId> {
-        if self.root(root).state.is_decided() { Vec::new() } else { parts_in(&self.slots, root) }
-    }
-
-    /// The class of the part `key` of `class`, named on `side` by `at`.
-    ///
-    /// An undecided class keeps the name, and makes the part a class where
-    /// nothing has named it yet. A decided class gives the part in its place,
-    /// and gives none where its shape has no place for it.
-    pub fn part(&mut self, class: ClassId, key: PartKey, side: Side, at: ItemId) -> Option<ClassId> {
-        let root = self.find(class).id;
-        let owner = self.root(root);
-        if owner.state.is_decided() {
-            return owner.state.part(&key);
-        }
-        let part_class = match owner.state.part(&key) {
-            Some(part_class) => part_class,
-            None => {
-                let scope = owner.scope;
-                self.undecided(scope)
-            }
-        };
-        let State::Undecided(undecided) = &mut self.root_mut(root).state else {
-            unreachable!("a decided class returned above, and making a class decides none");
-        };
-        let named_anew = !undecided.parts.contains_key(&key);
-        let part = undecided.parts.entry(key).or_insert_with(|| Part {
-            class: part_class,
-            lower: BTreeSet::new(),
-            upper: BTreeSet::new(),
-            carried: BTreeSet::new(),
-        });
-        let items = match side {
-            Side::Lower => &mut part.lower,
-            Side::Upper => &mut part.upper,
-            Side::Carried => &mut part.carried,
-        };
-        items.insert(at);
-        if named_anew {
-            self.owners.named(root, root_in(&self.slots, part_class));
-            self.ledger.grew(root, |class| parts_in(&self.slots, class));
-        }
-        Some(part_class)
-    }
-
-    /// Records a domain on `class`. A decided class does not keep it, and
-    /// gives it back to be checked against its shape.
-    pub fn domain(&mut self, class: ClassId, domain: Domain, at: ItemId) -> Option<Pending> {
-        let root = self.find(class).id;
-        match &mut self.root_mut(root).state {
-            State::Undecided(undecided) => {
-                undecided.domains.insert((domain, at));
-                None
-            }
-            State::Decided(_) => Some(Pending {
-                class: root,
-                domains: BTreeSet::from([(domain, at)]),
-            }),
-        }
-    }
-
-    /// Makes `a` and `b` one class, by `at`, and with them each pair of their
-    /// parts of one name, at any depth.
-    ///
-    /// Of two ids the smaller is kept as the root, and the two classes are
-    /// merged there ([`Class::merge`]). Deciding a class is unifying it with a
-    /// decided class.
-    ///
-    /// A union may make a class a part of itself. That is a fact of structure,
-    /// asked of [`Classes::is_own_part`], and refusing it is the caller's: which
-    /// union closes a cycle depends on the order unions are made in.
-    ///
-    /// The class keeps the connection, whether or not the two were one class
-    /// already: which of several connections merges two classes depends on the
-    /// order they are made in, and that they were all made does not.
-    pub fn unify(&mut self, scopes: &Scopes, a: ClassId, b: ClassId, at: ItemId) -> Unified {
-        let unified = self.unite(scopes, a, b, at);
-        let root = self.find(a).id;
-        self.root_mut(root).connections.insert((a, b, at));
-        unified
-    }
-
-    /// Every connection that made `class` the class it is: those that made it
-    /// one class, and those that made one class of a class that holds it as a
-    /// part, in turn. Parts of one name are one class because the classes that
-    /// hold them are, so what made those one made these one.
-    pub fn connections(&self, class: ClassId) -> Connections {
-        let mut holders: BTreeMap<ClassId, Vec<ClassId>> = BTreeMap::new();
-        for holder in self.roots() {
-            for part in self.get(holder).state.parts() {
-                holders.entry(self.find(part).id).or_default().push(holder.id);
-            }
-        }
-        let mut found = Connections::new();
-        let mut seen = BTreeSet::new();
-        let mut stack = vec![self.find(class).id];
-        while let Some(class) = stack.pop() {
-            if !seen.insert(class) {
-                continue;
-            }
-            found.extend(self.root(class).connections.iter().copied());
-            stack.extend(holders.get(&class).into_iter().flatten());
-        }
-        found
-    }
-
-    /// Makes `a` and `b` one class, as [`Classes::unify`] does, and keeps no
-    /// connection: a decision is one, and connects nothing.
-    fn unite(&mut self, scopes: &Scopes, a: ClassId, b: ClassId, at: ItemId) -> Unified {
-        let mut unified = Unified::default();
-        let mut pairs = vec![(a, b)];
-        while let Some((a, b)) = pairs.pop() {
-            let (a, b) = (self.find(a).id, self.find(b).id);
-            if a == b {
-                continue;
-            }
-            let (kept, gone) = (a.min(b), a.max(b));
-            let Slot::Root(gone_class) = mem::replace(self.slots.get_mut(gone), Slot::Link(kept)) else {
-                unreachable!("find gives a root");
-            };
-            // The kept slot holds an empty class only while the two merge,
-            // which reads nothing of the store.
-            let scope = self.root(kept).scope;
-            let placeholder = Slot::Root(Class {
-                scope,
-                state: State::Undecided(Undecided::default()),
-                connections: Connections::new(),
-            });
-            let Slot::Root(kept_class) = mem::replace(self.slots.get_mut(kept), placeholder) else {
-                unreachable!("find gives a root");
-            };
-            let merge = kept_class.merge(gone_class, kept, scopes, at);
-            *self.slots.get_mut(kept) = Slot::Root(merge.class);
-            self.ledger.merged(kept, gone, |class| parts_in(&self.slots, class));
-            self.owners.merged(kept, gone, self.owned_by(kept));
-            pairs.extend(merge.pairs);
-            unified.refusals.extend(merge.refusals);
-            unified.pending.extend(merge.pending);
-            unified.unplaced.extend(merge.unplaced);
-        }
-        unified
     }
 
     fn root(&self, id: ClassId) -> &Class {
@@ -551,32 +542,15 @@ where
         };
         class
     }
-
-    /// Whether the class held at `root` is a part of itself, at any depth.
-    fn occurs(&self, root: ClassId) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut stack = self.root(root).state.parts();
-        while let Some(class) = stack.pop() {
-            let class = self.find(class).id;
-            if class == root {
-                return true;
-            }
-            if seen.insert(class) {
-                stack.extend(self.root(class).state.parts());
-            }
-        }
-        false
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitive::refusal::Cause;
     use crate::primitive::ClassId;
     use crate::primitive::Name;
     use crate::primitive::constraint::{Bound, Constraint};
-    use crate::primitive::ty::{Mutability, Scalar};
+    use crate::primitive::ty::{Mutability, Scalar, VariantOf};
 
     struct World {
         classes: Classes<Constraint>,
@@ -598,28 +572,35 @@ mod tests {
         }
 
         fn undecided(&mut self) -> ClassId {
-            self.classes.undecided(self.scopes.root())
+            self.classes.new_undecided(self.scopes.root())
         }
 
         fn decided(&mut self, shape: Shape<ClassId>) -> (ClassId, ItemId) {
             let by = self.item("written");
-            let class = self.classes.decided(self.scopes.root(), shape, BTreeSet::from([by]));
+            let class = self.classes.new_decided(self.scopes.root(), shape, BTreeSet::from([by]), Origin::Free);
             self.verify();
             (class, by)
         }
 
         fn part(&mut self, class: ClassId, key: PartKey, side: Side) -> (ClassId, ItemId) {
             let at = self.item("projection");
-            let part = self.classes.part(class, key, side, at).expect("the part is named");
+            let part = self.classes.lend_mut(class).part(key, side, at).expect("the part is named");
             self.verify();
             (part, at)
         }
 
-        fn unify(&mut self, a: ClassId, b: ClassId) -> (Unified, ItemId) {
-            let at = self.item("unify");
-            let unified = self.classes.unify(&self.scopes, a, b, at);
+        fn merge(&mut self, a: ClassId, b: ClassId) -> (Merged, ItemId) {
+            let at = self.item("merge");
+            let merged = self.classes.lend_mut(a).merge(b, &self.scopes, at);
             self.verify();
-            (unified, at)
+            (merged, at)
+        }
+
+        fn decide(&mut self, class: ClassId, shape: &Shape<()>) -> Option<Merged> {
+            let by = self.item("decision");
+            let merged = self.classes.lend_mut(class).decide(&self.scopes, shape, BTreeSet::from([by]));
+            self.verify();
+            merged
         }
 
         fn enter(&mut self, lower: ClassId, upper: ClassId) -> ItemId {
@@ -629,20 +610,26 @@ mod tests {
             at
         }
 
+        /// Puts every constraint awake to sleep, waiting on `on` and holding
+        /// `apart` apart.
+        fn sleep(&mut self, on: &[ClassId], apart: &[ClassId]) {
+            let (on, apart) = (on.iter().copied().collect(), apart.iter().copied().collect());
+            for looked in self.classes.awake() {
+                self.classes.sleep(looked, &on, &apart);
+            }
+            self.verify();
+        }
+
         fn verify(&self) {
             assert_eq!(self.classes.verify(), Ok(()));
         }
 
-        fn root(&self, class: ClassId) -> ClassId {
-            self.classes.find(class).id()
-        }
-
         fn same(&self, a: ClassId, b: ClassId) -> bool {
-            self.classes.find(a) == self.classes.find(b)
+            self.classes.lend_ref(a) == self.classes.lend_ref(b)
         }
 
         fn state(&self, class: ClassId) -> &State {
-            &self.classes.get(self.classes.find(class)).state
+            &self.classes.lend_ref(class).get_class().state
         }
     }
 
@@ -660,34 +647,39 @@ mod tests {
     }
 
     fn some() -> PartKey {
-        PartKey::Payload(crate::primitive::ty::VariantOf::Option, Name::new("Some"))
+        PartKey::Payload(VariantOf::Option, Name::new("Some"))
+    }
+
+    fn object(fields: &[&str]) -> Shape<()> {
+        Shape::Object(fields.iter().map(|field| (Name::new(*field), ())).collect())
     }
 
     #[test]
-    fn a_union_keeps_the_smaller_id_as_its_root() {
+    fn a_merge_keeps_the_smaller_id_as_the_root() {
         let mut world = World::new();
         let a = world.undecided();
         let b = world.undecided();
-        let (unified, _) = world.unify(b, a);
-        assert_eq!(unified, Unified::default());
-        assert_eq!(world.classes.find(b).id(), a);
+        let (merged, _) = world.merge(b, a);
+        assert_eq!(merged, Merged::default());
+        assert_eq!(world.classes.lend_ref(b).id(), a);
         assert!(world.same(a, b));
     }
 
     #[test]
-    fn parts_of_one_name_become_one_class() {
+    fn parts_of_one_key_are_returned_as_a_pair_and_not_merged() {
         let mut world = World::new();
         let a = world.undecided();
         let b = world.undecided();
         let (read, read_at) = world.part(a, field("x"), Side::Upper);
         let (written, written_at) = world.part(b, field("x"), Side::Lower);
+        let (merged, _) = world.merge(a, b);
+        assert_eq!(merged.pairs, vec![(read, written)]);
         assert!(!world.same(read, written));
-        world.unify(a, b);
-        assert!(world.same(read, written));
         let State::Undecided(undecided) = world.state(a) else {
             panic!("two undecided classes stay undecided");
         };
         let part = &undecided.parts[&field("x")];
+        assert_eq!(part.class, read);
         assert_eq!(part.lower, BTreeSet::from([written_at]));
         assert_eq!(part.upper, BTreeSet::from([read_at]));
     }
@@ -702,125 +694,191 @@ mod tests {
     }
 
     #[test]
-    fn decided_classes_of_one_layer_unify_their_parts() {
+    fn a_part_named_is_owned_from_the_end_of_the_loan() {
+        let mut world = World::new();
+        let a = world.undecided();
+        let at = world.item("projection");
+        let mut lent = world.classes.lend_mut(a);
+        let x = lent.part(field("x"), Side::Upper, at).expect("an undecided class names any part");
+        let y = lent.part(field("y"), Side::Upper, at).expect("an undecided class names any part");
+        assert_eq!(lent.as_ref().get_class().state.part(&field("x")), Some(x));
+        drop(lent);
+        world.verify();
+        assert_eq!(world.classes.held(), BTreeSet::from([x, y]));
+    }
+
+    #[test]
+    fn decided_classes_of_one_head_return_the_pairs_of_their_parts() {
         let mut world = World::new();
         let p = world.undecided();
         let q = world.undecided();
         let (a, _) = world.decided(Shape::Option(p));
         let (b, _) = world.decided(Shape::Option(q));
-        let (unified, _) = world.unify(a, b);
-        assert_eq!(unified, Unified::default());
-        assert!(world.same(p, q));
+        let (merged, _) = world.merge(a, b);
+        assert_eq!(merged.pairs, vec![(p, q)]);
+        assert!(!world.same(p, q));
     }
 
     #[test]
-    fn decided_classes_of_two_layers_are_refused() {
+    #[should_panic(expected = "differ in constructor or members")]
+    fn merging_decided_classes_of_two_heads_panics() {
         let mut world = World::new();
         let target = world.undecided();
         let (shared, _) = world.decided(Shape::Ref(Mutability::Shared, target));
-        let (exclusive, exclusive_by) = world.decided(Shape::Ref(Mutability::Exclusive, target));
-        let (unified, at) = world.unify(shared, exclusive);
-        assert_eq!(
-            unified.refusals,
-            vec![Refused {
-                cause: Cause::Mismatch,
-                items: BTreeSet::from([exclusive_by, at]),
-                of: vec![shared],
-            }]
-        );
+        let (exclusive, _) = world.decided(Shape::Ref(Mutability::Exclusive, target));
+        let _ = world.merge(shared, exclusive);
     }
 
     #[test]
-    fn an_undecided_class_gives_its_parts_to_the_places_of_the_shape() {
+    fn an_undecided_class_merged_with_a_decided_one_returns_its_parts_with_those_of_the_shape() {
         let mut world = World::new();
         let u = world.undecided();
         let (payload, _) = world.part(u, some(), Side::Upper);
         let p = world.undecided();
         let (d, _) = world.decided(Shape::Option(p));
-        let (unified, _) = world.unify(u, d);
-        assert_eq!(unified, Unified::default());
-        assert!(world.same(payload, p));
-        assert!(matches!(world.state(u), State::Decided(_)));
+        let (merged, _) = world.merge(u, d);
+        assert_eq!(merged.pairs, vec![(p, payload)]);
+        assert!(merged.unplaced.is_empty());
+        assert!(world.state(u).is_decided());
     }
 
     #[test]
-    fn a_part_the_shape_has_no_place_for_goes_to_the_caller() {
+    fn a_part_whose_key_the_shape_lacks_is_returned() {
         let mut world = World::new();
         let u = world.undecided();
         let (part, named_at) = world.part(u, field("x"), Side::Upper);
         let (d, _) = world.decided(Shape::Scalar(Scalar::U8));
-        let (unified, at) = world.unify(u, d);
-        assert_eq!(unified.refusals, Vec::new());
-        assert_eq!(
-            unified.unplaced,
-            vec![Unplaced {
-                class: world.root(u),
-                key: field("x"),
-                part: Part {
-                    class: part,
-                    lower: BTreeSet::new(),
-                    upper: BTreeSet::from([named_at]),
-                    carried: BTreeSet::new(),
-                },
-                at,
-            }]
-        );
+        let (merged, _) = world.merge(u, d);
+        let named = Part {
+            class: part,
+            lower: BTreeSet::new(),
+            upper: BTreeSet::from([named_at]),
+        };
+        assert_eq!(merged.unplaced, vec![(field("x"), named)]);
     }
 
     #[test]
-    fn a_decided_class_gives_a_part_in_its_place_or_gives_none() {
+    fn a_decided_class_gives_the_part_its_shape_has_or_none() {
         let mut world = World::new();
         let p = world.undecided();
         let (d, _) = world.decided(Shape::Option(p));
         let at = world.item("projection");
-        assert_eq!(world.classes.part(d, some(), Side::Upper, at), Some(p));
-        assert_eq!(world.classes.part(d, field("x"), Side::Upper, at), None);
+        assert_eq!(world.classes.lend_mut(d).part(some(), Side::Upper, at), Some(p));
+        assert_eq!(world.classes.lend_mut(d).part(field("x"), Side::Upper, at), None);
     }
 
     #[test]
-    fn a_class_that_becomes_its_own_part_is_found_and_not_refused() {
+    fn a_class_that_becomes_its_own_part_is_found() {
         let mut world = World::new();
         let a = world.undecided();
         let (reference, _) = world.decided(Shape::Ref(Mutability::Shared, a));
-        assert!(!world.classes.is_own_part(reference));
-        let (unified, _) = world.unify(a, reference);
-        assert_eq!(unified.refusals, Vec::new());
-        assert!(world.classes.is_own_part(a));
-        assert!(world.classes.is_own_part(reference));
+        assert!(!world.classes.lend_ref(reference).is_own_part());
+        let (merged, _) = world.merge(a, reference);
+        assert_eq!(merged, Merged::default());
+        assert!(world.classes.lend_ref(a).is_own_part());
+        assert!(world.classes.lend_ref(reference).is_own_part());
     }
 
     #[test]
-    fn the_domains_on_a_class_that_becomes_decided_go_to_the_caller() {
+    fn the_domains_of_a_class_that_becomes_decided_are_returned() {
         let mut world = World::new();
         let u = world.undecided();
         let registered = world.item("literal");
         let domain = Domain(BTreeSet::from([Scalar::U8, Scalar::I32]));
-        assert_eq!(world.classes.domain(u, domain.clone(), registered), None);
+        assert_eq!(world.classes.lend_mut(u).domain(domain.clone(), registered), None);
         let (d, _) = world.decided(Shape::Scalar(Scalar::U8));
-        let (unified, _) = world.unify(u, d);
-        assert_eq!(
-            unified.pending,
-            vec![Pending {
-                class: world.classes.find(d).id(),
-                domains: BTreeSet::from([(domain, registered)]),
-            }]
-        );
+        let (merged, _) = world.merge(u, d);
+        assert_eq!(merged.pending, BTreeSet::from([(domain, registered)]));
     }
 
     #[test]
-    fn a_domain_recorded_on_a_decided_class_goes_to_the_caller() {
+    fn a_domain_registered_on_a_decided_class_is_returned() {
         let mut world = World::new();
         let (d, _) = world.decided(Shape::Scalar(Scalar::U8));
         let at = world.item("literal");
         let domain = Domain(BTreeSet::from([Scalar::U8]));
-        let pending = world.classes.domain(d, domain.clone(), at);
-        assert_eq!(
-            pending,
-            Some(Pending {
-                class: d,
-                domains: BTreeSet::from([(domain, at)]),
-            })
-        );
+        assert_eq!(world.classes.lend_mut(d).domain(domain.clone(), at), Some((domain, at)));
+    }
+
+    #[test]
+    fn deciding_keeps_the_parts_named_and_makes_the_others() {
+        let mut world = World::new();
+        let a = world.undecided();
+        let (x, _) = world.part(a, field("x"), Side::Upper);
+        let (z, named_at) = world.part(a, field("z"), Side::Upper);
+        let merged = world.decide(a, &object(&["x", "y"])).expect("the class was undecided");
+        let named = Part {
+            class: z,
+            lower: BTreeSet::new(),
+            upper: BTreeSet::from([named_at]),
+        };
+        assert_eq!(merged.pairs, Vec::new());
+        assert_eq!(merged.unplaced, vec![(field("z"), named)]);
+        let decided = world.state(a);
+        assert_eq!(decided.part(&field("x")), Some(x));
+        assert!(decided.part(&field("y")).is_some());
+        assert_eq!(decided.part(&field("z")), None);
+    }
+
+    #[test]
+    fn deciding_wakes_what_waited_and_a_decided_class_is_decided_no_more() {
+        let mut world = World::new();
+        let (a, b) = (world.undecided(), world.undecided());
+        world.enter(a, b);
+        world.sleep(&[a], &[]);
+        assert!(world.classes.awake().is_empty());
+        let merged = world.decide(a, &Shape::Scalar(Scalar::U8)).expect("the class was undecided");
+        assert_eq!(merged, Merged::default());
+        let woken = world.classes.awake();
+        assert_eq!(woken.len(), 1);
+        for looked in woken {
+            world.classes.finish(looked);
+        }
+        assert_eq!(world.decide(a, &Shape::Scalar(Scalar::Bool)), None);
+        assert!(matches!(world.state(a), State::Decided(decided) if decided.shape == Shape::Scalar(Scalar::U8)));
+    }
+
+    #[test]
+    fn the_classes_are_whole_once_the_pairs_of_a_merge_are_merged_whichever_class_was_lent() {
+        for kept_is_lent in [true, false] {
+            let mut world = World::new();
+            let (c, d, upper) = (world.undecided(), world.undecided(), world.undecided());
+            let (of_c, _) = world.part(c, field("x"), Side::Upper);
+            let (of_d, _) = world.part(d, field("x"), Side::Upper);
+            let (only_of_d, _) = world.part(d, field("y"), Side::Upper);
+            world.enter(d, upper);
+            world.sleep(&[d], &[d]);
+            let (merged, _) = if kept_is_lent { world.merge(c, d) } else { world.merge(d, c) };
+            assert_eq!(merged.pairs, vec![(of_c, of_d)]);
+            world.verify();
+            let (merged, _) = world.merge(of_c, of_d);
+            assert_eq!(merged, Merged::default());
+            assert_eq!(world.classes.held(), BTreeSet::from([of_c, only_of_d]));
+            assert_eq!(world.classes.awake().len(), 1, "a merge wakes what waited on either class");
+        }
+    }
+
+    /// The pair a merge returns is not always merged: where one of the two is a
+    /// class a declaration writes, its caller compares them instead. The class of
+    /// the pair that is a part no longer is then below no class held apart.
+    #[test]
+    fn a_class_that_is_a_part_no_longer_is_held_no_longer() {
+        let mut world = World::new();
+        let root = world.scopes.root();
+        let (c, d, upper) = (world.undecided(), world.undecided(), world.undecided());
+        let (of_c, _) = world.part(c, field("x"), Side::Upper);
+        let (of_d, _) = world.part(d, field("x"), Side::Upper);
+        let at = world.item("declared");
+        let declared = world.classes.new_decided(root, Shape::Scalar(Scalar::U8), BTreeSet::from([at]), Origin::External);
+        let (merged, _) = world.merge(of_c, declared);
+        assert_eq!(merged, Merged::default());
+        world.enter(d, upper);
+        world.sleep(&[of_d], &[d]);
+        assert!(world.classes.held().contains(&of_d));
+        let (merged, _) = world.merge(c, d);
+        assert_eq!(merged.pairs, vec![(of_c, of_d)]);
+        assert!(!world.classes.lend_ref(c).below().contains(&of_d));
+        assert!(!world.classes.held().contains(&of_d), "it waits on a class it holds, which is then never decided");
     }
 
     #[test]
@@ -859,11 +917,11 @@ mod tests {
     fn a_class_keeps_every_connection_made_of_it_whichever_merged_it() {
         let mut world = World::new();
         let (a, b, c) = (world.undecided(), world.undecided(), world.undecided());
-        let (_, first) = world.unify(a, b);
-        let (_, second) = world.unify(b, c);
+        let (_, first) = world.merge(a, b);
+        let (_, second) = world.merge(b, c);
         // The three are one class already, and this is kept as the others are.
-        let (_, third) = world.unify(a, c);
-        assert_eq!(world.classes.connections(c), BTreeSet::from([(a, b, first), (b, c, second), (a, c, third)]));
+        let (_, third) = world.merge(a, c);
+        assert_eq!(world.classes.lend_ref(c).connections(), BTreeSet::from([(a, b, first), (b, c, second), (a, c, third)]));
     }
 
     #[test]
@@ -872,37 +930,42 @@ mod tests {
         let (a, b) = (world.undecided(), world.undecided());
         let (x, _) = world.part(a, field("x"), Side::Upper);
         let (y, _) = world.part(b, field("x"), Side::Upper);
-        let (_, at) = world.unify(a, b);
-        assert!(world.same(x, y));
-        assert_eq!(world.classes.connections(y), BTreeSet::from([(a, b, at)]));
+        let (merged, at) = world.merge(a, b);
+        assert_eq!(merged.pairs, vec![(x, y)]);
+        // Whoever merged the two merges the pair, by an item of its own.
+        let (_, of_the_parts) = world.merge(x, y);
+        assert_eq!(world.classes.lend_ref(y).connections(), BTreeSet::from([(a, b, at), (x, y, of_the_parts)]));
     }
 
     #[test]
-    fn what_a_declaration_writes_stays_external_whatever_it_is_made_one_with() {
+    fn what_a_declaration_writes_stays_external_whatever_it_is_merged_with() {
         let mut world = World::new();
         let root = world.scopes.root();
         let at = world.item("declared");
         let u8_head = Shape::Scalar(Scalar::U8);
         let hole = world.undecided();
-        let declared = world.classes.external(root, u8_head.clone(), BTreeSet::from([at]));
-        assert!(!world.classes.is_external(hole));
-        world.unify(hole, declared);
-        assert!(world.classes.is_external(hole));
+        let declared = world.classes.new_decided(root, u8_head.clone(), BTreeSet::from([at]), Origin::External);
+        assert!(!world.state(hole).is_external());
+        let (merged, _) = world.merge(hole, declared);
+        assert_eq!(merged, Merged::default());
+        assert!(world.state(hole).is_external());
 
         let (solved, _) = world.decided(u8_head.clone());
-        assert!(!world.classes.is_external(solved));
-        let declared = world.classes.external(root, u8_head, BTreeSet::from([at]));
-        world.unify(solved, declared);
-        assert!(world.classes.is_external(solved));
+        assert!(!world.state(solved).is_external());
+        let declared = world.classes.new_decided(root, u8_head, BTreeSet::from([at]), Origin::External);
+        let (merged, _) = world.merge(solved, declared);
+        assert_eq!(merged, Merged::default());
+        assert!(world.state(solved).is_external());
     }
 
     #[test]
-    fn a_union_belongs_to_the_outer_scope() {
+    fn a_merged_class_belongs_to_the_outer_scope() {
         let mut world = World::new();
         let body = world.scopes.child(world.scopes.root());
-        let inner = world.classes.undecided(body);
+        let inner = world.classes.new_undecided(body);
         let outer = world.undecided();
-        world.unify(inner, outer);
-        assert_eq!(world.classes.get(world.classes.find(inner)).scope, world.scopes.root());
+        let (merged, _) = world.merge(inner, outer);
+        assert_eq!(merged, Merged::default());
+        assert_eq!(world.classes.lend_ref(inner).get_class().scope, world.scopes.root());
     }
 }

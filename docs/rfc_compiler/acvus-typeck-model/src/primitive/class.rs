@@ -4,7 +4,6 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::domain::Domain;
-use super::refusal::{Cause, Refused};
 use super::scope::Scopes;
 use super::ty::{PartKey, Shape};
 use super::{ClassId, ItemId, ScopeId};
@@ -61,15 +60,12 @@ pub enum Side {
     Lower,
     /// A projection reads it.
     Upper,
-    /// A bound carried it here from what enters the class. No projection named
-    /// it on this class, so none takes an adjustment for it here.
-    Carried,
 }
 
 /// A part of an undecided class, and the items that named it.
 ///
-/// A part is added only together with the item that names it, so `lower`,
-/// `upper` and `carried` are never all empty.
+/// A part is added only together with the item that names it, so `lower` and
+/// `upper` are never both empty.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Part {
     pub class: ClassId,
@@ -77,8 +73,6 @@ pub struct Part {
     pub lower: BTreeSet<ItemId>,
     /// Items that named the part as an upper bound: a read of it.
     pub upper: BTreeSet<ItemId>,
-    /// Bounds that carried the name here.
-    pub carried: BTreeSet<ItemId>,
 }
 
 /// A decided class: its constructor and members, and a class at each part.
@@ -107,40 +101,32 @@ pub enum Origin {
     External,
 }
 
-/// The domains an undecided class held when it became decided, or one
-/// registered on a class already decided. Nothing in the store judges these; its
-/// caller checks each against the class's shape.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Pending {
-    pub class: ClassId,
-    pub domains: BTreeSet<(Domain, ItemId)>,
-}
-
-/// A part named on a class whose shape has no place for it. Nothing in the
-/// store judges this: it is its caller's to refuse, or to take elsewhere.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Unplaced {
-    pub class: ClassId,
-    pub key: PartKey,
-    pub part: Part,
-    /// The item that decided the class.
-    pub at: ItemId,
-}
-
-/// Two classes made one, and what that leaves to whoever merged them.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// What [`Class::merge`] returns besides the merged class.
+#[must_use = "whoever merged two classes merges the pairs and takes in the rest"]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Merged {
-    pub class: Class,
-    /// Pairs of parts of one name, each of which must be one class in turn.
+    /// Pairs of classes that are one type because the merged classes are.
     pub pairs: Vec<(ClassId, ClassId)>,
-    pub refusals: Vec<Refused>,
-    pub pending: Option<Pending>,
-    pub unplaced: Vec<Unplaced>,
+    /// The domains of the undecided class, where the other class is decided.
+    pub pending: BTreeSet<(Domain, ItemId)>,
+    /// The parts of the undecided class whose key the shape of the decided
+    /// class does not have, each with its key.
+    pub unplaced: Vec<(PartKey, Part)>,
 }
 
 impl State {
     pub fn is_decided(&self) -> bool {
         matches!(self, State::Decided(_))
+    }
+
+    pub fn is_external(&self) -> bool {
+        matches!(
+            self,
+            State::Decided(Decided {
+                origin: Origin::External,
+                ..
+            })
+        )
     }
 
     /// The class of the part `key` names, where the state has one: the
@@ -149,113 +135,138 @@ impl State {
     pub fn part(&self, key: &PartKey) -> Option<ClassId> {
         match self {
             State::Undecided(undecided) => undecided.parts.get(key).map(|part| part.class),
-            State::Decided(decided) => decided.shape.place(key).copied(),
+            State::Decided(decided) => decided.shape.part(key).copied(),
         }
     }
 
-    /// The class of every part.
-    pub fn parts(&self) -> Vec<ClassId> {
+    /// The class of every part, with the key that names it.
+    pub fn parts(&self) -> Vec<(PartKey, ClassId)> {
         match self {
-            State::Undecided(undecided) => undecided.parts.values().map(|part| part.class).collect(),
-            State::Decided(decided) => decided.shape.places().into_iter().map(|(_, class)| *class).collect(),
+            State::Undecided(undecided) => undecided.parts.iter().map(|(key, part)| (key.clone(), part.class)).collect(),
+            State::Decided(decided) => decided.shape.parts().into_iter().map(|(key, class)| (key, *class)).collect(),
         }
     }
 }
 
 impl Class {
-    /// Makes this class and `other` one class, held at `root`, by `at`.
+    pub fn map<F>(self, mut f: F) -> Self
+    where
+        F: FnMut(ClassId) -> ClassId,
+    {
+        let state = match self.state {
+            State::Decided(decided) => State::Decided(Decided {
+                shape: decided.shape.map(|class| f(*class)),
+                ..decided
+            }),
+            State::Undecided(undecided) => State::Undecided(Undecided {
+                parts: undecided
+                    .parts
+                    .into_iter()
+                    .map(|(key, part)| (key, Part { class: f(part.class), ..part }))
+                    .collect(),
+                ..undecided
+            }),
+        };
+        Class {
+            state,
+            connections: self.connections.into_iter().map(|(a, b, at)| (f(a), f(b), at)).collect(),
+            ..self
+        }
+    }
+
+    /// Merges `self` and `other`, two classes that are one type, into one class.
     ///
-    /// The class belongs to the outer of the two scopes. Two undecided
-    /// classes hold the constraints of both. Two decided classes must be of
-    /// one layer; where they are not, this class's shape is kept and the
-    /// program is refused. An undecided class merged with a decided one
-    /// gives each of its parts to the decided one's place for it, and leaves
-    /// each part with no place, its calls and domains to its caller.
-    pub fn merge(self, other: Self, root: ClassId, scopes: &Scopes, at: ItemId) -> Merged {
+    /// The scope of the result is the innermost scope that contains the scopes of
+    /// both, and its connections are those of both.
+    ///
+    /// | `self` and `other` | State of the result | `pairs` |
+    /// |---|---|---|
+    /// | both undecided | undecided, with the parts and the domains of both | for each part key both have, the two classes of that part |
+    /// | both decided | decided, with the shape of `self`, the `by` of both, and the origin `External` where either has it | the two classes at each part of the two shapes |
+    /// | one undecided, one decided | the state of the decided one | for each part of the undecided one whose key the shape has, the class the shape has at that key and the class of the part |
+    ///
+    /// The two classes of each pair are one type because `self` and `other` are.
+    /// This function merges `self` and `other` only, and returns the pairs.
+    ///
+    /// A decided class has no parts by key and no domains. Where one class is
+    /// undecided and the other decided, the domains of the undecided one are
+    /// returned as `pending`, and its parts whose key the shape does not have are
+    /// returned as `unplaced`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where both are decided and their shapes differ in constructor or
+    /// members ([`Shape::eq_ignore_parts`]). Such classes are not one type, so
+    /// the caller must not merge them.
+    pub fn merge(self, other: Self, scopes: &Scopes) -> (Self, Merged) {
         let scope = scopes.outer(self.scope, other.scope);
         let mut connections = self.connections;
         connections.extend(other.connections);
         let mut pairs = Vec::new();
-        let mut refusals = Vec::new();
-        let mut pending = None;
+        let mut pending = BTreeSet::new();
         let mut unplaced = Vec::new();
         let state = match (self.state, other.state) {
-            (State::Undecided(mut kept), State::Undecided(gone)) => {
-                for (key, part) in gone.parts {
-                    match kept.parts.entry(key) {
+            (State::Undecided(mut mine), State::Undecided(theirs)) => {
+                for (key, part) in theirs.parts {
+                    match mine.parts.entry(key) {
                         Entry::Vacant(vacant) => {
                             vacant.insert(part);
                         }
                         Entry::Occupied(mut occupied) => {
-                            let mine = occupied.get_mut();
-                            pairs.push((mine.class, part.class));
-                            mine.lower.extend(part.lower);
-                            mine.upper.extend(part.upper);
-                            mine.carried.extend(part.carried);
+                            let of_mine = occupied.get_mut();
+                            pairs.push((of_mine.class, part.class));
+                            of_mine.lower.extend(part.lower);
+                            of_mine.upper.extend(part.upper);
                         }
                     }
                 }
-                kept.domains.extend(gone.domains);
-                State::Undecided(kept)
+                mine.domains.extend(theirs.domains);
+                State::Undecided(mine)
             }
-            (State::Decided(kept), State::Decided(gone)) => {
-                if kept.shape.layer() == gone.shape.layer() {
-                    for ((_, mine), (_, theirs)) in kept.shape.places().into_iter().zip(gone.shape.places()) {
-                        pairs.push((*mine, *theirs));
-                    }
-                    let mut by = kept.by;
-                    by.extend(gone.by);
-                    // What a declaration writes never changes, whatever it is
-                    // made one with.
-                    let origin = kept.origin.max(gone.origin);
-                    State::Decided(Decided {
-                        shape: kept.shape,
-                        by,
-                        origin,
-                    })
-                } else {
-                    // The head that is not kept is gone with its class, so what
-                    // decided it is said here.
-                    refusals.push(Refused {
-                        cause: Cause::Mismatch,
-                        items: gone.by.iter().copied().chain([at]).collect(),
-                        of: vec![root],
-                    });
-                    State::Decided(kept)
+            (State::Decided(mine), State::Decided(theirs)) => {
+                assert!(
+                    mine.shape.eq_ignore_parts(&theirs.shape),
+                    "two decided classes whose shapes differ in constructor or members are merged: {:?} and {:?}",
+                    mine.shape,
+                    theirs.shape,
+                );
+                for ((_, of_mine), (_, of_theirs)) in mine.shape.parts().into_iter().zip(theirs.shape.parts()) {
+                    pairs.push((*of_mine, *of_theirs));
                 }
+                let mut by = mine.by;
+                by.extend(theirs.by);
+                State::Decided(Decided {
+                    shape: mine.shape,
+                    by,
+                    // `Origin` orders `Free` before `External`, so the greater
+                    // is `External` where either is.
+                    origin: mine.origin.max(theirs.origin),
+                })
             }
             (State::Undecided(undecided), State::Decided(decided))
             | (State::Decided(decided), State::Undecided(undecided)) => {
                 for (key, part) in undecided.parts {
-                    match decided.shape.place(&key) {
-                        Some(&place) => pairs.push((place, part.class)),
-                        None => unplaced.push(Unplaced {
-                            class: root,
-                            key,
-                            part,
-                            at,
-                        }),
+                    match decided.shape.part(&key) {
+                        Some(&in_shape) => pairs.push((in_shape, part.class)),
+                        None => unplaced.push((key, part)),
                     }
                 }
-                if !undecided.domains.is_empty() {
-                    pending = Some(Pending {
-                        class: root,
-                        domains: undecided.domains,
-                    });
-                }
+                pending = undecided.domains;
                 State::Decided(decided)
             }
         };
-        Merged {
-            class: Class {
-                scope,
-                state,
-                connections,
-            },
+        // The two classes may have a part in common, and one class is no pair.
+        pairs.retain(|(of_mine, of_theirs)| of_mine != of_theirs);
+        let class = Class {
+            scope,
+            state,
+            connections,
+        };
+        let merged = Merged {
             pairs,
-            refusals,
             pending,
             unplaced,
-        }
+        };
+        (class, merged)
     }
 }

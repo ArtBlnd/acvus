@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::primitive::ClassId;
 use crate::primitive::ItemId;
-use crate::primitive::components::components;
 use crate::primitive::constraint::ConstraintOf;
 use crate::primitive::class::{Class, State};
 use crate::primitive::id::Id;
@@ -19,8 +18,8 @@ pub enum Violation<C>
 where
     C: ConstraintOf,
 {
-    /// A link that does not point to a smaller id, so that `find` might not
-    /// end.
+    /// A link that does not point to a smaller id, so that following links to
+    /// the root might not end.
     Link { from: ClassId, to: ClassId },
     /// An id that `holder` holds and that names no class made.
     Dangling { holder: ClassId, id: ClassId },
@@ -50,8 +49,8 @@ where
 {
     /// Checks every invariant of the store.
     ///
-    /// The links and the ids held are checked first: where one fails, `find`
-    /// cannot be trusted, and the rest is left unchecked.
+    /// The links and the ids held are checked first: where one fails, the root
+    /// of an id cannot be found, and the rest is left unchecked.
     pub fn verify(&self) -> Result<(), Vec<Violation<C>>> {
         let mut violations = Vec::new();
         for (id, slot) in self.slots.iter() {
@@ -63,6 +62,7 @@ where
                         .state
                         .parts()
                         .into_iter()
+                        .map(|(_, part)| part)
                         .chain(class.connections.iter().flat_map(|(a, b, _)| [*a, *b]))
                         .filter(|held| held.index() >= self.slots.len())
                         .map(|held| Violation::Dangling { holder: id, id: held });
@@ -86,14 +86,14 @@ where
         for (recorded, classes) in classes_of {
             for role in ROLES {
                 for class in classes.of(role) {
-                    let is_root = class.index() < self.slots.len() && self.find(*class).id() == *class;
+                    let is_root = class.index() < self.slots.len() && self.lend_ref(*class).id() == *class;
                     let both = constraints_of.get(class).is_some_and(|constraints| constraints.of(role).contains(recorded));
                     if !is_root || !both {
                         violations.push(misfiled(*class, recorded));
                     }
                 }
             }
-            let ends = BTreeSet::from([self.find(recorded.0.lower()).id(), self.find(recorded.0.upper()).id()]);
+            let ends = BTreeSet::from([self.lend_ref(recorded.0.lower()).id(), self.lend_ref(recorded.0.upper()).id()]);
             for class in ends.symmetric_difference(classes.of(Role::End)) {
                 violations.push(misfiled(*class, recorded));
             }
@@ -111,7 +111,7 @@ where
         // apart, against what the ledger kept as structure grew.
         for (recorded, classes) in classes_of {
             let apart = classes.of(Role::Apart);
-            let below = self.below(apart.iter().copied());
+            let below: BTreeSet<ClassId> = apart.iter().flat_map(|class| self.lend_ref(*class).below()).collect();
             for root in self.roots() {
                 let guarded = classes.of(Role::Guarded).contains(&root.id());
                 let expected = below.contains(&root.id()) && !apart.contains(&root.id());
@@ -134,7 +134,7 @@ where
                 continue;
             };
             for (key, part) in &undecided.parts {
-                if part.lower.is_empty() && part.upper.is_empty() && part.carried.is_empty() {
+                if part.lower.is_empty() && part.upper.is_empty() {
                     violations.push(Violation::Unnamed {
                         class: id,
                         key: key.clone(),
@@ -147,7 +147,7 @@ where
         // the owners kept both ways.
         let owned: BTreeSet<(ClassId, ClassId)> = self
             .roots()
-            .flat_map(|owner| self.owned_by(owner.id()).into_iter().map(move |part| (owner.id(), part)))
+            .flat_map(|owner| owner.owned().into_iter().map(move |part| (owner.id(), part)))
             .collect();
         let (parts_of, owners_of) = self.owners.both_ways();
         let by_owner: BTreeSet<(ClassId, ClassId)> = parts_of.iter().flat_map(|(owner, parts)| parts.iter().map(|part| (*owner, *part))).collect();
@@ -164,22 +164,79 @@ where
         // What is held, found anew from every class.
         let parts: BTreeMap<ClassId, Vec<ClassId>> = self.roots().map(|owner| (owner.id(), parts_in(&self.slots, owner.id()))).collect();
         let component = components(&parts);
+        let decided = |class: ClassId| self.lend_ref(class).get_class().state.is_decided();
         let mut expected: BTreeSet<ClassId> = self.roots().map(|root| root.id()).filter(|root| self.ledger().guards(*root)).collect();
         for (owner, parts) in &parts {
-            if !self.is_decided(*owner) {
+            if !decided(*owner) {
                 expected.extend(parts.iter().filter(|part| component[*part] != component[owner]));
             }
         }
         let held = self.held();
         for root in self.roots() {
             let class = root.id();
-            if !self.is_decided(class) && held.contains(&class) != expected.contains(&class) {
+            if !decided(class) && held.contains(&class) != expected.contains(&class) {
                 violations.push(Violation::Held { class });
             }
         }
 
         if violations.is_empty() { Ok(()) } else { Err(violations) }
     }
+}
+
+/// The strongly connected component of each node that `leads` leads from, as a
+/// number: two nodes have one number where each reaches the other. A node that
+/// is only led to, and leads nowhere, is in a component of its own and is given
+/// its number too.
+pub fn components<I>(leads: &BTreeMap<I, Vec<I>>) -> BTreeMap<I, usize>
+where
+    I: Copy + Ord,
+{
+    // Tarjan's algorithm, with the stack of the walk kept by hand: each frame is
+    // a node and how many of the nodes it leads to have been walked.
+    let nowhere = Vec::new();
+    let leads_to = |node: &I| leads.get(node).unwrap_or(&nowhere);
+    let mut index = BTreeMap::new();
+    let mut lowest = BTreeMap::new();
+    let mut component = BTreeMap::new();
+    let mut open = Vec::new();
+    for start in leads.keys() {
+        if index.contains_key(start) {
+            continue;
+        }
+        let mut walk = vec![(*start, 0)];
+        while let Some((node, walked)) = walk.pop() {
+            if walked == 0 {
+                index.insert(node, index.len());
+                lowest.insert(node, index[&node]);
+                open.push(node);
+            }
+            if let Some(next) = leads_to(&node).get(walked) {
+                walk.push((node, walked + 1));
+                if !index.contains_key(next) {
+                    walk.push((*next, 0));
+                }
+                continue;
+            }
+            // Every node it leads to is walked: the lowest index it reaches is
+            // its own, or that of a node it leads to that is still open.
+            for next in leads_to(&node) {
+                if !component.contains_key(next) {
+                    let reached = lowest[next].min(lowest[&node]);
+                    lowest.insert(node, reached);
+                }
+            }
+            if lowest[&node] == index[&node] {
+                let number = component.len();
+                while let Some(member) = open.pop() {
+                    component.insert(member, number);
+                    if member == node {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    component
 }
 
 #[cfg(test)]
@@ -209,7 +266,7 @@ mod tests {
         }
 
         fn undecided(&mut self) -> ClassId {
-            self.classes.undecided(self.scopes.root())
+            self.classes.new_undecided(self.scopes.root())
         }
 
         fn undecided_of(&mut self, class: ClassId) -> &mut Undecided {
@@ -233,9 +290,11 @@ mod tests {
         world.classes.constrain(Bound::Enter { lower: a, upper: b }.into(), at);
         world
             .classes
-            .part(a, PartKey::Field(Name::new("x")), Side::Upper, at)
+            .lend_mut(a)
+            .part(PartKey::Field(Name::new("x")), Side::Upper, at)
             .expect("an undecided class names any part");
-        world.classes.unify(&world.scopes, a, b, at);
+        let merged = world.classes.lend_mut(a).merge(b, &world.scopes, at);
+        assert_eq!(merged.pairs, Vec::new());
         assert_eq!(world.classes.verify(), Ok(()));
     }
 
@@ -253,7 +312,6 @@ mod tests {
                 class: part,
                 lower: BTreeSet::new(),
                 upper: BTreeSet::new(),
-                carried: BTreeSet::new(),
             },
         );
         assert_eq!(
@@ -276,7 +334,7 @@ mod tests {
         let mut world = World::new();
         let a = world.undecided();
         let mut elsewhere = Classes::<Constraint>::default();
-        let stray = (0..4).map(|_| elsewhere.undecided(world.scopes.root())).last().expect("four classes were made");
+        let stray = (0..4).map(|_| elsewhere.new_undecided(world.scopes.root())).last().expect("four classes were made");
         let at = world.items.push(());
         world.undecided_of(a).parts.insert(
             PartKey::Target,
@@ -284,9 +342,45 @@ mod tests {
                 class: stray,
                 lower: BTreeSet::from([at]),
                 upper: BTreeSet::new(),
-                carried: BTreeSet::new(),
             },
         );
         assert_eq!(world.classes.verify(), Err(vec![Violation::Dangling { holder: a, id: stray }]));
+    }
+
+    fn of(edges: &[(u32, u32)]) -> BTreeMap<u32, usize> {
+        let mut leads: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for (from, to) in edges {
+            leads.entry(*from).or_default().push(*to);
+        }
+        components(&leads)
+    }
+
+    #[test]
+    fn nodes_on_one_cycle_are_one_component() {
+        let component = of(&[(0, 1), (1, 2), (2, 0), (2, 3)]);
+        assert_eq!(component[&0], component[&1]);
+        assert_eq!(component[&1], component[&2]);
+        assert_ne!(component[&2], component[&3]);
+    }
+
+    #[test]
+    fn a_node_that_reaches_another_and_is_not_reached_is_another_component() {
+        let component = of(&[(0, 1), (1, 2)]);
+        assert_ne!(component[&0], component[&1]);
+        assert_ne!(component[&1], component[&2]);
+    }
+
+    #[test]
+    fn two_cycles_joined_one_way_are_two_components() {
+        let component = of(&[(0, 1), (1, 0), (1, 2), (2, 3), (3, 2)]);
+        assert_eq!(component[&0], component[&1]);
+        assert_eq!(component[&2], component[&3]);
+        assert_ne!(component[&0], component[&2]);
+    }
+
+    #[test]
+    fn a_long_path_is_walked_without_recursion() {
+        let edges: Vec<(u32, u32)> = (0..100_000).map(|node| (node, node + 1)).collect();
+        assert_eq!(of(&edges).len(), 100_001);
     }
 }

@@ -280,7 +280,8 @@ where
 
     /// The class `gone` has been merged into `kept`: what `gone` was to each
     /// constraint, `kept` is. Each constraint that waited on either is awake, and
-    /// what guards the class guards its parts.
+    /// what guards the class guards the parts it has now, and no part it has no
+    /// longer.
     pub(super) fn merged<P>(&mut self, kept: ClassId, gone: ClassId, parts: P)
     where
         P: Fn(ClassId) -> Vec<ClassId>,
@@ -295,18 +296,24 @@ where
                 }
             }
         }
-        // A class held apart is not guarded by what holds it apart.
-        let both: Vec<Recorded<C>> = self
+        // The merged class has one part of each key, so a part of either class
+        // may be a part of it no longer, and what a constraint guards below it
+        // is found again from what the constraint holds apart.
+        let guarding: Vec<Recorded<C>> = self
             .constraints(kept, Role::Apart)
-            .filter(|recorded| self.classes_of[*recorded].of(Role::Guarded).contains(&kept))
+            .chain(self.constraints(kept, Role::Guarded))
             .cloned()
             .collect();
-        for recorded in both {
-            self.take(&recorded, Role::Guarded, kept);
+        for recorded in guarding {
+            for class in self.classes(&recorded, Role::Guarded) {
+                self.take(&recorded, Role::Guarded, class);
+            }
+            for class in self.classes(&recorded, Role::Apart) {
+                self.guard_below(&recorded, class, &parts);
+            }
         }
         let waiting: Vec<Recorded<C>> = self.constraints(kept, Role::Waited).cloned().collect();
         self.awake.extend(waiting);
-        self.grew(kept, parts);
     }
 
     /// Every constraint not finished.

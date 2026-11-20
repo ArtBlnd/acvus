@@ -3,7 +3,6 @@
 //! that solve over it, live outside this module.
 
 pub mod adjustment;
-pub mod components;
 pub mod constraint;
 pub mod class;
 pub mod domain;
@@ -12,7 +11,7 @@ pub mod refusal;
 pub mod scope;
 pub mod ty;
 
-pub use id::{ClassId, ClosureId, ItemId, ScopeId};
+pub use id::{BrandId, ClassId, ClosureId, ItemId, NameId, ScopeId};
 
 /// The name of a field, a variant, an enum, a module, an extern declaration,
 /// a hole, or a place in the text.

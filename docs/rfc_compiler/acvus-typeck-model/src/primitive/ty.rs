@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{ClosureId, Name};
+use super::{BrandId, ClosureId, Name};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Mutability {
@@ -80,6 +80,9 @@ pub enum Shape<P> {
     Struct(Name, Vec<P>),
     /// `N⟨T̄, ι⟩`. Parts: each argument, and the brand type.
     Extern(Name, Vec<P>, P),
+    /// A brand, by its name: what stands at the brand of an [`Shape::Extern`]
+    /// once it is made. Two of two names are two heads, and do not join.
+    Brand(BrandId),
     Scalar(Scalar),
     String,
     Str,
@@ -92,7 +95,7 @@ pub enum Shape<P> {
 impl<P> Shape<P> {
     /// Each part, with the key that names it, in the order the shape holds
     /// them. Two shapes of one layer give their keys in one order.
-    pub fn places(&self) -> Vec<(PartKey, &P)> {
+    pub fn parts(&self) -> Vec<(PartKey, &P)> {
         let payload = |of: VariantOf, variant: &str| PartKey::Payload(of, Name::new(variant));
         match self {
             Shape::Ref(_, target) => vec![(PartKey::Target, target)],
@@ -139,13 +142,14 @@ impl<P> Shape<P> {
             | Shape::String
             | Shape::Str
             | Shape::Unit
+            | Shape::Brand(_)
             | Shape::Never => Vec::new(),
         }
     }
 
     /// The part `key` names, where the shape has a place for it.
-    pub fn place(&self, key: &PartKey) -> Option<&P> {
-        self.places()
+    pub fn part(&self, key: &PartKey) -> Option<&P> {
+        self.parts()
             .into_iter()
             .find(|(place, _)| place == key)
             .map(|(_, part)| part)
@@ -200,6 +204,7 @@ impl<P> Shape<P> {
             Shape::String => Shape::String,
             Shape::Str => Shape::Str,
             Shape::Unit => Shape::Unit,
+            Shape::Brand(brand) => Shape::Brand(*brand),
             Shape::Never => Shape::Never,
         }
     }
@@ -209,17 +214,27 @@ impl<P> Shape<P> {
     where
         F: FnMut(&PartKey, &P) -> Q,
     {
-        let mut keys = self.places().into_iter().map(|(key, _)| key);
+        let mut keys = self.parts().into_iter().map(|(key, _)| key);
         self.map(|part| {
-            let key = keys.next().expect("`map` visits the parts `places` names, in its order");
+            let key = keys.next().expect("`map` visits the parts `parts` names, in its order");
             f(&key, part)
         })
     }
 
-    /// The constructor and members alone. Two shapes are of one layer where
-    /// these are equal, whatever their parts.
-    pub fn layer(&self) -> Shape<()> {
-        self.map(|_| ())
+    /// As [`Shape::map`], where `f` may fail: the first failure, and no shape.
+    pub fn try_map<Q, E, F>(&self, f: F) -> Result<Shape<Q>, E>
+    where
+        F: FnMut(&P) -> Result<Q, E>,
+    {
+        let parts: Vec<Q> = self.parts().into_iter().map(|(_, part)| part).map(f).collect::<Result<_, _>>()?;
+        let mut parts = parts.into_iter();
+        Ok(self.map(|_| parts.next().expect("`map` visits the parts `parts` names, in its order")))
+    }
+
+    /// Whether `self` and `other` have the same constructor and the same
+    /// members. Their parts are not compared.
+    pub fn eq_ignore_parts<Q>(&self, other: &Shape<Q>) -> bool {
+        self.map(|_| ()) == other.map(|_| ())
     }
 }
 
@@ -243,14 +258,14 @@ where
                 Some(Shape::Enum(name.clone(), united(mine, theirs)))
             }
             (Shape::FnValue(mine), Shape::FnValue(theirs)) => Some(Shape::FnValue(mine.union(theirs).copied().collect())),
-            (mine, theirs) if mine.layer() == theirs.layer() => Some(mine.clone()),
+            (mine, theirs) if mine.eq_ignore_parts(theirs) => Some(mine.clone()),
             _ => None,
         }
     }
 
     /// Whether this head reaches `head` by entering it: their join is `head`.
     pub fn enters(&self, head: &Self) -> bool {
-        self.join(head).is_some_and(|joined| joined.layer() == head.layer())
+        self.join(head).is_some_and(|joined| joined.eq_ignore_parts(head))
     }
 }
 
@@ -338,8 +353,8 @@ mod tests {
         assert_eq!(SHARED.join(SHARED), SHARED);
     }
 
-    /// `map_keyed` pairs what `places` gives with what `map` visits by their
-    /// order, which is one order for every shape of several parts.
+    /// `map_keyed` and `try_map` pair what `parts` gives with what `map` visits
+    /// by their order, which is one order for every shape of several parts.
     #[test]
     fn map_and_places_visit_the_parts_of_a_shape_in_one_order() {
         let named = |names: &[&str]| names.iter().zip(0u32..).map(|(name, part)| (Name::new(*name), part)).collect::<BTreeMap<_, _>>();
@@ -355,8 +370,10 @@ mod tests {
         ];
         for shape in shapes {
             let keyed = shape.map_keyed(|key, part| (key.clone(), *part));
-            let places: Vec<(PartKey, u32)> = shape.places().into_iter().map(|(key, part)| (key, *part)).collect();
-            assert_eq!(keyed.places().into_iter().map(|(_, pair)| pair.clone()).collect::<Vec<_>>(), places);
+            assert_eq!(shape.try_map(|part| Ok::<_, ()>(*part)), Ok(shape.clone()));
+            assert_eq!(shape.try_map(|part| if *part == 1 { Err(*part) } else { Ok(*part) }), Err(1));
+            let places: Vec<(PartKey, u32)> = shape.parts().into_iter().map(|(key, part)| (key, *part)).collect();
+            assert_eq!(keyed.parts().into_iter().map(|(_, pair)| pair.clone()).collect::<Vec<_>>(), places);
         }
     }
 
