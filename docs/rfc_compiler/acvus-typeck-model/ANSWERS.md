@@ -81,6 +81,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 ## fallback
 
 - fixpoint에 닿으면 무조건 fallback한다.
+- fallback은 bound에 아무것도 없어야 한다. 그래서 `!`가 되기도 한다. `pick(0)`에 `pick(i32)`와 `pick(u8)`이 있으면 `0`은 둘을 받았으므로 fallback하지 않고, 정해지지 않아 거절된다.
 
 ## 예
 
