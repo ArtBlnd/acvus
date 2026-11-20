@@ -302,6 +302,35 @@ impl Solving {
         result
     }
 
+    /// `receiver.name(arguments)`: the call of the function with the receiver
+    /// passed first, as written, as its `&mut` or as its `&`: the first of the
+    /// three that reaches a candidate (*Adjustments*). Which it is, is told by
+    /// the receiver's class node, so the call is recorded once that is decided,
+    /// by what records the call it then is: `name(receiver, ..)`,
+    /// `name(&mut receiver, ..)` or `name(&receiver, ..)` written so.
+    ///
+    /// The candidates each take the receiver as their first parameter, and
+    /// `arguments` are the others.
+    pub fn calls_on(&mut self, receiver: (Class, ItemId), candidates: &[Candidate], arguments: &[(Class, ItemId)], at: ItemId) -> Class {
+        let call = self.classes.add();
+        self.classes.join(
+            call,
+            Record {
+                receives: [((candidates.to_vec(), None), Items::from([at]))].into(),
+                ..Record::default()
+            },
+        );
+        let holding = self.holding(receiver.0);
+        let result = self.classes.add();
+        self.classes.relate(Relation::Of, call, None, receiver.0, Items::from([receiver.1]));
+        self.classes.relate(Relation::Reads, call, None, holding, Items::from([at]));
+        self.classes.relate(Relation::Gives, call, None, result, Items::from([at]));
+        for (place, (argument, of_argument)) in arguments.iter().enumerate() {
+            self.classes.relate(Relation::Argument, call, Some(PartKey::Param(place + 1)), *argument, Items::from([*of_argument]));
+        }
+        result
+    }
+
     /// `operand as _`: a class of its own, which is a lower bound of the
     /// operand's class at every depth, and is decided by what it is given
     /// alone (`ANSWERS.md`, `as _`).
@@ -540,6 +569,53 @@ impl Solving {
                     lower = of_result;
                 }
                 self.corresponds(lower, &keys, reach.given, &reach.shape, reach.target_in_class_node, &reach.by);
+            }
+            // A call on a receiver that was told whether its receiver is
+            // borrowed takes its adjustment by the receiver's class node: its
+            // head, or its mutability and its target's head.
+            for (call, borrowed) in decided.receiving {
+                let taking = self.classes.add();
+                self.classes.join(
+                    taking,
+                    Record {
+                        receives: [((call.candidates, Some(borrowed)), call.by.clone())].into(),
+                        ..Record::default()
+                    },
+                );
+                self.classes.relate(Relation::Reads, taking, None, call.receiver.0, call.by.clone());
+                // The parts below the receiver's class node are the parts of
+                // its target where it is a reference, and its own otherwise.
+                let below = match borrowed {
+                    false => call.receiver.0,
+                    true => {
+                        let target = self.classes.add();
+                        self.classes.relate(Relation::Part, call.receiver.0, Some(PartKey::Target), target, call.receiver.1.clone());
+                        self.classes.relate(Relation::Reads, taking, Some(PartKey::Target), target, call.by.clone());
+                        target
+                    }
+                };
+                self.classes.relate(Relation::Changes, taking, None, below, call.by.clone());
+                self.classes.relate(Relation::Receiver, taking, None, call.receiver.0, call.receiver.1);
+                self.classes.relate(Relation::Gives, taking, None, call.result, call.by.clone());
+                for (place, (argument, of_argument)) in call.arguments {
+                    self.classes.relate(Relation::Argument, taking, Some(PartKey::Param(place)), argument, of_argument);
+                }
+            }
+            // A call whose adjustment is taken is recorded as the call that
+            // writes the adjustment out, by what records that call: the lend,
+            // and the use of the function with it passed first.
+            for (call, passed_as) in decided.received {
+                let (Some(at), Some(of_receiver)) = (call.by.first().copied(), call.receiver.1.first().copied()) else {
+                    continue;
+                };
+                let receiver = match passed_as {
+                    None => call.receiver.0,
+                    Some(mutability) => self.lends(mutability, call.receiver.0, of_receiver),
+                };
+                let mut arguments = vec![(receiver, of_receiver)];
+                arguments.extend(call.arguments.values().filter_map(|(argument, by)| Some((*argument, *by.first()?))));
+                let result = self.uses_one_of(&call.candidates, &arguments, at);
+                self.classes.relate(Relation::Same, call.result, None, result, call.by);
             }
             // A use decided as a candidate is recorded as a use of it alone
             // (O14): each class of the candidate is one with the class the

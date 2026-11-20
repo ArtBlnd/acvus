@@ -103,6 +103,14 @@ impl Text {
         (self.solving.uses_one_of(candidates, &passed, at), of_arguments, at)
     }
 
+    /// `receiver.name(arguments)`. Returns the class of the result, the item of
+    /// the receiver, and that of the call.
+    fn call_on<const N: usize>(&mut self, receiver: Class, candidates: &[Candidate], arguments: [Class; N]) -> (Class, ItemId, ItemId) {
+        let passed: Vec<(Class, ItemId)> = arguments.into_iter().map(|argument| (argument, self.at())).collect();
+        let (of_receiver, at) = (self.at(), self.at());
+        (self.solving.calls_on((receiver, of_receiver), candidates, &passed, at), of_receiver, at)
+    }
+
     /// `operand as _`.
     fn taken_as(&mut self, operand: Class) -> Class {
         let at = self.at();
@@ -1149,4 +1157,99 @@ fn a_use_each_argument_reaches_another_candidate_first_is_refused() {
     assert_eq!(chosen(&solving, used), None);
     // The use, and each class its common part puts where the candidates differ.
     assert_eq!(refused_at(&solving, used), [Cause::UndecidedClass; 3]);
+}
+
+/// `a.f()` with `f(&mut A)` and `f(&A)` (*Adjustments*; `ANSWERS.md`): the
+/// receiver as written reaches neither, and its `&mut` reaches the first, so
+/// the call is `f(&mut a)`.
+#[test]
+fn a_receiver_is_passed_as_the_first_of_itself_its_mut_and_its_ref_that_reaches_a_candidate() {
+    let a = || vec_of(scalar(Scalar::U8));
+    let exclusive = || candidate([reference(Mutability::Exclusive, a())], unit());
+    let shared = || candidate([reference(Mutability::Shared, a())], scalar(Scalar::U64));
+    let owned = || candidate([a()], of(Shape::String));
+    let taken = |candidates: &[Candidate]| {
+        let mut text = Text::default();
+        let (receiver, []) = text.call([], a(), []);
+        let (result, _, at) = text.call_on(receiver, candidates, []);
+        let solving = text.solved();
+        assert_eq!(solving.refusals(), []);
+        (solving.adjustments().get(&at).cloned(), solving.ty(result))
+    };
+    // Owned, mut, ref.
+    assert_eq!(taken(&[exclusive(), shared(), owned()]), (None, Some(of(Shape::String))));
+    assert_eq!(taken(&[shared(), exclusive()]), (Some(vec![Adjustment::ReceiverAutoref(Mutability::Exclusive)]), Some(unit())));
+    assert_eq!(taken(&[shared()]), (Some(vec![Adjustment::ReceiverAutoref(Mutability::Shared)]), Some(scalar(Scalar::U64))));
+}
+
+/// A call whose adjustment is taken is the call that writes it out: `a.f(1)`
+/// is solved as `f(&mut a, 1)` written so is (`ANSWERS.md`).
+#[test]
+fn a_call_adjusted_is_solved_as_the_call_that_writes_the_adjustment_out() {
+    let solve = |on_receiver: bool| {
+        let mut text = Text::default();
+        let (new, []) = text.call([], vec_of(hole("T")), []);
+        let a = text.meeting([new]);
+        let one = text.integer();
+        let exclusive = |element: Ty| reference(Mutability::Exclusive, vec_of(element));
+        let candidates = [
+            candidate([exclusive(scalar(Scalar::U8)), scalar(Scalar::U8)], unit()),
+            candidate([exclusive(of(Shape::String)), of(Shape::String)], scalar(Scalar::Bool)),
+        ];
+        let result = match on_receiver {
+            true => text.call_on(a, &candidates, [one]).0,
+            false => {
+                let lent = text.lend(Mutability::Exclusive, a);
+                text.call_one_of(&candidates, [lent, one]).0
+            }
+        };
+        let solving = text.solved();
+        (solving.ty(a), solving.ty(one), solving.ty(result), solving.refusals().len())
+    };
+    assert_eq!(solve(true), (Some(vec_of(scalar(Scalar::U8))), Some(scalar(Scalar::U8)), Some(unit()), 0));
+    assert_eq!(solve(false), solve(true));
+}
+
+/// The adjustment is taken before how a candidate is reached is looked at
+/// (`ANSWERS.md`): `a.f()` with `f(Boxed⟨u8⟩)`, `f(&mut Vec⟨u8⟩)` and the
+/// conversion `boxed: Vec⟨T⟩ → Boxed⟨T⟩`. The receiver as written reaches the
+/// first through the conversion, so it is passed as written, though its `&mut`
+/// reaches the second as it is.
+#[test]
+fn a_receiver_is_passed_as_written_where_that_reaches_a_candidate_by_any_change() {
+    let mut text = Text::default();
+    let boxed = |element: Ty| of(Shape::Extern(Name::new("Boxed"), vec![element], None));
+    text.solving.converts(Name::new("boxed"), vec_of(hole("T")), boxed(hole("T")));
+    let (a, []) = text.call([], vec_of(scalar(Scalar::U8)), []);
+    let candidates = [
+        candidate([boxed(scalar(Scalar::U8))], unit()),
+        candidate([reference(Mutability::Exclusive, vec_of(scalar(Scalar::U8)))], scalar(Scalar::Bool)),
+    ];
+    let (result, of_receiver, at) = text.call_on(a, &candidates, []);
+    let solving = text.solved();
+    assert_eq!(solving.adjustments().get(&at), None);
+    assert_eq!(solving.ty(result), Some(unit()));
+    assert_eq!(solving.changes().1, [(of_receiver, vec![Name::new("boxed")])].into());
+    assert_eq!(solving.refusals(), []);
+}
+
+/// A receiver that is a reference (*Adjustments*, O23): `r.len()` with `r` a
+/// `&mut Vec⟨u8⟩` and `len(&Vec⟨u8⟩)`. Neither it nor its `&mut`, which is a
+/// `&mut Vec⟨u8⟩` too, is what `len` takes, and its `&` is. With `r` a
+/// `&Vec⟨u8⟩` and `push(&mut Vec⟨u8⟩)` neither it, its `&mut` nor its `&`
+/// reaches, as a lend of a shared reference is shared.
+#[test]
+fn a_receiver_that_is_a_reference_is_lent_as_a_lend_of_it_is() {
+    let a = || vec_of(scalar(Scalar::U8));
+    let called = |held: Mutability, parameter: Mutability| {
+        let mut text = Text::default();
+        let (owned, []) = text.call([], a(), []);
+        let r = text.lend(held, owned);
+        let (_, of_receiver, at) = text.call_on(r, &[candidate([reference(parameter, a())], unit())], []);
+        let solving = text.solved();
+        (solving.adjustments().get(&at).cloned(), refused_at(&solving, of_receiver))
+    };
+    assert_eq!(called(Mutability::Exclusive, Mutability::Shared), (Some(vec![Adjustment::ReceiverAutoref(Mutability::Shared)]), vec![]));
+    assert_eq!(called(Mutability::Shared, Mutability::Shared), (None, vec![]));
+    assert_eq!(called(Mutability::Shared, Mutability::Exclusive), (None, vec![Cause::NoChange]));
 }

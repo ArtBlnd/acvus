@@ -16,7 +16,9 @@
 //! - a type given a class as an upper bound, which the class is to reach once
 //!   it is decided (O2, O9);
 //! - a use of several candidates, which is decided as one of them (O15), and
-//!   what it gives the classes of its common part until then (O14).
+//!   what it gives the classes of its common part until then (O14);
+//! - a call on a receiver, which is the call of its receiver as written, of
+//!   its `&mut` or of its `&` (*Adjustments*).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,6 +104,12 @@ pub struct Record {
     /// The uses of whose common part the class is a class that were not
     /// decided when solving ended: the class has no head (O21).
     pub unresolved: Items,
+    /// Of a call on a receiver, and not of a class: the candidates of the
+    /// function called, whose first parameter the receiver is passed to
+    /// (*Adjustments*). With them, whether the receiver is borrowed, once that
+    /// is told: its class node, which the adjustment is taken by, is then its
+    /// head, or its mutability and its target's head.
+    pub receives: BTreeMap<(Vec<Candidate>, Option<bool>), Items>,
 }
 
 /// What a class is decided as: its head, decided once (O4).

@@ -64,6 +64,9 @@ pub enum Relation {
     Like,
     /// From a type given to the class whose parts correspond to the type's
     /// once it is reached, and to the external class whose parts those are.
+    /// Also from a call on a receiver to the class whose parts lie below the
+    /// receiver's class node: the receiver, or its target where it is a
+    /// reference.
     Changes,
     To,
     /// From a use of several candidates to the boundary's class of each
@@ -83,6 +86,13 @@ pub enum Relation {
     /// is decided as is what a candidate writes there, or the candidate is not
     /// the use (O15).
     Fills,
+    /// From a call on a receiver to each argument besides the receiver, by the
+    /// place of its parameter. The call waits on none of them: its adjustment
+    /// is taken by the receiver alone (*Adjustments*).
+    Argument,
+    /// From a call on a receiver that takes its adjustment to the receiver,
+    /// whose class node it is taken by. Nothing waits by it.
+    Receiver,
 }
 
 const fn step(relation: Relation, toward: Toward) -> Step<Relation> {
@@ -113,6 +123,7 @@ impl Join for Record {
         unite(&mut self.uses, other.uses);
         unite(&mut self.offers, other.offers);
         self.unresolved.join(other.unresolved);
+        unite(&mut self.receives, other.receives);
         unite(&mut self.domains, other.domains);
         unite(&mut self.required, other.required);
         unite(&mut self.projections, other.projections);
@@ -223,6 +234,11 @@ impl Class for Record {
             step(Relation::Part, Toward::Source),
             step(Relation::To, Toward::Source),
         ],
+        // What a call on a receiver passes waits on the call: the call is
+        // recorded as a use only once its adjustment is taken, and what the use
+        // gives its arguments it gives only then. So do the parts below the
+        // receiver's class node, as the parts below a type given do.
+        &[step(Relation::Argument, Toward::Source)],
     ];
 
     const WATCHES: &'static [&'static [Step<Relation>]] = &[
@@ -286,7 +302,9 @@ impl Class for Record {
             | Relation::PassesTarget
             | Relation::Common
             | Relation::Open
-            | Relation::Fills => Law {
+            | Relation::Fills
+            | Relation::Argument
+            | Relation::Receiver => Law {
                 edge: false,
                 key: false,
                 cycle: false,
