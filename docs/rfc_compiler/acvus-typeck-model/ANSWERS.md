@@ -15,6 +15,44 @@
 - adjustment와 닿는 순서 중에서는 **adjustment가 먼저**다. 타입 시스템이 아니어도 될 정도로 먼저라서, 2 step으로 풀어도 먼저다. HIR이 생긴다면 HIR이 adjustment를 풀어서 `x.f(..)`를 `f(..x, ..)` 형태로 바꿔 놓을 것이다. syntax sugar를 타입 시스템에서 일관적으로 풀기 위한 장치다.
 - **후보에 닿는 순서**는 exact, coercion, casting이다. `f(&mut a)`는 `f(&A)`에도 coercion으로 닿지만, 타입이 먼저 적용되고 그다음에 upper bound coercion이 일어나므로, adjustment와 직교하는 다른 차원에서 일관적이다.
 
+## coercion과 conversion
+
+coercion이든 conversion이든 타입이 완전히 정해진 다음에 적용된다.
+
+1. 타입이 정해질 수 있다 = 정해짐. 이 경우 coercion, conversion 등이 적용된다.
+2. 정해질 수 없어서 upper bound를 보고 정해졌다 = 정해지긴 했으나, upper bound를 후보로 정해졌으니 coercion, conversion이 적용되지 않는다. 단 하나의 upper bound만 있어야 정해진다. LUB는 없다.
+
+정해지는가는 lower bound와 upper bound와 domain의 교집합이 하나만 남느냐다. upper bound의 casting tree는 올라가지 않는다.
+
+- `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이고 `as_slice: &Vec<T> → &[T]`가 있어도 `a`는 정해지지 않는다. 불가능하다.
+- `pick(0)`에서 `pick(i32) -> i32`, `pick(String) -> String`이면 정해진다.
+
+## `as _`
+
+upper bound의 casting tree를 올라가지 않으면 불편하므로, 타입 시스템의 일관성을 맞추고 대신 도구를 하나 추가했다. `as` expr이고, `as _`로 쓴다. `as ..` 자리에 무엇이든 써도 되지만 문법적으로 어떻게 넣을지 확신하지 못해서 `_`만 허용한다.
+
+`as _`는 "기다림의 위치"를 조절하는 손잡이다.
+
+```rust
+let a;
+g(&a);          // g(&[u8])
+h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
+```
+
+`&a as _`에서 `a`는 `_` 때 settle되고 lower bound로 들어가서, 그다음 `g`가 settle된다.
+
+1. `h`에서 upper bound가 하나밖에 없으니 `Vec<u8>`이 settle된다.
+2. 그것이 `a`의 lower bound가 된다.
+3. `g`에 `Vec<u8> -> &[u8]`이 있으니 성립한다.
+
+`_`는 `f(T) -> T`인 identity 함수라고 보면 된다. 이 경우 upper bound가 lower bound로 실제로 변환된다. `as _`는 사실상 둘을 upper bound -> lower bound로 이어진 다른 class로 만든다.
+
+`as Vec<_>`도 같은 원리다. `f(x: T) -> Vec<_> { x }`인 함수이고, 그러면 `x`가 `Vec<_>`의 shape로 미리 정해진다. `as`는 굉장히 단순하게 만들었다.
+
+`as`는 그 타입의 모든 깊이에서 class를 둘로 나누고, 위에서 아래로 lower bound를 갖는다.
+
+`as`는 공리꼴 같은 것이라 매번 새로운 것이 필요하다. coercion과 conversion의 차이도 그것이다. coercion은 그 cast가 계속 만들어질 수 있는 꼴이고, conversion은 아니다. `as`도 마찬가지다. 그래서 `as Vec<_>` 같은 것은 다시 엄밀하게 정의해야 하는데, 아직 그것은 하지 않는다. `_`만 허용하는 이유다.
+
 ## reference
 
 - `&T`에는 Send, Sync 같은 것이 붙지 않는다. 동시성 프리미티브가 아예 없어서 그런 의미론이 없다.

@@ -69,11 +69,10 @@ impl Text {
         (self.solving.projects(operand, PartKey::Field(Name::new(field)), at), at)
     }
 
-    /// `&place` or `&mut place`, of a place whose type has no reference above
-    /// it: the lend writes a reference whose target is the place's class
-    /// (*Lower bounds*, O23).
-    fn lend(&mut self, mutability: Mutability, place: Class) -> Class {
-        self.typed(Shape::Ref(mutability, Some(place)))
+    /// `&operand` or `&mut operand` (*Lower bounds*, O23).
+    fn lend(&mut self, mutability: Mutability, operand: Class) -> Class {
+        let at = self.at();
+        self.solving.lends(mutability, operand, at)
     }
 
     /// `{field: value, ..}`.
@@ -519,5 +518,67 @@ fn a_projection_of_what_a_projection_names_waits_on_it() {
     assert_eq!(solving.ty(y), Some(scalar(Scalar::U8)));
     assert_eq!(solving.adjustments(), Adjustments::from([(second, vec![Adjustment::Deref])]));
     assert!(!solving.adjustments().contains_key(&first));
+    assert_eq!(solving.refusals(), []);
+}
+
+fn reference(mutability: Mutability, target: Ty) -> Ty {
+    of(Shape::Ref(mutability, target))
+}
+
+/// `let x = 1u8; let y = 2; let r = if c { &x } else { &y };` (O6, O23, *Lower
+/// bounds*): the targets of the two lends are one type, so `y` is `u8`. `x`
+/// and `y` are lent before their heads are decided, and decided as one class.
+#[test]
+fn the_targets_of_lends_that_meet_are_one_class_before_either_is_decided() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let x = text.meeting([one]);
+    let two = text.integer();
+    let y = text.meeting([two]);
+    let of_x = text.lend(Mutability::Shared, x);
+    let of_y = text.lend(Mutability::Shared, y);
+    let r = text.meeting([of_x, of_y]);
+    let solving = text.solved();
+    assert_eq!(number(&solving, x), number(&solving, y));
+    assert_eq!(solving.ty(y), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.ty(two), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.ty(r), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// O23: a lend's target is its operand's type with the references above it
+/// taken off, and it is exclusive where it and every reference taken off are.
+#[test]
+fn a_lend_of_a_reference_takes_the_reference_off() {
+    for (outer, inner, lent) in [
+        (Mutability::Shared, Mutability::Shared, Mutability::Shared),
+        (Mutability::Shared, Mutability::Exclusive, Mutability::Shared),
+        (Mutability::Exclusive, Mutability::Shared, Mutability::Shared),
+        (Mutability::Exclusive, Mutability::Exclusive, Mutability::Exclusive),
+    ] {
+        let mut text = Text::default();
+        let x = text.typed(Shape::Scalar(Scalar::U8));
+        let r = text.lend(inner, x);
+        let again = text.lend(outer, r);
+        let solving = text.solved();
+        assert_eq!(solving.ty(again), Some(reference(lent, scalar(Scalar::U8))), "`{outer:?}` of `{inner:?}`");
+        assert_eq!(solving.ty(r), Some(reference(inner, scalar(Scalar::U8))), "the operand keeps its own class");
+        assert_eq!(solving.refusals(), []);
+    }
+}
+
+/// O23: a lend of what a projection names. `&o.f` where `o` is `{f: &u8}` is
+/// `&u8`: the field is borrowed, which is told only once the projection is of
+/// `o`.
+#[test]
+fn a_lend_of_what_a_projection_names_waits_to_be_told_what_it_is() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U8));
+    let lent = text.lend(Mutability::Shared, one);
+    let o = text.object([("f", Some(lent))]);
+    let (field, _) = text.field(o, "f");
+    let again = text.lend(Mutability::Exclusive, field);
+    let solving = text.solved();
+    assert_eq!(solving.ty(again), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
     assert_eq!(solving.refusals(), []);
 }

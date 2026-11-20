@@ -15,10 +15,10 @@ mod tests;
 
 use crate::primitive::ItemId;
 use crate::primitive::adjustment::Adjustments;
-use crate::primitive::class::{Head, Items, Record};
+use crate::primitive::class::{Head, Held, Items, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::Id;
-use crate::primitive::ty::{PartKey, Shape, Ty};
+use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
 use crate::store::classes::{Classes, Node, Snapshot};
 
 pub use graph::Relation;
@@ -50,6 +50,13 @@ impl Solving {
     /// has a payload.
     pub fn writes(&mut self, class: Class, shape: &Shape<Option<Class>>, at: ItemId) {
         let head: Head = shape.map(|_| ());
+        // A type tells whether its values are borrowed, but for `!`, which
+        // enters every type.
+        match head {
+            Shape::Never => {}
+            Shape::Ref(..) => self.tells(class, Held::Borrowed, at),
+            _ => self.tells(class, Held::Owned, at),
+        }
         self.classes.join(
             class,
             Record {
@@ -63,8 +70,10 @@ impl Solving {
         }
     }
 
-    /// A literal with no suffix registers `domain` in `class` (*Domains*).
+    /// A literal with no suffix registers `domain` in `class` (*Domains*). A
+    /// domain holds scalars alone, so its values are owned.
     pub fn registers(&mut self, class: Class, domain: Domain, at: ItemId) {
+        self.tells(class, Held::Owned, at);
         self.classes.join(
             class,
             Record {
@@ -83,9 +92,29 @@ impl Solving {
     /// `*reference`: a Deref records the structural constraint "a reference to
     /// `τ`" on its operand, and names `τ` (*Structural constraints*, O7).
     pub fn derefs(&mut self, reference: Class, at: ItemId) -> Class {
+        self.tells(reference, Held::Borrowed, at);
         let target = self.classes.add();
         self.part(reference, PartKey::Target, target, at);
         target
+    }
+
+    /// `&operand` or `&mut operand`: a lend gives a reference whose target is
+    /// the operand's type with the references above it taken off, exclusive
+    /// where `mutability` and every reference taken off are (O23). Whether
+    /// there is one to take off is told by whether the operand is borrowed, so
+    /// the lend is recorded once that is decided, by what records the text it
+    /// then is: the reference written, of an owned operand, and the operand
+    /// entering the reference, which is the reborrow (O10), of a borrowed one.
+    pub fn lends(&mut self, mutability: Mutability, operand: Class, at: ItemId) -> Class {
+        let lend = self.classes.add();
+        self.classes.join(
+            lend,
+            Record {
+                lends: [(mutability, Items::from([at]))].into(),
+                ..Record::default()
+            },
+        );
+        self.of(lend, operand, at)
     }
 
     /// `operand.f`, `operand.0`, `operand[i]`, or the payload a pattern names:
@@ -98,7 +127,7 @@ impl Solving {
     /// target.
     pub fn projects(&mut self, operand: Class, key: PartKey, at: ItemId) -> Class {
         assert!(key != PartKey::Target, "a Deref is recorded as it is written, and takes no adjustment");
-        let (projection, part) = (self.classes.add(), self.classes.add());
+        let projection = self.classes.add();
         self.classes.join(
             projection,
             Record {
@@ -106,9 +135,37 @@ impl Solving {
                 ..Record::default()
             },
         );
-        self.classes.relate(Relation::Reads, projection, None, operand, Items::from([at]));
-        self.classes.relate(Relation::Gives, projection, None, part, Items::from([at]));
-        part
+        self.of(projection, operand, at)
+    }
+
+    /// Makes `node`, a projection or a lend, of `operand`: it reads whether
+    /// the operand is borrowed, and gives the class returned.
+    fn of(&mut self, node: Class, operand: Class, at: ItemId) -> Class {
+        let (holding, given) = (self.holding(operand), self.classes.add());
+        self.classes.relate(Relation::Of, node, None, operand, Items::from([at]));
+        self.classes.relate(Relation::Reads, node, None, holding, Items::from([at]));
+        self.classes.relate(Relation::Gives, node, None, given, Items::from([at]));
+        given
+    }
+
+    /// What tells whether the values of `class` are owned or borrowed. A class
+    /// has one, so each one made of it is that one.
+    fn holding(&mut self, class: Class) -> Class {
+        let holding = self.classes.add();
+        self.classes.relate(Relation::Holding, class, None, holding, Items::new());
+        holding
+    }
+
+    /// `at` tells that the values of `class` are `held`.
+    fn tells(&mut self, class: Class, held: Held, at: ItemId) {
+        let holding = self.holding(class);
+        self.classes.join(
+            holding,
+            Record {
+                held: [(held, Items::from([at]))].into(),
+                ..Record::default()
+            },
+        );
     }
 
     /// The structural constraint that `class` has the part of `key`, which is
@@ -146,6 +203,20 @@ impl Solving {
                     false => projected.operand,
                 };
                 self.part(of, projected.key, projected.part, projected.at);
+            }
+            // And so is a lend: of an owned operand it writes the reference to
+            // it, and of a borrowed one it is the reborrow of the operand,
+            // shared where the lend is.
+            for lent in decided.lent {
+                match lent.borrowed {
+                    false => self.writes(lent.reference, &Shape::Ref(lent.mutability, Some(lent.operand)), lent.at),
+                    true => {
+                        self.enters(lent.operand, lent.reference, lent.at);
+                        if lent.mutability == Mutability::Shared {
+                            self.writes(lent.reference, &Shape::Ref(Mutability::Shared, None), lent.at);
+                        }
+                    }
+                }
             }
         }
     }

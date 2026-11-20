@@ -25,12 +25,27 @@ pub enum Relation {
     /// From a class to a class it is a lower bound of (O1, and O2 where the
     /// parameter is a hole).
     Enter,
-    /// From a projection to its operand: the class whose head tells what the
-    /// projection is of (*Adjustments*).
+    /// From a class to what tells whether its values are owned or borrowed.
+    ///
+    /// A value that enters a class is held as the class is: nothing but the
+    /// reborrow changes a reference within a class (O10), and the reborrow
+    /// leaves it a reference. So the classes that enter one another have one
+    /// such thing.
+    Holding,
+    /// From a projection or a lend to its operand.
+    Of,
+    /// From a projection or a lend to what tells whether its operand is
+    /// borrowed: that tells what the projection or the lend is of
+    /// (*Adjustments*, O23).
     Reads,
     /// From a projection to the class of the part it names (*Structural
-    /// constraints*, `τ`).
+    /// constraints*, `τ`), and from a lend to the class of the reference it
+    /// gives.
     Gives,
+}
+
+const fn step(relation: Relation, toward: Toward) -> Step<Relation> {
+    Step { relation, toward }
 }
 
 impl Join for Items {
@@ -55,6 +70,8 @@ impl Join for Record {
         unite(&mut self.domains, other.domains);
         unite(&mut self.required, other.required);
         unite(&mut self.projections, other.projections);
+        unite(&mut self.lends, other.lends);
+        unite(&mut self.held, other.held);
     }
 }
 
@@ -63,6 +80,7 @@ impl Join for Decision {
         unite(&mut self.heads, other.heads);
         unite(&mut self.refused, other.refused);
         unite(&mut self.coerced, other.coerced);
+        unite(&mut self.held, other.held);
         // A projection takes its adjustments once, so the two are the same
         // wherever both have them.
         for (at, adjustments) in other.adjusted {
@@ -84,60 +102,48 @@ impl Class for Record {
         // and they are then one with the parts of each class it enters: so what
         // enters a part is told only once the class that has it, and the
         // classes that one waits on, are decided.
-        &[Step {
-            relation: Relation::Part,
-            toward: Toward::Source,
-        }],
+        &[step(Relation::Part, Toward::Source)],
         // A class waits on its lower bounds: its head is the join of the heads
         // they give (O6, O18).
-        &[Step {
-            relation: Relation::Enter,
-            toward: Toward::Source,
-        }],
+        &[step(Relation::Enter, Toward::Source)],
         // And on the classes it is a lower bound of: where nothing enters it,
         // they give it its head (O17, O19).
-        &[Step {
-            relation: Relation::Enter,
-            toward: Toward::Target,
-        }],
-        // A projection waits on its operand: what it is of is told by the
-        // operand's head (*Adjustments*).
-        &[Step {
-            relation: Relation::Reads,
-            toward: Toward::Target,
-        }],
-        // The class a projection names waits on the projection: only then is
-        // it the part of a class, and one with the part that class has.
-        &[Step {
-            relation: Relation::Gives,
-            toward: Toward::Source,
-        }],
-        // A part of the operand waits on the projection, which may name it.
+        &[step(Relation::Enter, Toward::Target)],
+        // A projection or a lend waits on what tells whether its operand is
+        // borrowed (*Adjustments*, O23). It waits on no head.
+        &[step(Relation::Reads, Toward::Target)],
+        // The class a projection or a lend gives waits on it: only then is it
+        // the part of a class, or written a reference.
+        &[step(Relation::Gives, Toward::Source)],
+        // The operand waits on it: a lend makes the operand, or its target, the
+        // target of a reference, and one with the other targets of the classes
+        // that reference enters.
+        &[step(Relation::Of, Toward::Source)],
+        // A part of the operand waits on it, as a projection may name that part,
+        // and so does a part of the operand's target.
+        &[step(Relation::Part, Toward::Source), step(Relation::Of, Toward::Source)],
         &[
-            Step {
-                relation: Relation::Part,
-                toward: Toward::Source,
-            },
-            Step {
-                relation: Relation::Reads,
-                toward: Toward::Source,
-            },
+            step(Relation::Part, Toward::Source),
+            step(Relation::Part, Toward::Source),
+            step(Relation::Of, Toward::Source),
         ],
-        // And so does a part of the operand's target, which the projection is
-        // of where the operand is a reference.
+        // Whether a class is borrowed is told once the class is one with every
+        // class it is to be one with: so what tells it waits on what the class
+        // waits on to be that. A class is made one with another by what gives
+        // it, by the class it is a part of, and by what a part of that class
+        // waits on.
+        &[step(Relation::Holding, Toward::Source), step(Relation::Gives, Toward::Source)],
+        &[step(Relation::Holding, Toward::Source), step(Relation::Part, Toward::Source)],
         &[
-            Step {
-                relation: Relation::Part,
-                toward: Toward::Source,
-            },
-            Step {
-                relation: Relation::Part,
-                toward: Toward::Source,
-            },
-            Step {
-                relation: Relation::Reads,
-                toward: Toward::Source,
-            },
+            step(Relation::Holding, Toward::Source),
+            step(Relation::Part, Toward::Source),
+            step(Relation::Of, Toward::Source),
+        ],
+        &[
+            step(Relation::Holding, Toward::Source),
+            step(Relation::Part, Toward::Source),
+            step(Relation::Part, Toward::Source),
+            step(Relation::Of, Toward::Source),
         ],
     ];
 
@@ -158,8 +164,17 @@ impl Class for Record {
                 cycle: true,
                 along: &[],
             },
-            // A projection makes no classes one by what it reads or names.
-            Relation::Reads | Relation::Gives => Law {
+            // The classes that enter one another are held alike, so what tells
+            // it of one tells it of the other.
+            Relation::Holding => Law {
+                edge: false,
+                key: true,
+                cycle: false,
+                along: &[Relation::Enter],
+            },
+            // A projection or a lend makes no classes one by what it is of,
+            // reads or gives.
+            Relation::Of | Relation::Reads | Relation::Gives => Law {
                 edge: false,
                 key: false,
                 cycle: false,

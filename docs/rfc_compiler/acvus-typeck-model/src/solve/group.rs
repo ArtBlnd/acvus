@@ -6,14 +6,17 @@
 //! it was until then. A class that takes its head from its upper bounds (O19)
 //! has its parts only once it is decided and put back, and they make classes
 //! one: so where one does, what is decided so far is given, and the members
-//! with no head yet are decided when they are taken again. A projection is of
-//! a class only once its adjustment is taken and put back, and it is the same.
+//! with no head yet are decided when they are taken again. A projection or a
+//! lend is of a class only once it is decided and put back, and it is the same.
+//!
+//! Three kinds of thing are taken: classes, what tells whether a class is
+//! borrowed, and projections and lends. Each is decided by its own rule.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::primitive::ItemId;
 use crate::primitive::adjustment::{Adjustment, Subtyping};
-use crate::primitive::class::{Decision, Head, Items, Record};
+use crate::primitive::class::{Decision, Head, Held, Items, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::refusal::Cause;
 use crate::primitive::ty::{Mutability, PartKey, Shape};
@@ -34,6 +37,19 @@ pub(super) struct Decided {
     pub given: Vec<(Class, Vec<PartKey>, Items)>,
     /// Each projection whose adjustment was taken.
     pub projected: Vec<Projected>,
+    /// Each lend that was told what it lends.
+    pub lent: Vec<Lent>,
+}
+
+/// A lend as whether its operand is borrowed makes it.
+pub(super) struct Lent {
+    pub operand: Class,
+    /// Whether the operand is a reference, which the lend takes off.
+    pub borrowed: bool,
+    pub mutability: Mutability,
+    /// The class of the reference it gives.
+    pub reference: Class,
+    pub at: ItemId,
 }
 
 /// A projection as its adjustment makes it: the text it is.
@@ -67,16 +83,25 @@ struct Group<'a> {
     /// Whether the parts held back are decided as any other class is: nothing
     /// took its head from its upper bounds while they were held back.
     released: bool,
-    /// The members that are projections whose adjustment is not taken, each
-    /// with its operand and the class it names.
-    projections: BTreeMap<Class, (Option<Class>, Option<Class>)>,
-    /// The projections whose adjustment is taken here, each with whether it is
-    /// of its operand's target.
-    adjusted: BTreeMap<Class, bool>,
-    /// The projections of this group that read each class, and those that name
-    /// each class.
-    read_by: BTreeMap<Class, Vec<Class>>,
-    named_by: BTreeMap<Class, Vec<Class>>,
+    /// The members that are projections and lends not decided before.
+    asked: BTreeMap<Class, Asked>,
+    /// Those decided here, each with whether its operand is borrowed.
+    answered: BTreeMap<Class, bool>,
+    /// The projections and lends of this group that are of each class, and
+    /// those that give each class.
+    of: BTreeMap<Class, Vec<Class>>,
+    given_by: BTreeMap<Class, Vec<Class>>,
+    /// The members that tell whether a class is borrowed.
+    holdings: BTreeSet<Class>,
+}
+
+/// A projection or a lend: its operand, what tells whether the operand is
+/// borrowed, and the class it gives.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    operand: Option<Class>,
+    reads: Option<Class>,
+    gives: Option<Class>,
 }
 
 /// The join of `given`, with what registered them all, or none where two of
@@ -95,8 +120,9 @@ impl<'a> Group<'a> {
     fn of(taken: &'a Taken<Record>) -> Self {
         let members: BTreeMap<Class, &Member<Record>> = taken.members().iter().map(|member| (member.node, member)).collect();
         let undecided = members.iter().filter(|(_, member)| member.decision.is_none());
-        let (projections, fresh): (Vec<_>, Vec<_>) = undecided.partition(|(_, member)| !member.record.projections.is_empty());
-        let projections = projections.into_iter().map(|(projection, _)| (*projection, (None, None))).collect();
+        let (asked, fresh): (Vec<_>, Vec<_>) =
+            undecided.partition(|(_, member)| !member.record.projections.is_empty() || !member.record.lends.is_empty());
+        let asked = asked.into_iter().map(|(node, _)| (*node, Asked::default())).collect();
         let fresh: BTreeSet<Class> = fresh.into_iter().map(|(class, _)| *class).collect();
         let heads = members
             .iter()
@@ -117,10 +143,11 @@ impl<'a> Group<'a> {
             given: BTreeSet::new(),
             owners: BTreeMap::new(),
             released: false,
-            projections,
-            adjusted: BTreeMap::new(),
-            read_by: BTreeMap::new(),
-            named_by: BTreeMap::new(),
+            asked,
+            answered: BTreeMap::new(),
+            of: BTreeMap::new(),
+            given_by: BTreeMap::new(),
+            holdings: BTreeSet::new(),
         };
         for edge in taken.edges() {
             match edge.relation {
@@ -134,17 +161,29 @@ impl<'a> Group<'a> {
                 // are one, and that is told before a class is decided.
                 Relation::Part if edge.source == edge.target => {}
                 Relation::Part => group.owners.entry(edge.target).or_default().push(edge.source),
-                // A projection decided before reads and names nothing more.
+                // What a class's holding edge leads to is no class.
+                Relation::Holding => {
+                    if group.members.contains_key(&edge.target) {
+                        group.fresh.remove(&edge.target);
+                        group.holdings.insert(edge.target);
+                    }
+                }
+                // A projection or a lend decided before is of nothing more.
+                Relation::Of => {
+                    if let Some(asked) = group.asked.get_mut(&edge.source) {
+                        asked.operand = Some(edge.target);
+                        group.of.entry(edge.target).or_default().push(edge.source);
+                    }
+                }
                 Relation::Reads => {
-                    if let Some((operand, _)) = group.projections.get_mut(&edge.source) {
-                        *operand = Some(edge.target);
-                        group.read_by.entry(edge.target).or_default().push(edge.source);
+                    if let Some(asked) = group.asked.get_mut(&edge.source) {
+                        asked.reads = Some(edge.target);
                     }
                 }
                 Relation::Gives => {
-                    if let Some((_, part)) = group.projections.get_mut(&edge.source) {
-                        *part = Some(edge.target);
-                        group.named_by.entry(edge.target).or_default().push(edge.source);
+                    if let Some(asked) = group.asked.get_mut(&edge.source) {
+                        asked.gives = Some(edge.target);
+                        group.given_by.entry(edge.target).or_default().push(edge.source);
                     }
                 }
             }
@@ -268,28 +307,41 @@ impl<'a> Group<'a> {
         reached.into_iter().any(|lower| lower != class && self.undecided(lower) && !self.is_entered(lower))
     }
 
-    /// Whether `class` waits on a projection of this group: one that names it,
-    /// or one that reads a class it is a part of, or a part of a part of. What
-    /// the class is one with is told only once that projection is of a class.
-    fn awaits_projection(&self, class: Class) -> bool {
-        let read = |class: &Class| self.read_by.contains_key(class);
+    /// Whether `class` waits on a projection or a lend of this group: one that
+    /// gives it, or one that is of it, of a class it is a part of, or of a
+    /// class it is a part of a part of. What the class is one with is told only
+    /// once that one is decided and put back.
+    fn awaits_asked(&self, class: Class) -> bool {
+        let of = |class: &Class| self.of.contains_key(class);
         let owners = |class: &Class| self.owners.get(class).into_iter().flatten();
-        self.named_by.contains_key(&class) || owners(&class).any(|owner| read(owner) || owners(owner).any(read))
+        self.given_by.contains_key(&class) || of(&class) || owners(&class).any(|owner| of(owner) || owners(owner).any(of))
     }
 
-    /// Whether the projection that reads `operand` is of the operand's target,
-    /// or none where the operand is not decided yet. An operand decided with no
-    /// one head is no reference, so the projection is of the operand as the
-    /// text writes it.
-    fn through(&self, operand: Class) -> Option<bool> {
-        if let Some(head) = self.head(operand) {
-            return Some(matches!(head, Shape::Ref(..)));
+    /// What `holding` tells: whether the values of its class are owned or
+    /// borrowed, each with what tells it. Where nothing tells either, they are
+    /// owned: a class is of references only where a lend, a Deref or a type
+    /// written says so.
+    fn tells(&self, holding: Class) -> BTreeMap<Held, Items> {
+        let member = self.members.get(&holding);
+        let mut held = member.and_then(|member| member.decision.as_ref()).map_or_else(BTreeMap::new, |decided| decided.held.clone());
+        for (told, by) in member.into_iter().flat_map(|member| &member.record.held) {
+            held.entry(*told).or_default().extend(by.iter().copied());
         }
-        let decided = match self.members.contains_key(&operand) {
-            true => !self.undecided(operand),
-            false => self.taken.waited(operand).is_some(),
+        if held.is_empty() {
+            held.insert(Held::Owned, Items::new());
+        }
+        held
+    }
+
+    /// Whether the operand `holding` tells of is borrowed, or none where that
+    /// is not decided. An operand told both is taken as owned, as the text
+    /// writes it.
+    fn borrowed(&self, holding: Class) -> Option<bool> {
+        let held = match self.members.contains_key(&holding) {
+            true => self.tells(holding),
+            false => self.taken.waited(holding)?.held.clone(),
         };
-        decided.then_some(false)
+        Some(held.contains_key(&Held::Borrowed) && !held.contains_key(&Held::Owned))
     }
 
     /// Gives `class` its head. A head is taken once and never taken back (O4):
@@ -311,7 +363,7 @@ impl<'a> Group<'a> {
             // lower bounds give, once each has given its head.
             let mut settled = false;
             for class in self.fresh.clone() {
-                if !self.undecided(class) || !self.is_entered(class) || self.is_held_back(class) || self.awaits_projection(class) {
+                if !self.undecided(class) || !self.is_entered(class) || self.is_held_back(class) || self.awaits_asked(class) {
                     continue;
                 }
                 let Some(given) = self.entered(class) else {
@@ -338,39 +390,35 @@ impl<'a> Group<'a> {
                 continue;
             }
 
-            // A projection takes its adjustment once its operand is decided
-            // (*Adjustments*). What it is then of is given the classes once this
-            // is put back, so nothing more is decided here.
-            let adjusted: Vec<(Class, bool)> = self
-                .projections
-                .iter()
-                .filter_map(|(projection, (operand, _))| Some((*projection, self.through((*operand)?)?)))
-                .collect();
-            if !adjusted.is_empty() {
-                self.adjusted.extend(adjusted);
+            // A projection or a lend is decided once whether its operand is
+            // borrowed is (*Adjustments*, O23). What it is then of is given the
+            // classes once this is put back, so nothing more is decided here.
+            let answered: Vec<(Class, bool)> =
+                self.asked.iter().filter_map(|(node, asked)| Some((*node, self.borrowed(asked.reads?)?))).collect();
+            if !answered.is_empty() {
+                self.answered.extend(answered);
                 return false;
             }
 
-            // O19: at the fixpoint, a class nothing enters takes the one head,
-            // of those its upper bounds give it and in its domain, that goes to
-            // every one of them, all at once. A class they give no head is of
-            // the domain dimension (O17).
+            // O19: at the fixpoint, a class nothing enters takes the head its
+            // upper bounds give it, all at once: the one head that every one of
+            // them gives and its domain holds. It is that head as it is given:
+            // no change is made to reach an upper bound, and two that give two
+            // heads give none (`ANSWERS.md`, coercion과 conversion). A class
+            // they give no head is of the domain dimension (O17).
             let mut taking = Vec::new();
             let mut falling = Vec::new();
-            let nothing_enters = |class: &Class| self.undecided(*class) && !self.is_entered(*class) && !self.awaits_projection(*class);
+            let nothing_enters = |class: &Class| self.undecided(*class) && !self.is_entered(*class) && !self.awaits_asked(*class);
             for class in self.fresh.iter().copied().filter(nothing_enters) {
                 let given = self.given(class);
                 if given.is_empty() {
                     falling.push(class);
                     continue;
                 }
-                let domain = self.domain(class);
-                let going: BTreeSet<&Head> = given
-                    .iter()
-                    .filter(|head| Self::holds(domain.as_ref(), head) && given.iter().all(|upper| head.enters(upper)))
-                    .collect();
-                if let Some(head) = going.first()
-                    && going.len() == 1
+                let one: BTreeSet<&Head> = given.iter().collect();
+                if let Some(head) = one.first()
+                    && one.len() == 1
+                    && Self::holds(self.domain(class).as_ref(), head)
                 {
                     taking.push((class, (*head).clone()));
                 }
@@ -410,18 +458,33 @@ impl<'a> Group<'a> {
     /// is left as it was, and so decided as none.
     fn decision(&self, class: Class, all: bool) -> Option<Decision> {
         let member = self.members[&class];
-        if self.projections.contains_key(&class) {
-            let at = member.record.projections.values().flatten().copied();
-            return match self.adjusted.get(&class) {
+        if self.holdings.contains(&class) || member.decision.as_ref().is_some_and(|decided| !decided.held.is_empty()) {
+            let held = self.tells(class);
+            // A class told both owned and borrowed is of two head classes.
+            let refused = match held.len() {
+                1 => BTreeMap::new(),
+                _ => BTreeMap::from([(Cause::Mismatch, held.values().flatten().copied().collect())]),
+            };
+            return Some(Decision {
+                held,
+                refused,
+                ..Decision::default()
+            });
+        }
+        if self.asked.contains_key(&class) {
+            let projecting = member.record.projections.values().flatten().copied();
+            let at = || member.record.projections.values().chain(member.record.lends.values()).flatten().copied();
+            return match self.answered.get(&class) {
                 // O24: a projection records the adjustment it takes.
                 Some(true) => Some(Decision {
-                    adjusted: at.map(|at| (at, vec![Adjustment::Deref])).collect(),
+                    adjusted: projecting.map(|at| (at, vec![Adjustment::Deref])).collect(),
                     ..Decision::default()
                 }),
                 Some(false) => Some(Decision::default()),
-                // Its operand is decided when nothing more is, and so is not.
+                // Whether its operand is borrowed is told when nothing more is,
+                // and so is not.
                 None if all => Some(Decision {
-                    refused: BTreeMap::from([(Cause::UndecidedClass, at.collect())]),
+                    refused: BTreeMap::from([(Cause::UndecidedClass, at().collect())]),
                     ..Decision::default()
                 }),
                 None => None,
@@ -503,17 +566,28 @@ pub(super) fn decide(taken: &Taken<Record>) -> Decided {
             (*class, head.parts().into_iter().map(|(key, ())| key).collect(), by.clone())
         })
         .collect();
-    let mut projected = Vec::new();
-    for (projection, through) in &group.adjusted {
-        let (Some(operand), Some(part)) = group.projections[projection] else {
+    let (mut projected, mut lent) = (Vec::new(), Vec::new());
+    for (node, borrowed) in &group.answered {
+        let asked = group.asked[node];
+        let (Some(operand), Some(gives)) = (asked.operand, asked.gives) else {
             continue;
         };
-        for (key, by) in &group.members[projection].record.projections {
+        let record = &group.members[node].record;
+        for (key, by) in &record.projections {
             projected.extend(by.iter().map(|at| Projected {
                 operand,
-                through: *through,
+                through: *borrowed,
                 key: key.clone(),
-                part,
+                part: gives,
+                at: *at,
+            }));
+        }
+        for (mutability, by) in &record.lends {
+            lent.extend(by.iter().map(|at| Lent {
+                operand,
+                borrowed: *borrowed,
+                mutability: *mutability,
+                reference: gives,
                 at: *at,
             }));
         }
@@ -522,5 +596,6 @@ pub(super) fn decide(taken: &Taken<Record>) -> Decided {
         decisions: group.members.keys().map(|class| (*class, group.decision(*class, all))).collect(),
         given,
         projected,
+        lent,
     }
 }

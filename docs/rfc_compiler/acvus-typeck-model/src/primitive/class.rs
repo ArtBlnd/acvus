@@ -6,10 +6,13 @@
 //! its lower bounds that are classes, its upper bounds and its parts, is no
 //! field: it is an edge between the two, which whoever holds the classes keeps.
 //!
-//! What the text gives that is of no class yet is recorded and decided as a
-//! class is, in a record and a decision of its own: a projection whose operand
-//! is not decided is of the operand or of its target, and which is told by the
-//! operand's head (*Adjustments*).
+//! What the text gives that is of no class is recorded and decided as a class
+//! is, in a record and a decision of its own:
+//!
+//! - whether the values of a class are owned or borrowed, which is told before
+//!   the head of the class is, and by less;
+//! - a projection or a lend, which is of its operand or of its operand's
+//!   target, by whether the operand is borrowed (*Adjustments*, O23).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +20,7 @@ use super::ItemId;
 use super::adjustment::{Adjustments, Subtyping};
 use super::domain::Domain;
 use super::refusal::Cause;
-use super::ty::{PartKey, Shape};
+use super::ty::{Mutability, PartKey, Shape};
 
 /// What registered something, kept so that a refusal names it (*Constraints*,
 /// O22).
@@ -26,6 +29,15 @@ pub type Items = BTreeSet<ItemId>;
 /// A head: a type's constructor and its members (*Types*). Each part is a class
 /// of its own, so a head holds none.
 pub type Head = Shape<()>;
+
+/// Whether a value is owned or borrowed. It is all a reference means besides
+/// whether it is shared: there is no pointer and no address (`ANSWERS.md`,
+/// reference).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Held {
+    Owned,
+    Borrowed,
+}
 
 /// What is recorded of a class before it is decided. Solving only adds to it
 /// (O4).
@@ -44,6 +56,14 @@ pub struct Record {
     /// Deref. It is of its operand's target where the operand is a reference,
     /// and of its operand otherwise (*Adjustments*, the auto-deref).
     pub projections: BTreeMap<PartKey, Items>,
+    /// Of a lend and not of a class: the mutability it writes, `&` or `&mut`.
+    /// Its target is its operand's type with the references above it taken
+    /// off (O23).
+    pub lends: BTreeMap<Mutability, Items>,
+    /// Of what tells whether the values of a class are owned or borrowed, and
+    /// not of a class: each thing that tells it, a type the text writes or a
+    /// Deref.
+    pub held: BTreeMap<Held, Items>,
 }
 
 /// What a class is decided as: its head, decided once (O4).
@@ -63,6 +83,9 @@ pub struct Decision {
     pub coerced: BTreeMap<Subtyping, Items>,
     /// Of a projection: the adjustments it takes (O24).
     pub adjusted: Adjustments,
+    /// Of what tells whether the values of a class are owned or borrowed:
+    /// which they are. A class told both is refused (O22).
+    pub held: BTreeMap<Held, Items>,
 }
 
 impl Decision {
