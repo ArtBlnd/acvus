@@ -29,6 +29,7 @@ use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
 use crate::store::classes::{Member, Node, Taken};
 
 use super::change::{self, Change, Conversion, Node as ClassNode, Tier};
+use super::common;
 use super::graph::Relation;
 
 type Class = Node<Record>;
@@ -88,6 +89,9 @@ pub(super) struct Reach {
     /// type writes it.
     pub given: Class,
     pub shape: Shape<Ty>,
+    /// Whether the type's target is of its class node and not below it: the
+    /// type is a reference to a hole's class, reached at a boundary.
+    pub target_in_class_node: bool,
     pub change: Change,
     pub by: Items,
 }
@@ -155,6 +159,8 @@ struct Group<'a> {
     taken_as: BTreeMap<Class, Vec<(Class, &'a Items)>>,
     /// The members that are what a use gives until it is decided.
     offers: BTreeSet<Class>,
+    /// The uses of whose common part each class is a class.
+    opened_by: BTreeMap<Class, Vec<Class>>,
 }
 
 /// A projection, a lend or a type given: what it is of, what it reads by the
@@ -175,6 +181,9 @@ struct Asked {
     targets: BTreeMap<usize, Class>,
     commons: BTreeMap<PartKey, Class>,
     opens: Vec<Class>,
+    /// Of a use: the classes that stand where its candidates differ, by the
+    /// place of the difference.
+    fills: BTreeMap<usize, Vec<Class>>,
 }
 
 /// What a projection, a lend or a type given is decided as.
@@ -243,6 +252,7 @@ impl<'a> Group<'a> {
             likes: BTreeMap::new(),
             taken_as: BTreeMap::new(),
             offers,
+            opened_by: BTreeMap::new(),
         };
         for edge in taken.edges() {
             match edge.relation {
@@ -283,12 +293,15 @@ impl<'a> Group<'a> {
                 // The parts below a type given wait on it in the classes, and
                 // are no members with it.
                 Relation::Changes => {}
-                Relation::Passes | Relation::PassesTarget | Relation::Common | Relation::Open => {
+                Relation::Passes | Relation::PassesTarget | Relation::Common | Relation::Open | Relation::Fills => {
+                    if edge.relation == Relation::Open {
+                        group.opened_by.entry(edge.target).or_default().push(edge.source);
+                    }
                     let Some(asked) = group.asked.get_mut(&edge.source) else {
                         continue;
                     };
                     let place = match &edge.key {
-                        Some(PartKey::Param(place)) => Some(*place),
+                        Some(PartKey::Param(place) | PartKey::Arg(place)) => Some(*place),
                         _ => None,
                     };
                     match (edge.relation, place, &edge.key) {
@@ -303,6 +316,7 @@ impl<'a> Group<'a> {
                             asked.commons.insert(key.clone(), edge.target);
                         }
                         (Relation::Open, _, _) => asked.opens.push(edge.target),
+                        (Relation::Fills, Some(place), _) => asked.fills.entry(place).or_default().push(edge.target),
                         _ => {}
                     }
                 }
@@ -425,6 +439,16 @@ impl<'a> Group<'a> {
         of_classes.chain(of_types).collect()
     }
 
+    /// Whether `class` is a class of the common part of a use not yet decided.
+    /// It joins what enters it only once the use is decided (O14, O18).
+    fn is_open(&self, class: Class) -> bool {
+        let decided = |using: &Class| match self.members.get(using) {
+            Some(member) => member.decision.is_some() || matches!(self.answered.get(using), Some(Answer::Chose(_))),
+            None => self.taken.waited(*using).is_some(),
+        };
+        self.opened_by.get(&class).into_iter().flatten().any(|using| !decided(using))
+    }
+
     /// Whether `class` is of the common part of a use that was not decided.
     fn is_unresolved(&self, class: Class) -> bool {
         self.members.get(&class).is_some_and(|member| !member.record.unresolved.is_empty())
@@ -466,9 +490,26 @@ impl<'a> Group<'a> {
             };
             known.insert(*place, class_node);
         }
+        // A class that stands where the candidates differ, once decided, has
+        // the head a candidate writes there, or that candidate is not the use:
+        // an argument's part, by the equality of a part (O9), and the result,
+        // by equality to the candidate's result type (O15).
+        let differing = common::common(candidates, "").differing;
+        let filled: Vec<(usize, Head)> = asked
+            .fills
+            .iter()
+            .flat_map(|(place, classes)| classes.iter().filter_map(|class| Some((*place, self.head(*class)?))))
+            .collect();
+        let fills = |index: usize| {
+            filled.iter().all(|(place, head)| match differing.get(*place).map(|(_, written)| &written[index]) {
+                Some(Ty::Node(shape)) => shape.map(|_| ()) == *head,
+                Some(Ty::Hole(_)) | None => true,
+            })
+        };
         let reached: Vec<(usize, Vec<Tier>)> = candidates
             .iter()
             .enumerate()
+            .filter(|(index, _)| fills(*index))
             .filter_map(|(index, candidate)| {
                 let tiers: Option<Vec<Tier>> = known
                     .iter()
@@ -601,6 +642,7 @@ impl<'a> Group<'a> {
                 keys: keys(&head),
                 given,
                 shape: (**shape).clone(),
+                target_in_class_node: false,
                 change: Change {
                     coerced: Vec::new(),
                     converted: Vec::new(),
@@ -633,6 +675,7 @@ impl<'a> Group<'a> {
             keys: keys(head),
             given,
             shape: below.clone(),
+            target_in_class_node: matches!(below, Shape::Ref(..)),
             change,
             by: by.clone(),
         })))
@@ -669,7 +712,7 @@ impl<'a> Group<'a> {
             // lower bounds give, once each has given its head.
             let mut settled = false;
             for class in self.fresh.clone() {
-                let held = self.is_held_back(class) || self.awaits_asked(class) || self.is_unresolved(class);
+                let held = self.is_held_back(class) || self.awaits_asked(class) || self.is_unresolved(class) || self.is_open(class);
                 if !self.undecided(class) || !self.is_entered(class) || held {
                     continue;
                 }

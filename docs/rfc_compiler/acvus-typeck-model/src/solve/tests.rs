@@ -1076,3 +1076,77 @@ fn the_common_part_keeps_what_the_candidates_share() {
     assert_eq!(solving.ty(buf), Some(vec_of(scalar(Scalar::U16))));
     assert_eq!(solving.refusals(), []);
 }
+
+/// `take(parse(s));` with `take(u8)`, `parse(&str) -> u8` and `parse(&str) ->
+/// String` (O15, O17): the candidates differ at the result alone. The class of
+/// the result takes `u8` from the type it is passed to, of those the use gives
+/// it, before the use is decided, and the use is the candidate whose result
+/// type that is.
+#[test]
+fn a_use_is_decided_by_what_its_result_is_decided_as() {
+    let mut text = Text::default();
+    let s = text.typed(Shape::Str);
+    let lent = text.lend(Mutability::Shared, s);
+    let parse = |result: Ty| candidate([reference(Mutability::Shared, of(Shape::Str))], result);
+    let (parsed, _, used) = text.call_one_of(&[parse(of(Shape::String)), parse(scalar(Scalar::U8))], [lent]);
+    text.call([scalar(Scalar::U8)], unit(), [parsed]);
+    let solving = text.solved();
+    assert_eq!(chosen(&solving, used), Some(1));
+    assert_eq!(solving.ty(parsed), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `show(Some(0));` with `show(Option⟨i32⟩)` and `show(Option⟨String⟩)` (O9,
+/// O14, O15): the candidates share `Option` and differ below it. The argument
+/// reaches the common part `Option⟨?a⟩`, its payload corresponds to `?a`, and
+/// is given what each candidate writes there: `0` takes `i32`, the one in its
+/// domain, and the use is the candidate that writes `i32` there.
+#[test]
+fn a_use_is_decided_by_a_part_below_what_its_candidates_share() {
+    let mut text = Text::default();
+    let zero = text.integer();
+    let some = text.typed(Shape::Option(Some(zero)));
+    let show = |payload: Ty| candidate([of(Shape::Option(payload))], unit());
+    let (_, _, used) = text.call_one_of(&[show(of(Shape::String)), show(scalar(Scalar::I32))], [some]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(zero), Some(scalar(Scalar::I32)));
+    assert_eq!(chosen(&solving, used), Some(1));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `show(Some(true));` with the same candidates (O15, O22): the payload is
+/// decided by what enters it, and is what neither candidate writes.
+#[test]
+fn a_use_no_candidate_writes_a_part_of_is_refused() {
+    let mut text = Text::default();
+    let truth = text.typed(Shape::Scalar(Scalar::Bool));
+    let some = text.typed(Shape::Option(Some(truth)));
+    let show = |payload: Ty| candidate([of(Shape::Option(payload))], unit());
+    let (_, _, used) = text.call_one_of(&[show(of(Shape::String)), show(scalar(Scalar::I32))], [some]);
+    let solving = text.solved();
+    assert_eq!(chosen(&solving, used), None);
+    assert!(refused_at(&solving, used).contains(&Cause::NoChange));
+}
+
+/// `f(&mut a, &b)` with `f(&mut A, &[u8])` and `f(&A, &Vec⟨u8⟩)` (`ANSWERS.md`):
+/// the first argument reaches the first candidate first, and the second the
+/// second. Neither is the use: what is ambiguous is refused.
+#[test]
+fn a_use_each_argument_reaches_another_candidate_first_is_refused() {
+    let mut text = Text::default();
+    text.declare_slices();
+    let a = || vec_of(scalar(Scalar::U8));
+    let shared = |ty: Ty| reference(Mutability::Shared, ty);
+    let candidates = [
+        candidate([reference(Mutability::Exclusive, a()), shared(slice_of(scalar(Scalar::U8)))], unit()),
+        candidate([shared(a()), shared(a())], unit()),
+    ];
+    let (first, []) = text.call([], a(), []);
+    let (second, []) = text.call([], a(), []);
+    let (of_first, of_second) = (text.lend(Mutability::Exclusive, first), text.lend(Mutability::Shared, second));
+    let (_, _, used) = text.call_one_of(&candidates, [of_first, of_second]);
+    let solving = text.solved();
+    assert_eq!(chosen(&solving, used), None);
+    // The use, and each class its common part puts where the candidates differ.
+    assert_eq!(refused_at(&solving, used), [Cause::UndecidedClass; 3]);
+}

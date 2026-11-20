@@ -75,8 +75,14 @@ pub enum Relation {
     /// at the result (O14).
     Common,
     /// From such a use to each class its common part puts where the candidates
-    /// differ (*Common part*).
+    /// differ, by the place of that class among them (*Common part*).
     Open,
+    /// From such a use to each class that stands where its candidates differ:
+    /// the class the common part puts there, and each part of an argument that
+    /// corresponds to it, by the place of the difference. The head such a class
+    /// is decided as is what a candidate writes there, or the candidate is not
+    /// the use (O15).
+    Fills,
 }
 
 const fn step(relation: Relation, toward: Toward) -> Step<Relation> {
@@ -217,17 +223,22 @@ impl Class for Record {
             step(Relation::Part, Toward::Source),
             step(Relation::To, Toward::Source),
         ],
-        // A class the common part of a use puts where its candidates differ
-        // waits on the use: it is the class the candidate the use is decided as
-        // writes there, and joins what enters it only then (O14, O18).
-        &[step(Relation::Open, Toward::Source)],
     ];
 
-    /// A use is decided by what is decided of its arguments (O15): it watches
-    /// the boundary's class of each and that class's target, and waits on
-    /// neither, as an argument may itself wait on the use.
-    const WATCHES: &'static [&'static [Step<Relation>]] =
-        &[&[step(Relation::Passes, Toward::Target)], &[step(Relation::PassesTarget, Toward::Target)]];
+    const WATCHES: &'static [&'static [Step<Relation>]] = &[
+        // A use is decided by what is decided of its arguments and its result
+        // (O15): it watches the boundary's class of each argument and that
+        // class's target, and each class that stands where its candidates
+        // differ. It waits on none, as each may itself be decided by the use.
+        &[step(Relation::Passes, Toward::Target)],
+        &[step(Relation::PassesTarget, Toward::Target)],
+        &[step(Relation::Fills, Toward::Target)],
+        // A class the common part of a use puts where its candidates differ
+        // joins what enters it only once the use is decided (O14, O18), and
+        // takes a head from above before that where one is given (O17): so it
+        // watches the use, and does not wait on it.
+        &[step(Relation::Open, Toward::Source)],
+    ];
 
     fn law(relation: Relation) -> Law<Relation> {
         match relation {
@@ -274,7 +285,8 @@ impl Class for Record {
             | Relation::Passes
             | Relation::PassesTarget
             | Relation::Common
-            | Relation::Open => Law {
+            | Relation::Open
+            | Relation::Fills => Law {
                 edge: false,
                 key: false,
                 cycle: false,

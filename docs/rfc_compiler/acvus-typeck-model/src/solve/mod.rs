@@ -41,6 +41,12 @@ pub struct Solving {
     classes: Classes<Record>,
     /// The conversions declared (*Changes*).
     conversions: Vec<Conversion>,
+    /// The uses of several candidates recorded, counted.
+    uses: usize,
+    /// Each hole of a class a common part puts where candidates differ, with
+    /// what the use gives there until it is decided, the use, and the place of
+    /// the difference among the use's.
+    differing: BTreeMap<Name, (Class, Class, usize)>,
 }
 
 impl Solving {
@@ -203,7 +209,8 @@ impl Solving {
             return self.uses(&first.parameters, &first.result, arguments, at);
         }
         let by = Items::from([at]);
-        let common = common::common(candidates);
+        self.uses += 1;
+        let common = common::common(candidates, &self.uses.to_string());
         let mut made = BTreeMap::new();
         let using = self.classes.add();
         self.classes.join(
@@ -215,8 +222,7 @@ impl Solving {
         );
         // What the use gives the class put where the candidates differ: what
         // each candidate writes there, every head where one writes a hole.
-        let mut offers = BTreeMap::new();
-        for (hole, written) in &common.differing {
+        for (place, (hole, written)) in common.differing.iter().enumerate() {
             let (offer, open) = (self.classes.add(), self.anew(&Ty::Hole(hole.clone()), &mut made, at));
             let heads = written.iter().map(|ty| match ty {
                 Ty::Node(shape) => Some(shape.map(|_| ())),
@@ -245,56 +251,50 @@ impl Solving {
             {
                 self.tells(offer, *first, at);
             }
-            self.classes.relate(Relation::Open, using, None, open, by.clone());
-            offers.insert(hole.clone(), offer);
+            self.differing.insert(hole.clone(), (offer, using, place));
+            // The class itself is given what the use gives, and takes a head
+            // from above where one is given before the use is decided (O17).
+            self.classes.relate(Relation::Open, using, Some(PartKey::Arg(place)), open, by.clone());
+            self.classes.relate(Relation::Fills, using, Some(PartKey::Arg(place)), open, by.clone());
+            self.classes.relate(Relation::Given, open, None, offer, by.clone());
+            self.like(open, offer);
         }
         for (place, (parameter, (argument, of_argument))) in common.parameters.iter().zip(arguments).enumerate() {
             let class = self.anew(parameter, &mut made, at);
             self.classes.relate(Relation::Common, using, Some(PartKey::Param(place)), class, by.clone());
+            let differs = match parameter {
+                Ty::Hole(hole) => self.differing.get(hole).copied(),
+                Ty::Node(_) => None,
+            };
             // A hole every candidate writes is a hole of the use: the argument
             // enters its class (O2).
-            if let Ty::Hole(hole) = parameter
-                && !offers.contains_key(hole)
-            {
+            if matches!(parameter, Ty::Hole(_)) && differs.is_none() {
                 self.enters(*argument, class, *of_argument);
                 continue;
             }
-            let boundary = self.classes.add();
+            let (boundary, of_boundary) = (self.classes.add(), Items::from([*of_argument]));
             self.enters(*argument, boundary, *of_argument);
-            self.classes.relate(Relation::Passes, using, Some(PartKey::Param(place)), boundary, Items::from([*of_argument]));
+            self.classes.relate(Relation::Passes, using, Some(PartKey::Param(place)), boundary, of_boundary.clone());
             // The class node of a reference reaches its target's constructor,
             // so the use watches the target where a candidate writes one.
             let of_reference = |ty: &Ty| matches!(ty, Ty::Node(shape) if matches!(&**shape, Shape::Ref(_, Ty::Node(_))));
-            let target = candidates.iter().any(|candidate| of_reference(&candidate.parameters[place])).then(|| self.classes.add());
-            if let Some(target) = target {
-                self.classes.relate(Relation::Part, boundary, Some(PartKey::Target), target, by.clone());
-                self.classes.relate(Relation::PassesTarget, using, Some(PartKey::Param(place)), target, by.clone());
+            if candidates.iter().any(|candidate| of_reference(&candidate.parameters[place])) {
+                let target = self.classes.add();
+                self.classes.relate(Relation::Part, boundary, Some(PartKey::Target), target, of_boundary.clone());
+                self.classes.relate(Relation::PassesTarget, using, Some(PartKey::Param(place)), target, of_boundary.clone());
             }
-            match parameter {
-                Ty::Hole(hole) => {
-                    let offer = offers[hole];
-                    self.classes.relate(Relation::Given, boundary, None, offer, by.clone());
+            match differs {
+                // Where the candidates differ at the parameter itself, the
+                // boundary is given what each writes.
+                Some((offer, _, _)) => {
+                    self.classes.relate(Relation::Given, boundary, None, offer, of_boundary);
                     self.like(boundary, offer);
                 }
-                Ty::Node(shape) => {
-                    self.classes.relate(Relation::Given, boundary, None, class, by.clone());
-                    self.like(boundary, class);
-                    let (Shape::Ref(_, of_target), Some(target)) = (&**shape, target) else {
-                        continue;
-                    };
-                    let given = match of_target {
-                        Ty::Hole(hole) => offers.get(hole).copied(),
-                        Ty::Node(_) => {
-                            let given = self.classes.add();
-                            self.classes.relate(Relation::Part, class, Some(PartKey::Target), given, by.clone());
-                            Some(given)
-                        }
-                    };
-                    if let Some(given) = given {
-                        self.classes.relate(Relation::Given, target, None, given, by.clone());
-                        self.like(target, given);
-                    }
-                }
+                // Where they share its constructor, the boundary is given the
+                // common part's parameter as any type: it reaches it, and the
+                // parts below correspond, down to where the candidates differ
+                // (O14).
+                None => self.gives(boundary, class, Reached::Boundary, parameter, &of_boundary),
             }
         }
         let result = self.anew(&common.result, &mut made, at);
@@ -403,7 +403,12 @@ impl Solving {
     /// part of that key of `given`, an external class of the shape `shape`: one
     /// class with a free part, and given an external one as its upper bound at
     /// a part (O9).
-    fn corresponds(&mut self, lower: Class, keys: &[PartKey], given: Class, shape: &Shape<Ty>, by: &Items) {
+    ///
+    /// Where `in_class_node`, the parts are those of a reference whose target
+    /// is of its class node: a change goes by that target, so it need not be
+    /// what a candidate writes there, and a use is not decided by it as by a
+    /// part.
+    fn corresponds(&mut self, lower: Class, keys: &[PartKey], given: Class, shape: &Shape<Ty>, in_class_node: bool, by: &Items) {
         for (key, ty) in shape.parts() {
             if !keys.contains(&key) {
                 continue;
@@ -411,9 +416,25 @@ impl Solving {
             let (of_lower, of_given) = (self.classes.add(), self.classes.add());
             self.classes.relate(Relation::Part, lower, Some(key.clone()), of_lower, by.clone());
             self.classes.relate(Relation::Part, given, Some(key), of_given, by.clone());
-            match ty {
-                Ty::Hole(_) => self.classes.relate(Relation::Same, of_lower, None, of_given, by.clone()),
-                Ty::Node(_) => self.gives(of_lower, of_given, Reached::Part, ty, by),
+            let differs = match ty {
+                Ty::Hole(hole) => self.differing.get(hole).copied(),
+                Ty::Node(_) => None,
+            };
+            match (ty, differs) {
+                // A class the common part of a use puts where its candidates
+                // differ: the part is given what the use gives there, and
+                // stands there for the use, which is decided by its head. It
+                // is one with the class of the candidate once the use is
+                // decided as it, and with no class before (O14).
+                (_, Some((offer, using, place))) => {
+                    self.classes.relate(Relation::Given, of_lower, None, offer, by.clone());
+                    self.like(of_lower, offer);
+                    if !in_class_node {
+                        self.classes.relate(Relation::Fills, using, Some(PartKey::Arg(place)), of_lower, by.clone());
+                    }
+                }
+                (Ty::Hole(_), None) => self.classes.relate(Relation::Same, of_lower, None, of_given, by.clone()),
+                (Ty::Node(_), None) => self.gives(of_lower, of_given, Reached::Part, ty, by),
             }
         }
     }
@@ -514,11 +535,11 @@ impl Solving {
                     else {
                         continue;
                     };
-                    self.corresponds(lower, &keys, of_parameter, &shape, &reach.by);
+                    self.corresponds(lower, &keys, of_parameter, &shape, false, &reach.by);
                     keys = of_shape.parts().into_iter().map(|(key, _)| key).collect();
                     lower = of_result;
                 }
-                self.corresponds(lower, &keys, reach.given, &reach.shape, &reach.by);
+                self.corresponds(lower, &keys, reach.given, &reach.shape, reach.target_in_class_node, &reach.by);
             }
             // A use decided as a candidate is recorded as a use of it alone
             // (O14): each class of the candidate is one with the class the

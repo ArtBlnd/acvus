@@ -14,14 +14,14 @@ pub(super) struct Common {
     /// The hole of each class made where the candidates differ, with what each
     /// candidate writes there, in their order. Where they differ by the same
     /// types the class is one, so its hole is.
-    pub differing: BTreeMap<Name, Vec<Ty>>,
+    pub differing: Vec<(Name, Vec<Ty>)>,
 }
 
 /// What `written`, one type of each candidate at one place, have in common:
 /// the type they all are, the constructor and members they share over what
 /// their parts have in common, or else a hole, the same wherever the
 /// candidates write these same types.
-fn general(written: &[&Ty], differing: &mut BTreeMap<Vec<Ty>, Name>) -> Ty {
+fn general(written: &[&Ty], named: &str, differing: &mut BTreeMap<Vec<Ty>, (usize, Name)>) -> Ty {
     let Some((first, rest)) = written.split_first() else {
         unreachable!("a use has a candidate");
     };
@@ -44,30 +44,34 @@ fn general(written: &[&Ty], differing: &mut BTreeMap<Vec<Ty>, Name>) -> Ty {
         let shape = first.map(|_| {
             let here: Vec<&Ty> = parts.iter().map(|of_one| of_one[place]).collect();
             place += 1;
-            general(&here, differing)
+            general(&here, named, differing)
         });
         return Ty::Node(Box::new(shape));
     }
     let tuple: Vec<Ty> = written.iter().map(|ty| (*ty).clone()).collect();
     let made = differing.len();
-    let hole = differing.entry(tuple).or_insert_with(|| Name::new(format!("?{made}")));
+    let (_, hole) = differing.entry(tuple).or_insert_with(|| (made, Name::new(format!("?{named}.{made}"))));
     Ty::Hole(hole.clone())
 }
 
-pub(super) fn common(candidates: &[Candidate]) -> Common {
+/// The common part of `candidates`. The holes of the classes it puts where
+/// they differ are named after `named`, which tells one use from another.
+pub(super) fn common(candidates: &[Candidate], named: &str) -> Common {
     let mut differing = BTreeMap::new();
     let count = candidates.first().map_or(0, |candidate| candidate.parameters.len());
     let parameters = (0..count)
         .map(|place| {
             let written: Vec<&Ty> = candidates.iter().map(|candidate| &candidate.parameters[place]).collect();
-            general(&written, &mut differing)
+            general(&written, named, &mut differing)
         })
         .collect();
     let results: Vec<&Ty> = candidates.iter().map(|candidate| &candidate.result).collect();
-    let result = general(&results, &mut differing);
+    let result = general(&results, named, &mut differing);
+    let mut differing: Vec<(usize, Name, Vec<Ty>)> = differing.into_iter().map(|(written, (made, hole))| (made, hole, written)).collect();
+    differing.sort_by_key(|(made, _, _)| *made);
     Common {
         parameters,
         result,
-        differing: differing.into_iter().map(|(written, hole)| (hole, written)).collect(),
+        differing: differing.into_iter().map(|(_, hole, written)| (hole, written)).collect(),
     }
 }
