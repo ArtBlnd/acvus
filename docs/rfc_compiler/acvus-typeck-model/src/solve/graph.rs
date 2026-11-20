@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::primitive::class::{Decision, Items, Record};
+use crate::primitive::class::{Constraints, Decision, Items, Kind, Record};
 use crate::primitive::ty::PartKey;
 use crate::store::classes::{Class, Join, Law, Step, Toward};
 
@@ -142,35 +142,87 @@ where
     }
 }
 
-impl Join for Record {
+/// What is recorded once of a node no law makes one with another: the two are
+/// the same wherever a node is recorded twice.
+fn same<T>(held: &T, other: &T, of: &str)
+where
+    T: PartialEq + std::fmt::Debug,
+{
+    assert!(held == other, "{of} is recorded once: {held:?} is no {other:?}");
+}
+
+impl Join for Constraints {
     fn join(&mut self, other: Self) {
         unite(&mut self.written, other.written);
         unite(&mut self.given, other.given);
-        unite(&mut self.reaches, other.reaches);
-        unite(&mut self.uses, other.uses);
-        unite(&mut self.offers, other.offers);
-        self.unresolved.join(other.unresolved);
-        unite(&mut self.receives, other.receives);
         unite(&mut self.domains, other.domains);
         unite(&mut self.required, other.required);
-        unite(&mut self.projections, other.projections);
-        unite(&mut self.lends, other.lends);
-        unite(&mut self.held, other.held);
+        self.unresolved.join(other.unresolved);
+    }
+}
+
+impl Join for Record {
+    /// # Panics
+    ///
+    /// Panics where the two are of two kinds: a node is made one only with
+    /// nodes of its kind.
+    fn join(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (_, Record::Nothing) => {}
+            (Record::Nothing, other) => *self = other,
+            (Record::Class(held), Record::Class(other)) => held.join(other),
+            (Record::Holding(held), Record::Holding(other)) => unite(held, other),
+            (Record::Offer(held), Record::Offer(other)) => unite(held, other),
+            (Record::Projection { key, by }, Record::Projection { key: other, by: of_other }) => {
+                same(key, &other, "the key of a projection");
+                by.join(of_other);
+            }
+            (Record::Lend { mutability, by }, Record::Lend { mutability: other, by: of_other }) => {
+                same(mutability, &other, "the mutability of a lend");
+                by.join(of_other);
+            }
+            (Record::Given { reached, ty, by }, Record::Given { reached: other, ty: other_ty, by: of_other }) => {
+                same(&(&*reached, &*ty), &(&other, &other_ty), "a type given");
+                by.join(of_other);
+            }
+            (Record::Use { candidates, by }, Record::Use { candidates: other, by: of_other })
+            | (Record::Call { candidates, by }, Record::Call { candidates: other, by: of_other }) => {
+                same(candidates, &other, "the candidates of a use");
+                by.join(of_other);
+            }
+            (Record::Taking { candidates, borrowed, by }, Record::Taking { candidates: other, borrowed: other_borrowed, by: of_other }) => {
+                same(&(&*candidates, &*borrowed), &(&other, &other_borrowed), "a call that takes its adjustment");
+                by.join(of_other);
+            }
+            (held, other) => panic!("nodes of two kinds are made one: {held:?} and {other:?}"),
+        }
     }
 }
 
 impl Join for Decision {
+    /// # Panics
+    ///
+    /// Panics where the two are of two kinds.
     fn join(&mut self, other: Self) {
-        unite(&mut self.heads, other.heads);
         unite(&mut self.refused, other.refused);
-        unite(&mut self.coerced, other.coerced);
-        unite(&mut self.held, other.held);
-        unite(&mut self.offers, other.offers);
-        lesser(&mut self.chose, other.chose);
-        // A projection takes its adjustments once, so the two are the same
-        // wherever both have them.
-        lesser(&mut self.adjusted, other.adjusted);
-        lesser(&mut self.called, other.called);
+        match (&mut self.kind, other.kind) {
+            (Kind::Class { heads, coerced }, Kind::Class { heads: other, coerced: other_coerced }) => {
+                unite(heads, other);
+                unite(coerced, other_coerced);
+            }
+            (Kind::Holding { held }, Kind::Holding { held: other }) => unite(held, other),
+            (Kind::Offer { heads }, Kind::Offer { heads: other }) => unite(heads, other),
+            (Kind::Given { coerced, called }, Kind::Given { coerced: other, called: other_called }) => {
+                unite(coerced, other);
+                lesser(called, other_called);
+            }
+            (Kind::Use { chose }, Kind::Use { chose: other }) => lesser(chose, other),
+            (Kind::Projection { adjusted }, Kind::Projection { adjusted: other }) | (Kind::Taking { adjusted }, Kind::Taking { adjusted: other }) => {
+                lesser(adjusted, other);
+            }
+            (Kind::Lend, Kind::Lend) | (Kind::Call, Kind::Call) => {}
+            (held, other) => panic!("nodes of two kinds are made one: {held:?} and {other:?}"),
+        }
     }
 }
 

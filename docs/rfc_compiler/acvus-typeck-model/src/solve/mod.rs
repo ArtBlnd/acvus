@@ -19,7 +19,7 @@ use crate::primitive::{ItemId, Name};
 use crate::primitive::adjustment::{Adjustments, Subtyping};
 use std::collections::BTreeMap;
 
-use crate::primitive::class::{Candidate, Head, Held, Items, Reached, Record};
+use crate::primitive::class::{Candidate, Constraints, Head, Held, Items, Kind, Reached, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::Id;
 use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
@@ -52,7 +52,16 @@ pub struct Solving {
 impl Solving {
     /// A class nothing is recorded of.
     pub fn class(&mut self) -> Class {
-        self.classes.add()
+        self.node(Record::Class(Constraints::default()))
+    }
+
+    /// A node of the kind of `record`. A node is of one kind from where it is
+    /// made: what is recorded of it later, and each node it is made one with,
+    /// is of that kind.
+    fn node(&mut self, record: Record) -> Class {
+        let node = self.classes.add();
+        self.classes.join(node, record);
+        node
     }
 
     /// The text writes a type into `class`, as a lower bound of it (*Lower
@@ -66,13 +75,13 @@ impl Solving {
         self.tells_of(class, &head, at);
         self.classes.join(
             class,
-            Record {
+            Record::Class(Constraints {
                 written: [(head, Items::from([at]))].into(),
-                ..Record::default()
-            },
+                ..Constraints::default()
+            }),
         );
         for (key, part) in shape.parts() {
-            let part = part.unwrap_or_else(|| self.classes.add());
+            let part = part.unwrap_or_else(|| self.class());
             self.classes.relate(Relation::Part, class, Some(key), part, Items::from([at]));
         }
     }
@@ -83,10 +92,10 @@ impl Solving {
         self.tells(class, Held::Owned, at);
         self.classes.join(
             class,
-            Record {
+            Record::Class(Constraints {
                 domains: [(domain, Items::from([at]))].into(),
-                ..Record::default()
-            },
+                ..Constraints::default()
+            }),
         );
     }
 
@@ -100,7 +109,7 @@ impl Solving {
     /// `τ`" on its operand, and names `τ` (*Structural constraints*, O7).
     pub fn derefs(&mut self, reference: Class, at: ItemId) -> Class {
         self.tells(reference, Held::Borrowed, at);
-        let target = self.classes.add();
+        let target = self.class();
         self.part(reference, PartKey::Target, target, at);
         target
     }
@@ -113,14 +122,10 @@ impl Solving {
     /// then is: the reference written, of an owned operand, and the operand
     /// entering the reference, which is the reborrow (O10), of a borrowed one.
     pub fn lends(&mut self, mutability: Mutability, operand: Class, at: ItemId) -> Class {
-        let lend = self.classes.add();
-        self.classes.join(
-            lend,
-            Record {
-                lends: [(mutability, Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
+        let lend = self.node(Record::Lend {
+            mutability,
+            by: Items::from([at]),
+        });
         self.of(lend, operand, at)
     }
 
@@ -135,21 +140,17 @@ impl Solving {
     /// target.
     pub fn projects(&mut self, operand: Class, key: PartKey, at: ItemId) -> Class {
         assert!(key != PartKey::Target, "a Deref is recorded as it is written, and takes no adjustment");
-        let projection = self.classes.add();
-        self.classes.join(
-            projection,
-            Record {
-                projections: [(key, Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
+        let projection = self.node(Record::Projection {
+            key,
+            by: Items::from([at]),
+        });
         self.of(projection, operand, at)
     }
 
     /// Makes `node`, a projection or a lend, of `operand`: it reads whether
     /// the operand is borrowed, and gives the class returned.
     fn of(&mut self, node: Class, operand: Class, at: ItemId) -> Class {
-        let (holding, given) = (self.holding(operand), self.classes.add());
+        let (holding, given) = (self.holding(operand), self.class());
         // Whether the class it gives is borrowed is told only once it is
         // decided: a lend writes that class a reference, and a projection makes
         // it one with a part. What tells it is made here, so that it waits on
@@ -186,7 +187,7 @@ impl Solving {
                 // O2: of any other type, a class made anew, whose lower bound is
                 // the argument's class and whose upper bound is that type.
                 Ty::Node(_) => {
-                    let boundary = self.classes.add();
+                    let boundary = self.class();
                     self.enters(*argument, boundary, *of_argument);
                     self.gives(boundary, given, Reached::Boundary, parameter, &Items::from([*of_argument]));
                 }
@@ -220,7 +221,7 @@ impl Solving {
     pub fn commits(&mut self, value: Class, ty: &Ty, at: ItemId) {
         assert!(is_context_type(ty), "a context type has no hole, and holds neither a reference nor a function");
         let given = self.anew(ty, &mut BTreeMap::new(), at);
-        let boundary = self.classes.add();
+        let boundary = self.class();
         self.enters(value, boundary, at);
         self.gives(boundary, given, Reached::Boundary, ty, &Items::from([at]));
     }
@@ -248,29 +249,19 @@ impl Solving {
         self.uses += 1;
         let common = common::common(candidates, &self.uses.to_string());
         let mut made = BTreeMap::new();
-        let using = self.classes.add();
-        self.classes.join(
-            using,
-            Record {
-                uses: [(candidates.to_vec(), by.clone())].into(),
-                ..Record::default()
-            },
-        );
+        let using = self.node(Record::Use {
+            candidates: candidates.to_vec(),
+            by: by.clone(),
+        });
         // What the use gives the class put where the candidates differ: what
         // each candidate writes there, every head where one writes a hole.
         for (place, (hole, written)) in common.differing.iter().enumerate() {
-            let (offer, open) = (self.classes.add(), self.anew(&Ty::Hole(hole.clone()), &mut made, at));
             let heads = written.iter().map(|ty| match ty {
                 Ty::Node(shape) => Some(shape.map(|_| ())),
                 Ty::Hole(_) => None,
             });
-            self.classes.join(
-                offer,
-                Record {
-                    offers: heads.map(|head| (head, by.clone())).collect(),
-                    ..Record::default()
-                },
-            );
+            let offer = self.node(Record::Offer(heads.map(|head| (head, by.clone())).collect()));
+            let open = self.anew(&Ty::Hole(hole.clone()), &mut made, at);
             // The class is held as the candidates agree it is.
             let held: Vec<Held> = written
                 .iter()
@@ -308,14 +299,14 @@ impl Solving {
                 self.enters(*argument, class, *of_argument);
                 continue;
             }
-            let (boundary, of_boundary) = (self.classes.add(), Items::from([*of_argument]));
+            let (boundary, of_boundary) = (self.class(), Items::from([*of_argument]));
             self.enters(*argument, boundary, *of_argument);
             self.classes.relate(Relation::Passes, using, Some(PartKey::Param(place)), boundary, of_boundary.clone());
             // The class node of a reference reaches its target's constructor,
             // so the use watches the target where a candidate writes one.
             let of_reference = |ty: &Ty| matches!(ty, Ty::Node(shape) if matches!(&**shape, Shape::Ref(_, Ty::Node(_))));
             if candidates.iter().any(|candidate| of_reference(&candidate.parameters[place])) {
-                let target = self.classes.add();
+                let target = self.class();
                 self.classes.relate(Relation::Part, boundary, Some(PartKey::Target), target, of_boundary.clone());
                 self.classes.relate(Relation::PassesTarget, using, Some(PartKey::Param(place)), target, of_boundary.clone());
             }
@@ -348,16 +339,12 @@ impl Solving {
     /// The candidates each take the receiver as their first parameter, and
     /// `arguments` are the others.
     pub fn calls_on(&mut self, receiver: (Class, ItemId), candidates: &[Candidate], arguments: &[(Class, ItemId)], at: ItemId) -> Class {
-        let call = self.classes.add();
-        self.classes.join(
-            call,
-            Record {
-                receives: [((candidates.to_vec(), None), Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
+        let call = self.node(Record::Call {
+            candidates: candidates.to_vec(),
+            by: Items::from([at]),
+        });
         let holding = self.holding(receiver.0);
-        let result = self.classes.add();
+        let result = self.class();
         // As of what a projection or a lend gives: whether the result is
         // borrowed is told once the call is recorded as a use.
         self.holding(result);
@@ -374,7 +361,7 @@ impl Solving {
     /// operand's class at every depth, and is decided by what it is given
     /// alone (`ANSWERS.md`, `as _`).
     pub fn taken_as(&mut self, operand: Class, at: ItemId) -> Class {
-        let taken = self.classes.add();
+        let taken = self.class();
         self.classes.relate(Relation::As, taken, None, operand, Items::from([at]));
         taken
     }
@@ -387,17 +374,17 @@ impl Solving {
         if let Some(class) = made.get(ty) {
             return *class;
         }
-        let class = self.classes.add();
+        let class = self.class();
         made.insert(ty.clone(), class);
         if let Ty::Node(shape) = ty {
             let head: Head = shape.map(|_| ());
             self.tells_of(class, &head, at);
             self.classes.join(
                 class,
-                Record {
+                Record::Class(Constraints {
                     given: [(head, Items::from([at]))].into(),
-                    ..Record::default()
-                },
+                    ..Constraints::default()
+                }),
             );
             for (key, part) in shape.parts() {
                 let part = self.anew(part, made, at);
@@ -413,14 +400,11 @@ impl Solving {
     fn gives(&mut self, lower: Class, given: Class, reached: Reached, ty: &Ty, by: &Items) {
         self.classes.relate(Relation::Given, lower, None, given, by.clone());
         self.like(lower, given);
-        let reach = self.classes.add();
-        self.classes.join(
-            reach,
-            Record {
-                reaches: [((reached, ty.clone()), by.clone())].into(),
-                ..Record::default()
-            },
-        );
+        let reach = self.node(Record::Given {
+            reached,
+            ty: ty.clone(),
+            by: by.clone(),
+        });
         self.classes.relate(Relation::Reads, reach, None, lower, by.clone());
         // At a boundary the class node of a reference reaches its target's
         // constructor (*Equivalence classes*): the target is given the type's
@@ -435,7 +419,7 @@ impl Solving {
         let (below, to) = match target {
             None => (lower, given),
             Some(()) => {
-                let (of_lower, of_given) = (self.classes.add(), self.classes.add());
+                let (of_lower, of_given) = (self.class(), self.class());
                 self.classes.relate(Relation::Part, lower, Some(PartKey::Target), of_lower, by.clone());
                 self.classes.relate(Relation::Part, given, Some(PartKey::Target), of_given, by.clone());
                 self.classes.relate(Relation::Given, of_lower, None, of_given, by.clone());
@@ -458,7 +442,7 @@ impl Solving {
         };
         let class = match &**written {
             Shape::Ref(_, Ty::Node(_)) => {
-                let target = self.classes.add();
+                let target = self.class();
                 self.classes.relate(Relation::Part, class, Some(PartKey::Target), target, by.clone());
                 target
             }
@@ -481,7 +465,7 @@ impl Solving {
             if !keys.contains(&key) {
                 continue;
             }
-            let (of_lower, of_given) = (self.classes.add(), self.classes.add());
+            let (of_lower, of_given) = (self.class(), self.class());
             self.classes.relate(Relation::Part, lower, Some(key.clone()), of_lower, by.clone());
             self.classes.relate(Relation::Part, given, Some(key), of_given, by.clone());
             let differs = match ty {
@@ -527,7 +511,7 @@ impl Solving {
     /// What tells whether the values of `class` are owned or borrowed. A class
     /// has one, so each one made of it is that one.
     fn holding(&mut self, class: Class) -> Class {
-        let holding = self.classes.add();
+        let holding = self.node(Record::Holding(BTreeMap::new()));
         self.classes.relate(Relation::Holding, class, None, holding, Items::new());
         holding
     }
@@ -535,13 +519,7 @@ impl Solving {
     /// `at` tells that the values of `class` are `held`.
     fn tells(&mut self, class: Class, held: Held, at: ItemId) {
         let holding = self.holding(class);
-        self.classes.join(
-            holding,
-            Record {
-                held: [(held, Items::from([at]))].into(),
-                ..Record::default()
-            },
-        );
+        self.classes.join(holding, Record::Holding([(held, Items::from([at]))].into()));
     }
 
     /// The structural constraint that `class` has the part of `key`, which is
@@ -549,10 +527,10 @@ impl Solving {
     fn part(&mut self, class: Class, key: PartKey, part: Class, at: ItemId) {
         self.classes.join(
             class,
-            Record {
+            Record::Class(Constraints {
                 required: [(key.clone(), Items::from([at]))].into(),
-                ..Record::default()
-            },
+                ..Constraints::default()
+            }),
         );
         self.classes.relate(Relation::Part, class, Some(key), part, Items::from([at]));
     }
@@ -567,7 +545,7 @@ impl Solving {
             // enters, as any part of a lower bound is.
             for (class, keys, by) in decided.took_from_above {
                 for key in keys {
-                    let part = self.classes.add();
+                    let part = self.class();
                     self.classes.relate(Relation::Part, class, Some(key), part, by.clone());
                 }
             }
@@ -609,21 +587,18 @@ impl Solving {
             // borrowed takes its adjustment by the receiver's class node: its
             // head, or its mutability and its target's head.
             for (call, borrowed) in decided.receiving {
-                let taking = self.classes.add();
-                self.classes.join(
-                    taking,
-                    Record {
-                        receives: [((call.candidates, Some(borrowed)), call.by.clone())].into(),
-                        ..Record::default()
-                    },
-                );
+                let taking = self.node(Record::Taking {
+                    candidates: call.candidates,
+                    borrowed,
+                    by: call.by.clone(),
+                });
                 self.classes.relate(Relation::Reads, taking, None, call.receiver.0, call.by.clone());
                 // The parts below the receiver's class node are the parts of
                 // its target where it is a reference, and its own otherwise.
                 let below = match borrowed {
                     false => call.receiver.0,
                     true => {
-                        let target = self.classes.add();
+                        let target = self.class();
                         self.classes.relate(Relation::Part, call.receiver.0, Some(PartKey::Target), target, call.receiver.1.clone());
                         self.classes.relate(Relation::Reads, taking, Some(PartKey::Target), target, call.by.clone());
                         target
@@ -685,17 +660,17 @@ impl Solving {
             for (class, by) in decided.unresolved {
                 self.classes.join(
                     class,
-                    Record {
+                    Record::Class(Constraints {
                         unresolved: by,
-                        ..Record::default()
-                    },
+                        ..Constraints::default()
+                    }),
                 );
             }
             // The class of `e as _`, once decided, has each of its parts a lower
             // bound of the part of `e` of that key, in the same way.
             for (taken, operand, keys, by) in decided.split {
                 for key in keys {
-                    let (of_taken, of_operand) = (self.classes.add(), self.classes.add());
+                    let (of_taken, of_operand) = (self.class(), self.class());
                     self.classes.relate(Relation::Part, taken, Some(key.clone()), of_taken, by.clone());
                     self.classes.relate(Relation::Part, operand, Some(key), of_operand, by.clone());
                     self.classes.relate(Relation::As, of_taken, None, of_operand, by.clone());
@@ -733,7 +708,11 @@ impl Solving {
     pub fn adjustments(&self) -> Adjustments {
         let snapshot = self.classes.snapshot();
         let decisions = snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref());
-        decisions.flat_map(|decision| decision.adjusted.clone()).collect()
+        let adjusted = decisions.filter_map(|decision| match &decision.kind {
+            Kind::Projection { adjusted } | Kind::Taking { adjusted } => Some(adjusted.clone()),
+            _ => None,
+        });
+        adjusted.flatten().collect()
     }
 
     /// The coercions taken, each with what registered what takes it (O24), and
@@ -742,12 +721,17 @@ impl Solving {
         let snapshot = self.classes.snapshot();
         let (mut coerced, mut called) = (BTreeMap::new(), BTreeMap::new());
         for decision in snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref()) {
-            for (subtyping, by) in &decision.coerced {
+            let (of_decision, of_called) = match &decision.kind {
+                Kind::Class { coerced, .. } => (coerced, None),
+                Kind::Given { coerced, called } => (coerced, Some(called)),
+                _ => continue,
+            };
+            for (subtyping, by) in of_decision {
                 coerced.entry(*subtyping).or_insert_with(Items::new).extend(by.iter().copied());
             }
             // One type given records what is called where it is reached, so no
             // two decisions hold one item.
-            for (at, names) in &decision.called {
+            for (at, names) in of_called.into_iter().flatten() {
                 let held = called.insert(*at, names.clone());
                 assert!(held.is_none_or(|held| held == *names), "{at:?} is recorded as calling two chains of conversions");
             }

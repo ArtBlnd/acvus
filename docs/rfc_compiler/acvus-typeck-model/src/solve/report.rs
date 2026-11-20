@@ -72,9 +72,10 @@ pub(super) fn refusals(snapshot: &Snapshot<Record>) -> Vec<Refusal> {
         // Classes decided apart and then made one have every head they were
         // decided as, and what tells whether they are borrowed every answer: a
         // class of several is refused by them.
-        let several: Items = match (decision.heads.len(), decision.held.len()) {
-            (0 | 1, 0 | 1) => continue,
-            _ => decision.heads.values().chain(decision.held.values()).flatten().copied().collect(),
+        let several: Items = match (decision.heads(), decision.held()) {
+            (Some(heads), _) if heads.len() > 1 => heads.values().flatten().copied().collect(),
+            (_, Some(held)) if held.len() > 1 => held.values().flatten().copied().collect(),
+            _ => continue,
         };
         refused.entry(*class).or_default().entry(Cause::Mismatch).or_default().extend(several);
     }

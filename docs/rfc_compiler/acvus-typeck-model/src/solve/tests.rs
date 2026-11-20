@@ -5,12 +5,14 @@
 use std::collections::BTreeSet;
 
 use crate::primitive::adjustment::{Adjustment, Adjustments, Subtyping};
-use crate::primitive::class::Candidate;
+use crate::primitive::class::{Candidate, Constraints, Decision, Kind, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::{Arena, Id};
 use crate::primitive::refusal::Cause;
 use crate::primitive::ty::{Mutability, PartKey, Scalar, Shape, Ty, VariantOf};
 use crate::primitive::{ItemId, Name};
+
+use crate::store::classes::Join;
 
 use super::{Class, Solving};
 
@@ -463,7 +465,10 @@ fn example_3_a_reborrow_within_a_class() {
     let solving = text.solved();
     assert_eq!(solving.ty(r), Some(of(Shape::Ref(Mutability::Shared, scalar(Scalar::U8)))));
     assert_eq!(solving.ty(exclusive), Some(of(Shape::Ref(Mutability::Exclusive, scalar(Scalar::U8)))));
-    let coerced = |class: Class| solving.snapshot().node(class.index()).decision.clone().expect("it is decided").coerced;
+    let coerced = |class: Class| match solving.snapshot().node(class.index()).decision.clone().expect("it is decided").kind {
+        Kind::Class { coerced, .. } => coerced,
+        other => panic!("a class is decided as a class, and not as {other:?}"),
+    };
     assert_eq!(coerced(branches), [(Subtyping::Reborrow, BTreeSet::from([of_exclusive]))].into());
     assert_eq!(coerced(r), [].into(), "the `if` is shared already where it meets `r`");
     assert_eq!(solving.refusals(), []);
@@ -921,7 +926,10 @@ fn candidate<const N: usize>(parameters: [Ty; N], result: Ty) -> Candidate {
 /// The candidate each use is decided as.
 fn chosen(solving: &Solving, at: ItemId) -> Option<usize> {
     let snapshot = solving.snapshot();
-    snapshot.nodes.values().find_map(|seen| seen.decision.as_ref()?.chose.get(&at).copied())
+    snapshot.nodes.values().find_map(|seen| match &seen.decision.as_ref()?.kind {
+        Kind::Use { chose } => chose.get(&at).copied(),
+        _ => None,
+    })
 }
 
 /// `let a; g(&a); k(&a);` with `g(&[u8])` and `k(&str)` (O19, O21): refused
@@ -1315,7 +1323,8 @@ fn a_context_type_never_changes() {
     assert_eq!(solving.ty(zero), Some(scalar(Scalar::U8)));
     assert_eq!(refused(&solving, count), [Cause::Mismatch]);
     let decided = solving.snapshot().node(count.index()).decision.clone().expect("the context's class is decided");
-    assert!(decided.heads.contains_key(&Shape::Scalar(Scalar::U8)), "the head the host gives is kept");
+    let heads = decided.heads().expect("it is a class");
+    assert!(heads.contains_key(&Shape::Scalar(Scalar::U8)), "the head the host gives is kept");
 }
 
 /// *Transparency*: a context type has no hole, and holds neither a reference
@@ -1402,7 +1411,7 @@ fn a_class_decided_as_several_heads_is_refused() {
     text.solving.enters(of_falsity, x, at);
     let solving = text.solved();
     let snapshot = solving.snapshot();
-    let several = snapshot.nodes.iter().filter(|(_, seen)| seen.decision.as_ref().is_some_and(|decided| decided.heads.len() > 1));
+    let several = snapshot.nodes.iter().filter(|(_, seen)| seen.decision.as_ref().and_then(Decision::heads).is_some_and(|heads| heads.len() > 1));
     for (class, _) in several {
         let causes: Vec<Cause> = solving.refusals().into_iter().filter(|refusal| refusal.class == *class).map(|refusal| refusal.cause).collect();
         assert!(causes.contains(&Cause::Mismatch), "class {class} has several heads and is refused by {causes:?}");
@@ -1623,4 +1632,13 @@ fn a_program_comes_to_the_same_in_whatever_order_its_statements_are_recorded() {
             assert_eq!(outcome(*variables, &ordered), as_written, "{name}: in the order {order:?}");
         }
     }
+}
+
+/// A node is of one kind from where it is made: what is recorded of a class is
+/// joined into nothing recorded of what is no class.
+#[test]
+#[should_panic(expected = "nodes of two kinds are made one")]
+fn what_is_recorded_of_two_kinds_is_not_made_one() {
+    let mut of_class = Record::Class(Constraints::default());
+    of_class.join(Record::Holding([].into()));
 }
