@@ -5,3 +5,5 @@
 //! what a node is decided as, is its caller's.
 
 pub mod classes;
+#[cfg(test)]
+mod definition;
