@@ -190,42 +190,28 @@ impl<C> Id for Node<C> {
 /// key and its target.
 type EdgeKey<C> = (<C as Class>::Relation, Node<C>, <C as Class>::Key, Node<C>);
 
-/// Where a node is in its one way from recorded to decided.
-#[derive(Clone, Debug)]
-enum State<C>
-where
-    C: Class,
-{
-    /// In the classes, to be decided.
-    Open,
-    /// Handed out by the [`Classes::decide`] that is deciding it.
-    Taken,
-    Decided(C::Decision),
-}
+/// Edges, each with its label.
+type Edges<C> = BTreeMap<EdgeKey<C>, <C as Class>::Label>;
 
-#[derive(Clone, Debug)]
-struct Entry<C>
-where
-    C: Class,
-{
-    /// What was given the node. It leaves when the node is taken.
-    record: C,
-    state: State<C>,
-}
-
-/// The node itself where the handle is its root, or the handle it was made one
-/// with.
+/// What a handle names: a node, where it is in its one way from recorded to
+/// decided, or the handle its node was made one with.
 #[derive(Clone, Debug)]
 enum Slot<C>
 where
     C: Class,
 {
-    Root(Entry<C>),
+    /// In the classes, to be decided, with what it was given.
+    Open(C),
+    /// Handed out, with its record, by the [`Classes::decide`] that is
+    /// deciding it.
+    Taken,
+    Decided(C::Decision),
     Link(Node<C>),
 }
 
-/// The nodes and the edges, closed under the laws: what a recording holds, and
-/// the classes after it.
+/// The nodes and the edges, closed under the laws. A [`Recording`] owns one
+/// until it is finished, the [`Classes`] own it from then on, and [`Effects`]
+/// lend it to a decision.
 #[derive(Clone, Debug)]
 struct Graph<C>
 where
@@ -233,7 +219,7 @@ where
 {
     slots: Arena<Node<C>, Slot<C>>,
     /// Every edge, between roots.
-    edges: BTreeMap<EdgeKey<C>, C::Label>,
+    edges: Edges<C>,
 }
 
 /// Every node `next` leads to from `start`, in any number of steps and at
@@ -254,87 +240,6 @@ where
     found
 }
 
-/// The edges of each relation at each node.
-type Leads<C> = BTreeMap<(<C as Class>::Relation, Node<C>), BTreeSet<EdgeKey<C>>>;
-
-/// The edges by the end a step leaves from.
-struct Steps<C>
-where
-    C: Class,
-{
-    /// Those that leave the node.
-    to_target: Leads<C>,
-    /// Those that come to the node.
-    to_source: Leads<C>,
-}
-
-/// What a node waits along: the edges of the paths of [`Class::WAITS`] from
-/// it, and the nodes they lead to.
-struct Along<C>
-where
-    C: Class,
-{
-    /// Every edge a path goes along from the node, whether or not the path
-    /// goes on from the end of it: an edge that comes to lie further along is
-    /// one more of these.
-    edges: BTreeSet<EdgeKey<C>>,
-    /// Where the paths lead, the node itself left out: what it waits on.
-    ends: BTreeSet<Node<C>>,
-}
-
-impl<C> Steps<C>
-where
-    C: Class,
-{
-    fn of(edges: &BTreeMap<EdgeKey<C>, C::Label>) -> Self {
-        let mut steps = Self {
-            to_target: BTreeMap::new(),
-            to_source: BTreeMap::new(),
-        };
-        for edge in edges.keys() {
-            let (relation, source, _, target) = edge;
-            steps.to_target.entry((*relation, *source)).or_default().insert(edge.clone());
-            steps.to_source.entry((*relation, *target)).or_default().insert(edge.clone());
-        }
-        steps
-    }
-
-    fn along(&self, node: Node<C>) -> Along<C> {
-        let mut along = Along {
-            edges: BTreeSet::new(),
-            ends: BTreeSet::new(),
-        };
-        for path in C::WAITS {
-            let mut at = BTreeSet::from([node]);
-            for step in *path {
-                let mut next = BTreeSet::new();
-                for from in &at {
-                    let leaving = match step.toward {
-                        Toward::Target => self.to_target.get(&(step.relation, *from)),
-                        Toward::Source => self.to_source.get(&(step.relation, *from)),
-                    };
-                    for edge in leaving.into_iter().flatten() {
-                        along.edges.insert(edge.clone());
-                        next.insert(match step.toward {
-                            Toward::Target => edge.3,
-                            Toward::Source => edge.1,
-                        });
-                    }
-                }
-                at = next;
-            }
-            along.ends.extend(at);
-        }
-        along.ends.remove(&node);
-        along
-    }
-
-    /// The nodes `node` waits on.
-    fn waited(&self, node: Node<C>) -> BTreeSet<Node<C>> {
-        self.along(node).ends
-    }
-}
-
 impl<C> Graph<C>
 where
     C: Class,
@@ -347,10 +252,7 @@ where
     }
 
     fn add(&mut self) -> Node<C> {
-        self.slots.push(Slot::Root(Entry {
-            record: C::default(),
-            state: State::Open,
-        }))
+        self.slots.push(Slot::Open(C::default()))
     }
 
     /// # Panics
@@ -359,9 +261,10 @@ where
     /// of the record it was taken with.
     fn join(&mut self, node: Node<C>, record: C) {
         let root = self.find(node);
-        let entry = self.entry_mut(root);
-        assert!(matches!(entry.state, State::Open), "{root:?} is decided, and is given a record");
-        entry.record.join(record);
+        let Slot::Open(held) = self.slots.get_mut(root) else {
+            panic!("{root:?} is decided, and is given a record");
+        };
+        held.join(record);
     }
 
     fn relate(&mut self, relation: C::Relation, source: Node<C>, key: C::Key, target: Node<C>, label: C::Label) {
@@ -379,10 +282,13 @@ where
         C: Lift<S>,
     {
         let mut made = BTreeMap::new();
-        for (root, entry) in source.roots() {
-            let node = self.add();
-            self.join(node, <C as Lift<S>>::record(&entry.record, context));
-            made.insert(root, node);
+        for (root, slot) in source.slots.iter() {
+            // What is embedded was never finished, so each of its nodes is open.
+            if let Slot::Open(record) = slot {
+                let node = self.add();
+                self.join(node, <C as Lift<S>>::record(record, context));
+                made.insert(root, node);
+            }
         }
         for ((relation, from, key, to), label) in &source.edges {
             let lifted = <C as Lift<S>>::relation(*relation);
@@ -425,10 +331,9 @@ where
             }
             before = Some(edge);
         }
-        let steps = Steps::of(&self.edges);
         for (relation, source, _, target) in self.edges.keys() {
-            let along = |from: Node<C>| steps.to_target.get(&(*relation, from)).into_iter().flatten().map(|edge| edge.3);
-            if C::law(*relation).cycle && source != target && reach(*target, along).contains(source) {
+            let of_relation = |from: Node<C>| self.edges.keys().filter(move |edge| edge.0 == *relation && edge.1 == from).map(|edge| edge.3);
+            if C::law(*relation).cycle && source != target && reach(*target, of_relation).contains(source) {
                 return Some((*source, *target));
             }
         }
@@ -443,14 +348,15 @@ where
     /// Panics where either is decided, or is being decided: it would have what
     /// the other has, which its decision is not of.
     fn unite(&mut self, one: Node<C>, other: Node<C>) {
-        for (node, with) in [(one, other), (other, one)] {
-            assert!(matches!(self.entry(node).state, State::Open), "{node:?} is decided, and is made one with {with:?}");
-        }
         let (kept, gone) = (one.min(other), one.max(other));
-        let Slot::Root(left) = mem::replace(self.slots.get_mut(gone), Slot::Link(kept)) else {
-            unreachable!("{gone:?} is a root");
+        let left = match mem::replace(self.slots.get_mut(gone), Slot::Link(kept)) {
+            Slot::Open(record) => record,
+            _ => panic!("{gone:?} is decided, and is made one with {kept:?}"),
         };
-        self.entry_mut(kept).record.join(left.record);
+        let Slot::Open(held) = self.slots.get_mut(kept) else {
+            panic!("{kept:?} is decided, and is made one with {gone:?}");
+        };
+        held.join(left);
         for ((relation, source, key, target), label) in mem::take(&mut self.edges) {
             let moved = |end: Node<C>| if end == gone { kept } else { end };
             self.insert((relation, moved(source), key, moved(target)), label);
@@ -474,37 +380,47 @@ where
         node
     }
 
-    fn roots(&self) -> impl Iterator<Item = (Node<C>, &Entry<C>)> {
-        self.slots.iter().filter_map(|(node, slot)| match slot {
-            Slot::Root(entry) => Some((node, entry)),
-            Slot::Link(_) => None,
-        })
-    }
-
-    fn entry(&self, root: Node<C>) -> &Entry<C> {
-        let Slot::Root(entry) = self.slots.get(root) else {
-            unreachable!("{root:?} is not a root");
-        };
-        entry
-    }
-
-    fn entry_mut(&mut self, root: Node<C>) -> &mut Entry<C> {
-        let Slot::Root(entry) = self.slots.get_mut(root) else {
-            unreachable!("{root:?} is not a root");
-        };
-        entry
-    }
-
-    /// `edges`, each with the label it has.
-    fn labelled(&self, edges: BTreeSet<EdgeKey<C>>) -> BTreeMap<EdgeKey<C>, C::Label> {
-        edges.into_iter().map(|edge| (edge.clone(), self.edges[&edge].clone())).collect()
+    /// Every node, by its root.
+    fn roots(&self) -> impl Iterator<Item = Node<C>> {
+        self.slots.iter().filter(|(_, slot)| !matches!(slot, Slot::Link(_))).map(|(node, _)| node)
     }
 
     fn decided(&self, root: Node<C>) -> Option<&C::Decision> {
-        match &self.entry(root).state {
-            State::Decided(decision) => Some(decision),
-            State::Open | State::Taken => None,
+        match self.slots.get(root) {
+            Slot::Decided(decision) => Some(decision),
+            _ => None,
         }
+    }
+
+    /// What `node` waits along: the edges of the paths of [`Class::WAITS`]
+    /// from it, each with its label, and the nodes those paths lead to, which
+    /// it waits on, itself left out.
+    ///
+    /// An edge is of a path wherever the path goes along it, whether or not it
+    /// goes on from there: an edge that comes to lie further along is one more
+    /// of them.
+    fn waits(&self, node: Node<C>) -> (Edges<C>, BTreeSet<Node<C>>) {
+        let (mut along, mut on) = (BTreeMap::new(), BTreeSet::new());
+        for path in C::WAITS {
+            let mut at = BTreeSet::from([node]);
+            for step in *path {
+                let mut next = BTreeSet::new();
+                for (edge, label) in self.edges.iter().filter(|(edge, _)| edge.0 == step.relation) {
+                    let (from, to) = match step.toward {
+                        Toward::Target => (edge.1, edge.3),
+                        Toward::Source => (edge.3, edge.1),
+                    };
+                    if at.contains(&from) {
+                        along.insert(edge.clone(), label.clone());
+                        next.insert(to);
+                    }
+                }
+                at = next;
+            }
+            on.extend(at);
+        }
+        on.remove(&node);
+        (along, on)
     }
 }
 
@@ -591,10 +507,10 @@ where
 {
     /// Decides one group: undecided nodes that wait on one another, and on
     /// nothing undecided besides. `by` is handed the group, which is all that
-    /// its members wait along, and gives what each member is decided as, by the
-    /// member's node, and the facts those decisions give. The decisions and the
-    /// facts are in the classes together when this returns. Returns false where
-    /// every node is decided, and `by` is then not called.
+    /// its members wait along, and gives what each member is decided as and the
+    /// facts those decisions give. The decisions and the facts are in the
+    /// classes together when this returns. Returns false where every node is
+    /// decided, and `by` is then not called.
     ///
     /// Where a node is undecided, a group is decided: the groups wait on one
     /// another in no cycle, so one of them waits on none.
@@ -610,24 +526,25 @@ where
     where
         F: FnOnce(&Group<C>, &mut Effects<'_, C>) -> BTreeMap<Node<C>, C::Decision>,
     {
-        let steps = Steps::of(&self.graph.edges);
-        let Some(members) = self.due(&steps) else {
-            assert!(self.graph.roots().all(|(root, _)| self.graph.decided(root).is_some()), "a node is undecided, and no group is due");
+        let Some(due) = self.due() else {
+            assert!(self.graph.roots().all(|root| self.graph.decided(root).is_some()), "a node is undecided, and no group is due");
             return false;
         };
-        let (mut along, mut read) = (BTreeSet::new(), BTreeSet::new());
-        for member in &members {
-            let of_member = steps.along(*member);
-            along.extend(of_member.edges);
-            read.extend(of_member.ends.into_iter().filter(|on| !members.contains(on)));
+        let mut group = Group {
+            members: BTreeMap::new(),
+            edges: Vec::new(),
+            waited: BTreeMap::new(),
+        };
+        let mut along = BTreeMap::new();
+        for member in &due {
+            let (of_member, on) = self.graph.waits(*member);
+            along.extend(of_member);
+            for on in on.into_iter().filter(|on| !due.contains(on)) {
+                let decision = self.graph.decided(on).expect("what a group that is due waits on outside it is decided");
+                group.waited.insert(on, decision.clone());
+            }
         }
-        let waited = read
-            .into_iter()
-            .map(|on| (on, self.graph.decided(on).expect("what a group that is due waits on outside it is decided").clone()))
-            .collect();
-        let edges = self
-            .graph
-            .labelled(along)
+        group.edges = along
             .into_iter()
             .map(|((relation, source, key, target), label)| Edge {
                 relation,
@@ -637,33 +554,25 @@ where
                 label,
             })
             .collect();
-        let taken = members.iter().map(|node| {
-            let entry = self.graph.entry_mut(*node);
-            entry.state = State::Taken;
-            Member {
-                node: *node,
-                record: mem::take(&mut entry.record),
-            }
-        });
-        let group = Group {
-            members: taken.collect(),
-            edges,
-            waited,
-        };
+        for member in &due {
+            let Slot::Open(record) = mem::replace(self.graph.slots.get_mut(*member), Slot::Taken) else {
+                unreachable!("{member:?} is due, and so undecided");
+            };
+            group.members.insert(*member, record);
+        }
         // What each node that is decided, or is a member, waits along: what it
         // was handed, which stays as it is from here on.
-        let decided: Vec<Node<C>> = self.graph.roots().filter(|(_, entry)| !matches!(entry.state, State::Open)).map(|(root, _)| root).collect();
-        let held = decided.into_iter().map(|root| (root, self.graph.labelled(steps.along(root).edges))).collect();
+        let settled: Vec<Node<C>> = self.graph.roots().filter(|root| !matches!(self.graph.slots.get(*root), Slot::Open(_))).collect();
         let mut effects = Effects {
+            held: settled.into_iter().map(|root| (root, self.graph.waits(root).0)).collect(),
             graph: &mut self.graph,
-            held,
         };
         let mut decisions = by(&group, &mut effects);
-        for member in &group.members {
-            let Some(decision) = decisions.remove(&member.node) else {
-                panic!("{:?} is taken, and is not decided", member.node);
+        for member in group.members.keys() {
+            let Some(decision) = decisions.remove(member) else {
+                panic!("{member:?} is taken, and is not decided");
             };
-            self.graph.entry_mut(member.node).state = State::Decided(decision);
+            *self.graph.slots.get_mut(*member) = Slot::Decided(decision);
         }
         assert!(decisions.is_empty(), "{:?} are decided, and were not taken", decisions.keys());
         true
@@ -672,18 +581,20 @@ where
     /// Everything the classes hold, to be looked at. It names a node by a
     /// number, which no operation takes.
     pub fn snapshot(&self) -> Snapshot<C> {
-        let mut nodes: BTreeMap<usize, Seen<C>> = self
-            .graph
-            .roots()
-            .map(|(root, entry)| {
-                let seen = Seen {
-                    ids: Vec::new(),
-                    record: entry.record.clone(),
-                    decision: self.graph.decided(root).cloned(),
-                };
-                (root.index(), seen)
-            })
-            .collect();
+        let mut nodes: BTreeMap<usize, Seen<C>> = BTreeMap::new();
+        for root in self.graph.roots() {
+            let (record, decision) = match self.graph.slots.get(root) {
+                Slot::Open(record) => (record.clone(), None),
+                Slot::Decided(decision) => (C::default(), Some(decision.clone())),
+                Slot::Taken | Slot::Link(_) => unreachable!("no node is taken between two decisions, and a root is no link"),
+            };
+            let seen = Seen {
+                ids: Vec::new(),
+                record,
+                decision,
+            };
+            nodes.insert(root.index(), seen);
+        }
         for (node, _) in self.graph.slots.iter() {
             nodes.get_mut(&self.graph.find(node).index()).expect("a root is a node").ids.push(node.index());
         }
@@ -691,7 +602,7 @@ where
             .graph
             .edges
             .iter()
-            .map(|((relation, source, key, target), label)| SeenEdge {
+            .map(|((relation, source, key, target), label)| Edge {
                 relation: *relation,
                 source: source.index(),
                 key: key.clone(),
@@ -703,20 +614,17 @@ where
     }
 
     /// The group that is due, the first in the order of the roots.
-    fn due(&self, steps: &Steps<C>) -> Option<BTreeSet<Node<C>>> {
+    fn due(&self) -> Option<BTreeSet<Node<C>>> {
         let decided = |node: Node<C>| self.graph.decided(node).is_some();
         // What an undecided node still waits on.
-        let pending = |from: Node<C>| steps.waited(from).into_iter().filter(|on| !decided(*on));
-        for (node, _) in self.graph.roots() {
-            if decided(node) {
-                continue;
-            }
+        let pending = |from: Node<C>| self.graph.waits(from).1.into_iter().filter(|on| !decided(*on));
+        for node in self.graph.roots().filter(|root| !decided(*root)) {
             let group: BTreeSet<Node<C>> = reach(node, pending)
                 .into_iter()
                 .filter(|other| reach(*other, pending).contains(&node))
                 .chain([node])
                 .collect();
-            let ready = group.iter().all(|member| steps.waited(*member).into_iter().all(|on| group.contains(&on) || decided(on)));
+            let ready = group.iter().all(|member| self.graph.waits(*member).1.into_iter().all(|on| group.contains(&on) || decided(on)));
             if ready {
                 return Some(group);
             }
@@ -726,15 +634,16 @@ where
 }
 
 /// The facts a decision gives: what [`Classes::decide`] puts in the classes
-/// with the decisions of the group it is deciding.
+/// with the decisions of the group it is deciding. It is all of the classes a
+/// decision reaches.
 pub struct Effects<'a, C>
 where
     C: Class,
 {
     graph: &'a mut Graph<C>,
     /// The edges each node that is decided, or is a member of the group, waits
-    /// along, with their labels, as they were when the group was taken.
-    held: BTreeMap<Node<C>, BTreeMap<EdgeKey<C>, C::Label>>,
+    /// along, as they were when the group was taken.
+    held: BTreeMap<Node<C>, Edges<C>>,
 }
 
 impl<C> Effects<'_, C>
@@ -787,11 +696,10 @@ where
     /// wait along the edges it waited along when the group was taken, each as
     /// it was then.
     fn hold(&self) {
-        let steps = Steps::of(&self.graph.edges);
         for (node, held) in &self.held {
             // The ends of an edge are named by their roots, and an end that is
             // not decided may have been made one with another node since.
-            let mut before: BTreeMap<EdgeKey<C>, C::Label> = BTreeMap::new();
+            let mut before: Edges<C> = BTreeMap::new();
             for ((relation, source, key, target), label) in held {
                 let edge = (*relation, self.graph.find(*source), key.clone(), self.graph.find(*target));
                 match before.entry(edge) {
@@ -801,7 +709,7 @@ where
                     }
                 }
             }
-            for (edge, label) in self.graph.labelled(steps.along(*node).edges) {
+            for (edge, label) in self.graph.waits(*node).0 {
                 match before.get(&edge) {
                     None => panic!("{node:?} is decided, and comes to wait along {edge:?}"),
                     Some(held) if *held != label => panic!("{node:?} is decided, and {edge:?}, which it waits along, is given a label"),
@@ -832,29 +740,22 @@ pub struct Group<C>
 where
     C: Class,
 {
-    members: Vec<Member<C>>,
+    members: BTreeMap<Node<C>, C>,
     edges: Vec<Edge<C>>,
     waited: BTreeMap<Node<C>, C::Decision>,
 }
 
-/// One node of a group.
-pub struct Member<C>
-where
-    C: Class,
-{
-    pub node: Node<C>,
-    /// Everything the node was given.
-    pub record: C,
-}
-
-pub struct Edge<C>
+/// An edge, as it is shown: its ends are handles where a group is handed it,
+/// and the numbers of handles in a snapshot.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Edge<C, N = Node<C>>
 where
     C: Class,
 {
     pub relation: C::Relation,
-    pub source: Node<C>,
+    pub source: N,
     pub key: C::Key,
-    pub target: Node<C>,
+    pub target: N,
     pub label: C::Label,
 }
 
@@ -862,7 +763,8 @@ impl<C> Group<C>
 where
     C: Class,
 {
-    pub fn members(&self) -> &[Member<C>] {
+    /// Each member, with everything it was given.
+    pub fn members(&self) -> &BTreeMap<Node<C>, C> {
         &self.members
     }
 
@@ -888,7 +790,7 @@ where
     C: Class,
 {
     pub nodes: BTreeMap<usize, Seen<C>>,
-    pub edges: Vec<SeenEdge<C>>,
+    pub edges: Vec<Edge<C, usize>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -901,18 +803,6 @@ where
     /// What the node was given, where it is not decided yet.
     pub record: C,
     pub decision: Option<C::Decision>,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct SeenEdge<C>
-where
-    C: Class,
-{
-    pub relation: C::Relation,
-    pub source: usize,
-    pub key: C::Key,
-    pub target: usize,
-    pub label: C::Label,
 }
 
 impl<C> Snapshot<C>
@@ -1024,7 +914,7 @@ mod tests {
 
     /// Every member decided as `head`.
     fn each(group: &Group<Words>, head: &'static str) -> BTreeMap<Node<Words>, Words> {
-        group.members().iter().map(|member| (member.node, words([head]))).collect()
+        group.members().keys().map(|member| (*member, words([head]))).collect()
     }
 
     /// Decides the group that is due as `head`, giving nothing more. Returns
@@ -1032,7 +922,7 @@ mod tests {
     fn decide(classes: &mut Classes<Words>, head: &'static str) -> Option<Vec<Node<Words>>> {
         let mut members = Vec::new();
         let decided = classes.decide(|group, _| {
-            members = group.members().iter().map(|member| member.node).collect();
+            members = group.members().keys().copied().collect();
             each(group, head)
         });
         decided.then_some(members)
@@ -1085,7 +975,7 @@ mod tests {
         recording.relate(Relation::Same, a, "", b, words(["let"]));
         let snapshot = seen(&recording);
         assert_eq!(snapshot.node(a.index()).ids, [a.index(), b.index()]);
-        let made_one = SeenEdge {
+        let made_one = Edge {
             relation: Relation::Same,
             source: a.index(),
             key: "",
@@ -1203,10 +1093,7 @@ mod tests {
         assert_eq!(decide(&mut classes, "u8"), Some(vec![lower]));
 
         let decided = classes.decide(|group, _| {
-            let [member] = group.members() else {
-                panic!("the part is a group of its own");
-            };
-            assert_eq!((member.node, &member.record), (part, &words(["literal"])));
+            assert_eq!(group.members(), &BTreeMap::from([(part, words(["literal"]))]), "the part is a group of its own");
             assert_eq!(group.waited(owner), Some(&words(["Vec"])));
             assert_eq!(group.waited(lower), Some(&words(["u8"])));
             let edges: Vec<_> = group.edges().iter().map(|edge| (edge.relation, edge.source, edge.target)).collect();
@@ -1229,7 +1116,7 @@ mod tests {
         // undecided, nor of the node decided before it. And the edge to its
         // part, which it does not wait along, is not handed it.
         assert!(classes.decide(|group, _| {
-            assert_eq!(group.members()[0].node, owner);
+            assert!(group.members().contains_key(&owner));
             assert_eq!((group.waited(part), group.waited(lower)), (None, None));
             assert!(group.edges().is_empty());
             each(group, "Vec")
@@ -1270,17 +1157,14 @@ mod tests {
         assert_eq!(decide(&mut classes, "Vec"), Some(vec![vector]));
 
         assert!(classes.decide(|group, effects| {
-            assert_eq!(group.members().iter().map(|member| member.node).collect::<Vec<_>>(), [rule]);
+            assert_eq!(group.members().keys().copied().collect::<Vec<_>>(), [rule]);
             assert_eq!(group.waited(vector), Some(&words(["Vec"])));
             // The rule is applied: the element is given its upper bound.
             effects.join(element, words(["at most u8"]));
             each(group, "applied")
         }));
         assert!(classes.decide(|group, _| {
-            let [member] = group.members() else {
-                panic!("the element is a group of its own");
-            };
-            assert_eq!((member.node, &member.record), (element, &words(["at most u8"])));
+            assert_eq!(group.members(), &BTreeMap::from([(element, words(["at most u8"]))]), "the element is a group of its own");
             each(group, "u8")
         }));
         assert_eq!(decide(&mut classes, "none"), None);
@@ -1331,7 +1215,7 @@ mod tests {
         assert_eq!(snapshot.node(lower.index()).record, words(["literal"]));
         assert_eq!(decide(&mut classes, "u8"), Some(vec![lower]));
         assert!(classes.decide(|group, _| {
-            assert_eq!(group.members()[0].node, element);
+            assert!(group.members().contains_key(&element));
             assert_eq!(group.waited(lower), Some(&words(["u8"])));
             each(group, "u8")
         }));
@@ -1357,7 +1241,7 @@ mod tests {
         assert_eq!(snapshot.node(here.index()).ids, [here.index()]);
         assert_eq!(snapshot.node(first.of(part).index()).record, words(["literal", "first use"]));
         assert_eq!(snapshot.node(second.of(part).index()).record, words(["literal", "second use"]));
-        let part_of_first = SeenEdge {
+        let part_of_first = Edge {
             relation: Relation::Part,
             source: first.of(owner).index(),
             key: "x",
@@ -1395,14 +1279,11 @@ mod tests {
         }));
         let result = made.expect("the call was decided");
         assert!(classes.decide(|group, _| {
-            let [member] = group.members() else {
-                panic!("what was embedded waits on nothing");
-            };
-            assert_eq!((member.node, &member.record), (result, &words(["literal", "this call"])));
+            assert_eq!(group.members(), &BTreeMap::from([(result, words(["literal", "this call"]))]), "what was embedded waits on nothing");
             each(group, "i32")
         }));
         assert!(classes.decide(|group, _| {
-            assert_eq!(group.members()[0].node, element);
+            assert!(group.members().contains_key(&element));
             assert_eq!(group.waited(result), Some(&words(["i32"])));
             each(group, "i32")
         }));
@@ -1439,7 +1320,7 @@ mod tests {
         let mut recording = Recording::<Words>::default();
         let [first, second] = nodes(&mut recording);
         recording.finish().decide(|group, _| {
-            assert_eq!(group.members()[0].node, first);
+            assert!(group.members().contains_key(&first));
             BTreeMap::from([(first, words(["u8"])), (second, words(["u8"]))])
         });
     }
@@ -1495,7 +1376,7 @@ mod tests {
         assert_eq!(decide(&mut classes, "Vec"), Some(vec![owner]));
         assert_eq!(decide(&mut classes, "u8"), Some(vec![part]));
         classes.decide(|group, effects| {
-            assert_eq!(group.members()[0].node, third);
+            assert!(group.members().contains_key(&third));
             effects.relate(Relation::Part, owner, "x", part, words(["write"]));
             each(group, "u16")
         });
@@ -1516,7 +1397,7 @@ mod tests {
         classes.decide(|group, effects| {
             let rule = effects.add();
             effects.relate(Relation::Guards, rule, "", owner, words([]));
-            assert_eq!(group.members()[0].node, third);
+            assert!(group.members().contains_key(&third));
             each(group, "u16")
         });
     }
