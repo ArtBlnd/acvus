@@ -331,10 +331,11 @@ impl Solving {
 
     /// `receiver.name(arguments)`: the call of the function with the receiver
     /// passed first, as written, as its `&mut` or as its `&`: the first of the
-    /// three that reaches a candidate (*Adjustments*). Which it is, is told by
-    /// the receiver's class node, so the call is recorded once that is decided,
-    /// by what records the call it then is: `name(receiver, ..)`,
-    /// `name(&mut receiver, ..)` or `name(&receiver, ..)` written so.
+    /// three whose head is the head of a candidate's first parameter
+    /// (*Adjustments*; `ANSWERS.md`). Which it is, is told by the receiver's
+    /// head, so the call is recorded once that is decided, by what records the
+    /// call it then is: `name(receiver, ..)`, `name(&mut receiver, ..)` or
+    /// `name(&receiver, ..)` written so.
     ///
     /// The candidates each take the receiver as their first parameter, and
     /// `arguments` are the others.
@@ -343,13 +344,15 @@ impl Solving {
             candidates: candidates.to_vec(),
             by: Items::from([at]),
         });
-        let holding = self.holding(receiver.0);
         let result = self.class();
         // As of what a projection or a lend gives: whether the result is
         // borrowed is told once the call is recorded as a use.
         self.holding(result);
-        self.classes.relate(Relation::Of, call, None, receiver.0, Items::from([receiver.1]));
-        self.classes.relate(Relation::Reads, call, None, holding, Items::from([at]));
+        self.classes.relate(Relation::Reads, call, None, receiver.0, Items::from([at]));
+        self.classes.relate(Relation::Receiver, call, None, receiver.0, Items::from([receiver.1]));
+        // The receiver is decided before the call is, and its parts after: the
+        // use the call is recorded as gives them what its parameter writes.
+        self.classes.relate(Relation::Changes, call, None, receiver.0, Items::from([at]));
         self.classes.relate(Relation::Gives, call, None, result, Items::from([at]));
         for (place, (argument, of_argument)) in arguments.iter().enumerate() {
             self.classes.relate(Relation::Argument, call, Some(PartKey::Param(place + 1)), *argument, Items::from([*of_argument]));
@@ -583,34 +586,6 @@ impl Solving {
                 }
                 self.corresponds(lower, &keys, reach.given, &reach.shape, reach.target_in_class_node, &reach.by);
             }
-            // A call on a receiver that was told whether its receiver is
-            // borrowed takes its adjustment by the receiver's class node: its
-            // head, or its mutability and its target's head.
-            for (call, borrowed) in decided.receiving {
-                let taking = self.node(Record::Taking {
-                    candidates: call.candidates,
-                    borrowed,
-                    by: call.by.clone(),
-                });
-                self.classes.relate(Relation::Reads, taking, None, call.receiver.0, call.by.clone());
-                // The parts below the receiver's class node are the parts of
-                // its target where it is a reference, and its own otherwise.
-                let below = match borrowed {
-                    false => call.receiver.0,
-                    true => {
-                        let target = self.class();
-                        self.classes.relate(Relation::Part, call.receiver.0, Some(PartKey::Target), target, call.receiver.1.clone());
-                        self.classes.relate(Relation::Reads, taking, Some(PartKey::Target), target, call.by.clone());
-                        target
-                    }
-                };
-                self.classes.relate(Relation::Changes, taking, None, below, call.by.clone());
-                self.classes.relate(Relation::Receiver, taking, None, call.receiver.0, call.receiver.1);
-                self.classes.relate(Relation::Gives, taking, None, call.result, call.by.clone());
-                for (place, (argument, of_argument)) in call.arguments {
-                    self.classes.relate(Relation::Argument, taking, Some(PartKey::Param(place)), argument, of_argument);
-                }
-            }
             // A call whose adjustment is taken is recorded as the call that
             // writes the adjustment out, by what records that call: the lend,
             // and the use of the function with it passed first.
@@ -709,7 +684,7 @@ impl Solving {
         let snapshot = self.classes.snapshot();
         let decisions = snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref());
         let adjusted = decisions.filter_map(|decision| match &decision.kind {
-            Kind::Projection { adjusted } | Kind::Taking { adjusted } => Some(adjusted.clone()),
+            Kind::Projection { adjusted } | Kind::Call { adjusted } => Some(adjusted.clone()),
             _ => None,
         });
         adjusted.flatten().collect()

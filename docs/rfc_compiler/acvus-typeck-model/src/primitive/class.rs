@@ -18,7 +18,7 @@
 //! - a use of several candidates, which is decided as one of them (O15), and
 //!   what it gives the classes of its common part until then (O14);
 //! - a call on a receiver, which is the call of its receiver as written, of
-//!   its `&mut` or of its `&` (*Adjustments*).
+//!   its `&mut` or of its `&`, by the receiver's head (*Adjustments*).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -118,13 +118,9 @@ pub enum Record {
     /// head, where a candidate writes a hole there (*Upper bounds*).
     Offer(BTreeMap<Option<Head>, Items>),
     /// A call on a receiver: the candidates of the function called, whose
-    /// first parameter the receiver is passed to (*Adjustments*). It is told
-    /// whether its receiver is borrowed.
+    /// first parameter the receiver is passed to. It takes its adjustment by
+    /// the receiver's head (*Adjustments*).
     Call { candidates: Vec<Candidate>, by: Items },
-    /// A call on a receiver that was told whether its receiver is `borrowed`.
-    /// The receiver's class node is then its head, or its mutability and its
-    /// target's head, and the call takes its adjustment by it.
-    Taking { candidates: Vec<Candidate>, borrowed: bool, by: Items },
 }
 
 /// What a node is decided as, once (O4).
@@ -165,9 +161,8 @@ pub enum Kind {
     Use { chose: BTreeMap<ItemId, usize> },
     /// The heads the offer gives.
     Offer { heads: BTreeMap<Option<Head>, Items> },
-    Call,
     /// The adjustment the call takes at its receiver (O24).
-    Taking { adjusted: Adjustments },
+    Call { adjusted: Adjustments },
 }
 
 impl Decision {

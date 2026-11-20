@@ -32,15 +32,14 @@ pub enum Relation {
     /// leaves it a reference. So the classes that enter one another have one
     /// such thing.
     Holding,
-    /// From a projection, a lend or a call on a receiver to its operand, or
-    /// its receiver. The operand waits on it.
+    /// From a projection or a lend to its operand. The operand waits on it.
     Of,
     /// From what is decided by another node's decision to that node, which it
-    /// waits on: from a projection, a lend or a call on a receiver to what
-    /// tells whether its operand is borrowed (*Adjustments*, O23); from a type
-    /// given to the class it is given, and to that class's target, by the key
-    /// `Target`, where its class node reaches it; and from a call that takes
-    /// its adjustment to its receiver, and its receiver's target likewise.
+    /// waits on: from a projection or a lend to what tells whether its operand
+    /// is borrowed (*Adjustments*, O23); from a type given to the class it is
+    /// given, and to that class's target, by the key `Target`, where its class
+    /// node reaches it; and from a call on a
+    /// receiver to its receiver, whose head its adjustment is taken by.
     Reads,
     /// From a projection to the class of the part it names (*Structural
     /// constraints*, `τ`), from a lend to the class of the reference it gives,
@@ -69,9 +68,9 @@ pub enum Relation {
     Like,
     /// From a type given to the class whose parts correspond to the type's
     /// once it is reached, and to the external class whose parts those are.
-    /// Also from a call on a receiver to the class whose parts lie below the
-    /// receiver's class node: the receiver, or its target where it is a
-    /// reference.
+    /// Also from a call on a receiver to the receiver: its parts are decided
+    /// once the call is recorded as the use it is, as that use gives them what
+    /// its parameter writes.
     Changes,
     To,
     /// From a use of several candidates to the boundary's class of each
@@ -95,8 +94,8 @@ pub enum Relation {
     /// place of its parameter. The call waits on none of them: its adjustment
     /// is taken by the receiver alone (*Adjustments*).
     Argument,
-    /// From a call on a receiver that takes its adjustment to the receiver,
-    /// whose class node it is taken by. Nothing waits by it.
+    /// From a call on a receiver to the receiver, with what recorded the
+    /// receiver. Nothing waits by it.
     Receiver,
 }
 
@@ -190,10 +189,6 @@ impl Join for Record {
                 same(candidates, &other, "the candidates of a use");
                 by.join(of_other);
             }
-            (Record::Taking { candidates, borrowed, by }, Record::Taking { candidates: other, borrowed: other_borrowed, by: of_other }) => {
-                same(&(&*candidates, &*borrowed), &(&other, &other_borrowed), "a call that takes its adjustment");
-                by.join(of_other);
-            }
             (held, other) => panic!("nodes of two kinds are made one: {held:?} and {other:?}"),
         }
     }
@@ -217,10 +212,10 @@ impl Join for Decision {
                 lesser(called, other_called);
             }
             (Kind::Use { chose }, Kind::Use { chose: other }) => lesser(chose, other),
-            (Kind::Projection { adjusted }, Kind::Projection { adjusted: other }) | (Kind::Taking { adjusted }, Kind::Taking { adjusted: other }) => {
+            (Kind::Projection { adjusted }, Kind::Projection { adjusted: other }) | (Kind::Call { adjusted }, Kind::Call { adjusted: other }) => {
                 lesser(adjusted, other);
             }
-            (Kind::Lend, Kind::Lend) | (Kind::Call, Kind::Call) => {}
+            (Kind::Lend, Kind::Lend) => {}
             (held, other) => panic!("nodes of two kinds are made one: {held:?} and {other:?}"),
         }
     }
@@ -253,7 +248,7 @@ impl Class for Record {
         // What is decided by another node's decision waits on that node. A
         // projection or a lend reads what tells whether its operand is borrowed
         // (*Adjustments*, O23), and waits on no head. A type given reads the
-        // class it is given, and a call that takes its adjustment its receiver.
+        // class it is given, and a call on a receiver its receiver.
         &[step(Relation::Reads, Toward::Target)],
         // The class a projection or a lend gives waits on it: only then is it
         // the part of a class, or written a reference.
@@ -315,8 +310,8 @@ impl Class for Record {
         ],
         // What a call on a receiver passes waits on the call: the call is
         // recorded as a use only once its adjustment is taken, and what the use
-        // gives its arguments it gives only then. So do the parts below the
-        // receiver's class node, as the parts below a type given do.
+        // gives its arguments it gives only then. So do the parts of the
+        // receiver, as the parts below a type given do.
         &[step(Relation::Argument, Toward::Source)],
     ];
 

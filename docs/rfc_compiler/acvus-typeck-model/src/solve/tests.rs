@@ -1191,11 +1191,11 @@ fn a_use_each_argument_reaches_another_candidate_first_is_refused() {
     assert_eq!(refused_at(&solving, used), [Cause::UndecidedClass; 3]);
 }
 
-/// `a.f()` with `f(&mut A)` and `f(&A)` (*Adjustments*; `ANSWERS.md`): the
-/// receiver as written reaches neither, and its `&mut` reaches the first, so
-/// the call is `f(&mut a)`.
+/// `a.f()` with `f(&mut A)` and `f(&A)` (*Adjustments*; `ANSWERS.md`): no
+/// candidate takes the head of the receiver as written, and one takes a
+/// `&mut`, so the call is `f(&mut a)`.
 #[test]
-fn a_receiver_is_passed_as_the_first_of_itself_its_mut_and_its_ref_that_reaches_a_candidate() {
+fn a_receiver_is_passed_as_the_first_of_itself_its_mut_and_its_ref_whose_head_a_candidate_takes() {
     let a = || vec_of(scalar(Scalar::U8));
     let exclusive = || candidate([reference(Mutability::Exclusive, a())], unit());
     let shared = || candidate([reference(Mutability::Shared, a())], scalar(Scalar::U64));
@@ -1242,13 +1242,13 @@ fn a_call_adjusted_is_solved_as_the_call_that_writes_the_adjustment_out() {
     assert_eq!(solve(false), solve(true));
 }
 
-/// The adjustment is taken before how a candidate is reached is looked at
-/// (`ANSWERS.md`): `a.f()` with `f(Boxed⟨u8⟩)`, `f(&mut Vec⟨u8⟩)` and the
-/// conversion `boxed: Vec⟨T⟩ → Boxed⟨T⟩`. The receiver as written reaches the
-/// first through the conversion, so it is passed as written, though its `&mut`
-/// reaches the second as it is.
+/// The adjustment is taken by heads alone, before how a candidate is reached
+/// is looked at (`ANSWERS.md`): `a.f()` with `f(Boxed⟨u8⟩)`, `f(&mut Vec⟨u8⟩)`
+/// and the conversion `boxed: Vec⟨T⟩ → Boxed⟨T⟩`. The receiver as written
+/// would reach the first through the conversion, but no candidate takes a
+/// `Vec`, and one takes a `&mut`: the call is `f(&mut a)`.
 #[test]
-fn a_receiver_is_passed_as_written_where_that_reaches_a_candidate_by_any_change() {
+fn a_receiver_is_not_passed_as_written_where_no_candidate_takes_its_head() {
     let mut text = Text::default();
     let boxed = |element: Ty| of(Shape::Extern(Name::new("Boxed"), vec![element], None));
     text.solving.converts(Name::new("boxed"), vec_of(hole("T")), boxed(hole("T")));
@@ -1257,19 +1257,61 @@ fn a_receiver_is_passed_as_written_where_that_reaches_a_candidate_by_any_change(
         candidate([boxed(scalar(Scalar::U8))], unit()),
         candidate([reference(Mutability::Exclusive, vec_of(scalar(Scalar::U8)))], scalar(Scalar::Bool)),
     ];
+    let (result, _, at) = text.call_on(a, &candidates, []);
+    let solving = text.solved();
+    assert_eq!(solving.adjustments().get(&at), Some(&vec![Adjustment::ReceiverAutoref(Mutability::Exclusive)]));
+    assert_eq!(solving.ty(result), Some(scalar(Scalar::Bool)));
+    assert_eq!(solving.changes().1, [].into());
+    assert_eq!(solving.refusals(), []);
+}
+
+/// What the receiver passed points to is not looked at either: `a.f()` with
+/// `a` a `Vec⟨u8⟩`, `f(&mut String)` and `f(&Vec⟨u8⟩)`. A candidate takes a
+/// `&mut`, so the call is `f(&mut a)`, which reaches the second by the
+/// reborrow, as that call written out does.
+#[test]
+fn a_receiver_is_lent_as_a_candidate_takes_a_reference_whatever_its_target() {
+    let mut text = Text::default();
+    let (a, []) = text.call([], vec_of(scalar(Scalar::U8)), []);
+    let candidates = [
+        candidate([reference(Mutability::Exclusive, of(Shape::String))], unit()),
+        candidate([reference(Mutability::Shared, vec_of(scalar(Scalar::U8)))], scalar(Scalar::Bool)),
+    ];
     let (result, of_receiver, at) = text.call_on(a, &candidates, []);
     let solving = text.solved();
-    assert_eq!(solving.adjustments().get(&at), None);
-    assert_eq!(solving.ty(result), Some(unit()));
-    assert_eq!(solving.changes().1, [(of_receiver, vec![Name::new("boxed")])].into());
+    assert_eq!(solving.adjustments().get(&at), Some(&vec![Adjustment::ReceiverAutoref(Mutability::Exclusive)]));
+    assert_eq!(solving.ty(result), Some(scalar(Scalar::Bool)));
+    assert_eq!(solving.changes().0, [(Subtyping::Reborrow, BTreeSet::from([of_receiver]))].into());
+    assert_eq!(solving.refusals(), []);
+}
+
+/// A head is the same as another where the two join as one: `o.f()` with `o`
+/// a `{a: u8, b: u8}` and `f({a: u8})` is `f(o)`, which drops a field at the
+/// boundary. And `s.len()` with `s` a `[u8; 3]` and `len(&[u8])` is `len(&s)`,
+/// whose target goes from an array to a slice there.
+#[test]
+fn a_receiver_passed_goes_to_its_parameter_by_the_change_the_call_written_out_takes() {
+    let u8_ty = || scalar(Scalar::U8);
+    let mut text = Text::default();
+    let (o, []) = text.call([], fields([("a", u8_ty()), ("b", u8_ty())]), []);
+    let (_, of_o, dropped) = text.call_on(o, &[candidate([fields([("a", u8_ty())])], unit())], []);
+    let (s, []) = text.call([], of(Shape::Array(3, u8_ty())), []);
+    let (_, of_s, unsized_at) = text.call_on(s, &[candidate([reference(Mutability::Shared, slice_of(u8_ty()))], unit())], []);
+    let solving = text.solved();
+    let adjustments = solving.adjustments();
+    assert_eq!(adjustments.get(&dropped), None);
+    assert_eq!(adjustments.get(&unsized_at), Some(&vec![Adjustment::ReceiverAutoref(Mutability::Shared)]));
+    let coerced = solving.changes().0;
+    assert_eq!(coerced.get(&Subtyping::DropFields), Some(&BTreeSet::from([of_o])));
+    assert_eq!(coerced.get(&Subtyping::Unsize), Some(&BTreeSet::from([of_s])));
     assert_eq!(solving.refusals(), []);
 }
 
 /// A receiver that is a reference (*Adjustments*, O23): `r.len()` with `r` a
 /// `&mut Vec⟨u8⟩` and `len(&Vec⟨u8⟩)`. Neither it nor its `&mut`, which is a
-/// `&mut Vec⟨u8⟩` too, is what `len` takes, and its `&` is. With `r` a
+/// `&mut` too, has the head `len` takes, and its `&` has. With `r` a
 /// `&Vec⟨u8⟩` and `push(&mut Vec⟨u8⟩)` neither it, its `&mut` nor its `&`
-/// reaches, as a lend of a shared reference is shared.
+/// has, as a lend of a shared reference is shared.
 #[test]
 fn a_receiver_that_is_a_reference_is_lent_as_a_lend_of_it_is() {
     let a = || vec_of(scalar(Scalar::U8));
