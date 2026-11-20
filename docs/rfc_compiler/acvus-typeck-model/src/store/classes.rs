@@ -16,22 +16,25 @@
 //! Nothing of a node is read while it is in the classes. A node waits on the
 //! nodes the paths of [`Class::WAITS`] lead to, and the nodes that wait on one
 //! another are one group. [`Classes::decide`] takes a group whose members wait
-//! on nothing undecided outside it, hands it out with the decisions of what it
-//! waited on, and puts back a decision of each member and the facts those
-//! decisions give, in one step: no state lies between a group taken and the
-//! group decided, nor between a decision and what it gives.
+//! on nothing undecided outside it, hands it out, and puts back a decision of
+//! each member and the facts those decisions give, in one step: no state lies
+//! between a group taken and the group decided, nor between a decision and what
+//! it gives.
 //!
-//! A decision is of everything that reaches its node. Once a node is decided,
-//! and while it is being decided, no record is given it, it comes to wait on no
-//! node, and it is made one with no node: the classes stop where a fact would
-//! do any of these. So a node is decided once, and its decision is as it was
-//! put. What a node waits on only keeps it from being taken before what reaches
-//! it has: where that is declared wrong, the classes stop, and decide nothing
-//! wrongly.
+//! What a node is handed, and so all its decision is of, is its record, the
+//! edges it waits along, and the decisions of the nodes they lead to. It is
+//! handed no edge it does not wait along: such an edge bears on nothing of it.
+//! And what it is handed stays as it was handed. Once a node is decided, and
+//! while it is being decided, no record is given it, no edge comes to be one
+//! it waits along, none of those is given a label, and it is made one with no
+//! node: the classes stop where a fact would do any of these. So a node is
+//! decided once, and its decision is as it was put. What a node waits on only
+//! keeps it from being taken before what reaches it has: where that is declared
+//! wrong, the classes stop, and decide nothing wrongly.
 //!
 //! This is the definition, computed as it is stated: every law is looked for
 //! over all the edges, every group over all the nodes, and what the decided
-//! nodes wait on after every fact a decision gives.
+//! nodes wait along after every fact a decision gives.
 
 use std::collections::btree_map::Entry as MapEntry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,8 +96,8 @@ pub trait Class: Join + Default + Clone + Eq + fmt::Debug {
 
     /// The paths a node waits along: it waits on every node a path leads to
     /// from it. Every way by which something that bears on a node's decision
-    /// may reach the node is among them: a node that is decided comes to wait
-    /// on nothing more.
+    /// may reach the node is among them: a node is handed the edges of these
+    /// paths and no other, and once it is decided no edge comes to be of them.
     const WAITS: &'static [&'static [Step<Self::Relation>]];
 
     fn law(relation: Self::Relation) -> Law;
@@ -251,16 +254,32 @@ where
     found
 }
 
-/// Where the edges of each relation lead from each node.
-type Leads<C> = BTreeMap<(<C as Class>::Relation, Node<C>), BTreeSet<Node<C>>>;
+/// The edges of each relation at each node.
+type Leads<C> = BTreeMap<(<C as Class>::Relation, Node<C>), BTreeSet<EdgeKey<C>>>;
 
 /// The edges by the end a step leaves from.
 struct Steps<C>
 where
     C: Class,
 {
+    /// Those that leave the node.
     to_target: Leads<C>,
+    /// Those that come to the node.
     to_source: Leads<C>,
+}
+
+/// What a node waits along: the edges of the paths of [`Class::WAITS`] from
+/// it, and the nodes they lead to.
+struct Along<C>
+where
+    C: Class,
+{
+    /// Every edge a path goes along from the node, whether or not the path
+    /// goes on from the end of it: an edge that comes to lie further along is
+    /// one more of these.
+    edges: BTreeSet<EdgeKey<C>>,
+    /// Where the paths lead, the node itself left out: what it waits on.
+    ends: BTreeSet<Node<C>>,
 }
 
 impl<C> Steps<C>
@@ -272,30 +291,47 @@ where
             to_target: BTreeMap::new(),
             to_source: BTreeMap::new(),
         };
-        for (relation, source, _, target) in edges.keys() {
-            steps.to_target.entry((*relation, *source)).or_default().insert(*target);
-            steps.to_source.entry((*relation, *target)).or_default().insert(*source);
+        for edge in edges.keys() {
+            let (relation, source, _, target) = edge;
+            steps.to_target.entry((*relation, *source)).or_default().insert(edge.clone());
+            steps.to_source.entry((*relation, *target)).or_default().insert(edge.clone());
         }
         steps
     }
 
-    /// The nodes `node` waits on: where each path of [`Class::WAITS`] leads
-    /// from it, the node itself left out.
-    fn waited(&self, node: Node<C>) -> BTreeSet<Node<C>> {
-        let mut waited = BTreeSet::new();
+    fn along(&self, node: Node<C>) -> Along<C> {
+        let mut along = Along {
+            edges: BTreeSet::new(),
+            ends: BTreeSet::new(),
+        };
         for path in C::WAITS {
             let mut at = BTreeSet::from([node]);
             for step in *path {
-                let by = match step.toward {
-                    Toward::Target => &self.to_target,
-                    Toward::Source => &self.to_source,
-                };
-                at = at.iter().filter_map(|from| by.get(&(step.relation, *from))).flatten().copied().collect();
+                let mut next = BTreeSet::new();
+                for from in &at {
+                    let leaving = match step.toward {
+                        Toward::Target => self.to_target.get(&(step.relation, *from)),
+                        Toward::Source => self.to_source.get(&(step.relation, *from)),
+                    };
+                    for edge in leaving.into_iter().flatten() {
+                        along.edges.insert(edge.clone());
+                        next.insert(match step.toward {
+                            Toward::Target => edge.3,
+                            Toward::Source => edge.1,
+                        });
+                    }
+                }
+                at = next;
             }
-            waited.extend(at);
+            along.ends.extend(at);
         }
-        waited.remove(&node);
-        waited
+        along.ends.remove(&node);
+        along
+    }
+
+    /// The nodes `node` waits on.
+    fn waited(&self, node: Node<C>) -> BTreeSet<Node<C>> {
+        self.along(node).ends
     }
 }
 
@@ -391,7 +427,7 @@ where
         }
         let steps = Steps::of(&self.edges);
         for (relation, source, _, target) in self.edges.keys() {
-            let along = |from: Node<C>| steps.to_target.get(&(*relation, from)).into_iter().flatten().copied();
+            let along = |from: Node<C>| steps.to_target.get(&(*relation, from)).into_iter().flatten().map(|edge| edge.3);
             if C::law(*relation).cycle && source != target && reach(*target, along).contains(source) {
                 return Some((*source, *target));
             }
@@ -457,6 +493,11 @@ where
             unreachable!("{root:?} is not a root");
         };
         entry
+    }
+
+    /// `edges`, each with the label it has.
+    fn labelled(&self, edges: BTreeSet<EdgeKey<C>>) -> BTreeMap<EdgeKey<C>, C::Label> {
+        edges.into_iter().map(|edge| (edge.clone(), self.edges[&edge].clone())).collect()
     }
 
     fn decided(&self, root: Node<C>) -> Option<&C::Decision> {
@@ -549,11 +590,11 @@ where
     C: Class,
 {
     /// Decides one group: undecided nodes that wait on one another, and on
-    /// nothing undecided besides. `by` is handed the group, and gives what each
-    /// member is decided as, by the member's node, and the facts those
-    /// decisions give. The decisions and the facts are in the classes together
-    /// when this returns. Returns false where every node is decided, and `by`
-    /// is then not called.
+    /// nothing undecided besides. `by` is handed the group, which is all that
+    /// its members wait along, and gives what each member is decided as, by the
+    /// member's node, and the facts those decisions give. The decisions and the
+    /// facts are in the classes together when this returns. Returns false where
+    /// every node is decided, and `by` is then not called.
     ///
     /// Where a node is undecided, a group is decided: the groups wait on one
     /// another in no cycle, so one of them waits on none.
@@ -562,8 +603,9 @@ where
     ///
     /// Panics where `by` gives no decision of a member, or a decision of a
     /// node that is no member; and where a fact it gives would give a record to
-    /// a node that is decided or is a member, make such a node wait on a node
-    /// it did not wait on, or make it one with another node.
+    /// a node that is decided or is a member, give such a node an edge to wait
+    /// along or a label on one it waits along, or make it one with another
+    /// node.
     pub fn decide<F>(&mut self, by: F) -> bool
     where
         F: FnOnce(&Group<C>, &mut Effects<'_, C>) -> BTreeMap<Node<C>, C::Decision>,
@@ -573,21 +615,26 @@ where
             assert!(self.graph.roots().all(|(root, _)| self.graph.decided(root).is_some()), "a node is undecided, and no group is due");
             return false;
         };
-        let read = members.iter().flat_map(|member| steps.waited(*member)).filter(|on| !members.contains(on));
+        let (mut along, mut read) = (BTreeSet::new(), BTreeSet::new());
+        for member in &members {
+            let of_member = steps.along(*member);
+            along.extend(of_member.edges);
+            read.extend(of_member.ends.into_iter().filter(|on| !members.contains(on)));
+        }
         let waited = read
+            .into_iter()
             .map(|on| (on, self.graph.decided(on).expect("what a group that is due waits on outside it is decided").clone()))
             .collect();
         let edges = self
             .graph
-            .edges
-            .iter()
-            .filter(|((_, source, _, target), _)| members.contains(source) || members.contains(target))
+            .labelled(along)
+            .into_iter()
             .map(|((relation, source, key, target), label)| Edge {
-                relation: *relation,
-                source: *source,
-                key: key.clone(),
-                target: *target,
-                label: label.clone(),
+                relation,
+                source,
+                key,
+                target,
+                label,
             })
             .collect();
         let taken = members.iter().map(|node| {
@@ -603,10 +650,10 @@ where
             edges,
             waited,
         };
-        // What each node that is decided, or is a member, waits on. It waits on
-        // nothing more from here on.
-        let decided = self.graph.roots().filter(|(_, entry)| !matches!(entry.state, State::Open));
-        let held = decided.map(|(root, _)| (root, steps.waited(root))).collect();
+        // What each node that is decided, or is a member, waits along: what it
+        // was handed, which stays as it is from here on.
+        let decided: Vec<Node<C>> = self.graph.roots().filter(|(_, entry)| !matches!(entry.state, State::Open)).map(|(root, _)| root).collect();
+        let held = decided.into_iter().map(|root| (root, self.graph.labelled(steps.along(root).edges))).collect();
         let mut effects = Effects {
             graph: &mut self.graph,
             held,
@@ -685,8 +732,9 @@ where
     C: Class,
 {
     graph: &'a mut Graph<C>,
-    /// What each node that is decided, or is a member of the group, waits on.
-    held: BTreeMap<Node<C>, BTreeSet<Node<C>>>,
+    /// The edges each node that is decided, or is a member of the group, waits
+    /// along, with their labels, as they were when the group was taken.
+    held: BTreeMap<Node<C>, BTreeMap<EdgeKey<C>, C::Label>>,
 }
 
 impl<C> Effects<'_, C>
@@ -712,9 +760,9 @@ where
     ///
     /// # Panics
     ///
-    /// Panics where the edge, or what the laws make one by it, makes a node
-    /// that is decided or is a member of the group wait on a node it did not
-    /// wait on, or one with another node.
+    /// Panics where the edge, or what the laws make one by it, gives a node
+    /// that is decided or is a member of the group an edge to wait along or a
+    /// label on one it waits along, or makes it one with another node.
     pub fn relate(&mut self, relation: C::Relation, source: Node<C>, key: C::Key, target: Node<C>, label: C::Label) {
         self.graph.relate(relation, source, key, target, label);
         self.hold();
@@ -735,14 +783,30 @@ where
         embedding
     }
 
-    /// Stops where a node that is decided, or is a member of the group, waits
-    /// on a node it did not wait on when the group was taken.
+    /// Stops where a node that is decided, or is a member of the group, does not
+    /// wait along the edges it waited along when the group was taken, each as
+    /// it was then.
     fn hold(&self) {
         let steps = Steps::of(&self.graph.edges);
-        for (node, before) in &self.held {
-            let now = steps.waited(*node);
-            if let Some(more) = now.difference(before).next() {
-                panic!("{node:?} is decided, and comes to wait on {more:?}");
+        for (node, held) in &self.held {
+            // The ends of an edge are named by their roots, and an end that is
+            // not decided may have been made one with another node since.
+            let mut before: BTreeMap<EdgeKey<C>, C::Label> = BTreeMap::new();
+            for ((relation, source, key, target), label) in held {
+                let edge = (*relation, self.graph.find(*source), key.clone(), self.graph.find(*target));
+                match before.entry(edge) {
+                    MapEntry::Occupied(mut one) => one.get_mut().join(label.clone()),
+                    MapEntry::Vacant(free) => {
+                        free.insert(label.clone());
+                    }
+                }
+            }
+            for (edge, label) in self.graph.labelled(steps.along(*node).edges) {
+                match before.get(&edge) {
+                    None => panic!("{node:?} is decided, and comes to wait along {edge:?}"),
+                    Some(held) if *held != label => panic!("{node:?} is decided, and {edge:?}, which it waits along, is given a label"),
+                    Some(_) => {}
+                }
             }
         }
     }
@@ -761,9 +825,9 @@ impl<S, C> Embedding<S, C> {
     }
 }
 
-/// What [`Classes::decide`] hands out: the members of one group, every edge
-/// that has a member as an end, and the decisions of what the members waited
-/// on. It is all a decision of a member is made of.
+/// What [`Classes::decide`] hands out: the members of one group, the edges
+/// they wait along, and the decisions of what those lead to. It is all a
+/// decision of a member is made of.
 pub struct Group<C>
 where
     C: Class,
@@ -802,7 +866,9 @@ where
         &self.members
     }
 
-    /// Every edge with a member as an end, each once.
+    /// Every edge a member waits along, each once: the edges of the paths of
+    /// [`Class::WAITS`] from it. An edge that has a member as an end and is of
+    /// none of them is not among these.
     pub fn edges(&self) -> &[Edge<C>] {
         &self.edges
     }
@@ -1126,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_is_handed_its_records_its_edges_and_the_decisions_it_waited_on() {
+    fn a_group_is_handed_its_records_the_edges_it_waits_along_and_the_decisions_they_lead_to() {
         let mut recording = Recording::<Words>::default();
         let [owner, part, lower] = nodes(&mut recording);
         recording.relate(Relation::Part, owner, "x", part, words(["read"]));
@@ -1160,10 +1226,12 @@ mod tests {
         let mut classes = recording.finish();
         assert_eq!(decide(&mut classes, "u8"), Some(vec![lower]));
         // The owner waits on neither: it is told nothing of its part, which is
-        // undecided, nor of the node decided before it.
+        // undecided, nor of the node decided before it. And the edge to its
+        // part, which it does not wait along, is not handed it.
         assert!(classes.decide(|group, _| {
             assert_eq!(group.members()[0].node, owner);
             assert_eq!((group.waited(part), group.waited(lower)), (None, None));
+            assert!(group.edges().is_empty());
             each(group, "Vec")
         }));
     }
@@ -1389,8 +1457,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "is decided, and comes to wait on")]
-    fn a_decided_node_that_comes_to_wait_on_a_node_stops_the_classes() {
+    #[should_panic(expected = "is decided, and comes to wait along")]
+    fn a_decided_node_that_comes_to_wait_along_an_edge_stops_the_classes() {
         after_a_decision(|effects, decided, _| {
             let lower = effects.add();
             effects.relate(Relation::Enter, lower, "", decided, words(["let"]));
@@ -1398,8 +1466,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "is decided, and comes to wait on")]
-    fn a_member_that_comes_to_wait_on_a_node_stops_the_classes() {
+    #[should_panic(expected = "is decided, and comes to wait along")]
+    fn a_member_that_comes_to_wait_along_an_edge_stops_the_classes() {
         after_a_decision(|effects, _, second| {
             let lower = effects.add();
             effects.relate(Relation::Enter, lower, "", second, words(["let"]));
@@ -1415,8 +1483,47 @@ mod tests {
         });
     }
 
-    /// An edge a decided node does not wait along bears on nothing it was
-    /// decided of: a decided node is given a part.
+    /// A decided part has the edge from what has it, which it waits along,
+    /// given once more with another label, by a third node's decision.
+    #[test]
+    #[should_panic(expected = "which it waits along, is given a label")]
+    fn an_edge_a_decided_node_waits_along_given_a_label_stops_the_classes() {
+        let mut recording = Recording::<Words>::default();
+        let [owner, part, third] = nodes(&mut recording);
+        recording.relate(Relation::Part, owner, "x", part, words(["read"]));
+        let mut classes = recording.finish();
+        assert_eq!(decide(&mut classes, "Vec"), Some(vec![owner]));
+        assert_eq!(decide(&mut classes, "u8"), Some(vec![part]));
+        classes.decide(|group, effects| {
+            assert_eq!(group.members()[0].node, third);
+            effects.relate(Relation::Part, owner, "x", part, words(["write"]));
+            each(group, "u16")
+        });
+    }
+
+    /// An edge that leads further along a path a decided node waits along is
+    /// one it comes to wait along, though it has no end at that node: a rule
+    /// that comes to guard what has a decided part.
+    #[test]
+    #[should_panic(expected = "is decided, and comes to wait along")]
+    fn an_edge_further_along_a_path_a_decided_node_waits_along_stops_the_classes() {
+        let mut recording = Recording::<Words>::default();
+        let [owner, part, third] = nodes(&mut recording);
+        recording.relate(Relation::Part, owner, "x", part, words([]));
+        let mut classes = recording.finish();
+        assert_eq!(decide(&mut classes, "Vec"), Some(vec![owner]));
+        assert_eq!(decide(&mut classes, "u8"), Some(vec![part]));
+        classes.decide(|group, effects| {
+            let rule = effects.add();
+            effects.relate(Relation::Guards, rule, "", owner, words([]));
+            assert_eq!(group.members()[0].node, third);
+            each(group, "u16")
+        });
+    }
+
+    /// An edge a node does not wait along bears on nothing it is decided of,
+    /// and it was not handed it: a decided node, and a member, are given a
+    /// part.
     #[test]
     fn a_decided_node_is_given_an_edge_it_does_not_wait_along() {
         after_a_decision(|effects, decided, second| {
