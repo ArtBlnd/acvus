@@ -66,6 +66,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 - `@context = 0;`은 context 타입인 extern fn 파라미터에 `0`을 넣는 것과 같다. 그래서 extern fn이 아니라 extern type과 상호작용할 때의 법칙을 만든다.
 - **brand**는 branded type이다. `split`은 `Memory<1024, brand(0)>`를 `Memory<512, brand(0)>` 둘로 쪼갠다. 합칠 때는 비용이 들지 않는다. `Arc` 같은 것이 아니라 타입에 `brand(0)`로 같음이 보장되기 때문이다. 중요한 것은 어떤 brand냐가 아니라, hole이 존재하고 그 hole에서 brand가 같은가다.
 - generic은 이 상황에서 invariant다.
+- 모든 extern 타입에 brand가 있는 것은 아니다. `Vec`에는 brand가 없다.
 
 ## lambda
 

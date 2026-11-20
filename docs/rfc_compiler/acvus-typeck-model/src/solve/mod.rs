@@ -15,7 +15,9 @@ mod tests;
 
 use crate::primitive::ItemId;
 use crate::primitive::adjustment::Adjustments;
-use crate::primitive::class::{Head, Held, Items, Record};
+use std::collections::BTreeMap;
+
+use crate::primitive::class::{Head, Held, Items, Reached, Record};
 use crate::primitive::domain::Domain;
 use crate::primitive::id::Id;
 use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
@@ -50,13 +52,7 @@ impl Solving {
     /// has a payload.
     pub fn writes(&mut self, class: Class, shape: &Shape<Option<Class>>, at: ItemId) {
         let head: Head = shape.map(|_| ());
-        // A type tells whether its values are borrowed, but for `!`, which
-        // enters every type.
-        match head {
-            Shape::Never => {}
-            Shape::Ref(..) => self.tells(class, Held::Borrowed, at),
-            _ => self.tells(class, Held::Owned, at),
-        }
+        self.tells_of(class, &head, at);
         self.classes.join(
             class,
             Record {
@@ -148,6 +144,129 @@ impl Solving {
         given
     }
 
+    /// A use of a declared function of one candidate, or of a context: its
+    /// signature is made anew as classes, each argument is passed to its
+    /// parameter, and the class of the result type is returned, as the use's
+    /// result is that class (O2, O13, O16).
+    ///
+    /// # Panics
+    ///
+    /// Panics where the arguments are not as many as the parameters.
+    pub fn uses(&mut self, parameters: &[Ty], result: &Ty, arguments: &[(Class, ItemId)], at: ItemId) -> Class {
+        assert_eq!(parameters.len(), arguments.len(), "a use passes one argument to each parameter");
+        let mut made = BTreeMap::new();
+        for (parameter, (argument, of_argument)) in parameters.iter().zip(arguments) {
+            let given = self.anew(parameter, &mut made, at);
+            match parameter {
+                // O2: the argument's class is a lower bound of a hole's class.
+                Ty::Hole(_) => self.enters(*argument, given, *of_argument),
+                // O2: of any other type, a class made anew, whose lower bound is
+                // the argument's class and whose upper bound is that type.
+                Ty::Node(_) => {
+                    let boundary = self.classes.add();
+                    self.enters(*argument, boundary, *of_argument);
+                    self.gives(boundary, given, Reached::Boundary, parameter, &Items::from([*of_argument]));
+                }
+            }
+        }
+        self.anew(result, &mut made, at)
+    }
+
+    /// `operand as _`: a class of its own, which is a lower bound of the
+    /// operand's class at every depth, and is decided by what it is given
+    /// alone (`ANSWERS.md`, `as _`).
+    pub fn taken_as(&mut self, operand: Class, at: ItemId) -> Class {
+        let taken = self.classes.add();
+        self.classes.relate(Relation::As, taken, None, operand, Items::from([at]));
+        taken
+    }
+
+    /// The class of `ty` as a signature writes it, made anew with maximal
+    /// sharing: one class of each type the signature writes, wherever it writes
+    /// it. The class of a hole is free, and every other is external, with the
+    /// head the signature writes (O13).
+    fn anew(&mut self, ty: &Ty, made: &mut BTreeMap<Ty, Class>, at: ItemId) -> Class {
+        if let Some(class) = made.get(ty) {
+            return *class;
+        }
+        let class = self.classes.add();
+        made.insert(ty.clone(), class);
+        if let Ty::Node(shape) = ty {
+            let head: Head = shape.map(|_| ());
+            self.tells_of(class, &head, at);
+            self.classes.join(
+                class,
+                Record {
+                    given: [(head, Items::from([at]))].into(),
+                    ..Record::default()
+                },
+            );
+            for (key, part) in shape.parts() {
+                let part = self.anew(part, made, at);
+                self.classes.relate(Relation::Part, class, Some(key), part, Items::from([at]));
+            }
+        }
+        class
+    }
+
+    /// Gives `lower` the type `ty`, whose class is `given`, as an upper bound.
+    /// What `lower` is to reach is decided once `lower` is, and then the parts
+    /// below are made to correspond.
+    fn gives(&mut self, lower: Class, given: Class, reached: Reached, ty: &Ty, by: &Items) {
+        self.classes.relate(Relation::Given, lower, None, given, by.clone());
+        self.like(lower, given);
+        let reach = self.classes.add();
+        self.classes.join(
+            reach,
+            Record {
+                reaches: [((reached, ty.clone()), by.clone())].into(),
+                ..Record::default()
+            },
+        );
+        self.classes.relate(Relation::Reads, reach, None, lower, by.clone());
+        // At a boundary the class node of a reference reaches its target's
+        // constructor (*Equivalence classes*): the target is given the type's
+        // target, and it is the parts of the target that lie below.
+        let target = match ty {
+            Ty::Node(shape) => match &**shape {
+                Shape::Ref(_, Ty::Node(_)) if reached == Reached::Boundary => Some(()),
+                _ => None,
+            },
+            Ty::Hole(_) => None,
+        };
+        let (below, to) = match target {
+            None => (lower, given),
+            Some(()) => {
+                let (of_lower, of_given) = (self.classes.add(), self.classes.add());
+                self.classes.relate(Relation::Part, lower, Some(PartKey::Target), of_lower, by.clone());
+                self.classes.relate(Relation::Part, given, Some(PartKey::Target), of_given, by.clone());
+                self.classes.relate(Relation::Given, of_lower, None, of_given, by.clone());
+                self.like(of_lower, of_given);
+                self.classes.relate(Relation::Reads, reach, Some(PartKey::Target), of_lower, by.clone());
+                (of_lower, of_given)
+            }
+        };
+        self.classes.relate(Relation::Changes, reach, None, below, by.clone());
+        self.classes.relate(Relation::To, reach, None, to, by.clone());
+    }
+
+    /// Where nothing tells whether `class` is borrowed, it is held as `given`,
+    /// a type given it, is.
+    fn like(&mut self, class: Class, given: Class) {
+        let (of_class, of_given) = (self.holding(class), self.holding(given));
+        self.classes.relate(Relation::Like, of_class, None, of_given, Items::new());
+    }
+
+    /// A type of the head `head` tells whether its values are borrowed, but for
+    /// `!`, which enters every type.
+    fn tells_of(&mut self, class: Class, head: &Head, at: ItemId) {
+        match head {
+            Shape::Never => {}
+            Shape::Ref(..) => self.tells(class, Held::Borrowed, at),
+            _ => self.tells(class, Held::Owned, at),
+        }
+    }
+
     /// What tells whether the values of `class` are owned or borrowed. A class
     /// has one, so each one made of it is that one.
     fn holding(&mut self, class: Class) -> Class {
@@ -207,6 +326,28 @@ impl Solving {
             // And so is a lend: of an owned operand it writes the reference to
             // it, and of a borrowed one it is the reborrow of the operand,
             // shared where the lend is.
+            // A class that reached a type given it has the parts below made to
+            // correspond: one class with a free part, and given an external one
+            // as its upper bound at a part (O9).
+            for paired in decided.paired {
+                let (lower, given) = (self.classes.add(), self.classes.add());
+                self.classes.relate(Relation::Part, paired.lower, Some(paired.key.clone()), lower, paired.by.clone());
+                self.classes.relate(Relation::Part, paired.given, Some(paired.key), given, paired.by.clone());
+                match &paired.ty {
+                    Ty::Hole(_) => self.classes.relate(Relation::Same, lower, None, given, paired.by),
+                    Ty::Node(_) => self.gives(lower, given, Reached::Part, &paired.ty, &paired.by),
+                }
+            }
+            // The class of `e as _`, once decided, has each of its parts a lower
+            // bound of the part of `e` of that key, in the same way.
+            for (taken, operand, keys, by) in decided.split {
+                for key in keys {
+                    let (of_taken, of_operand) = (self.classes.add(), self.classes.add());
+                    self.classes.relate(Relation::Part, taken, Some(key.clone()), of_taken, by.clone());
+                    self.classes.relate(Relation::Part, operand, Some(key), of_operand, by.clone());
+                    self.classes.relate(Relation::As, of_taken, None, of_operand, by.clone());
+                }
+            }
             for lent in decided.lent {
                 match lent.borrowed {
                     false => self.writes(lent.reference, &Shape::Ref(lent.mutability, Some(lent.operand)), lent.at),

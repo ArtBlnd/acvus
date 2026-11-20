@@ -78,8 +78,9 @@ pub enum Shape<P> {
     /// `Self⟨T̄⟩`, named by its module. Parts: one type parameter for each
     /// field, in the order the struct declares them.
     Struct(Name, Vec<P>),
-    /// `N⟨T̄, ι⟩`. Parts: each argument, and the brand type.
-    Extern(Name, Vec<P>, P),
+    /// `N⟨T̄⟩`, or `N⟨T̄, ι⟩` where the type has a brand. Parts: each argument,
+    /// and the brand type of a type that has one.
+    Extern(Name, Vec<P>, Option<P>),
     /// A brand, by its name: what stands at the brand of an [`Shape::Extern`]
     /// once it is made. Two of two names are two heads, and do not join.
     Brand(BrandId),
@@ -135,7 +136,7 @@ impl<P> Shape<P> {
                 .iter()
                 .enumerate()
                 .map(|(index, arg)| (PartKey::Arg(index), arg))
-                .chain([(PartKey::Brand, brand)])
+                .chain(brand.iter().map(|brand| (PartKey::Brand, brand)))
                 .collect(),
             Shape::FnValue(_)
             | Shape::Scalar(_)
@@ -198,7 +199,7 @@ impl<P> Shape<P> {
             Shape::Struct(module, args) => Shape::Struct(module.clone(), args.iter().map(f).collect()),
             Shape::Extern(name, args, brand) => {
                 let args = args.iter().map(&mut f).collect();
-                Shape::Extern(name.clone(), args, f(brand))
+                Shape::Extern(name.clone(), args, brand.as_ref().map(f))
             }
             Shape::Scalar(scalar) => Shape::Scalar(*scalar),
             Shape::String => Shape::String,
@@ -363,7 +364,8 @@ mod tests {
             Shape::Result(0, 1),
             Shape::Fn(vec![0, 1], 2),
             Shape::Struct(Name::new("S"), vec![0, 1]),
-            Shape::Extern(Name::new("X"), vec![0, 1], 2),
+            Shape::Extern(Name::new("X"), vec![0, 1], Some(2)),
+            Shape::Extern(Name::new("X"), vec![0, 1], None),
             Shape::Object(named(&["b", "a"])),
             Shape::Error(named(&["B", "A"])),
             Shape::Enum(Name::new("E"), named(&["B", "A"])),

@@ -12,7 +12,9 @@
 //! - whether the values of a class are owned or borrowed, which is told before
 //!   the head of the class is, and by less;
 //! - a projection or a lend, which is of its operand or of its operand's
-//!   target, by whether the operand is borrowed (*Adjustments*, O23).
+//!   target, by whether the operand is borrowed (*Adjustments*, O23);
+//! - a type given a class as an upper bound, which the class is to reach once
+//!   it is decided (O2, O9).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +22,7 @@ use super::ItemId;
 use super::adjustment::{Adjustments, Subtyping};
 use super::domain::Domain;
 use super::refusal::Cause;
-use super::ty::{Mutability, PartKey, Shape};
+use super::ty::{Mutability, PartKey, Shape, Ty};
 
 /// What registered something, kept so that a refusal names it (*Constraints*,
 /// O22).
@@ -39,6 +41,15 @@ pub enum Held {
     Borrowed,
 }
 
+/// Where a type is given a class as its upper bound (*Upper bounds*).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Reached {
+    /// At a boundary (O2): the class reaches the type by one change.
+    Boundary,
+    /// At a part (O9): the two are equal, as no change is made at a part.
+    Part,
+}
+
 /// What is recorded of a class before it is decided. Solving only adds to it
 /// (O4).
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -46,6 +57,9 @@ pub struct Record {
     /// The constructor and members of each type the text writes into the class
     /// (*Lower bounds*, "what the text writes"), each a lower bound of it.
     pub written: BTreeMap<Head, Items>,
+    /// The head a signature or a context type writes the class with: the class
+    /// is external, and has that head whatever enters it (O13).
+    pub given: BTreeMap<Head, Items>,
     /// Every domain registered in the class (*Domains*). Its domain is their
     /// intersection (O8).
     pub domains: BTreeMap<Domain, Items>,
@@ -64,6 +78,10 @@ pub struct Record {
     /// not of a class: each thing that tells it, a type the text writes or a
     /// Deref.
     pub held: BTreeMap<Held, Items>,
+    /// Of a type given a class as its upper bound, and not of a class: the
+    /// type, and where it is given. Once the class is decided it reaches the
+    /// type or is refused, and the parts below correspond (O9).
+    pub reaches: BTreeMap<(Reached, Ty), Items>,
 }
 
 /// What a class is decided as: its head, decided once (O4).

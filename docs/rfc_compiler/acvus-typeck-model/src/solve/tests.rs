@@ -75,6 +75,21 @@ impl Text {
         self.solving.lends(mutability, operand, at)
     }
 
+    /// `name(arguments)`, of a declared function of one candidate. Returns the
+    /// class of the result, and the item of each argument.
+    fn call<const N: usize>(&mut self, parameters: [Ty; N], result: Ty, arguments: [Class; N]) -> (Class, [ItemId; N]) {
+        let of_arguments = arguments.map(|_| self.at());
+        let passed: Vec<(Class, ItemId)> = arguments.into_iter().zip(of_arguments).collect();
+        let at = self.at();
+        (self.solving.uses(&parameters, &result, &passed, at), of_arguments)
+    }
+
+    /// `operand as _`.
+    fn taken_as(&mut self, operand: Class) -> Class {
+        let at = self.at();
+        self.solving.taken_as(operand, at)
+    }
+
     /// `{field: value, ..}`.
     fn object<const N: usize>(&mut self, fields: [(&str, Option<Class>); N]) -> Class {
         self.typed(Shape::Object(fields.into_iter().map(|(field, value)| (Name::new(field), value)).collect()))
@@ -580,5 +595,165 @@ fn a_lend_of_what_a_projection_names_waits_to_be_told_what_it_is() {
     let again = text.lend(Mutability::Exclusive, field);
     let solving = text.solved();
     assert_eq!(solving.ty(again), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
+    assert_eq!(solving.refusals(), []);
+}
+
+fn hole(name: &str) -> Ty {
+    Ty::Hole(Name::new(name))
+}
+
+/// `Vec⟨element⟩`, an extern-defined type with no brand.
+fn vec_of(element: Ty) -> Ty {
+    of(Shape::Extern(Name::new("Vec"), vec![element], None))
+}
+
+fn slice_of(element: Ty) -> Ty {
+    of(Shape::Slice(element))
+}
+
+fn unit() -> Ty {
+    of(Shape::Unit)
+}
+
+/// The refusals of `solving`, each by its cause and whether `at` registered
+/// what it fails on.
+fn refused_at(solving: &Solving, at: ItemId) -> Vec<Cause> {
+    solving.refusals().into_iter().filter(|refusal| refusal.by.contains(&at)).map(|refusal| refusal.cause).collect()
+}
+
+/// `let a = Vec::new(); fill_all(&mut a);` with `new() -> Vec⟨T⟩` and
+/// `fill_all(&mut Vec⟨u8⟩)` (O2, O9, O13, O18, O19)
+#[test]
+fn example_4_a_part_a_boundary_decides() {
+    let mut text = Text::default();
+    let (new, []) = text.call([], vec_of(hole("T")), []);
+    let a = text.meeting([new]);
+    let lent = text.lend(Mutability::Exclusive, a);
+    text.call([reference(Mutability::Exclusive, vec_of(scalar(Scalar::U8)))], unit(), [lent]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(a), Some(vec_of(scalar(Scalar::U8))));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `let mut buf = Vec::new(); push(&mut buf, 1u16); consume(buf);` with
+/// `push(&mut Vec⟨T⟩, T)` and `consume(Vec⟨u8⟩)` (O2, O9, O17, O22): refused at
+/// `consume`'s argument.
+#[test]
+fn example_6_a_boundary_does_not_change_what_enters_a_part() {
+    let mut text = Text::default();
+    let (new, []) = text.call([], vec_of(hole("T")), []);
+    let buf = text.meeting([new]);
+    let lent = text.lend(Mutability::Exclusive, buf);
+    let one = text.typed(Shape::Scalar(Scalar::U16));
+    text.call([reference(Mutability::Exclusive, vec_of(hole("T"))), hole("T")], unit(), [lent, one]);
+    let (_, [consumed]) = text.call([vec_of(scalar(Scalar::U8))], unit(), [buf]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(buf), Some(vec_of(scalar(Scalar::U16))));
+    assert_eq!(refused_at(&solving, consumed), [Cause::Mismatch]);
+    assert_eq!(solving.refusals().len(), 1);
+}
+
+/// `let x = 0; take(x);` with `take(u8)` (O8, O17, O19)
+#[test]
+fn example_9_a_literal_passed_to_a_boundary() {
+    let mut text = Text::default();
+    let zero = text.integer();
+    let x = text.meeting([zero]);
+    text.call([scalar(Scalar::U8)], unit(), [x]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(zero), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.ty(x), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `take(Some(&mut x));` with `take(Option⟨&T⟩)` (O9, O17, O22): refused at
+/// `take`'s argument.
+#[test]
+fn example_12_a_part_whose_head_what_enters_it_decides_at_a_boundary() {
+    let mut text = Text::default();
+    let x = text.typed(Shape::Scalar(Scalar::U8));
+    let lent = text.lend(Mutability::Exclusive, x);
+    let some = text.typed(Shape::Option(Some(lent)));
+    let (_, [taken]) = text.call([of(Shape::Option(reference(Mutability::Shared, hole("T"))))], unit(), [some]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(lent), Some(reference(Mutability::Exclusive, scalar(Scalar::U8))));
+    assert_eq!(refused_at(&solving, taken), [Cause::Mismatch]);
+    assert_eq!(solving.refusals().len(), 1);
+}
+
+/// `let a; if let Some(v) = a {}; take(a);` with `take(Option⟨u8⟩)` (O20)
+#[test]
+fn example_23_fallback_after_what_upper_bounds_give() {
+    let mut text = Text::default();
+    let a = text.solving.class();
+    let at = text.at();
+    let v = text.solving.projects(a, some(), at);
+    text.call([of(Shape::Option(scalar(Scalar::U8)))], unit(), [a]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(v), Some(scalar(Scalar::U8)));
+    assert_eq!(solving.ty(a), Some(of(Shape::Option(scalar(Scalar::U8)))));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `take(1u16);` with `take(u8)` (O11, O22): nothing goes from `u16` to `u8`.
+#[test]
+fn a_class_that_does_not_reach_the_type_it_is_passed_to_is_refused_there() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U16));
+    let (_, [taken]) = text.call([scalar(Scalar::U8)], unit(), [one]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(one), Some(scalar(Scalar::U16)));
+    assert_eq!(refused_at(&solving, taken), [Cause::NoChange]);
+    assert_eq!(solving.refusals().len(), 1);
+}
+
+/// `let a; g(&a); h(&a);` with `g(&[u8])` and `h(&Vec⟨u8⟩)` (`ANSWERS.md`,
+/// coercion과 conversion): nothing enters `a`, and its two upper bounds give
+/// two heads, so it is given none. That a conversion goes from one to the
+/// other is not looked for.
+#[test]
+fn a_class_two_upper_bounds_give_two_heads_is_not_decided() {
+    let mut text = Text::default();
+    let a = text.solving.class();
+    let (first, second) = (text.lend(Mutability::Shared, a), text.lend(Mutability::Shared, a));
+    text.call([reference(Mutability::Shared, slice_of(scalar(Scalar::U8)))], unit(), [first]);
+    text.call([reference(Mutability::Shared, vec_of(scalar(Scalar::U8)))], unit(), [second]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(a), None);
+    assert_eq!(refused(&solving, a), [Cause::UndecidedClass]);
+}
+
+/// `let a; g(&a); h(&a as _);` (`ANSWERS.md`, `as _`): what `&a as _` is
+/// decided as by `h` alone is a lower bound of `&a` at every depth, so `a` is
+/// `Vec⟨u8⟩` by what enters it, and `g` is reached from that. No conversion is
+/// written yet, so `g`, which the conversion from `&Vec⟨u8⟩` to `&[u8]` is to
+/// reach, is refused at its argument.
+#[test]
+fn what_is_taken_as_is_a_lower_bound_of_its_operand_at_every_depth() {
+    let mut text = Text::default();
+    let a = text.solving.class();
+    let (first, second) = (text.lend(Mutability::Shared, a), text.lend(Mutability::Shared, a));
+    let (_, [of_g]) = text.call([reference(Mutability::Shared, slice_of(scalar(Scalar::U8)))], unit(), [first]);
+    let taken = text.taken_as(second);
+    text.call([reference(Mutability::Shared, vec_of(scalar(Scalar::U8)))], unit(), [taken]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(a), Some(vec_of(scalar(Scalar::U8))));
+    assert_ne!(number(&solving, taken), number(&solving, second));
+    assert_eq!(refused_at(&solving, of_g), [Cause::NoChange]);
+    assert_eq!(solving.refusals().len(), 1);
+}
+
+/// `let a; take(a);` with `take(&u8)`: a class nothing tells of is held as the
+/// type given it is, as it takes that type as it is given. So `&a` is the
+/// reborrow of `a`, and no reference to a reference (O23).
+#[test]
+fn a_class_nothing_tells_of_is_held_as_the_type_given_it() {
+    let mut text = Text::default();
+    let a = text.solving.class();
+    text.call([reference(Mutability::Shared, scalar(Scalar::U8))], unit(), [a]);
+    let lent = text.lend(Mutability::Exclusive, a);
+    let solving = text.solved();
+    assert_eq!(solving.ty(a), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
+    assert_eq!(solving.ty(lent), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
     assert_eq!(solving.refusals(), []);
 }
