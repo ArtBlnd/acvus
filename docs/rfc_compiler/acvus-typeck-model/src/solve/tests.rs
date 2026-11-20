@@ -1409,3 +1409,218 @@ fn a_class_decided_as_several_heads_is_refused() {
     }
     assert!(!solving.refusals().is_empty());
 }
+
+/// One statement of a program whose statements name only its variables, each
+/// by its place: so the statements can be recorded in any order.
+#[derive(Clone)]
+enum Statement {
+    /// `v = <a type the text writes>`, each part a variable or none.
+    Writes(usize, Shape<Option<usize>>),
+    /// `v = <an integer literal with no suffix>`.
+    Integer(usize),
+    /// `place = value`.
+    Meets(usize, usize),
+    /// `into = &operand` or `&mut operand`.
+    Lends(Mutability, usize, usize),
+    /// `into = operand.field`.
+    Reads(usize, &'static str, usize),
+    /// `operand.field = value`.
+    Stores(usize, &'static str, usize),
+    /// `into = operand as _`.
+    TakenAs(usize, usize),
+    /// `into = name(arguments)`, of the candidates.
+    Calls(Vec<Candidate>, Vec<usize>, Option<usize>),
+    /// `into = receiver.name(arguments)`.
+    CallsOn(usize, Vec<Candidate>, Vec<usize>, Option<usize>),
+}
+
+/// What a program comes to: the type of each variable, and the causes it is
+/// refused by, in order.
+type Outcome = (Vec<Option<Ty>>, Vec<Cause>);
+
+/// A program by what it shows, its number of variables and its statements,
+/// with the type some of its variables come to.
+type Program = (&'static str, usize, Vec<Statement>, Vec<(usize, Option<Ty>)>);
+
+/// Records the statements in the order given over `variables` variables, with
+/// the slice conversions declared, and solves.
+fn outcome(variables: usize, statements: &[&Statement]) -> Outcome {
+    let mut text = Text::default();
+    text.declare_slices();
+    let classes: Vec<Class> = (0..variables).map(|_| text.solving.class()).collect();
+    for statement in statements {
+        let into = |text: &mut Text, value: Class, into: &Option<usize>| {
+            if let Some(into) = into {
+                let at = text.at();
+                text.solving.enters(value, classes[*into], at);
+            }
+        };
+        match statement {
+            Statement::Writes(variable, shape) => {
+                let written = text.typed(shape.map(|part| part.map(|part| classes[part])));
+                into(&mut text, written, &Some(*variable));
+            }
+            Statement::Integer(variable) => {
+                let literal = text.integer();
+                into(&mut text, literal, &Some(*variable));
+            }
+            Statement::Meets(place, value) => into(&mut text, classes[*value], &Some(*place)),
+            Statement::Lends(mutability, operand, variable) => {
+                let lent = text.lend(*mutability, classes[*operand]);
+                into(&mut text, lent, &Some(*variable));
+            }
+            Statement::Reads(operand, field, variable) => {
+                let read = text.field(classes[*operand], field).0;
+                into(&mut text, read, &Some(*variable));
+            }
+            Statement::Stores(operand, field, value) => {
+                let stored = text.field(classes[*operand], field).0;
+                let at = text.at();
+                text.solving.enters(classes[*value], stored, at);
+            }
+            Statement::TakenAs(operand, variable) => {
+                let taken = text.taken_as(classes[*operand]);
+                into(&mut text, taken, &Some(*variable));
+            }
+            Statement::Calls(candidates, arguments, variable) => {
+                let passed: Vec<(Class, ItemId)> = arguments.iter().map(|argument| (classes[*argument], text.at())).collect();
+                let at = text.at();
+                let result = text.solving.uses_one_of(candidates, &passed, at);
+                into(&mut text, result, variable);
+            }
+            Statement::CallsOn(receiver, candidates, arguments, variable) => {
+                let passed: Vec<(Class, ItemId)> = arguments.iter().map(|argument| (classes[*argument], text.at())).collect();
+                let (of_receiver, at) = (text.at(), text.at());
+                let result = text.solving.calls_on((classes[*receiver], of_receiver), candidates, &passed, at);
+                into(&mut text, result, variable);
+            }
+        }
+    }
+    let solving = text.solved();
+    let mut causes: Vec<Cause> = solving.refusals().into_iter().map(|refusal| refusal.cause).collect();
+    causes.sort();
+    (classes.iter().map(|class| solving.ty(*class)).collect(), causes)
+}
+
+/// Every order of the places `0..count`.
+fn orders(count: usize) -> Vec<Vec<usize>> {
+    fn of(rest: &[usize]) -> Vec<Vec<usize>> {
+        if rest.is_empty() {
+            return vec![Vec::new()];
+        }
+        let mut found = Vec::new();
+        for first in rest {
+            let others: Vec<usize> = rest.iter().copied().filter(|other| other != first).collect();
+            for mut order in of(&others) {
+                order.insert(0, *first);
+                found.push(order);
+            }
+        }
+        found
+    }
+    of(&(0..count).collect::<Vec<usize>>())
+}
+
+/// Solving records every constraint as soon as it is given, and its outcome
+/// does not depend on the order (O18): each program below comes to the same
+/// types and the same refusals in whatever order its statements are recorded.
+#[test]
+fn a_program_comes_to_the_same_in_whatever_order_its_statements_are_recorded() {
+    use Statement::{Calls, CallsOn, Integer, Lends, Meets, Reads, Stores, TakenAs, Writes};
+    let u8_ty = || scalar(Scalar::U8);
+    let shared = |ty: Ty| reference(Mutability::Shared, ty);
+    let exclusive = |ty: Ty| reference(Mutability::Exclusive, ty);
+    let object = |fields: &[(&str, Option<usize>)]| Shape::Object(fields.iter().map(|(field, part)| (Name::new(*field), *part)).collect());
+    let one = |parameters: Vec<Ty>, result: Ty| vec![Candidate { parameters, result }];
+    let both = |of: Scalar| Candidate {
+        parameters: vec![scalar(of), scalar(of)],
+        result: unit(),
+    };
+    let programs: Vec<Program> = vec![
+        (
+            "a literal and a u32 in one if",
+            4,
+            vec![Writes(0, Shape::Scalar(Scalar::U32)), Integer(1), Meets(2, 0), Meets(2, 1), Meets(3, 2)],
+            vec![(1, Some(scalar(Scalar::U32))), (3, Some(scalar(Scalar::U32)))],
+        ),
+        (
+            "a projection of a class a lend enters",
+            4,
+            vec![Writes(3, Shape::Scalar(Scalar::U8)), Writes(0, object(&[("next", Some(3))])), Lends(Mutability::Shared, 0, 1), Reads(1, "next", 2)],
+            vec![(2, Some(u8_ty()))],
+        ),
+        (
+            "the targets of two lends that meet",
+            3,
+            vec![Writes(0, Shape::Scalar(Scalar::U8)), Integer(1), Lends(Mutability::Shared, 0, 2), Lends(Mutability::Shared, 1, 2)],
+            vec![(1, Some(u8_ty())), (2, Some(shared(u8_ty())))],
+        ),
+        (
+            "a part a boundary decides",
+            2,
+            vec![
+                Calls(one(vec![], vec_of(hole("T"))), vec![], Some(0)),
+                Lends(Mutability::Exclusive, 0, 1),
+                Calls(one(vec![exclusive(vec_of(u8_ty()))], unit()), vec![1], None),
+            ],
+            vec![(0, Some(vec_of(u8_ty())))],
+        ),
+        (
+            "a boundary does not change what enters a part",
+            3,
+            vec![
+                Calls(one(vec![], vec_of(hole("T"))), vec![], Some(0)),
+                Lends(Mutability::Exclusive, 0, 1),
+                Writes(2, Shape::Scalar(Scalar::U16)),
+                Calls(one(vec![exclusive(vec_of(hole("T"))), hole("T")], unit()), vec![1, 2], None),
+                Calls(one(vec![vec_of(u8_ty())], unit()), vec![0], None),
+            ],
+            vec![(0, Some(vec_of(scalar(Scalar::U16))))],
+        ),
+        (
+            "a head that another class's upper bounds settle",
+            2,
+            vec![Calls(one(vec![u8_ty()], unit()), vec![0], None), Integer(1), Calls(vec![both(Scalar::I32), both(Scalar::U8)], vec![1, 0], None)],
+            vec![(0, Some(u8_ty())), (1, Some(u8_ty()))],
+        ),
+        (
+            "a field written through a reference",
+            4,
+            vec![Writes(0, object(&[("f", None)])), Lends(Mutability::Exclusive, 0, 1), Writes(3, Shape::Scalar(Scalar::U8)), Stores(1, "f", 3)],
+            vec![(0, Some(fields([("f", u8_ty())])))],
+        ),
+        (
+            "a call on a receiver",
+            3,
+            vec![
+                Calls(one(vec![], vec_of(hole("T"))), vec![], Some(0)),
+                Integer(1),
+                CallsOn(0, one(vec![exclusive(vec_of(u8_ty())), u8_ty()], scalar(Scalar::Bool)), vec![1], Some(2)),
+            ],
+            vec![(0, Some(vec_of(u8_ty()))), (1, Some(u8_ty())), (2, Some(scalar(Scalar::Bool)))],
+        ),
+        (
+            "what is taken as",
+            4,
+            vec![
+                Lends(Mutability::Shared, 0, 1),
+                Lends(Mutability::Shared, 0, 2),
+                TakenAs(2, 3),
+                Calls(one(vec![shared(slice_of(u8_ty()))], unit()), vec![1], None),
+                Calls(one(vec![shared(vec_of(u8_ty()))], unit()), vec![3], None),
+            ],
+            vec![(0, Some(vec_of(u8_ty())))],
+        ),
+    ];
+    for (name, variables, statements, expected) in &programs {
+        let written: Vec<&Statement> = statements.iter().collect();
+        let as_written = outcome(*variables, &written);
+        for (variable, ty) in expected {
+            assert_eq!(&as_written.0[*variable], ty, "{name}: variable {variable}, as written");
+        }
+        for order in orders(statements.len()) {
+            let ordered: Vec<&Statement> = order.iter().map(|place| &statements[*place]).collect();
+            assert_eq!(outcome(*variables, &ordered), as_written, "{name}: in the order {order:?}");
+        }
+    }
+}
