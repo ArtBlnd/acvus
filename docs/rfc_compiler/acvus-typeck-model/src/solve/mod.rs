@@ -189,6 +189,36 @@ impl Solving {
         self.anew(result, &mut made, at)
     }
 
+    /// A use of a context `@x`, whose context type the host gives as `ty`: the
+    /// type is made anew, every class of it external, and the class of the
+    /// place `@x` is the one it makes (O13). Reading the context, taking from it
+    /// and lending it are of that class, as of any place.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `ty` is no context type: it has a hole, or holds a
+    /// reference or a function (*Transparency*).
+    pub fn context(&mut self, ty: &Ty, at: ItemId) -> Class {
+        assert!(is_context_type(ty), "a context type has no hole, and holds neither a reference nor a function");
+        self.anew(ty, &mut BTreeMap::new(), at)
+    }
+
+    /// `@x = value`: the value is committed into the context, whose context
+    /// type is `ty`. It is passed to that type as an argument is to a parameter
+    /// a declaration writes: a class made anew has it as its lower bound and
+    /// the context type as its upper bound (O2).
+    ///
+    /// # Panics
+    ///
+    /// Panics where `ty` is no context type.
+    pub fn commits(&mut self, value: Class, ty: &Ty, at: ItemId) {
+        assert!(is_context_type(ty), "a context type has no hole, and holds neither a reference nor a function");
+        let given = self.anew(ty, &mut BTreeMap::new(), at);
+        let boundary = self.classes.add();
+        self.enters(value, boundary, at);
+        self.gives(boundary, given, Reached::Boundary, ty, &Items::from([at]));
+    }
+
     /// A use of a function of several candidates. Until it is decided it is
     /// recorded as a use of their common part: each argument is passed to the
     /// common part's parameter, which gives it what each candidate writes
@@ -715,6 +745,16 @@ impl Solving {
     pub fn refusals(&self) -> Vec<Refusal> {
         report::refusals(&self.classes.snapshot())
     }
+}
+
+/// Whether `ty` is a context type: it has no hole, and holds neither a
+/// reference nor a function, at any depth (*Transparency*).
+fn is_context_type(ty: &Ty) -> bool {
+    let Ty::Node(shape) = ty else {
+        return false;
+    };
+    let held = !matches!(**shape, Shape::Ref(..) | Shape::Fn(..) | Shape::FnValue(_));
+    held && shape.parts().into_iter().all(|(_, part)| is_context_type(part))
 }
 
 fn written(snapshot: &Snapshot<Record>, class: usize, depth: usize) -> Option<Ty> {

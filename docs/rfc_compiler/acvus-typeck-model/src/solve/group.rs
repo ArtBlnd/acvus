@@ -817,18 +817,23 @@ impl<'a> Group<'a> {
             // lower bounds give, once each has given its head.
             let mut settled = false;
             for class in self.fresh.clone() {
-                let held = self.is_held_back(class) || self.awaits_asked(class) || self.is_unresolved(class) || self.is_open(class);
-                if !self.undecided(class) || !self.is_entered(class) || held {
+                if !self.undecided(class) {
                     continue;
                 }
-                let Some(given) = self.entered(class) else {
-                    continue;
+                // What a signature or a context type writes has the head it is
+                // written with, whatever enters it (O13): it waits on nothing,
+                // and what enters it is held against that head.
+                let external: Vec<(Head, Items)> = self.members[&class].record.given.clone().into_iter().collect();
+                let held = self.is_held_back(class) || self.awaits_asked(class) || self.is_unresolved(class) || self.is_open(class);
+                let given = match external.is_empty() {
+                    false => external,
+                    true if !self.is_entered(class) || held => continue,
+                    true => match self.entered(class) {
+                        Some(given) => given,
+                        None => continue,
+                    },
                 };
-                // What a signature writes has the head it is written with:
-                // what enters it does not change it (O13).
-                let external = &self.members[&class].record.given;
-                let joined = joined(&given).filter(|(head, _)| external.is_empty() || external.contains_key(head));
-                match joined {
+                match joined(&given) {
                     Some((head, by)) => self.takes(class, head, by),
                     None => {
                         let by = given.iter().flat_map(|(_, items)| items.iter().copied()).collect();
@@ -1056,8 +1061,10 @@ impl<'a> Group<'a> {
             }
         }
         // A lower bound that reaches a class decided before is joined into no
-        // head: it enters the head the class has, or is refused (O4, O6).
-        if member.decision.is_some() {
+        // head: it enters the head the class has, or is refused (O4, O6). So
+        // does a lower bound of a class a signature or a context type writes,
+        // whose head is the one written (O13).
+        if member.decision.is_some() || !member.record.given.is_empty() {
             for (written, by) in &member.record.written {
                 if !written.enters(&head) {
                     refused.push((Cause::Mismatch, by.clone()));

@@ -1253,3 +1253,81 @@ fn a_receiver_that_is_a_reference_is_lent_as_a_lend_of_it_is() {
     assert_eq!(called(Mutability::Shared, Mutability::Shared), (None, vec![]));
     assert_eq!(called(Mutability::Shared, Mutability::Exclusive), (None, vec![Cause::NoChange]));
 }
+
+/// `@count = 0;` with `@count` a `u8` (O2, O13): what is committed into a
+/// context is passed to its context type, as an argument to a parameter.
+#[test]
+fn what_is_committed_into_a_context_reaches_its_context_type() {
+    let mut text = Text::default();
+    let zero = text.integer();
+    let at = text.at();
+    text.solving.commits(zero, &scalar(Scalar::U8), at);
+    let one = text.typed(Shape::Scalar(Scalar::U16));
+    let refused_there = text.at();
+    text.solving.commits(one, &scalar(Scalar::U8), refused_there);
+    let solving = text.solved();
+    assert_eq!(solving.ty(zero), Some(scalar(Scalar::U8)));
+    assert_eq!(refused_at(&solving, refused_there), [Cause::NoChange]);
+    assert_eq!(solving.refusals().len(), 1);
+}
+
+/// `let v = @buffer; consume(v); fill(&mut @buffer);` with `@buffer` a
+/// `Vec⟨u8⟩`, `consume(Vec⟨u8⟩)` and `fill(&mut Vec⟨T⟩)` (O13): a context is
+/// read and lent as the place it is, and each use of it makes its type anew.
+#[test]
+fn a_context_is_read_and_lent_as_the_place_it_is() {
+    let mut text = Text::default();
+    let buffer = || vec_of(scalar(Scalar::U8));
+    let (first, second) = (text.at(), text.at());
+    let read = text.solving.context(&buffer(), first);
+    let v = text.meeting([read]);
+    text.call([buffer()], unit(), [v]);
+    let place = text.solving.context(&buffer(), second);
+    let lent = text.lend(Mutability::Exclusive, place);
+    text.call([reference(Mutability::Exclusive, vec_of(hole("T")))], unit(), [lent]);
+    let solving = text.solved();
+    assert_ne!(number(&solving, read), number(&solving, place));
+    assert_eq!(solving.ty(v), Some(buffer()));
+    assert_eq!(solving.ty(lent), Some(reference(Mutability::Exclusive, buffer())));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// *Consequences*, "a context type never changes": `let r = &mut @count; *r =
+/// 0; *r = 1u16;` with `@count` a `u8`. What is written through the lend is a
+/// lower bound of the context's class: `0` takes `u8` from it, and `1u16` does
+/// not enter it. The class keeps the head the host gives.
+#[test]
+fn a_context_type_never_changes() {
+    let mut text = Text::default();
+    let at = text.at();
+    let count = text.solving.context(&scalar(Scalar::U8), at);
+    let r = text.lend(Mutability::Exclusive, count);
+    let at = text.at();
+    let target = text.solving.derefs(r, at);
+    let zero = text.integer();
+    let at = text.at();
+    text.solving.enters(zero, target, at);
+    let one = text.typed(Shape::Scalar(Scalar::U16));
+    let at = text.at();
+    text.solving.enters(one, target, at);
+    let solving = text.solved();
+    assert_eq!(number(&solving, target), number(&solving, count));
+    assert_eq!(solving.ty(zero), Some(scalar(Scalar::U8)));
+    assert_eq!(refused(&solving, count), [Cause::Mismatch]);
+    let decided = solving.snapshot().node(count.index()).decision.clone().expect("the context's class is decided");
+    assert!(decided.heads.contains_key(&Shape::Scalar(Scalar::U8)), "the head the host gives is kept");
+}
+
+/// *Transparency*: a context type has no hole, and holds neither a reference
+/// nor a function.
+#[test]
+fn a_type_with_a_hole_or_a_reference_is_no_context_type() {
+    for ty in [hole("T"), vec_of(hole("T")), reference(Mutability::Shared, scalar(Scalar::U8)), vec_of(reference(Mutability::Shared, of(Shape::Str)))] {
+        let refused = std::panic::catch_unwind(|| {
+            let mut text = Text::default();
+            let at = text.at();
+            text.solving.context(&ty, at);
+        });
+        assert!(refused.is_err(), "{ty:?} is no context type");
+    }
+}
