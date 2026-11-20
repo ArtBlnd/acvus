@@ -23,6 +23,7 @@ use crate::primitive::refusal::Cause;
 use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
 use crate::store::classes::{Member, Node, Taken};
 
+use super::change::{self, Change, Conversion, Node as ClassNode};
 use super::graph::Relation;
 
 type Class = Node<Record>;
@@ -40,34 +41,29 @@ pub(super) struct Decided {
     pub projected: Vec<Projected>,
     /// Each lend that was told what it lends.
     pub lent: Vec<Lent>,
-    /// Each part that lies below a type that was reached, with the part of the
-    /// type it corresponds to (O9).
-    pub paired: Vec<Paired>,
+    /// Each type that the class it was given reached (O9, O11).
+    pub reached: Vec<Reach>,
     /// Each class of an `as _` decided here, with the class of its operand, the
     /// key of each part its head has, and what recorded it.
     pub split: Vec<(Class, Class, Vec<PartKey>, Items)>,
 }
 
-/// A part of the key `key` of `lower`, and the part of that key of the
-/// external class `given`, which the type `ty` is of.
+/// A class that reached a type given it, by `change`. The parts of `lower`
+/// then correspond to the parts of `given` of the same key, through the
+/// conversions of the change.
 #[derive(Clone)]
-pub(super) struct Paired {
+pub(super) struct Reach {
+    /// The class whose parts lie below the class node: the class the type was
+    /// given, or its target where the two are references.
     pub lower: Class,
+    /// The key of each part the head of `lower` has.
+    pub keys: Vec<PartKey>,
+    /// The external class whose parts they correspond to, and its shape as the
+    /// type writes it.
     pub given: Class,
-    pub key: PartKey,
-    pub ty: Ty,
+    pub shape: Shape<Ty>,
+    pub change: Change,
     pub by: Items,
-}
-
-/// A lend as whether its operand is borrowed makes it.
-pub(super) struct Lent {
-    pub operand: Class,
-    /// Whether the operand is a reference, which the lend takes off.
-    pub borrowed: bool,
-    pub mutability: Mutability,
-    /// The class of the reference it gives.
-    pub reference: Class,
-    pub at: ItemId,
 }
 
 /// A projection as its adjustment makes it: the text it is.
@@ -81,8 +77,21 @@ pub(super) struct Projected {
     pub at: ItemId,
 }
 
+/// A lend as whether its operand is borrowed makes it.
+pub(super) struct Lent {
+    pub operand: Class,
+    /// Whether the operand is a reference, which the lend takes off.
+    pub borrowed: bool,
+    pub mutability: Mutability,
+    /// The class of the reference it gives.
+    pub reference: Class,
+    pub at: ItemId,
+}
+
 struct Group<'a> {
     taken: &'a Taken<Record>,
+    /// The conversions declared.
+    conversions: &'a [Conversion],
     members: BTreeMap<Class, &'a Member<Record>>,
     /// The members not decided before: those to decide.
     fresh: BTreeSet<Class>,
@@ -136,9 +145,9 @@ struct Asked {
 enum Answer {
     /// Of a projection or a lend: whether its operand is borrowed.
     Borrowed(bool),
-    /// Of a type given: the parts that lie below it, where the class reaches
-    /// it, and what refuses it where the class does not.
-    Reached(Result<Vec<Paired>, Cause>),
+    /// Of a type given: how the class reaches it, where it does and has a
+    /// head, and what refuses it where the class does not.
+    Reached(Result<Option<Reach>, Cause>),
 }
 
 /// The join of `given`, with what registered them all, or none where two of
@@ -154,7 +163,7 @@ fn joined(given: &[(Head, Items)]) -> Option<(Head, Items)> {
 }
 
 impl<'a> Group<'a> {
-    fn of(taken: &'a Taken<Record>) -> Self {
+    fn of(taken: &'a Taken<Record>, conversions: &'a [Conversion]) -> Self {
         let members: BTreeMap<Class, &Member<Record>> = taken.members().iter().map(|member| (member.node, member)).collect();
         let undecided = members.iter().filter(|(_, member)| member.decision.is_none());
         let (asked, fresh): (Vec<_>, Vec<_>) = undecided.partition(|(_, member)| {
@@ -173,6 +182,7 @@ impl<'a> Group<'a> {
             .collect();
         let mut group = Self {
             taken,
+            conversions,
             members,
             fresh,
             lowers: BTreeMap::new(),
@@ -416,56 +426,70 @@ impl<'a> Group<'a> {
     }
 
     /// What the type given, `node`, is decided as, or none where what it reads
-    /// is not decided yet: whether the class it is given reaches it, and the
-    /// parts that lie below where it does.
+    /// is not decided yet: how the class it is given reaches it, or what
+    /// refuses it.
     ///
-    /// At a boundary the class reaches the type by one change (O11), and here
-    /// by the empty change alone: the two class nodes are one. At a part the
-    /// two heads are equal (O9).
-    fn reached(&self, node: Class, asked: &Asked) -> Option<Result<Vec<Paired>, Cause>> {
+    /// At a boundary the class goes to the type by exactly one change, from its
+    /// class node to the type's (O11). At a part the two heads are equal, as no
+    /// change is made at a part (O9).
+    fn reached(&self, node: Class, asked: &Asked) -> Option<Result<Option<Reach>, Cause>> {
         let ((reached, ty), by) = self.members[&node].record.reaches.iter().next()?;
-        let (lower, to) = (*asked.reads.get(&None)?, asked.to?);
+        let (lower, given) = (*asked.reads.get(&None)?, asked.to?);
         let Ty::Node(shape) = ty else {
-            return Some(Ok(Vec::new()));
+            return Some(Ok(None));
         };
         if !self.is_decided(lower) {
             return None;
         }
         // A class with no head is refused as that, and reaches nothing.
         let Some(head) = self.head(lower) else {
-            return Some(Ok(Vec::new()));
+            return Some(Ok(None));
         };
-        let refused = match reached {
-            Reached::Boundary => Cause::NoChange,
-            Reached::Part => Cause::Mismatch,
-        };
-        if head != shape.map(|_| ()) {
-            return Some(Err(refused));
+        let keys = |head: &Head| head.parts().into_iter().map(|(key, ())| key).collect();
+        if *reached == Reached::Part {
+            if head != shape.map(|_| ()) {
+                return Some(Err(Cause::Mismatch));
+            }
+            return Some(Ok(Some(Reach {
+                lower,
+                keys: keys(&head),
+                given,
+                shape: (**shape).clone(),
+                change: Change {
+                    coerced: Vec::new(),
+                    converted: Vec::new(),
+                },
+                by: by.clone(),
+            })));
         }
-        let (lower, shape) = match (asked.reads.get(&Some(PartKey::Target)), &**shape) {
-            // The class node of a reference reaches its target's constructor.
-            (Some(target), Shape::Ref(_, Ty::Node(of_target))) => {
+        // The class node of a reference reaches its target's constructor.
+        let (from, lower) = match (&head, asked.reads.get(&Some(PartKey::Target))) {
+            (Shape::Ref(mutability, ()), Some(target)) => {
                 if !self.is_decided(*target) {
                     return None;
                 }
-                let Some(head) = self.head(*target) else {
-                    return Some(Ok(Vec::new()));
+                let Some(of_target) = self.head(*target) else {
+                    return Some(Ok(None));
                 };
-                if head != of_target.map(|_| ()) {
-                    return Some(Err(refused));
-                }
-                (*target, &**of_target)
+                (ClassNode::Reference(*mutability, of_target), *target)
             }
-            _ => (lower, &**shape),
+            _ => (ClassNode::Plain(head), lower),
         };
-        let paired = shape.parts().into_iter().map(|(key, ty)| Paired {
+        let (Some(to), Some(below)) = (ClassNode::of(ty), change::below(ty)) else {
+            return Some(Ok(None));
+        };
+        let Some(change) = change::change(&from, &to, self.conversions) else {
+            return Some(Err(Cause::NoChange));
+        };
+        let (ClassNode::Plain(head) | ClassNode::Reference(_, head)) = &from;
+        Some(Ok(Some(Reach {
             lower,
-            given: to,
-            key,
-            ty: ty.clone(),
+            keys: keys(head),
+            given,
+            shape: below.clone(),
+            change,
             by: by.clone(),
-        });
-        Some(Ok(paired.collect()))
+        })))
     }
 
     /// Whether the operand `holding` tells of is borrowed, or none where that
@@ -631,7 +655,17 @@ impl<'a> Group<'a> {
                     adjusted: projecting.map(|at| (at, vec![Adjustment::Deref])).collect(),
                     ..Decision::default()
                 }),
-                Some(Answer::Borrowed(false) | Answer::Reached(Ok(_))) => Some(Decision::default()),
+                Some(Answer::Borrowed(false) | Answer::Reached(Ok(None))) => Some(Decision::default()),
+                // O24, O12: the coercions taken and the conversions called
+                // where the class reaches the type.
+                Some(Answer::Reached(Ok(Some(reach)))) => {
+                    let called: Vec<_> = reach.change.converted.iter().map(|index| self.conversions[*index].name.clone()).collect();
+                    Some(Decision {
+                        coerced: reach.change.coerced.iter().map(|coerced| (*coerced, reach.by.clone())).collect(),
+                        called: reach.by.iter().filter(|_| !called.is_empty()).map(|at| (*at, called.clone())).collect(),
+                        ..Decision::default()
+                    })
+                }
                 // O22: refused at what gave the class the type.
                 Some(Answer::Reached(Err(cause))) => Some(Decision {
                     refused: BTreeMap::from([(*cause, at().collect())]),
@@ -711,8 +745,8 @@ impl<'a> Group<'a> {
 }
 
 /// Decides each member of `taken`.
-pub(super) fn decide(taken: &Taken<Record>) -> Decided {
-    let mut group = Group::of(taken);
+pub(super) fn decide(taken: &Taken<Record>, conversions: &[Conversion]) -> Decided {
+    let mut group = Group::of(taken, conversions);
     let all = group.settle();
     let given = group
         .given
@@ -722,13 +756,13 @@ pub(super) fn decide(taken: &Taken<Record>) -> Decided {
             (*class, head.parts().into_iter().map(|(key, ())| key).collect(), by.clone())
         })
         .collect();
-    let (mut projected, mut lent, mut paired) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut projected, mut lent, mut reached) = (Vec::new(), Vec::new(), Vec::new());
     for (node, answer) in &group.answered {
         let asked = &group.asked[node];
         let borrowed = match answer {
             Answer::Borrowed(borrowed) => borrowed,
-            Answer::Reached(reached) => {
-                paired.extend(reached.iter().flatten().cloned());
+            Answer::Reached(reach) => {
+                reached.extend(reach.iter().flatten().cloned());
                 continue;
             }
         };
@@ -770,7 +804,7 @@ pub(super) fn decide(taken: &Taken<Record>) -> Decided {
         given,
         projected,
         lent,
-        paired,
+        reached,
         split,
     }
 }

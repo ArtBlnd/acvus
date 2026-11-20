@@ -112,6 +112,9 @@ impl Join for Decision {
         for (at, adjustments) in other.adjusted {
             self.adjusted.entry(at).or_insert(adjustments);
         }
+        for (at, called) in other.called {
+            self.called.entry(at).or_insert(called);
+        }
     }
 }
 

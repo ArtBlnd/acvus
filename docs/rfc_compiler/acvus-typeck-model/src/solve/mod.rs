@@ -7,14 +7,15 @@
 //! What a decision gives the classes, it gives once it is put back: nothing is
 //! decided of classes that are not closed.
 
+mod change;
 mod graph;
 mod group;
 mod report;
 #[cfg(test)]
 mod tests;
 
-use crate::primitive::ItemId;
-use crate::primitive::adjustment::Adjustments;
+use crate::primitive::{ItemId, Name};
+use crate::primitive::adjustment::{Adjustments, Subtyping};
 use std::collections::BTreeMap;
 
 use crate::primitive::class::{Head, Held, Items, Reached, Record};
@@ -23,6 +24,7 @@ use crate::primitive::id::Id;
 use crate::primitive::ty::{Mutability, PartKey, Shape, Ty};
 use crate::store::classes::{Classes, Node, Snapshot};
 
+pub use change::Conversion;
 pub use graph::Relation;
 pub use report::Refusal;
 
@@ -36,6 +38,8 @@ const DEPTH: usize = 64;
 #[derive(Clone, Debug, Default)]
 pub struct Solving {
     classes: Classes<Record>,
+    /// The conversions declared (*Changes*).
+    conversions: Vec<Conversion>,
 }
 
 impl Solving {
@@ -144,6 +148,12 @@ impl Solving {
         given
     }
 
+    /// Declares a conversion: a function from `parameter` to `result`, called
+    /// where a class is passed to a type it reaches through it (*Changes*, O12).
+    pub fn converts(&mut self, name: Name, parameter: Ty, result: Ty) {
+        self.conversions.push(Conversion { name, parameter, result });
+    }
+
     /// A use of a declared function of one candidate, or of a context: its
     /// signature is made anew as classes, each argument is passed to its
     /// parameter, and the class of the result type is returned, as the use's
@@ -250,6 +260,44 @@ impl Solving {
         self.classes.relate(Relation::To, reach, None, to, by.clone());
     }
 
+    /// The class whose parts lie below the class node of `class`, which is of
+    /// the type `ty`, with the shape those parts are of: the target of a
+    /// reference to a type written out, and the class itself otherwise.
+    fn below(&mut self, class: Class, ty: &Ty, by: &Items) -> Option<(Class, Shape<Ty>)> {
+        let shape = change::below(ty)?.clone();
+        let Ty::Node(written) = ty else {
+            return None;
+        };
+        let class = match &**written {
+            Shape::Ref(_, Ty::Node(_)) => {
+                let target = self.classes.add();
+                self.classes.relate(Relation::Part, class, Some(PartKey::Target), target, by.clone());
+                target
+            }
+            _ => class,
+        };
+        Some((class, shape))
+    }
+
+    /// Makes each part of `lower` whose key is among `keys` correspond to the
+    /// part of that key of `given`, an external class of the shape `shape`: one
+    /// class with a free part, and given an external one as its upper bound at
+    /// a part (O9).
+    fn corresponds(&mut self, lower: Class, keys: &[PartKey], given: Class, shape: &Shape<Ty>, by: &Items) {
+        for (key, ty) in shape.parts() {
+            if !keys.contains(&key) {
+                continue;
+            }
+            let (of_lower, of_given) = (self.classes.add(), self.classes.add());
+            self.classes.relate(Relation::Part, lower, Some(key.clone()), of_lower, by.clone());
+            self.classes.relate(Relation::Part, given, Some(key), of_given, by.clone());
+            match ty {
+                Ty::Hole(_) => self.classes.relate(Relation::Same, of_lower, None, of_given, by.clone()),
+                Ty::Node(_) => self.gives(of_lower, of_given, Reached::Part, ty, by),
+            }
+        }
+    }
+
     /// Where nothing tells whether `class` is borrowed, it is held as `given`,
     /// a type given it, is.
     fn like(&mut self, class: Class, given: Class) {
@@ -303,7 +351,7 @@ impl Solving {
     /// Decides every class.
     pub fn solve(&mut self) {
         while let Some(taken) = self.classes.take() {
-            let decided = group::decide(&taken);
+            let decided = group::decide(&taken, &self.conversions);
             self.classes.put(taken, |_, member| decided.decisions[&member.node].clone());
             // A class that took its head from its upper bounds has the parts of
             // that head from here on. They are the parts of the classes it
@@ -327,16 +375,30 @@ impl Solving {
             // it, and of a borrowed one it is the reborrow of the operand,
             // shared where the lend is.
             // A class that reached a type given it has the parts below made to
-            // correspond: one class with a free part, and given an external one
-            // as its upper bound at a part (O9).
-            for paired in decided.paired {
-                let (lower, given) = (self.classes.add(), self.classes.add());
-                self.classes.relate(Relation::Part, paired.lower, Some(paired.key.clone()), lower, paired.by.clone());
-                self.classes.relate(Relation::Part, paired.given, Some(paired.key), given, paired.by.clone());
-                match &paired.ty {
-                    Ty::Hole(_) => self.classes.relate(Relation::Same, lower, None, given, paired.by),
-                    Ty::Node(_) => self.gives(lower, given, Reached::Part, &paired.ty, &paired.by),
+            // correspond to the type's (O9). Through a conversion its signature,
+            // made anew here (O13), gives the correspondence: the parts
+            // correspond to its parameter's, and its result's to what follows
+            // (O12).
+            for reach in decided.reached {
+                let (mut lower, mut keys) = (reach.lower, reach.keys);
+                for index in &reach.change.converted {
+                    let Some(at) = reach.by.first().copied() else {
+                        continue;
+                    };
+                    let conversion = self.conversions[*index].clone();
+                    let mut made = BTreeMap::new();
+                    let parameter = self.anew(&conversion.parameter, &mut made, at);
+                    let result = self.anew(&conversion.result, &mut made, at);
+                    let (Some((of_parameter, shape)), Some((of_result, of_shape))) =
+                        (self.below(parameter, &conversion.parameter, &reach.by), self.below(result, &conversion.result, &reach.by))
+                    else {
+                        continue;
+                    };
+                    self.corresponds(lower, &keys, of_parameter, &shape, &reach.by);
+                    keys = of_shape.parts().into_iter().map(|(key, _)| key).collect();
+                    lower = of_result;
                 }
+                self.corresponds(lower, &keys, reach.given, &reach.shape, &reach.by);
             }
             // The class of `e as _`, once decided, has each of its parts a lower
             // bound of the part of `e` of that key, in the same way.
@@ -378,6 +440,20 @@ impl Solving {
         let snapshot = self.classes.snapshot();
         let decisions = snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref());
         decisions.flat_map(|decision| decision.adjusted.clone()).collect()
+    }
+
+    /// The coercions taken, each with what registered what takes it (O24), and
+    /// the conversions called at each boundary, in their order (O12).
+    pub fn changes(&self) -> (BTreeMap<Subtyping, Items>, BTreeMap<ItemId, Vec<Name>>) {
+        let snapshot = self.classes.snapshot();
+        let (mut coerced, mut called) = (BTreeMap::new(), BTreeMap::new());
+        for decision in snapshot.nodes.values().filter_map(|seen| seen.decision.as_ref()) {
+            for (subtyping, by) in &decision.coerced {
+                coerced.entry(*subtyping).or_insert_with(Items::new).extend(by.iter().copied());
+            }
+            called.extend(decision.called.clone());
+        }
+        (coerced, called)
     }
 
     /// Every refusal of the program (O22), each with the refusals it follows.

@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ItemId;
+use super::{ItemId, Name};
 use super::adjustment::{Adjustments, Subtyping};
 use super::domain::Domain;
 use super::refusal::Cause;
@@ -97,8 +97,12 @@ pub struct Decision {
     /// it fails on (O22).
     pub refused: BTreeMap<Cause, Items>,
     /// The coercions the lower bounds of the class take to reach its head,
-    /// each with what registered those lower bounds (O10, O24).
+    /// each with what registered those lower bounds (O10, O24). Of a type
+    /// given at a boundary: the coercions the class takes to reach it (O11).
     pub coerced: BTreeMap<Subtyping, Items>,
+    /// Of a type given at a boundary: the conversions called there, in their
+    /// order (O12).
+    pub called: BTreeMap<ItemId, Vec<Name>>,
     /// Of a projection: the adjustments it takes (O24).
     pub adjusted: Adjustments,
     /// Of what tells whether the values of a class are owned or borrowed:

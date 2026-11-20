@@ -84,6 +84,15 @@ impl Text {
         (self.solving.uses(&parameters, &result, &passed, at), of_arguments)
     }
 
+    /// The conversions `as_slice: &Vec⟨T⟩ → &[T]` and `as_slice_mut: &mut Vec⟨T⟩
+    /// → &mut [T]`.
+    fn declare_slices(&mut self) {
+        for (name, mutability) in [("as_slice", Mutability::Shared), ("as_slice_mut", Mutability::Exclusive)] {
+            let (from, to) = (reference(mutability, vec_of(hole("T"))), reference(mutability, slice_of(hole("T"))));
+            self.solving.converts(Name::new(name), from, to);
+        }
+    }
+
     /// `operand as _`.
     fn taken_as(&mut self, operand: Class) -> Class {
         let at = self.at();
@@ -723,14 +732,15 @@ fn a_class_two_upper_bounds_give_two_heads_is_not_decided() {
     assert_eq!(refused(&solving, a), [Cause::UndecidedClass]);
 }
 
-/// `let a; g(&a); h(&a as _);` (`ANSWERS.md`, `as _`): what `&a as _` is
-/// decided as by `h` alone is a lower bound of `&a` at every depth, so `a` is
-/// `Vec⟨u8⟩` by what enters it, and `g` is reached from that. No conversion is
-/// written yet, so `g`, which the conversion from `&Vec⟨u8⟩` to `&[u8]` is to
-/// reach, is refused at its argument.
+/// `let a; g(&a); h(&a as _);` with `g(&[u8])`, `h(&Vec⟨u8⟩)` and the
+/// conversion `as_slice: &Vec⟨T⟩ → &[T]` (`ANSWERS.md`, `as _`): what `&a as _`
+/// is decided as by `h` alone is a lower bound of `&a` at every depth, so `a`
+/// is `Vec⟨u8⟩` by what enters it, and `g` is reached from that through the
+/// conversion.
 #[test]
 fn what_is_taken_as_is_a_lower_bound_of_its_operand_at_every_depth() {
     let mut text = Text::default();
+    text.declare_slices();
     let a = text.solving.class();
     let (first, second) = (text.lend(Mutability::Shared, a), text.lend(Mutability::Shared, a));
     let (_, [of_g]) = text.call([reference(Mutability::Shared, slice_of(scalar(Scalar::U8)))], unit(), [first]);
@@ -739,8 +749,8 @@ fn what_is_taken_as_is_a_lower_bound_of_its_operand_at_every_depth() {
     let solving = text.solved();
     assert_eq!(solving.ty(a), Some(vec_of(scalar(Scalar::U8))));
     assert_ne!(number(&solving, taken), number(&solving, second));
-    assert_eq!(refused_at(&solving, of_g), [Cause::NoChange]);
-    assert_eq!(solving.refusals().len(), 1);
+    assert_eq!(solving.changes().1, [(of_g, vec![Name::new("as_slice")])].into());
+    assert_eq!(solving.refusals(), []);
 }
 
 /// `let a; take(a);` with `take(&u8)`: a class nothing tells of is held as the
@@ -755,5 +765,130 @@ fn a_class_nothing_tells_of_is_held_as_the_type_given_it() {
     let solving = text.solved();
     assert_eq!(solving.ty(a), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
     assert_eq!(solving.ty(lent), Some(reference(Mutability::Shared, scalar(Scalar::U8))));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `let v = Vec::new(); sum(&v);` with `new() -> Vec⟨T⟩`, `sum(&[u8])` and the
+/// conversion `as_slice` (O11, O12, O19)
+#[test]
+fn example_5_a_conversion_through_a_hole() {
+    let mut text = Text::default();
+    text.declare_slices();
+    let (new, []) = text.call([], vec_of(hole("T")), []);
+    let v = text.meeting([new]);
+    let lent = text.lend(Mutability::Shared, v);
+    let (_, [summed]) = text.call([reference(Mutability::Shared, slice_of(scalar(Scalar::U8)))], unit(), [lent]);
+    let solving = text.solved();
+    assert_eq!(solving.ty(v), Some(vec_of(scalar(Scalar::U8))));
+    assert_eq!(solving.changes(), ([].into(), [(summed, vec![Name::new("as_slice")])].into()));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// `let mut v = bytes(); sum(&mut v);` with `bytes() -> Vec⟨u8⟩`, `sum(&[u8])`
+/// and the conversions `as_slice` and `as_slice_mut` (O11): accepted by `&mut
+/// → &` and then `as_slice`. `as_slice_mut` ends at `&mut [u8]`, and no
+/// coercion follows a conversion.
+#[test]
+fn example_13_a_coercion_before_a_conversion() {
+    let mut text = Text::default();
+    text.declare_slices();
+    let (bytes, []) = text.call([], vec_of(scalar(Scalar::U8)), []);
+    let v = text.meeting([bytes]);
+    let lent = text.lend(Mutability::Exclusive, v);
+    let (_, [summed]) = text.call([reference(Mutability::Shared, slice_of(scalar(Scalar::U8)))], unit(), [lent]);
+    let solving = text.solved();
+    let (coerced, called) = solving.changes();
+    assert_eq!(coerced, [(Subtyping::Reborrow, BTreeSet::from([summed]))].into());
+    assert_eq!(called, [(summed, vec![Name::new("as_slice")])].into());
+    assert_eq!(solving.ty(lent), Some(reference(Mutability::Exclusive, vec_of(scalar(Scalar::U8)))));
+    assert_eq!(solving.refusals(), []);
+}
+
+/// *Changes*: each coercion the language gives, taken where a class decided is
+/// passed to a type it is not (O10, O24).
+#[test]
+fn a_class_passed_to_a_type_takes_the_one_coercion_that_goes_to_it() {
+    let u8_ty = || scalar(Scalar::U8);
+    let coerced = |record: &dyn Fn(&mut Text) -> (Class, Ty)| {
+        let mut text = Text::default();
+        let (argument, parameter) = record(&mut text);
+        let (_, [passed]) = text.call([parameter], unit(), [argument]);
+        let solving = text.solved();
+        assert_eq!(solving.refusals(), []);
+        let (coerced, called) = solving.changes();
+        assert_eq!(called, [].into());
+        coerced.into_iter().filter(|(_, by)| by.contains(&passed)).map(|(coerced, _)| coerced).collect::<Vec<_>>()
+    };
+    // `&mut x` to `&u8`.
+    let reborrow = coerced(&|text| {
+        let x = text.typed(Shape::Scalar(Scalar::U8));
+        (text.lend(Mutability::Exclusive, x), reference(Mutability::Shared, u8_ty()))
+    });
+    assert_eq!(reborrow, [Subtyping::Reborrow]);
+    // `return` to `u8`.
+    let never = coerced(&|text| (text.typed(Shape::Never), u8_ty()));
+    assert_eq!(never, [Subtyping::Never]);
+    // `{f: 1u8, g: 2u8}` to `{f: u8}`.
+    let drop_fields = coerced(&|text| {
+        let (one, two) = (text.typed(Shape::Scalar(Scalar::U8)), text.typed(Shape::Scalar(Scalar::U8)));
+        (text.object([("f", Some(one)), ("g", Some(two))]), fields([("f", u8_ty())]))
+    });
+    assert_eq!(drop_fields, [Subtyping::DropFields]);
+    // `&mut [1u8, 2u8]` to `&[u8]`: the mutability and the target's constructor
+    // in one stage.
+    let unsize = coerced(&|text| {
+        let one = text.typed(Shape::Scalar(Scalar::U8));
+        let array = text.typed(Shape::Array(2, Some(one)));
+        (text.lend(Mutability::Exclusive, array), reference(Mutability::Shared, slice_of(u8_ty())))
+    });
+    assert_eq!(unsize, [Subtyping::Reborrow, Subtyping::Unsize]);
+    // `1u8` to `u8`: the empty change.
+    let none = coerced(&|text| (text.typed(Shape::Scalar(Scalar::U8)), u8_ty()));
+    assert_eq!(none, []);
+}
+
+/// O9: a coercion changes no part below the class node. `{f: 1u16, g: _}`
+/// passed to `{f: u8}` goes by dropping `g`, and its part `f` does not satisfy
+/// `u8`.
+#[test]
+fn a_coercion_changes_no_part_below_the_class_node() {
+    let mut text = Text::default();
+    let one = text.typed(Shape::Scalar(Scalar::U16));
+    let object = text.object([("f", Some(one)), ("g", None)]);
+    let (_, [passed]) = text.call([fields([("f", scalar(Scalar::U8))])], unit(), [object]);
+    let solving = text.solved();
+    assert_eq!(refused_at(&solving, passed), [Cause::Mismatch]);
+    assert_eq!(solving.refusals().len(), 1);
+}
+
+/// O11: exactly one change goes. Two conversions from `&Vec⟨T⟩` to `&[T]` are
+/// two ways, and a class passed through them is refused there.
+#[test]
+fn a_class_two_changes_go_from_is_refused_where_it_is_passed() {
+    let mut text = Text::default();
+    text.declare_slices();
+    let shared = |ty: Ty| reference(Mutability::Shared, ty);
+    text.solving.converts(Name::new("as_other_slice"), shared(vec_of(hole("T"))), shared(slice_of(hole("T"))));
+    let (bytes, []) = text.call([], vec_of(scalar(Scalar::U8)), []);
+    let lent = text.lend(Mutability::Shared, bytes);
+    let (_, [summed]) = text.call([shared(slice_of(scalar(Scalar::U8)))], unit(), [lent]);
+    let solving = text.solved();
+    assert_eq!(refused_at(&solving, summed), [Cause::NoChange]);
+}
+
+/// O11: a chain of conversions. `&Vec⟨u8⟩` passed to `&str` goes through
+/// `as_slice` and then `utf8: &[u8] → &str`.
+#[test]
+fn a_class_goes_through_a_chain_of_conversions() {
+    let mut text = Text::default();
+    text.declare_slices();
+    let shared = |ty: Ty| reference(Mutability::Shared, ty);
+    text.solving.converts(Name::new("utf8"), shared(slice_of(scalar(Scalar::U8))), shared(of(Shape::Str)));
+    let (bytes, []) = text.call([], vec_of(hole("T")), []);
+    let lent = text.lend(Mutability::Shared, bytes);
+    let (_, [shown]) = text.call([shared(of(Shape::Str))], unit(), [lent]);
+    let solving = text.solved();
+    assert_eq!(solving.changes().1, [(shown, vec![Name::new("as_slice"), Name::new("utf8")])].into());
+    assert_eq!(solving.ty(bytes), Some(vec_of(scalar(Scalar::U8))), "the element is `u8` through both signatures");
     assert_eq!(solving.refusals(), []);
 }
