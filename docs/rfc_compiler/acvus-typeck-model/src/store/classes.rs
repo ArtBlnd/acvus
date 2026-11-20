@@ -24,10 +24,16 @@
 //!
 //! A node also watches the nodes the paths of [`Class::WATCHES`] lead to: it
 //! does not wait on them, and is handed the decision of each once that one has
-//! it. A node left as it was is taken again only once it has something it was
-//! not handed: a record, or the decision of a node it waits on or watches. When
-//! nothing is due that way, what was left is taken a last time
-//! ([`Taken::is_last`]), and is then decided: nothing more is to come.
+//! it.
+//!
+//! A taking hands out the members of a group with their records, every edge
+//! that has a member as an end, and the decision of each node a member waits on
+//! or watches. A node has news while a taking of it would hand out something
+//! other than its last taking did, and a node is taken only with news: one left
+//! as it was until something comes to it, and one decided once more for what
+//! has come to it since. Nothing tells the classes that a node has news: it has
+//! it by what they hold. When no node has any, what was left is taken a last
+//! time ([`Taken::is_last`]), and is then decided: nothing more is to come.
 //!
 //! This is the definition, computed as it is stated: every law is looked for
 //! over all the edges, and every group over all the nodes.
@@ -210,16 +216,31 @@ where
 {
     /// What was given the node and has not been taken.
     record: C,
-    /// Whether the node has something no taking has handed out: a record, an
-    /// edge that lies between it and another decided node, or what a node it
-    /// was made one with had.
-    unseen: bool,
     /// Whether the node is taken and not put back.
     out: bool,
     decision: Option<C::Decision>,
-    /// The nodes whose decisions were handed out with the node.
-    handed: BTreeSet<Node<C>>,
+    /// What the last taking of the node handed out, and none of a node never
+    /// taken as the node it is. The node has news while a taking of it would
+    /// hand out something else.
+    handed: Option<Handed<C>>,
 }
+
+/// What a taking of a group hands out: each member with its record and with
+/// what it was decided as before, every edge that has a member as an end, and
+/// what each node a member waits on or watches is decided as, where it is no
+/// member and is decided.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Handed<C>
+where
+    C: Class,
+{
+    members: BTreeMap<Node<C>, (C, Option<C::Decision>)>,
+    edges: BTreeMap<EdgeKey<C>, C::Label>,
+    read: BTreeMap<Node<C>, C::Decision>,
+}
+
+/// The edges that have each node as an end.
+type Incident<C> = BTreeMap<Node<C>, BTreeSet<EdgeKey<C>>>;
 
 /// The node itself where the handle is its root, or the handle it was made one
 /// with.
@@ -360,10 +381,9 @@ where
         self.whole();
         self.slots.push(Slot::Root(Entry {
             record: C::default(),
-            unseen: true,
             out: false,
             decision: None,
-            handed: BTreeSet::new(),
+            handed: None,
         }))
     }
 
@@ -372,9 +392,7 @@ where
     pub fn join(&mut self, node: Node<C>, record: C) {
         self.whole();
         let root = self.find(node);
-        let entry = self.entry_mut(root);
-        entry.record.join(record);
-        entry.unseen = true;
+        self.entry_mut(root).record.join(record);
     }
 
     /// Gives the relation `relation` an edge from `source` to `target`, of the
@@ -387,14 +405,6 @@ where
         let edge = (relation, self.find(source), key, self.find(target));
         self.insert(edge, label);
         self.close();
-        // An end not decided yet is taken with the edge. Where both are, no
-        // taking to come hands the edge out, so both are taken once more.
-        let ends = [self.find(source), self.find(target)];
-        if ends.iter().all(|end| self.entry(*end).decision.is_some()) {
-            for end in ends {
-                self.entry_mut(end).unseen = true;
-            }
-        }
     }
 
     /// Makes every node of `source` anew, with its record, its edges and their
@@ -444,62 +454,73 @@ where
     }
 
     /// Takes out what is due: a group of undecided nodes that wait on nothing
-    /// undecided outside it, or one decided node, that has something no taking
-    /// has handed out. Where nothing is due that way, a group of undecided
-    /// nodes that wait on nothing undecided outside it is taken a last time.
-    /// Returns none where no node is undecided and waits on nothing undecided.
+    /// undecided outside it, or one decided node, that has news. Where no node
+    /// has news, a group of undecided nodes that wait on nothing undecided
+    /// outside it is taken a last time. Returns none where no node is undecided
+    /// and waits on nothing undecided.
     ///
     /// Where a node is undecided and none is taken, something is taken: the
     /// groups wait on one another in no cycle, so one of them waits on none.
     pub fn take(&mut self) -> Option<Taken<C>> {
         self.whole();
-        let steps = Steps::of(&self.edges);
-        let (due, last) = self.due(&steps)?;
+        let (steps, incident) = (Steps::of(&self.edges), self.incident());
+        let (group, last) = self.due(&steps, &incident)?;
         self.taken = true;
-        let group: BTreeSet<Node<C>> = due.iter().copied().collect();
-        let mut waited = BTreeMap::new();
-        let mut members = Vec::new();
-        for node in due {
-            let read = steps.read(node).into_iter();
-            let decided: Vec<Node<C>> = read.filter(|on| !group.contains(on) && self.entry(*on).decision.is_some()).collect();
-            for on in &decided {
-                waited.insert(*on, self.entry(*on).decision.clone().expect("it was found decided"));
-            }
-            let entry = self.entry_mut(node);
-            entry.unseen = false;
+        let handed = self.handing(&steps, &incident, &group);
+        for node in &group {
+            let entry = self.entry_mut(*node);
             entry.out = true;
-            entry.handed.extend(decided);
-            members.push(Member {
-                node,
-                record: mem::take(&mut entry.record),
-                decision: entry.decision.clone(),
-            });
+            entry.record = C::default();
+            entry.handed = Some(handed.clone());
         }
-        let edges = self
-            .edges
-            .iter()
-            .filter(|((_, source, _, target), _)| group.contains(source) || group.contains(target))
-            .map(|((relation, source, key, target), label)| Edge {
-                relation: *relation,
-                source: *source,
-                key: key.clone(),
-                target: *target,
-                label: label.clone(),
-            })
-            .collect();
+        let members = handed.members.into_iter().map(|(node, (record, decision))| Member { node, record, decision });
+        let edges = handed.edges.into_iter().map(|((relation, source, key, target), label)| Edge {
+            relation,
+            source,
+            key,
+            target,
+            label,
+        });
         Some(Taken {
-            members,
-            edges,
-            waited,
+            members: members.collect(),
+            edges: edges.collect(),
+            waited: handed.read,
             last,
             put: false,
         })
     }
 
+    /// The edges that have each node as an end.
+    fn incident(&self) -> Incident<C> {
+        let mut incident: Incident<C> = BTreeMap::new();
+        for edge in self.edges.keys() {
+            for end in [edge.1, edge.3] {
+                incident.entry(end).or_default().insert(edge.clone());
+            }
+        }
+        incident
+    }
+
+    /// What a taking of `group` would hand out, as the classes are.
+    fn handing(&self, steps: &Steps<C>, incident: &Incident<C>, group: &BTreeSet<Node<C>>) -> Handed<C> {
+        let member = |node: &Node<C>| {
+            let entry = self.entry(*node);
+            (*node, (entry.record.clone(), entry.decision.clone()))
+        };
+        let edges = group.iter().flat_map(|node| incident.get(node).into_iter().flatten());
+        let read = group.iter().flat_map(|node| steps.read(*node)).filter(|on| !group.contains(on));
+        Handed {
+            members: group.iter().map(member).collect(),
+            edges: edges.map(|edge| (edge.clone(), self.edges[edge].clone())).collect(),
+            read: read.filter_map(|on| Some((on, self.entry(on).decision.clone()?))).collect(),
+        }
+    }
+
     /// Puts back what was taken: each member decided as `decide` gives, or as
     /// it was, with its record, where `decide` gives none. A member decided
     /// before has the join of the two decisions. A member left as it was is
-    /// taken again once it has something it was not handed.
+    /// taken again once it has news, and what the others were decided as is
+    /// news to it.
     ///
     /// # Panics
     ///
@@ -513,24 +534,25 @@ where
         taken.put = true;
         self.taken = false;
         assert!(!taken.last || decisions.iter().all(Option::is_some), "what is taken last is decided");
-        // The members decided here are decided together: the decision of one is
-        // no news to another.
         let together: Vec<Node<C>> =
             taken.members.iter().zip(&decisions).filter(|(_, decision)| decision.is_some()).map(|(member, _)| member.node).collect();
         for (member, decision) in mem::take(&mut taken.members).into_iter().zip(decisions) {
-            let root = self.find(member.node);
-            let entry = self.entry_mut(root);
+            let entry = self.entry_mut(member.node);
             entry.out = false;
             match (decision, &mut entry.decision) {
-                (Some(decision), decided) => {
-                    match decided {
-                        Some(decided) => decided.join(decision),
-                        none => *none = Some(decision),
-                    }
-                    entry.handed.extend(together.iter().copied());
-                }
+                (Some(decision), Some(decided)) => decided.join(decision),
+                (Some(decision), none) => *none = Some(decision),
                 (None, _) => entry.record.join(member.record),
             }
+        }
+        // What a member is decided as here is no news to it, and neither is
+        // what the members decided with it are: they are decided together. So
+        // each has been handed what a taking of it would hand out now, of
+        // which the rest is what this taking handed it.
+        let (steps, incident) = (Steps::of(&self.edges), self.incident());
+        for node in together {
+            let handed = self.handing(&steps, &incident, &BTreeSet::from([node]));
+            self.entry_mut(node).handed = Some(handed);
         }
     }
 
@@ -571,21 +593,19 @@ where
         self.left_in_reverse = true;
     }
 
-    /// The members of what is due, the first in the order of the roots.
-    /// Also whether they are taken a last time: nothing is due but what was
-    /// left as it was and has nothing it was not handed.
-    fn due(&self, steps: &Steps<C>) -> Option<(Vec<Node<C>>, bool)> {
+    /// What is due, the first in the order of the roots: one decided node or
+    /// one group of undecided nodes. Also whether it is taken a last time: no
+    /// node has news, and it was left as it was.
+    fn due(&self, steps: &Steps<C>, incident: &Incident<C>) -> Option<(BTreeSet<Node<C>>, bool)> {
         let decided = |node: Node<C>| self.entry(node).decision.is_some();
         // What an undecided node still waits on. A decided node waits on
         // nothing, so no step leaves one.
         let pending = |from: Node<C>| steps.waited(from).into_iter().filter(|on| !decided(*on));
-        // Whether a node has something no taking handed it: a record, an edge
-        // between it and another decided node, what a node it was made one with
-        // had, or the decision of a node it waits on or watches.
-        let has_news = |node: Node<C>| {
-            let entry = self.entry(node);
-            let handed: BTreeSet<Node<C>> = entry.handed.iter().map(|on| self.find(*on)).collect();
-            entry.unseen || steps.read(node).into_iter().any(|on| decided(on) && !handed.contains(&on))
+        // Whether a taking of `group` would hand out something other than the
+        // last taking of each member did.
+        let has_news = |group: &BTreeSet<Node<C>>| {
+            let now = self.handing(steps, incident, group);
+            group.iter().any(|member| self.entry(*member).handed.as_ref() != Some(&now))
         };
         let mut left = None;
         for (node, entry) in self.roots() {
@@ -593,8 +613,9 @@ where
                 continue;
             }
             if entry.decision.is_some() {
-                if has_news(node) {
-                    return Some((vec![node], false));
+                let alone = BTreeSet::from([node]);
+                if has_news(&alone) {
+                    return Some((alone, false));
                 }
                 continue;
             }
@@ -609,8 +630,8 @@ where
             if !ready {
                 continue;
             }
-            if group.iter().any(|member| has_news(*member)) {
-                return Some((group.into_iter().collect(), false));
+            if has_news(&group) {
+                return Some((group, false));
             }
             #[cfg(test)]
             if self.left_in_reverse {
@@ -619,7 +640,7 @@ where
             }
             left.get_or_insert(group);
         }
-        left.map(|group| (group.into_iter().collect(), true))
+        left.map(|group| (group, true))
     }
 
     /// Holds that nothing is taken and not put back: the classes are given
@@ -706,11 +727,9 @@ where
         };
         let entry = self.entry_mut(kept);
         entry.record.join(left.record);
-        // Neither was handed what the other had: its record, its edges, and
-        // what it was decided as.
-        entry.unseen = true;
         entry.out |= left.out;
-        entry.handed.extend(left.handed);
+        // No taking was of the node the two now are.
+        entry.handed = None;
         match (&mut entry.decision, left.decision) {
             (Some(decided), Some(decision)) => decided.join(decision),
             (none @ None, decision) => *none = decision,
@@ -1360,10 +1379,13 @@ mod tests {
         assert_eq!(decide(&mut classes, "u16"), Some(vec![lower]));
         assert_eq!(decide(&mut classes, "none"), None);
 
-        // One end is undecided: the decided end is taken once the other is
-        // decided, and not before.
+        // One end is undecided: the decided end is taken with the edge, and
+        // once more when the other end is decided.
         let [later] = nodes(&mut classes);
         classes.relate(Relation::Enter, later, "", upper, words(["let"]));
+        let taken = classes.take().expect("the upper end has an edge it was not taken with");
+        assert_eq!((taken.members()[0].node, taken.waited(later)), (upper, None));
+        classes.put(taken, |_, _| Some(words(["u8"])));
         assert_eq!(decide(&mut classes, "u32"), Some(vec![later]));
         let taken = classes.take().expect("what the upper end waits on was decided");
         assert_eq!(taken.members()[0].node, upper);
@@ -1569,5 +1591,61 @@ mod tests {
             [(owner, words([]), Some(words(["o"])), false), (one, words(["bool"]), None, false)],
             "two nodes left are taken as one with news, and not a last time"
         );
+    }
+
+    /// A node has news while a taking of it would hand out something other than
+    /// its last taking did, whatever made the difference. Nothing but what the
+    /// classes hold tells it.
+    #[test]
+    fn a_node_has_news_by_what_a_taking_of_it_would_hand_out() {
+        // A watcher left as it was, with what it watches decided as `u8`.
+        let left = || {
+            let mut classes = Classes::<Words>::default();
+            let [watched, watcher] = nodes(&mut classes);
+            classes.relate(Relation::Watches, watcher, "", watched, words([]));
+            assert_eq!(decide(&mut classes, "u8"), Some(vec![watched]));
+            let taken = classes.take().expect("the watcher waits on nothing");
+            assert_eq!((taken.members()[0].node, taken.waited(watched)), (watcher, Some(&words(["u8"]))));
+            classes.put(taken, |_, _| None);
+            (classes, watched, watcher)
+        };
+        // The next taking of the watcher: what it is handed of what it watches,
+        // its edges, and whether it is taken a last time.
+        let next = |classes: &mut Classes<Words>, watched: Node<Words>, watcher: Node<Words>| loop {
+            let taken = classes.take().expect("the watcher is left as it was");
+            if taken.members()[0].node != watcher {
+                classes.put(taken, |_, member| Some(member.record.clone()));
+                continue;
+            }
+            let handed = (taken.waited(watched).cloned(), taken.edges().len(), taken.is_last());
+            classes.put(taken, |_, _| Some(words(["decided"])));
+            break handed;
+        };
+
+        // With nothing more, it is taken a last time with what it was handed.
+        let (mut classes, watched, watcher) = left();
+        assert_eq!(next(&mut classes, watched, watcher), (Some(words(["u8"])), 1, true));
+
+        // What it was handed is decided as more.
+        let (mut classes, watched, watcher) = left();
+        classes.join(watched, words(["bool"]));
+        assert_eq!(next(&mut classes, watched, watcher), (Some(words(["bool", "u8"])), 1, false));
+
+        // It has an edge it was not taken with, though the other end of it is
+        // not decided.
+        let (mut classes, watched, watcher) = left();
+        let [other] = nodes(&mut classes);
+        classes.relate(Relation::Holds, watcher, "k", other, words([]));
+        assert_eq!(next(&mut classes, watched, watcher), (Some(words(["u8"])), 2, false));
+
+        // An edge it has is given one more label.
+        let (mut classes, watched, watcher) = left();
+        classes.relate(Relation::Watches, watcher, "", watched, words(["once more"]));
+        assert_eq!(next(&mut classes, watched, watcher), (Some(words(["u8"])), 1, false));
+
+        // The same fact given once more is no news.
+        let (mut classes, watched, watcher) = left();
+        classes.relate(Relation::Watches, watcher, "", watched, words([]));
+        assert_eq!(next(&mut classes, watched, watcher), (Some(words(["u8"])), 1, true));
     }
 }
