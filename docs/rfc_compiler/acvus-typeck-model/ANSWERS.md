@@ -12,12 +12,8 @@
 - **Template**은 함수에 상태가 둘 있어서 있는 개념이다. class의 종류(`Classes<T>`)는 의도한 구분이다.
 - **receiver가 있는 호출** `1.plus(2)`는 `plus(1, 2)`와 동치다. receiver의 adjustment는 owned, mut, ref 순서로 바뀌고, 다른 것과 직교다.
 - **adjustment**는 `a.f(..)`에서 `f`의 signature가 `f(A | &A | &mut A, ...)`일 때, upper bound인 `A`, `&mut A`, `&A`를 owned, mut, ref 순서로 확인하며 확정하는 것이다. `f(&mut A)`와 `f(&A)`가 있으면 전자로 결정된다. 확정된 뒤에는 `f(&mut a)`를 넣은 것과 solver 수준에서 완전히 같은 판정이고, 여전히 동시에 풀린다. hole도 마찬가지다. 그래서 그 전에 선제적으로 풀린다고 보면 된다.
-- adjustment의 확인은 receiver를 넘긴 것이 upper bound와 **같은 head**인가다. `&mut`, `&`를 head로 본다. coercion으로 닿는가가 아니다: `a: A`에서 `f(&A)`만 있으면 `&mut a`는 reborrow로 닿지만 head가 `&mut`이 아니므로 확정되지 않고, `&a`로 확정된다.
 - adjustment와 닿는 순서 중에서는 **adjustment가 먼저**다. 타입 시스템이 아니어도 될 정도로 먼저라서, 2 step으로 풀어도 먼저다. HIR이 생긴다면 HIR이 adjustment를 풀어서 `x.f(..)`를 `f(..x, ..)` 형태로 바꿔 놓을 것이다. syntax sugar를 타입 시스템에서 일관적으로 풀기 위한 장치다.
 - **후보에 닿는 순서**는 exact, coercion, casting이다. `f(&mut a)`는 `f(&A)`에도 coercion으로 닿지만, 타입이 먼저 적용되고 그다음에 upper bound coercion이 일어나므로, adjustment와 직교하는 다른 차원에서 일관적이다.
-- 인자가 여럿일 때 한 인자에서는 한 후보가 먼저 닿고 다른 인자에서는 다른 후보가 먼저 닿으면, 어느 쪽으로도 결정되지 않는다. 모호한 것들은 확실히 거절한다.
-- 거절은 원인이 겹치는 것이 맞다.
-- 타입의 part는 겉부터 재귀적으로, 일반적으로 풀린다.
 
 ## coercion과 conversion
 
@@ -82,7 +78,6 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 ## fallback
 
 - fixpoint에 닿으면 무조건 fallback한다.
-- fallback은 bound에 아무것도 없어야 한다. 그래서 `!`가 되기도 한다. `pick(0)`에 `pick(i32)`와 `pick(u8)`이 있으면 `0`은 둘을 받았으므로 fallback하지 않고, 정해지지 않아 거절된다.
 
 ## 예
 

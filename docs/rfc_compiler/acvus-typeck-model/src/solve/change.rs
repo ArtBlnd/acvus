@@ -63,25 +63,6 @@ pub(super) struct Change {
     pub converted: Vec<usize>,
 }
 
-/// How a candidate is reached, in the order it is looked for (`ANSWERS.md`,
-/// 후보에 닿는 순서): exact, coercion, casting.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) enum Tier {
-    Exact,
-    Coercion,
-    Conversion,
-}
-
-impl Change {
-    pub(super) fn tier(&self) -> Tier {
-        match (self.coerced.is_empty(), self.converted.is_empty()) {
-            (true, true) => Tier::Exact,
-            (false, true) => Tier::Coercion,
-            (_, false) => Tier::Conversion,
-        }
-    }
-}
-
 /// The coercion that changes the constructor or the members of `from` to those
 /// of `to`, where one does (*Changes*). An array goes to a slice behind a
 /// reference alone.

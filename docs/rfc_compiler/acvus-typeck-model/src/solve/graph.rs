@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::primitive::class::{Constraints, Decision, Items, Kind, Record};
+use crate::primitive::class::{Decision, Items, Record};
 use crate::primitive::ty::PartKey;
 use crate::store::classes::{Class, Join, Law, Step, Toward};
 
@@ -32,19 +32,15 @@ pub enum Relation {
     /// leaves it a reference. So the classes that enter one another have one
     /// such thing.
     Holding,
-    /// From a projection or a lend to its operand. The operand waits on it.
+    /// From a projection or a lend to its operand.
     Of,
-    /// From what is decided by another node's decision to that node, which it
-    /// waits on: from a projection or a lend to what tells whether its operand
-    /// is borrowed (*Adjustments*, O23); from a type given to the class it is
-    /// given, and to that class's target, by the key `Target`, where its class
-    /// node reaches it; and from a call on a
-    /// receiver to its receiver, whose head its adjustment is taken by.
+    /// From a projection or a lend to what tells whether its operand is
+    /// borrowed: that tells what the projection or the lend is of
+    /// (*Adjustments*, O23).
     Reads,
     /// From a projection to the class of the part it names (*Structural
-    /// constraints*, `τ`), from a lend to the class of the reference it gives,
-    /// and from a call on a receiver to the class of its result. That class
-    /// waits on it.
+    /// constraints*, `τ`), and from a lend to the class of the reference it
+    /// gives.
     Gives,
     /// From a class to a type given it as an upper bound (*Upper bounds*, "the
     /// types given a class"): the type a boundary's class is passed to (O2),
@@ -68,35 +64,8 @@ pub enum Relation {
     Like,
     /// From a type given to the class whose parts correspond to the type's
     /// once it is reached, and to the external class whose parts those are.
-    /// Also from a call on a receiver to the receiver: its parts are decided
-    /// once the call is recorded as the use it is, as that use gives them what
-    /// its parameter writes.
     Changes,
     To,
-    /// From a use of several candidates to the boundary's class of each
-    /// argument, by the place of its parameter, and to the target of that
-    /// class, which its class node reaches where it is a reference.
-    Passes,
-    PassesTarget,
-    /// From such a use to the class its common part has at each parameter and
-    /// at the result (O14).
-    Common,
-    /// From such a use to each class its common part puts where the candidates
-    /// differ, by the place of that class among them (*Common part*).
-    Open,
-    /// From such a use to each class that stands where its candidates differ:
-    /// the class the common part puts there, and each part of an argument that
-    /// corresponds to it, by the place of the difference. The head such a class
-    /// is decided as is what a candidate writes there, or the candidate is not
-    /// the use (O15).
-    Fills,
-    /// From a call on a receiver to each argument besides the receiver, by the
-    /// place of its parameter. The call waits on none of them: its adjustment
-    /// is taken by the receiver alone (*Adjustments*).
-    Argument,
-    /// From a call on a receiver to the receiver, with what recorded the
-    /// receiver. Nothing waits by it.
-    Receiver,
 }
 
 const fn step(relation: Relation, toward: Toward) -> Step<Relation> {
@@ -119,104 +88,32 @@ where
     }
 }
 
-/// Holds every key of both. One node records what an item takes, calls or
-/// chooses, once, so the two agree wherever both hold a key: where they do not,
-/// the lesser is held, whichever is joined into which.
-fn lesser<K, V>(into: &mut BTreeMap<K, V>, from: BTreeMap<K, V>)
-where
-    K: Ord,
-    V: Ord,
-{
-    for (key, value) in from {
-        match into.entry(key) {
-            std::collections::btree_map::Entry::Vacant(free) => {
-                free.insert(value);
-            }
-            std::collections::btree_map::Entry::Occupied(mut held) => {
-                if value < *held.get() {
-                    held.insert(value);
-                }
-            }
-        }
-    }
-}
-
-/// What is recorded once of a node no law makes one with another: the two are
-/// the same wherever a node is recorded twice.
-fn same<T>(held: &T, other: &T, of: &str)
-where
-    T: PartialEq + std::fmt::Debug,
-{
-    assert!(held == other, "{of} is recorded once: {held:?} is no {other:?}");
-}
-
-impl Join for Constraints {
+impl Join for Record {
     fn join(&mut self, other: Self) {
         unite(&mut self.written, other.written);
         unite(&mut self.given, other.given);
+        unite(&mut self.reaches, other.reaches);
         unite(&mut self.domains, other.domains);
         unite(&mut self.required, other.required);
-        self.unresolved.join(other.unresolved);
-    }
-}
-
-impl Join for Record {
-    /// # Panics
-    ///
-    /// Panics where the two are of two kinds: a node is made one only with
-    /// nodes of its kind.
-    fn join(&mut self, other: Self) {
-        match (&mut *self, other) {
-            (_, Record::Nothing) => {}
-            (Record::Nothing, other) => *self = other,
-            (Record::Class(held), Record::Class(other)) => held.join(other),
-            (Record::Holding(held), Record::Holding(other)) => unite(held, other),
-            (Record::Offer(held), Record::Offer(other)) => unite(held, other),
-            (Record::Projection { key, by }, Record::Projection { key: other, by: of_other }) => {
-                same(key, &other, "the key of a projection");
-                by.join(of_other);
-            }
-            (Record::Lend { mutability, by }, Record::Lend { mutability: other, by: of_other }) => {
-                same(mutability, &other, "the mutability of a lend");
-                by.join(of_other);
-            }
-            (Record::Given { reached, ty, by }, Record::Given { reached: other, ty: other_ty, by: of_other }) => {
-                same(&(&*reached, &*ty), &(&other, &other_ty), "a type given");
-                by.join(of_other);
-            }
-            (Record::Use { candidates, by }, Record::Use { candidates: other, by: of_other })
-            | (Record::Call { candidates, by }, Record::Call { candidates: other, by: of_other }) => {
-                same(candidates, &other, "the candidates of a use");
-                by.join(of_other);
-            }
-            (held, other) => panic!("nodes of two kinds are made one: {held:?} and {other:?}"),
-        }
+        unite(&mut self.projections, other.projections);
+        unite(&mut self.lends, other.lends);
+        unite(&mut self.held, other.held);
     }
 }
 
 impl Join for Decision {
-    /// # Panics
-    ///
-    /// Panics where the two are of two kinds.
     fn join(&mut self, other: Self) {
+        unite(&mut self.heads, other.heads);
         unite(&mut self.refused, other.refused);
-        match (&mut self.kind, other.kind) {
-            (Kind::Class { heads, coerced }, Kind::Class { heads: other, coerced: other_coerced }) => {
-                unite(heads, other);
-                unite(coerced, other_coerced);
-            }
-            (Kind::Holding { held }, Kind::Holding { held: other }) => unite(held, other),
-            (Kind::Offer { heads }, Kind::Offer { heads: other }) => unite(heads, other),
-            (Kind::Given { coerced, called }, Kind::Given { coerced: other, called: other_called }) => {
-                unite(coerced, other);
-                lesser(called, other_called);
-            }
-            (Kind::Use { chose }, Kind::Use { chose: other }) => lesser(chose, other),
-            (Kind::Projection { adjusted }, Kind::Projection { adjusted: other }) | (Kind::Call { adjusted }, Kind::Call { adjusted: other }) => {
-                lesser(adjusted, other);
-            }
-            (Kind::Lend, Kind::Lend) => {}
-            (held, other) => panic!("nodes of two kinds are made one: {held:?} and {other:?}"),
+        unite(&mut self.coerced, other.coerced);
+        unite(&mut self.held, other.held);
+        // A projection takes its adjustments once, so the two are the same
+        // wherever both have them.
+        for (at, adjustments) in other.adjusted {
+            self.adjusted.entry(at).or_insert(adjustments);
+        }
+        for (at, called) in other.called {
+            self.called.entry(at).or_insert(called);
         }
     }
 }
@@ -224,11 +121,7 @@ impl Join for Decision {
 impl Class for Record {
     type Decision = Decision;
     type Relation = Relation;
-    /// The key of a part. Also what tells the edges of one node apart where
-    /// they are of no part: `Target` for what is read of a target, and the
-    /// place of a parameter, of the result or of a difference for the edges of
-    /// a use. None where one edge of the relation leaves a node, or the edges
-    /// need not be told apart.
+    /// The key of a part, and none between a class and one it enters.
     type Key = Option<PartKey>;
     type Label = Items;
 
@@ -245,10 +138,8 @@ impl Class for Record {
         // And on the classes it is a lower bound of: where nothing enters it,
         // they give it its head (O17, O19).
         &[step(Relation::Enter, Toward::Target)],
-        // What is decided by another node's decision waits on that node. A
-        // projection or a lend reads what tells whether its operand is borrowed
-        // (*Adjustments*, O23), and waits on no head. A type given reads the
-        // class it is given, and a call on a receiver its receiver.
+        // A projection or a lend waits on what tells whether its operand is
+        // borrowed (*Adjustments*, O23). It waits on no head.
         &[step(Relation::Reads, Toward::Target)],
         // The class a projection or a lend gives waits on it: only then is it
         // the part of a class, or written a reference.
@@ -308,26 +199,6 @@ impl Class for Record {
             step(Relation::Part, Toward::Source),
             step(Relation::To, Toward::Source),
         ],
-        // What a call on a receiver passes waits on the call: the call is
-        // recorded as a use only once its adjustment is taken, and what the use
-        // gives its arguments it gives only then. So do the parts of the
-        // receiver, as the parts below a type given do.
-        &[step(Relation::Argument, Toward::Source)],
-    ];
-
-    const WATCHES: &'static [&'static [Step<Relation>]] = &[
-        // A use is decided by what is decided of its arguments and its result
-        // (O15): it watches the boundary's class of each argument and that
-        // class's target, and each class that stands where its candidates
-        // differ. It waits on none, as each may itself be decided by the use.
-        &[step(Relation::Passes, Toward::Target)],
-        &[step(Relation::PassesTarget, Toward::Target)],
-        &[step(Relation::Fills, Toward::Target)],
-        // A class the common part of a use puts where its candidates differ
-        // joins what enters it only once the use is decided (O14, O18), and
-        // takes a head from above before that where one is given (O17): so it
-        // watches the use, and does not wait on it.
-        &[step(Relation::Open, Toward::Source)],
     ];
 
     fn law(relation: Relation) -> Law<Relation> {
@@ -348,13 +219,12 @@ impl Class for Record {
                 along: &[],
             },
             // The classes that enter one another are held alike, so what tells
-            // it of one tells it of the other. The class of `e as _` is a lower
-            // bound of the class of `e` as a class that enters it is.
+            // it of one tells it of the other.
             Relation::Holding => Law {
                 edge: false,
                 key: true,
                 cycle: false,
-                along: &[Relation::Enter, Relation::As],
+                along: &[Relation::Enter],
             },
             // Two classes that are one type are one class.
             Relation::Same => Law {
@@ -372,14 +242,7 @@ impl Class for Record {
             | Relation::As
             | Relation::Like
             | Relation::Changes
-            | Relation::To
-            | Relation::Passes
-            | Relation::PassesTarget
-            | Relation::Common
-            | Relation::Open
-            | Relation::Fills
-            | Relation::Argument
-            | Relation::Receiver => Law {
+            | Relation::To => Law {
                 edge: false,
                 key: false,
                 cycle: false,
