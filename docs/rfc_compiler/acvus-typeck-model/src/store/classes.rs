@@ -1,24 +1,37 @@
 //! The classes: a graph whose nodes are equivalence classes of ids, kept as a
 //! [`Class`] declares it.
 //!
-//! What is given the classes is facts: that a node is ([`Classes::add`]), that
-//! a record is in a node ([`Classes::join`]), that an edge of a relation goes
-//! from a node to another ([`Classes::relate`]), and every fact of other
-//! classes, under new ids ([`Classes::embed`]). The classes are the least state
-//! that holds every fact given and is closed under the laws of the relations
+//! What is given the classes is facts: that a node is, that a record is in a
+//! node, that an edge of a relation goes from a node to another, and every fact
+//! of another recording, under new ids. The classes are the least state that
+//! holds every fact given and is closed under the laws of the relations
 //! ([`Law`]). That state is one, as the states closed under the laws are closed
 //! under intersection, so it depends on neither the order the facts are given
-//! in nor how often each is given. Every operation leaves the classes closed.
+//! in nor how often each is given.
+//!
+//! Facts are given in two places and no other. Before anything is decided they
+//! are given a [`Recording`]. Once it is finished, the classes take them only
+//! as what a decision gives ([`Effects`]), with that decision.
 //!
 //! Nothing of a node is read while it is in the classes. A node waits on the
 //! nodes the paths of [`Class::WAITS`] lead to, and the nodes that wait on one
-//! another are one group. A group whose members wait on nothing undecided
-//! outside it is taken ([`Classes::take`]): its records leave the classes, with
-//! the decisions of what it waited on, and a decision of each member is put back
-//! ([`Classes::put`]). A decision is never taken back.
+//! another are one group. [`Classes::decide`] takes a group whose members wait
+//! on nothing undecided outside it, hands it out with the decisions of what it
+//! waited on, and puts back a decision of each member and the facts those
+//! decisions give, in one step: no state lies between a group taken and the
+//! group decided, nor between a decision and what it gives.
+//!
+//! A decision is of everything that reaches its node. Once a node is decided,
+//! and while it is being decided, no record is given it, it comes to wait on no
+//! node, and it is made one with no node: the classes stop where a fact would
+//! do any of these. So a node is decided once, and its decision is as it was
+//! put. What a node waits on only keeps it from being taken before what reaches
+//! it has: where that is declared wrong, the classes stop, and decide nothing
+//! wrongly.
 //!
 //! This is the definition, computed as it is stated: every law is looked for
-//! over all the edges, and every group over all the nodes.
+//! over all the edges, every group over all the nodes, and what the decided
+//! nodes wait on after every fact a decision gives.
 
 use std::collections::btree_map::Entry as MapEntry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +39,6 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem;
-use std::thread;
 
 use crate::primitive::id::{Arena, Id, Mint};
 
@@ -71,9 +83,8 @@ pub struct Step<R> {
 /// the record of a node given none. A record names no node: what relates two
 /// nodes is an edge.
 pub trait Class: Join + Default + Clone + Eq + fmt::Debug {
-    /// What a node is decided as. Two decided nodes that become one have the
-    /// join of their decisions.
-    type Decision: Join + Clone + Eq + fmt::Debug;
+    /// What a node is decided as. It is put once, and joined with nothing.
+    type Decision: Clone + Eq + fmt::Debug;
     type Relation: Copy + Ord + fmt::Debug + 'static;
     /// What tells the edges of one relation from one node apart.
     type Key: Clone + Ord + fmt::Debug;
@@ -82,14 +93,14 @@ pub trait Class: Join + Default + Clone + Eq + fmt::Debug {
 
     /// The paths a node waits along: it waits on every node a path leads to
     /// from it. Every way by which something that bears on a node's decision
-    /// may reach the node is among them: the classes hand a decision nothing
-    /// else.
+    /// may reach the node is among them: a node that is decided comes to wait
+    /// on nothing more.
     const WAITS: &'static [&'static [Step<Self::Relation>]];
 
     fn law(relation: Self::Relation) -> Law;
 }
 
-/// How the classes of `Source` are made anew among the classes of `Self`.
+/// How what is recorded of `Source` is made anew among the classes of `Self`.
 ///
 /// `record` and `label` keep joins: the image of a join is the join of the
 /// images, under one context. `relation` gives a relation of the same law, and
@@ -176,20 +187,27 @@ impl<C> Id for Node<C> {
 /// key and its target.
 type EdgeKey<C> = (<C as Class>::Relation, Node<C>, <C as Class>::Key, Node<C>);
 
+/// Where a node is in its one way from recorded to decided.
+#[derive(Clone, Debug)]
+enum State<C>
+where
+    C: Class,
+{
+    /// In the classes, to be decided.
+    Open,
+    /// Handed out by the [`Classes::decide`] that is deciding it.
+    Taken,
+    Decided(C::Decision),
+}
+
 #[derive(Clone, Debug)]
 struct Entry<C>
 where
     C: Class,
 {
-    /// What was given the node and has not been taken.
+    /// What was given the node. It leaves when the node is taken.
     record: C,
-    /// Whether the node has a record or an edge that no taking has handed out.
-    unseen: bool,
-    /// How many takings of the node have no decision put back yet.
-    out: u32,
-    decision: Option<C::Decision>,
-    /// The nodes whose decisions were handed out with the node.
-    handed: BTreeSet<Node<C>>,
+    state: State<C>,
 }
 
 /// The node itself where the handle is its root, or the handle it was made one
@@ -203,28 +221,16 @@ where
     Link(Node<C>),
 }
 
+/// The nodes and the edges, closed under the laws: what a recording holds, and
+/// the classes after it.
 #[derive(Clone, Debug)]
-pub struct Classes<C>
+struct Graph<C>
 where
     C: Class,
 {
     slots: Arena<Node<C>, Slot<C>>,
     /// Every edge, between roots.
     edges: BTreeMap<EdgeKey<C>, C::Label>,
-}
-
-// Written out, as a derive would ask a class to have a default for an empty
-// arena.
-impl<C> Default for Classes<C>
-where
-    C: Class,
-{
-    fn default() -> Self {
-        Self {
-            slots: Arena::default(),
-            edges: BTreeMap::new(),
-        }
-    }
 }
 
 /// Every node `next` leads to from `start`, in any number of steps and at
@@ -293,68 +299,51 @@ where
     }
 }
 
-impl<C> Classes<C>
+impl<C> Graph<C>
 where
     C: Class,
 {
-    /// Makes a node, given no record.
-    pub fn add(&mut self) -> Node<C> {
-        self.slots.push(Slot::Root(Entry {
-            record: C::default(),
-            unseen: true,
-            out: 0,
-            decision: None,
-            handed: BTreeSet::new(),
-        }))
-    }
-
-    /// Gives `node` the record `record`. A node already decided is taken once
-    /// more, with what it was given since.
-    pub fn join(&mut self, node: Node<C>, record: C) {
-        let root = self.find(node);
-        let entry = self.entry_mut(root);
-        entry.record.join(record);
-        entry.unseen = true;
-    }
-
-    /// Gives the relation `relation` an edge from `source` to `target`, of the
-    /// key `key`, with `label`.
-    ///
-    /// Making two nodes one is this, of a relation whose law is that an edge
-    /// makes its ends one: the label is kept on the node, as what made it one.
-    pub fn relate(&mut self, relation: C::Relation, source: Node<C>, key: C::Key, target: Node<C>, label: C::Label) {
-        let edge = (relation, self.find(source), key, self.find(target));
-        self.insert(edge, label);
-        self.close();
-        // An end not taken yet is taken with the edge. Where neither is, no
-        // taking to come hands the edge out, so both are taken once more.
-        let ends = [self.find(source), self.find(target)];
-        if ends.iter().all(|end| self.settled(*end)) {
-            for end in ends {
-                self.entry_mut(end).unseen = true;
-            }
+    fn new() -> Self {
+        Self {
+            slots: Arena::default(),
+            edges: BTreeMap::new(),
         }
     }
 
-    /// Makes every node of `source` anew, with its record, its edges and their
-    /// labels as `C` lifts them under `context`, and returns which node each
-    /// was made as. What is made is the facts of `source` given once more under
-    /// new ids: the nodes made are one where those of `source` are, and are one
-    /// with no node that was here.
-    ///
+    fn add(&mut self) -> Node<C> {
+        self.slots.push(Slot::Root(Entry {
+            record: C::default(),
+            state: State::Open,
+        }))
+    }
+
     /// # Panics
     ///
-    /// Panics where a node of `source` is taken or decided, as a decision is of
-    /// the classes it was made in, and where a relation is lifted to one of
-    /// another law.
-    pub fn embed<S>(&mut self, source: &Classes<S>, context: &<C as Lift<S>>::Context) -> Embedding<S, C>
+    /// Panics where the node is decided, or is being decided: its decision is
+    /// of the record it was taken with.
+    fn join(&mut self, node: Node<C>, record: C) {
+        let root = self.find(node);
+        let entry = self.entry_mut(root);
+        assert!(matches!(entry.state, State::Open), "{root:?} is decided, and is given a record");
+        entry.record.join(record);
+    }
+
+    fn relate(&mut self, relation: C::Relation, source: Node<C>, key: C::Key, target: Node<C>, label: C::Label) {
+        let edge = (relation, self.find(source), key, self.find(target));
+        self.insert(edge, label);
+        self.close();
+    }
+
+    /// # Panics
+    ///
+    /// Panics where a relation is lifted to one of another law.
+    fn embed<S>(&mut self, source: &Graph<S>, context: &<C as Lift<S>>::Context) -> Embedding<S, C>
     where
         S: Class,
         C: Lift<S>,
     {
         let mut made = BTreeMap::new();
         for (root, entry) in source.roots() {
-            assert!(entry.decision.is_none() && entry.out == 0, "{root:?} of the classes embedded is taken or decided");
             let node = self.add();
             self.join(node, <C as Lift<S>>::record(&entry.record, context));
             made.insert(root, node);
@@ -366,155 +355,12 @@ where
             self.insert(edge, <C as Lift<S>>::label(label, context));
         }
         // Nothing is made one here where the lift is as `Lift` states it. The
-        // classes are closed whatever it is.
+        // graph is closed whatever it is.
         self.close();
         Embedding {
             made: source.slots.iter().map(|(node, _)| made[&source.find(node)]).collect(),
             source: PhantomData,
         }
-    }
-
-    /// Takes out what is due: a group of undecided nodes that wait on nothing
-    /// undecided outside it, or one decided node that has something no taking
-    /// has handed out. Returns none where nothing is due.
-    ///
-    /// Where a node is undecided and none is taken, something is due: the
-    /// groups wait on one another in no cycle, so one of them waits on none.
-    pub fn take(&mut self) -> Option<Taken<C>> {
-        let steps = Steps::of(&self.edges);
-        let due = self.due(&steps)?;
-        let group: BTreeSet<Node<C>> = due.iter().copied().collect();
-        let mut waited = BTreeMap::new();
-        let mut members = Vec::new();
-        for node in due {
-            let (together, outside): (Vec<Node<C>>, Vec<Node<C>>) =
-                steps.waited(node).into_iter().partition(|on| group.contains(on));
-            let decided: Vec<Node<C>> = outside.into_iter().filter(|on| self.entry(*on).decision.is_some()).collect();
-            for on in &decided {
-                waited.insert(*on, self.entry(*on).decision.clone().expect("it was found decided"));
-            }
-            let entry = self.entry_mut(node);
-            entry.unseen = false;
-            entry.out += 1;
-            // A member it waits on is decided with it, by what is taken here:
-            // that decision is no news to it either.
-            entry.handed.extend(decided.into_iter().chain(together));
-            members.push(Member {
-                node,
-                record: mem::take(&mut entry.record),
-                decision: entry.decision.clone(),
-            });
-        }
-        let edges = self
-            .edges
-            .iter()
-            .filter(|((_, source, _, target), _)| group.contains(source) || group.contains(target))
-            .map(|((relation, source, key, target), label)| Edge {
-                relation: *relation,
-                source: *source,
-                key: key.clone(),
-                target: *target,
-                label: label.clone(),
-            })
-            .collect();
-        Some(Taken {
-            members,
-            edges,
-            waited,
-            put: false,
-        })
-    }
-
-    /// Puts back what was taken, each member decided as `decide` gives. A
-    /// member decided before has the join of the two decisions.
-    pub fn put<F>(&mut self, mut taken: Taken<C>, mut decide: F)
-    where
-        F: FnMut(&Taken<C>, &Member<C>) -> C::Decision,
-    {
-        let decisions: Vec<(Node<C>, C::Decision)> =
-            taken.members.iter().map(|member| (member.node, decide(&taken, member))).collect();
-        for (node, decision) in decisions {
-            let root = self.find(node);
-            let entry = self.entry_mut(root);
-            entry.out -= 1;
-            match &mut entry.decision {
-                Some(decided) => decided.join(decision),
-                none => *none = Some(decision),
-            }
-        }
-        taken.put = true;
-    }
-
-    /// Everything the classes hold, to be looked at. It names a node by a
-    /// number, which no operation takes.
-    pub fn snapshot(&self) -> Snapshot<C> {
-        let mut nodes: BTreeMap<usize, Seen<C>> = self
-            .roots()
-            .map(|(root, entry)| {
-                let seen = Seen {
-                    ids: Vec::new(),
-                    record: entry.record.clone(),
-                    decision: entry.decision.clone(),
-                    taken: entry.out > 0,
-                };
-                (root.index(), seen)
-            })
-            .collect();
-        for (node, _) in self.slots.iter() {
-            nodes.get_mut(&self.find(node).index()).expect("a root is a node").ids.push(node.index());
-        }
-        let edges = self
-            .edges
-            .iter()
-            .map(|((relation, source, key, target), label)| SeenEdge {
-                relation: *relation,
-                source: source.index(),
-                key: key.clone(),
-                target: target.index(),
-                label: label.clone(),
-            })
-            .collect();
-        Snapshot { nodes, edges }
-    }
-
-    /// The members of what is due, the first in the order of the roots.
-    fn due(&self, steps: &Steps<C>) -> Option<Vec<Node<C>>> {
-        let decided = |node: Node<C>| self.entry(node).decision.is_some();
-        // What an undecided node still waits on. A decided node waits on
-        // nothing, so no step leaves one.
-        let pending = |from: Node<C>| steps.waited(from).into_iter().filter(|on| !decided(*on));
-        for (node, entry) in self.roots() {
-            if entry.out > 0 {
-                continue;
-            }
-            if entry.decision.is_some() {
-                let handed: BTreeSet<Node<C>> = entry.handed.iter().map(|on| self.find(*on)).collect();
-                let news = steps.waited(node).into_iter().any(|on| decided(on) && !handed.contains(&on));
-                if entry.unseen || news {
-                    return Some(vec![node]);
-                }
-                continue;
-            }
-            let group: BTreeSet<Node<C>> = reach(node, pending)
-                .into_iter()
-                .filter(|other| reach(*other, pending).contains(&node))
-                .chain([node])
-                .collect();
-            let ready = group.iter().all(|member| {
-                self.entry(*member).out == 0 && steps.waited(*member).into_iter().all(|on| group.contains(&on) || decided(on))
-            });
-            if ready {
-                return Some(group.into_iter().collect());
-            }
-        }
-        None
-    }
-
-    /// Whether the node at `root` has been taken: no taking of another node
-    /// hands out what it is given from here on.
-    fn settled(&self, root: Node<C>) -> bool {
-        let entry = self.entry(root);
-        entry.decision.is_some() || entry.out > 0
     }
 
     /// Makes nodes one until no law asks for more.
@@ -555,21 +401,20 @@ where
 
     /// Makes the nodes at the roots `one` and `other` one. Of the two the
     /// smaller is kept as the root, and the other links to it.
+    ///
+    /// # Panics
+    ///
+    /// Panics where either is decided, or is being decided: it would have what
+    /// the other has, which its decision is not of.
     fn unite(&mut self, one: Node<C>, other: Node<C>) {
+        for (node, with) in [(one, other), (other, one)] {
+            assert!(matches!(self.entry(node).state, State::Open), "{node:?} is decided, and is made one with {with:?}");
+        }
         let (kept, gone) = (one.min(other), one.max(other));
         let Slot::Root(left) = mem::replace(self.slots.get_mut(gone), Slot::Link(kept)) else {
             unreachable!("{gone:?} is a root");
         };
-        let entry = self.entry_mut(kept);
-        entry.record.join(left.record);
-        entry.unseen |= left.unseen;
-        entry.out += left.out;
-        entry.handed.extend(left.handed);
-        match (&mut entry.decision, left.decision) {
-            (Some(decided), Some(decision)) => decided.join(decision),
-            (none @ None, decision) => *none = decision,
-            (Some(_), None) => {}
-        }
+        self.entry_mut(kept).record.join(left.record);
         for ((relation, source, key, target), label) in mem::take(&mut self.edges) {
             let moved = |end: Node<C>| if end == gone { kept } else { end };
             self.insert((relation, moved(source), key, moved(target)), label);
@@ -613,10 +458,298 @@ where
         };
         entry
     }
+
+    fn decided(&self, root: Node<C>) -> Option<&C::Decision> {
+        match &self.entry(root).state {
+            State::Decided(decision) => Some(decision),
+            State::Open | State::Taken => None,
+        }
+    }
 }
 
-/// Which node of the classes of `C` each node of the classes of `S` was made
-/// as, by one [`Classes::embed`].
+/// The facts given before anything is decided.
+#[derive(Clone, Debug)]
+pub struct Recording<C>
+where
+    C: Class,
+{
+    graph: Graph<C>,
+}
+
+// Written out, as a derive would ask a class to have a default for an empty
+// arena.
+impl<C> Default for Recording<C>
+where
+    C: Class,
+{
+    fn default() -> Self {
+        Self { graph: Graph::new() }
+    }
+}
+
+impl<C> Recording<C>
+where
+    C: Class,
+{
+    /// Makes a node, given no record.
+    pub fn add(&mut self) -> Node<C> {
+        self.graph.add()
+    }
+
+    /// Gives `node` the record `record`.
+    pub fn join(&mut self, node: Node<C>, record: C) {
+        self.graph.join(node, record);
+    }
+
+    /// Gives the relation `relation` an edge from `source` to `target`, of the
+    /// key `key`, with `label`.
+    ///
+    /// Making two nodes one is this, of a relation whose law is that an edge
+    /// makes its ends one: the label is kept on the node, as what made it one.
+    pub fn relate(&mut self, relation: C::Relation, source: Node<C>, key: C::Key, target: Node<C>, label: C::Label) {
+        self.graph.relate(relation, source, key, target, label);
+    }
+
+    /// Makes every node of `source` anew, with its record, its edges and their
+    /// labels as `C` lifts them under `context`, and returns which node each
+    /// was made as. What is made is the facts of `source` given once more under
+    /// new ids: the nodes made are one where those of `source` are, and are one
+    /// with no node that was here.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a relation is lifted to one of another law.
+    pub fn embed<S>(&mut self, source: &Recording<S>, context: &<C as Lift<S>>::Context) -> Embedding<S, C>
+    where
+        S: Class,
+        C: Lift<S>,
+    {
+        self.graph.embed(&source.graph, context)
+    }
+
+    /// The classes of what was recorded. From here on they are given a fact
+    /// only by a decision.
+    pub fn finish(self) -> Classes<C> {
+        Classes { graph: self.graph }
+    }
+}
+
+/// The classes, once what the text gives is recorded: each node is decided
+/// once, a group at a time.
+#[derive(Clone, Debug)]
+pub struct Classes<C>
+where
+    C: Class,
+{
+    graph: Graph<C>,
+}
+
+impl<C> Classes<C>
+where
+    C: Class,
+{
+    /// Decides one group: undecided nodes that wait on one another, and on
+    /// nothing undecided besides. `by` is handed the group, and gives what each
+    /// member is decided as, by the member's node, and the facts those
+    /// decisions give. The decisions and the facts are in the classes together
+    /// when this returns. Returns false where every node is decided, and `by`
+    /// is then not called.
+    ///
+    /// Where a node is undecided, a group is decided: the groups wait on one
+    /// another in no cycle, so one of them waits on none.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `by` gives no decision of a member, or a decision of a
+    /// node that is no member; and where a fact it gives would give a record to
+    /// a node that is decided or is a member, make such a node wait on a node
+    /// it did not wait on, or make it one with another node.
+    pub fn decide<F>(&mut self, by: F) -> bool
+    where
+        F: FnOnce(&Group<C>, &mut Effects<'_, C>) -> BTreeMap<Node<C>, C::Decision>,
+    {
+        let steps = Steps::of(&self.graph.edges);
+        let Some(members) = self.due(&steps) else {
+            assert!(self.graph.roots().all(|(root, _)| self.graph.decided(root).is_some()), "a node is undecided, and no group is due");
+            return false;
+        };
+        let read = members.iter().flat_map(|member| steps.waited(*member)).filter(|on| !members.contains(on));
+        let waited = read
+            .map(|on| (on, self.graph.decided(on).expect("what a group that is due waits on outside it is decided").clone()))
+            .collect();
+        let edges = self
+            .graph
+            .edges
+            .iter()
+            .filter(|((_, source, _, target), _)| members.contains(source) || members.contains(target))
+            .map(|((relation, source, key, target), label)| Edge {
+                relation: *relation,
+                source: *source,
+                key: key.clone(),
+                target: *target,
+                label: label.clone(),
+            })
+            .collect();
+        let taken = members.iter().map(|node| {
+            let entry = self.graph.entry_mut(*node);
+            entry.state = State::Taken;
+            Member {
+                node: *node,
+                record: mem::take(&mut entry.record),
+            }
+        });
+        let group = Group {
+            members: taken.collect(),
+            edges,
+            waited,
+        };
+        // What each node that is decided, or is a member, waits on. It waits on
+        // nothing more from here on.
+        let decided = self.graph.roots().filter(|(_, entry)| !matches!(entry.state, State::Open));
+        let held = decided.map(|(root, _)| (root, steps.waited(root))).collect();
+        let mut effects = Effects {
+            graph: &mut self.graph,
+            held,
+        };
+        let mut decisions = by(&group, &mut effects);
+        for member in &group.members {
+            let Some(decision) = decisions.remove(&member.node) else {
+                panic!("{:?} is taken, and is not decided", member.node);
+            };
+            self.graph.entry_mut(member.node).state = State::Decided(decision);
+        }
+        assert!(decisions.is_empty(), "{:?} are decided, and were not taken", decisions.keys());
+        true
+    }
+
+    /// Everything the classes hold, to be looked at. It names a node by a
+    /// number, which no operation takes.
+    pub fn snapshot(&self) -> Snapshot<C> {
+        let mut nodes: BTreeMap<usize, Seen<C>> = self
+            .graph
+            .roots()
+            .map(|(root, entry)| {
+                let seen = Seen {
+                    ids: Vec::new(),
+                    record: entry.record.clone(),
+                    decision: self.graph.decided(root).cloned(),
+                };
+                (root.index(), seen)
+            })
+            .collect();
+        for (node, _) in self.graph.slots.iter() {
+            nodes.get_mut(&self.graph.find(node).index()).expect("a root is a node").ids.push(node.index());
+        }
+        let edges = self
+            .graph
+            .edges
+            .iter()
+            .map(|((relation, source, key, target), label)| SeenEdge {
+                relation: *relation,
+                source: source.index(),
+                key: key.clone(),
+                target: target.index(),
+                label: label.clone(),
+            })
+            .collect();
+        Snapshot { nodes, edges }
+    }
+
+    /// The group that is due, the first in the order of the roots.
+    fn due(&self, steps: &Steps<C>) -> Option<BTreeSet<Node<C>>> {
+        let decided = |node: Node<C>| self.graph.decided(node).is_some();
+        // What an undecided node still waits on.
+        let pending = |from: Node<C>| steps.waited(from).into_iter().filter(|on| !decided(*on));
+        for (node, _) in self.graph.roots() {
+            if decided(node) {
+                continue;
+            }
+            let group: BTreeSet<Node<C>> = reach(node, pending)
+                .into_iter()
+                .filter(|other| reach(*other, pending).contains(&node))
+                .chain([node])
+                .collect();
+            let ready = group.iter().all(|member| steps.waited(*member).into_iter().all(|on| group.contains(&on) || decided(on)));
+            if ready {
+                return Some(group);
+            }
+        }
+        None
+    }
+}
+
+/// The facts a decision gives: what [`Classes::decide`] puts in the classes
+/// with the decisions of the group it is deciding.
+pub struct Effects<'a, C>
+where
+    C: Class,
+{
+    graph: &'a mut Graph<C>,
+    /// What each node that is decided, or is a member of the group, waits on.
+    held: BTreeMap<Node<C>, BTreeSet<Node<C>>>,
+}
+
+impl<C> Effects<'_, C>
+where
+    C: Class,
+{
+    /// Makes a node, given no record.
+    pub fn add(&mut self) -> Node<C> {
+        self.graph.add()
+    }
+
+    /// Gives `node` the record `record`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the node is decided, or is a member of the group.
+    pub fn join(&mut self, node: Node<C>, record: C) {
+        self.graph.join(node, record);
+    }
+
+    /// Gives the relation `relation` an edge from `source` to `target`, of the
+    /// key `key`, with `label`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the edge, or what the laws make one by it, makes a node
+    /// that is decided or is a member of the group wait on a node it did not
+    /// wait on, or one with another node.
+    pub fn relate(&mut self, relation: C::Relation, source: Node<C>, key: C::Key, target: Node<C>, label: C::Label) {
+        self.graph.relate(relation, source, key, target, label);
+        self.hold();
+    }
+
+    /// Makes every node of `source` anew, as [`Recording::embed`] does.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a relation is lifted to one of another law.
+    pub fn embed<S>(&mut self, source: &Recording<S>, context: &<C as Lift<S>>::Context) -> Embedding<S, C>
+    where
+        S: Class,
+        C: Lift<S>,
+    {
+        let embedding = self.graph.embed(&source.graph, context);
+        self.hold();
+        embedding
+    }
+
+    /// Stops where a node that is decided, or is a member of the group, waits
+    /// on a node it did not wait on when the group was taken.
+    fn hold(&self) {
+        let steps = Steps::of(&self.graph.edges);
+        for (node, before) in &self.held {
+            let now = steps.waited(*node);
+            if let Some(more) = now.difference(before).next() {
+                panic!("{node:?} is decided, and comes to wait on {more:?}");
+            }
+        }
+    }
+}
+
+/// Which node of the classes of `C` each node recorded of `S` was made as, by
+/// one embedding.
 pub struct Embedding<S, C> {
     made: Vec<Node<C>>,
     source: PhantomData<fn(S)>,
@@ -628,34 +761,26 @@ impl<S, C> Embedding<S, C> {
     }
 }
 
-/// What one [`Classes::take`] took out: the members, every edge that has a
-/// member as an end, and the decisions of what the members waited on.
-///
-/// It is put back ([`Classes::put`]), and never dropped: between the two, the
-/// members are neither in the classes nor decided, and whatever waits on one
-/// waits for good.
-pub struct Taken<C>
+/// What [`Classes::decide`] hands out: the members of one group, every edge
+/// that has a member as an end, and the decisions of what the members waited
+/// on. It is all a decision of a member is made of.
+pub struct Group<C>
 where
     C: Class,
 {
     members: Vec<Member<C>>,
     edges: Vec<Edge<C>>,
     waited: BTreeMap<Node<C>, C::Decision>,
-    put: bool,
 }
 
-/// One node taken out.
+/// One node of a group.
 pub struct Member<C>
 where
     C: Class,
 {
     pub node: Node<C>,
-    /// What the node was given since it was last taken.
+    /// Everything the node was given.
     pub record: C,
-    /// What the node was decided as, where it was taken before: it is then
-    /// taken for what it has been given since, which its decision is put
-    /// against.
-    pub decision: Option<C::Decision>,
 }
 
 pub struct Edge<C>
@@ -669,7 +794,7 @@ where
     pub label: C::Label,
 }
 
-impl<C> Taken<C>
+impl<C> Group<C>
 where
     C: Class,
 {
@@ -686,17 +811,6 @@ where
     /// member. Of a node no member waits on, nothing is told, decided or not.
     pub fn waited(&self, node: Node<C>) -> Option<&C::Decision> {
         self.waited.get(&node)
-    }
-}
-
-impl<C> Drop for Taken<C>
-where
-    C: Class,
-{
-    fn drop(&mut self) {
-        if !self.put && !thread::panicking() {
-            panic!("what was taken is put back decided, and never dropped");
-        }
     }
 }
 
@@ -718,11 +832,9 @@ where
 {
     /// The number of every handle that names the node.
     pub ids: Vec<usize>,
-    /// What the node was given and has not been taken.
+    /// What the node was given, where it is not decided yet.
     pub record: C,
     pub decision: Option<C::Decision>,
-    /// Whether the node is taken and not put back.
-    pub taken: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -751,8 +863,7 @@ where
 mod tests {
     use super::*;
 
-    /// A set of words, as a record, a label and a decision alike: joined by
-    /// union, so two decisions that differ are both kept.
+    /// A set of words, as a record, a label and a decision alike.
     #[derive(Clone, Default, PartialEq, Eq, Debug)]
     struct Words(BTreeSet<&'static str>);
 
@@ -808,7 +919,7 @@ mod tests {
         }
     }
 
-    /// The classes made anew among their own kind, each record given the
+    /// What is recorded made anew among its own kind, each record given the
     /// context as one more word.
     impl Lift<Words> for Words {
         type Context = &'static str;
@@ -836,17 +947,29 @@ mod tests {
         Words(BTreeSet::from(of))
     }
 
-    fn nodes<const N: usize>(classes: &mut Classes<Words>) -> [Node<Words>; N] {
-        std::array::from_fn(|_| classes.add())
+    fn nodes<const N: usize>(recording: &mut Recording<Words>) -> [Node<Words>; N] {
+        std::array::from_fn(|_| recording.add())
     }
 
-    /// Takes what is due and decides every member as `head`. Returns the
-    /// members.
+    /// What is recorded, to be looked at.
+    fn seen(recording: &Recording<Words>) -> Snapshot<Words> {
+        recording.clone().finish().snapshot()
+    }
+
+    /// Every member decided as `head`.
+    fn each(group: &Group<Words>, head: &'static str) -> BTreeMap<Node<Words>, Words> {
+        group.members().iter().map(|member| (member.node, words([head]))).collect()
+    }
+
+    /// Decides the group that is due as `head`, giving nothing more. Returns
+    /// its members, or none where every node is decided.
     fn decide(classes: &mut Classes<Words>, head: &'static str) -> Option<Vec<Node<Words>>> {
-        let taken = classes.take()?;
-        let members = taken.members().iter().map(|member| member.node).collect();
-        classes.put(taken, |_, _| words([head]));
-        Some(members)
+        let mut members = Vec::new();
+        let decided = classes.decide(|group, _| {
+            members = group.members().iter().map(|member| member.node).collect();
+            each(group, head)
+        });
+        decided.then_some(members)
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -855,19 +978,19 @@ mod tests {
         Relate(Relation, usize, &'static str, usize, &'static str),
     }
 
-    /// The classes of `count` nodes given `facts` in order.
+    /// What `count` nodes given `facts` in order are.
     fn given(count: usize, facts: &[Fact]) -> Snapshot<Words> {
-        let mut classes = Classes::<Words>::default();
-        let nodes: Vec<Node<Words>> = (0..count).map(|_| classes.add()).collect();
+        let mut recording = Recording::<Words>::default();
+        let nodes: Vec<Node<Words>> = (0..count).map(|_| recording.add()).collect();
         for fact in facts {
             match *fact {
-                Fact::Join(node, word) => classes.join(nodes[node], words([word])),
+                Fact::Join(node, word) => recording.join(nodes[node], words([word])),
                 Fact::Relate(relation, source, key, target, label) => {
-                    classes.relate(relation, nodes[source], key, nodes[target], words([label]));
+                    recording.relate(relation, nodes[source], key, nodes[target], words([label]));
                 }
             }
         }
-        classes.snapshot()
+        seen(&recording)
     }
 
     fn orders<T>(items: &[T]) -> Vec<Vec<T>>
@@ -891,10 +1014,10 @@ mod tests {
 
     #[test]
     fn an_edge_of_the_law_makes_its_ends_one_and_stays_as_what_made_them_one() {
-        let mut classes = Classes::<Words>::default();
-        let [a, b] = nodes(&mut classes);
-        classes.relate(Relation::Same, a, "", b, words(["let"]));
-        let snapshot = classes.snapshot();
+        let mut recording = Recording::<Words>::default();
+        let [a, b] = nodes(&mut recording);
+        recording.relate(Relation::Same, a, "", b, words(["let"]));
+        let snapshot = seen(&recording);
         assert_eq!(snapshot.node(a.index()).ids, [a.index(), b.index()]);
         let made_one = SeenEdge {
             relation: Relation::Same,
@@ -908,12 +1031,12 @@ mod tests {
 
     #[test]
     fn two_edges_of_one_key_make_their_targets_one_and_those_of_two_keys_none() {
-        let mut classes = Classes::<Words>::default();
-        let [owner, first, second, other] = nodes(&mut classes);
-        classes.relate(Relation::Part, owner, "x", first, words(["read"]));
-        classes.relate(Relation::Part, owner, "x", second, words(["write"]));
-        classes.relate(Relation::Part, owner, "y", other, words(["read"]));
-        let snapshot = classes.snapshot();
+        let mut recording = Recording::<Words>::default();
+        let [owner, first, second, other] = nodes(&mut recording);
+        recording.relate(Relation::Part, owner, "x", first, words(["read"]));
+        recording.relate(Relation::Part, owner, "x", second, words(["write"]));
+        recording.relate(Relation::Part, owner, "y", other, words(["read"]));
+        let snapshot = seen(&recording);
         assert_eq!(snapshot.node(first.index()).ids, [first.index(), second.index()]);
         assert_eq!(snapshot.node(other.index()).ids, [other.index()]);
         assert_eq!(snapshot.edges[0].label, words(["read", "write"]));
@@ -921,53 +1044,53 @@ mod tests {
 
     #[test]
     fn nodes_made_one_have_their_parts_of_one_key_made_one_at_any_depth() {
-        let mut classes = Classes::<Words>::default();
-        let [a, b, a_x, b_x, a_x_y, b_x_y] = nodes(&mut classes);
-        classes.relate(Relation::Part, a, "x", a_x, words([]));
-        classes.relate(Relation::Part, b, "x", b_x, words([]));
-        classes.relate(Relation::Part, a_x, "y", a_x_y, words([]));
-        classes.relate(Relation::Part, b_x, "y", b_x_y, words([]));
-        classes.relate(Relation::Same, a, "", b, words(["let"]));
-        let snapshot = classes.snapshot();
+        let mut recording = Recording::<Words>::default();
+        let [a, b, a_x, b_x, a_x_y, b_x_y] = nodes(&mut recording);
+        recording.relate(Relation::Part, a, "x", a_x, words([]));
+        recording.relate(Relation::Part, b, "x", b_x, words([]));
+        recording.relate(Relation::Part, a_x, "y", a_x_y, words([]));
+        recording.relate(Relation::Part, b_x, "y", b_x_y, words([]));
+        recording.relate(Relation::Same, a, "", b, words(["let"]));
+        let snapshot = seen(&recording);
         assert_eq!(snapshot.node(a_x.index()).ids, [a_x.index(), b_x.index()]);
         assert_eq!(snapshot.node(a_x_y.index()).ids, [a_x_y.index(), b_x_y.index()]);
     }
 
     #[test]
     fn a_cycle_of_the_law_is_one_node_and_a_path_is_not() {
-        let mut classes = Classes::<Words>::default();
-        let [a, b, c, d] = nodes(&mut classes);
-        classes.relate(Relation::Enter, a, "", b, words([]));
-        classes.relate(Relation::Enter, b, "", c, words([]));
-        classes.relate(Relation::Enter, c, "", d, words([]));
-        assert_eq!(classes.snapshot().nodes.len(), 4);
-        classes.relate(Relation::Enter, c, "", a, words([]));
-        let snapshot = classes.snapshot();
+        let mut recording = Recording::<Words>::default();
+        let [a, b, c, d] = nodes(&mut recording);
+        recording.relate(Relation::Enter, a, "", b, words([]));
+        recording.relate(Relation::Enter, b, "", c, words([]));
+        recording.relate(Relation::Enter, c, "", d, words([]));
+        assert_eq!(seen(&recording).nodes.len(), 4);
+        recording.relate(Relation::Enter, c, "", a, words([]));
+        let snapshot = seen(&recording);
         assert_eq!(snapshot.node(a.index()).ids, [a.index(), b.index(), c.index()]);
         assert_eq!(snapshot.node(d.index()).ids, [d.index()]);
     }
 
     #[test]
     fn a_cycle_of_a_relation_of_no_such_law_stays_several_nodes() {
-        let mut classes = Classes::<Words>::default();
-        let [a, b] = nodes(&mut classes);
-        classes.relate(Relation::Part, a, "x", b, words([]));
-        classes.relate(Relation::Part, b, "x", a, words([]));
-        assert_eq!(classes.snapshot().nodes.len(), 2);
+        let mut recording = Recording::<Words>::default();
+        let [a, b] = nodes(&mut recording);
+        recording.relate(Relation::Part, a, "x", b, words([]));
+        recording.relate(Relation::Part, b, "x", a, words([]));
+        assert_eq!(seen(&recording).nodes.len(), 2);
     }
 
     #[test]
     fn a_node_has_the_join_of_what_every_handle_of_it_was_given() {
-        let mut classes = Classes::<Words>::default();
-        let [a, b] = nodes(&mut classes);
-        classes.join(a, words(["one"]));
-        classes.relate(Relation::Same, a, "", b, words([]));
-        classes.join(b, words(["two"]));
-        assert_eq!(classes.snapshot().node(a.index()).record, words(["one", "two"]));
+        let mut recording = Recording::<Words>::default();
+        let [a, b] = nodes(&mut recording);
+        recording.join(a, words(["one"]));
+        recording.relate(Relation::Same, a, "", b, words([]));
+        recording.join(b, words(["two"]));
+        assert_eq!(seen(&recording).node(a.index()).record, words(["one", "two"]));
     }
 
     #[test]
-    fn the_classes_are_the_same_in_whatever_order_and_however_often_the_facts_are_given() {
+    fn what_is_recorded_is_the_same_in_whatever_order_and_however_often_the_facts_are_given() {
         // The parts of one key of 0 and 1 are made one as 0 and 1 are, which
         // closes a cycle of lower bounds through 4.
         let facts = [
@@ -990,222 +1113,178 @@ mod tests {
     }
 
     #[test]
-    fn a_node_that_waits_on_nothing_is_due_and_what_waits_on_it_is_due_once_it_is_decided() {
-        let mut classes = Classes::<Words>::default();
-        let [part, owner] = nodes(&mut classes);
-        classes.relate(Relation::Part, owner, "x", part, words([]));
-        let taken = classes.take().expect("the owner waits on nothing");
-        assert_eq!(taken.members().iter().map(|member| member.node).collect::<Vec<_>>(), [owner]);
-        assert!(classes.take().is_none(), "the part waits on a node taken and not decided");
-        classes.put(taken, |_, _| words(["Vec"]));
+    fn a_node_that_waits_on_nothing_is_decided_and_then_what_waits_on_it() {
+        let mut recording = Recording::<Words>::default();
+        // The part is made first, so the order of the roots would have it
+        // first.
+        let [part, owner] = nodes(&mut recording);
+        recording.relate(Relation::Part, owner, "x", part, words([]));
+        let mut classes = recording.finish();
+        assert_eq!(decide(&mut classes, "Vec"), Some(vec![owner]));
         assert_eq!(decide(&mut classes, "u8"), Some(vec![part]));
         assert_eq!(decide(&mut classes, "none"), None);
     }
 
     #[test]
-    fn what_is_taken_has_its_record_its_edges_and_the_decisions_it_waited_on() {
-        let mut classes = Classes::<Words>::default();
-        let [owner, part, lower] = nodes(&mut classes);
-        classes.relate(Relation::Part, owner, "x", part, words(["read"]));
-        classes.relate(Relation::Enter, lower, "", part, words(["let"]));
-        classes.join(part, words(["literal"]));
+    fn a_group_is_handed_its_records_its_edges_and_the_decisions_it_waited_on() {
+        let mut recording = Recording::<Words>::default();
+        let [owner, part, lower] = nodes(&mut recording);
+        recording.relate(Relation::Part, owner, "x", part, words(["read"]));
+        recording.relate(Relation::Enter, lower, "", part, words(["let"]));
+        recording.join(part, words(["literal"]));
+        let mut classes = recording.finish();
         assert_eq!(decide(&mut classes, "Vec"), Some(vec![owner]));
         assert_eq!(decide(&mut classes, "u8"), Some(vec![lower]));
 
-        let taken = classes.take().expect("the part waits on two decided nodes");
-        let [member] = taken.members() else {
-            panic!("the part is a group of its own");
-        };
-        assert_eq!((member.node, &member.record, &member.decision), (part, &words(["literal"]), &None));
-        assert_eq!(taken.waited(owner), Some(&words(["Vec"])));
-        assert_eq!(taken.waited(lower), Some(&words(["u8"])));
-        let edges: Vec<_> = taken.edges().iter().map(|edge| (edge.relation, edge.source, edge.target)).collect();
-        assert_eq!(edges, [(Relation::Part, owner, part), (Relation::Enter, lower, part)]);
-        classes.put(taken, |_, _| words(["u8"]));
-        assert_eq!(classes.snapshot().node(part.index()).record, Words::default(), "a record taken is in the classes no more");
+        let decided = classes.decide(|group, _| {
+            let [member] = group.members() else {
+                panic!("the part is a group of its own");
+            };
+            assert_eq!((member.node, &member.record), (part, &words(["literal"])));
+            assert_eq!(group.waited(owner), Some(&words(["Vec"])));
+            assert_eq!(group.waited(lower), Some(&words(["u8"])));
+            let edges: Vec<_> = group.edges().iter().map(|edge| (edge.relation, edge.source, edge.target)).collect();
+            assert_eq!(edges, [(Relation::Part, owner, part), (Relation::Enter, lower, part)]);
+            each(group, "u8")
+        });
+        assert!(decided);
+        let of_part = classes.snapshot().node(part.index()).clone();
+        assert_eq!((of_part.record, of_part.decision), (Words::default(), Some(words(["u8"]))), "a record taken is in the classes no more");
     }
 
     #[test]
-    fn a_decision_is_told_only_of_what_was_waited_on() {
-        let mut classes = Classes::<Words>::default();
-        let [owner, part] = nodes(&mut classes);
-        classes.relate(Relation::Part, owner, "x", part, words([]));
-        let taken = classes.take().expect("the owner waits on nothing");
-        assert_eq!(taken.waited(part), None);
-        classes.put(taken, |_, _| words(["Vec"]));
-        assert_eq!(decide(&mut classes, "u8"), Some(vec![part]));
-        // The part is decided now, and the owner, which never waited on it, is
-        // still told nothing of it.
-        classes.join(owner, words(["late"]));
-        let taken = classes.take().expect("the owner was given a record since it was decided");
-        assert_eq!(taken.waited(part), None);
-        classes.put(taken, |_, _| words(["Vec"]));
+    fn a_group_is_told_only_of_what_it_waited_on() {
+        let mut recording = Recording::<Words>::default();
+        let [lower, owner, part] = nodes(&mut recording);
+        recording.relate(Relation::Part, owner, "x", part, words([]));
+        let mut classes = recording.finish();
+        assert_eq!(decide(&mut classes, "u8"), Some(vec![lower]));
+        // The owner waits on neither: it is told nothing of its part, which is
+        // undecided, nor of the node decided before it.
+        assert!(classes.decide(|group, _| {
+            assert_eq!(group.members()[0].node, owner);
+            assert_eq!((group.waited(part), group.waited(lower)), (None, None));
+            each(group, "Vec")
+        }));
     }
 
     /// Neither relation has a cycle of its own here, so no law makes the two
     /// one: the part waits on what has it, which waits on the part as its lower
     /// bound.
     #[test]
-    fn nodes_that_wait_on_one_another_along_two_relations_are_taken_together() {
-        let mut classes = Classes::<Words>::default();
-        let [owner, part, after] = nodes(&mut classes);
-        classes.relate(Relation::Part, owner, "x", part, words([]));
-        classes.relate(Relation::Enter, part, "", owner, words([]));
-        classes.relate(Relation::Enter, owner, "", after, words([]));
-        assert_eq!(classes.snapshot().nodes.len(), 3);
+    fn nodes_that_wait_on_one_another_along_two_relations_are_decided_together() {
+        let mut recording = Recording::<Words>::default();
+        let [owner, part, after] = nodes(&mut recording);
+        recording.relate(Relation::Part, owner, "x", part, words([]));
+        recording.relate(Relation::Enter, part, "", owner, words([]));
+        recording.relate(Relation::Enter, owner, "", after, words([]));
+        assert_eq!(seen(&recording).nodes.len(), 3);
+        let mut classes = recording.finish();
         assert_eq!(decide(&mut classes, "T"), Some(vec![owner, part]));
         assert_eq!(decide(&mut classes, "T"), Some(vec![after]));
     }
 
     /// `recv(&mut buf)` under a lambda: the rule that gives the element of the
     /// vector its upper bound is applied only once the vector is decided, and
-    /// until then no edge lies between the rule and the element.
+    /// until then no edge lies between the rule and the element. The element
+    /// waits on the rule, and what the rule's decision gives it is there when
+    /// the element is decided.
     #[test]
     fn a_part_waits_on_the_rule_that_guards_what_has_it() {
-        let mut classes = Classes::<Words>::default();
+        let mut recording = Recording::<Words>::default();
         // The element is made before the rule, so the order of the roots would
-        // take it first.
-        let [vector, element, rule] = nodes(&mut classes);
-        classes.relate(Relation::Part, vector, "T", element, words([]));
-        classes.relate(Relation::Reads, rule, "", vector, words([]));
-        classes.relate(Relation::Guards, rule, "", vector, words([]));
+        // have it first.
+        let [vector, element, rule] = nodes(&mut recording);
+        recording.relate(Relation::Part, vector, "T", element, words([]));
+        recording.relate(Relation::Reads, rule, "", vector, words([]));
+        recording.relate(Relation::Guards, rule, "", vector, words([]));
+        let mut classes = recording.finish();
         assert_eq!(decide(&mut classes, "Vec"), Some(vec![vector]));
 
-        let taken = classes.take().expect("the rule reads a decided node");
-        assert_eq!(taken.members().iter().map(|member| member.node).collect::<Vec<_>>(), [rule]);
-        assert_eq!(taken.waited(vector), Some(&words(["Vec"])));
-        // The rule is applied: the element is given its upper bound.
-        classes.join(element, words(["at most u8"]));
-        classes.put(taken, |_, _| words(["applied"]));
-
-        let taken = classes.take().expect("the element waits on two decided nodes");
-        let [member] = taken.members() else {
-            panic!("the element is a group of its own");
-        };
-        assert_eq!((member.node, &member.record), (element, &words(["at most u8"])));
-        classes.put(taken, |_, _| words(["u8"]));
-    }
-
-    #[test]
-    #[should_panic(expected = "never dropped")]
-    fn what_is_taken_and_dropped_panics() {
-        let mut classes = Classes::<Words>::default();
-        classes.add();
-        drop(classes.take());
-    }
-
-    #[test]
-    fn a_decided_node_given_a_record_is_taken_once_more_with_that_record_alone() {
-        let mut classes = Classes::<Words>::default();
-        let [a] = nodes(&mut classes);
-        classes.join(a, words(["first"]));
-        assert_eq!(decide(&mut classes, "u8"), Some(vec![a]));
-        assert_eq!(decide(&mut classes, "none"), None);
-        classes.join(a, words(["late"]));
-        let taken = classes.take().expect("the node was given a record since it was decided");
-        let [member] = taken.members() else {
-            panic!("a decided node is taken alone");
-        };
-        assert_eq!((&member.record, &member.decision), (&words(["late"]), &Some(words(["u8"]))));
-        classes.put(taken, |_, _| words(["u8"]));
-        assert_eq!(classes.snapshot().node(a.index()).decision, Some(words(["u8"])));
+        assert!(classes.decide(|group, effects| {
+            assert_eq!(group.members().iter().map(|member| member.node).collect::<Vec<_>>(), [rule]);
+            assert_eq!(group.waited(vector), Some(&words(["Vec"])));
+            // The rule is applied: the element is given its upper bound.
+            effects.join(element, words(["at most u8"]));
+            each(group, "applied")
+        }));
+        assert!(classes.decide(|group, _| {
+            let [member] = group.members() else {
+                panic!("the element is a group of its own");
+            };
+            assert_eq!((member.node, &member.record), (element, &words(["at most u8"])));
+            each(group, "u8")
+        }));
         assert_eq!(decide(&mut classes, "none"), None);
     }
 
     #[test]
-    fn a_node_made_one_with_a_decided_node_is_taken_as_decided() {
-        let mut classes = Classes::<Words>::default();
-        let [decided, lower, held] = nodes(&mut classes);
-        assert_eq!(decide(&mut classes, "u8"), Some(vec![decided]));
-        // Left undecided, so that `held` is not due on its own.
-        let taken = classes.take().expect("the lower bound waits on nothing");
-        classes.relate(Relation::Enter, lower, "", held, words([]));
-        classes.join(held, words(["literal"]));
-        assert!(classes.take().is_none(), "the node waits on a node taken and not decided");
-
-        classes.relate(Relation::Same, held, "", decided, words(["let"]));
-        let late = classes.take().expect("a decided node waits on nothing");
-        let [member] = late.members() else {
-            panic!("a decided node is taken alone");
-        };
-        assert_eq!((member.node, &member.record, &member.decision), (decided, &words(["literal"]), &Some(words(["u8"]))));
-        classes.put(late, |_, _| words(["u8"]));
-        classes.put(taken, |_, _| words(["u8"]));
-    }
-
-    #[test]
-    fn a_decided_node_is_taken_once_more_when_what_it_came_to_wait_on_is_decided() {
-        let mut classes = Classes::<Words>::default();
-        let [upper, lower] = nodes(&mut classes);
-        assert_eq!(decide(&mut classes, "u8"), Some(vec![upper]));
-        assert_eq!(decide(&mut classes, "u16"), Some(vec![lower]));
-        assert_eq!(decide(&mut classes, "none"), None);
-        // Both ends are decided, so each is taken with the edge.
-        classes.relate(Relation::Enter, lower, "", upper, words(["let"]));
-        let taken = classes.take().expect("the upper end has an edge it was not taken with");
-        assert_eq!(taken.members()[0].node, upper);
-        assert_eq!(taken.waited(lower), Some(&words(["u16"])));
-        classes.put(taken, |_, _| words(["u8"]));
-        assert_eq!(decide(&mut classes, "u16"), Some(vec![lower]));
-        assert_eq!(decide(&mut classes, "none"), None);
-
-        // One end is undecided: the decided end is taken once the other is
-        // decided, and not before.
-        let [later] = nodes(&mut classes);
-        classes.relate(Relation::Enter, later, "", upper, words(["let"]));
-        assert_eq!(decide(&mut classes, "u32"), Some(vec![later]));
-        let taken = classes.take().expect("what the upper end waits on was decided");
-        assert_eq!(taken.members()[0].node, upper);
-        assert_eq!(taken.waited(later), Some(&words(["u32"])));
-        classes.put(taken, |_, _| words(["u8"]));
-        assert_eq!(decide(&mut classes, "none"), None);
-    }
-
-    #[test]
-    fn decided_nodes_made_one_have_the_join_of_their_decisions() {
-        let mut classes = Classes::<Words>::default();
-        let [a, b] = nodes(&mut classes);
-        assert_eq!(decide(&mut classes, "u8"), Some(vec![a]));
-        assert_eq!(decide(&mut classes, "u16"), Some(vec![b]));
-        classes.relate(Relation::Same, a, "", b, words(["let"]));
-        assert_eq!(classes.snapshot().node(a.index()).decision, Some(words(["u16", "u8"])));
-    }
-
-    #[test]
-    fn every_node_is_decided_by_taking_what_is_due_until_nothing_is() {
-        let mut classes = Classes::<Words>::default();
-        let [a, b, c, d, e, rule] = nodes(&mut classes);
-        classes.relate(Relation::Part, a, "x", b, words([]));
-        classes.relate(Relation::Enter, b, "", a, words([]));
-        classes.relate(Relation::Enter, a, "", c, words([]));
-        classes.relate(Relation::Part, c, "y", d, words([]));
-        classes.relate(Relation::Part, d, "z", e, words([]));
-        classes.relate(Relation::Reads, rule, "", c, words([]));
-        classes.relate(Relation::Guards, rule, "", d, words([]));
-        let mut taken_in = Vec::new();
+    fn every_node_is_decided_once_a_group_at_a_time_until_none_is_undecided() {
+        let mut recording = Recording::<Words>::default();
+        let [a, b, c, d, e, rule] = nodes(&mut recording);
+        recording.relate(Relation::Part, a, "x", b, words([]));
+        recording.relate(Relation::Enter, b, "", a, words([]));
+        recording.relate(Relation::Enter, a, "", c, words([]));
+        recording.relate(Relation::Part, c, "y", d, words([]));
+        recording.relate(Relation::Part, d, "z", e, words([]));
+        recording.relate(Relation::Reads, rule, "", c, words([]));
+        recording.relate(Relation::Guards, rule, "", d, words([]));
+        let mut classes = recording.finish();
+        let mut decided_in = Vec::new();
         while let Some(members) = decide(&mut classes, "decided") {
-            taken_in.push(members);
+            decided_in.push(members);
         }
-        assert_eq!(taken_in, [vec![a, b], vec![c], vec![d], vec![rule], vec![e]]);
-        assert!(classes.snapshot().nodes.values().all(|seen| seen.decision.is_some()));
+        assert_eq!(decided_in, [vec![a, b], vec![c], vec![d], vec![rule], vec![e]]);
+        assert!(classes.snapshot().nodes.values().all(|seen| seen.decision == Some(words(["decided"]))));
     }
 
     #[test]
-    fn classes_embedded_are_made_anew_as_they_are_and_one_with_nothing_here() {
-        let mut source = Classes::<Words>::default();
+    fn what_a_decision_gives_is_in_the_classes_with_the_decision() {
+        let mut recording = Recording::<Words>::default();
+        let [vector, element, rule] = nodes(&mut recording);
+        recording.relate(Relation::Part, vector, "T", element, words([]));
+        recording.relate(Relation::Reads, rule, "", vector, words([]));
+        recording.relate(Relation::Guards, rule, "", vector, words([]));
+        let mut classes = recording.finish();
+        assert_eq!(decide(&mut classes, "Vec"), Some(vec![vector]));
+        let mut made = None;
+        assert!(classes.decide(|group, effects| {
+            // A node made here is a lower bound of the element, which waits on
+            // it from here on.
+            let lower = effects.add();
+            effects.join(lower, words(["literal"]));
+            effects.relate(Relation::Enter, lower, "", element, words(["let"]));
+            made = Some(lower);
+            each(group, "applied")
+        }));
+        let lower = made.expect("the rule was decided");
+        let snapshot = classes.snapshot();
+        assert_eq!(snapshot.node(rule.index()).decision, Some(words(["applied"])));
+        assert_eq!(snapshot.node(lower.index()).record, words(["literal"]));
+        assert_eq!(decide(&mut classes, "u8"), Some(vec![lower]));
+        assert!(classes.decide(|group, _| {
+            assert_eq!(group.members()[0].node, element);
+            assert_eq!(group.waited(lower), Some(&words(["u8"])));
+            each(group, "u8")
+        }));
+    }
+
+    #[test]
+    fn what_is_recorded_is_made_anew_as_it_is_and_one_with_nothing_here() {
+        let mut source = Recording::<Words>::default();
         let [owner, part, alias] = nodes(&mut source);
         source.relate(Relation::Part, owner, "x", part, words(["read"]));
         source.relate(Relation::Same, part, "", alias, words(["let"]));
         source.join(alias, words(["literal"]));
 
-        let mut classes = Classes::<Words>::default();
-        let [here] = nodes(&mut classes);
-        let first = classes.embed(&source, &"first use");
-        let second = classes.embed(&source, &"second use");
+        let mut recording = Recording::<Words>::default();
+        let [here] = nodes(&mut recording);
+        let first = recording.embed(&source, &"first use");
+        let second = recording.embed(&source, &"second use");
         assert_eq!(first.of(part), first.of(alias));
         assert_ne!(first.of(owner), second.of(owner));
 
-        let snapshot = classes.snapshot();
+        let snapshot = seen(&recording);
         assert_eq!(snapshot.nodes.len(), 5);
         assert_eq!(snapshot.node(here.index()).ids, [here.index()]);
         assert_eq!(snapshot.node(first.of(part).index()).record, words(["literal", "first use"]));
@@ -1219,19 +1298,132 @@ mod tests {
         };
         assert!(snapshot.edges.contains(&part_of_first));
         assert_eq!(snapshot.edges.len(), 4);
-        assert_eq!(source.snapshot().nodes.len(), 2, "the classes embedded are as they were");
+        assert_eq!(seen(&source).nodes.len(), 2, "what was embedded is as it was");
 
-        // What is made anew is of these classes as any node is.
-        classes.relate(Relation::Same, here, "", first.of(owner), words(["call"]));
-        assert_eq!(classes.snapshot().node(here.index()).ids, [here.index(), first.of(owner).index()]);
+        // What is made anew is of this recording as any node is.
+        recording.relate(Relation::Same, here, "", first.of(owner), words(["call"]));
+        assert_eq!(seen(&recording).node(here.index()).ids, [here.index(), first.of(owner).index()]);
     }
 
     #[test]
-    #[should_panic(expected = "is taken or decided")]
-    fn classes_with_a_decision_are_not_embedded() {
-        let mut source = Classes::<Words>::default();
-        source.add();
-        assert!(decide(&mut source, "u8").is_some());
-        Classes::<Words>::default().embed(&source, &"use");
+    fn a_decision_embeds_what_is_recorded_and_relates_it_to_what_waits_on_it() {
+        let mut body = Recording::<Words>::default();
+        let [result] = nodes(&mut body);
+        body.join(result, words(["literal"]));
+
+        let mut recording = Recording::<Words>::default();
+        let [vector, element, call] = nodes(&mut recording);
+        recording.relate(Relation::Part, vector, "T", element, words([]));
+        recording.relate(Relation::Reads, call, "", vector, words([]));
+        recording.relate(Relation::Guards, call, "", vector, words([]));
+        let mut classes = recording.finish();
+        assert_eq!(decide(&mut classes, "Vec"), Some(vec![vector]));
+        let mut made = None;
+        assert!(classes.decide(|group, effects| {
+            let instance = effects.embed(&body, &"this call");
+            effects.relate(Relation::Enter, instance.of(result), "", element, words(["call"]));
+            made = Some(instance.of(result));
+            each(group, "called")
+        }));
+        let result = made.expect("the call was decided");
+        assert!(classes.decide(|group, _| {
+            let [member] = group.members() else {
+                panic!("what was embedded waits on nothing");
+            };
+            assert_eq!((member.node, &member.record), (result, &words(["literal", "this call"])));
+            each(group, "i32")
+        }));
+        assert!(classes.decide(|group, _| {
+            assert_eq!(group.members()[0].node, element);
+            assert_eq!(group.waited(result), Some(&words(["i32"])));
+            each(group, "i32")
+        }));
+    }
+
+    /// One node, decided, and one made after it by the decision of a second.
+    /// `late` is given the effects of that second decision, the decided node
+    /// and the second.
+    fn after_a_decision<F>(late: F)
+    where
+        F: FnOnce(&mut Effects<'_, Words>, Node<Words>, Node<Words>),
+    {
+        let mut recording = Recording::<Words>::default();
+        let [decided, second] = nodes(&mut recording);
+        let mut classes = recording.finish();
+        assert_eq!(decide(&mut classes, "u8"), Some(vec![decided]));
+        classes.decide(|group, effects| {
+            late(effects, decided, second);
+            each(group, "u16")
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "is taken, and is not decided")]
+    fn a_member_given_no_decision_stops_the_classes() {
+        let mut recording = Recording::<Words>::default();
+        recording.add();
+        recording.finish().decide(|_, _| BTreeMap::new());
+    }
+
+    #[test]
+    #[should_panic(expected = "are decided, and were not taken")]
+    fn a_decision_of_a_node_that_was_not_taken_stops_the_classes() {
+        let mut recording = Recording::<Words>::default();
+        let [first, second] = nodes(&mut recording);
+        recording.finish().decide(|group, _| {
+            assert_eq!(group.members()[0].node, first);
+            BTreeMap::from([(first, words(["u8"])), (second, words(["u8"]))])
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "is decided, and is given a record")]
+    fn a_record_given_a_decided_node_stops_the_classes() {
+        after_a_decision(|effects, decided, _| effects.join(decided, words(["late"])));
+    }
+
+    #[test]
+    #[should_panic(expected = "is decided, and is given a record")]
+    fn a_record_given_a_member_of_the_group_being_decided_stops_the_classes() {
+        after_a_decision(|effects, _, second| effects.join(second, words(["late"])));
+    }
+
+    #[test]
+    #[should_panic(expected = "is decided, and comes to wait on")]
+    fn a_decided_node_that_comes_to_wait_on_a_node_stops_the_classes() {
+        after_a_decision(|effects, decided, _| {
+            let lower = effects.add();
+            effects.relate(Relation::Enter, lower, "", decided, words(["let"]));
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "is decided, and comes to wait on")]
+    fn a_member_that_comes_to_wait_on_a_node_stops_the_classes() {
+        after_a_decision(|effects, _, second| {
+            let lower = effects.add();
+            effects.relate(Relation::Enter, lower, "", second, words(["let"]));
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "is decided, and is made one with")]
+    fn a_decided_node_made_one_with_another_stops_the_classes() {
+        after_a_decision(|effects, decided, _| {
+            let other = effects.add();
+            effects.relate(Relation::Same, decided, "", other, words(["let"]));
+        });
+    }
+
+    /// An edge a decided node does not wait along bears on nothing it was
+    /// decided of: a decided node is given a part.
+    #[test]
+    fn a_decided_node_is_given_an_edge_it_does_not_wait_along() {
+        after_a_decision(|effects, decided, second| {
+            let part = effects.add();
+            effects.relate(Relation::Part, decided, "x", part, words([]));
+            let of_second = effects.add();
+            effects.relate(Relation::Part, second, "x", of_second, words([]));
+        });
     }
 }
