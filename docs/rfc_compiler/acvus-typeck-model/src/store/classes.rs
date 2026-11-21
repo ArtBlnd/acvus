@@ -645,7 +645,11 @@ where
         let step = |toward: Toward| Step { relation, toward };
         let (mut forth, mut back) = (BTreeSet::from([from]), BTreeSet::from([to]));
         let (mut ahead, mut behind) = (vec![from], vec![to]);
-        while let (Some(one), Some(other)) = (ahead.pop(), behind.pop()) {
+        // A node is taken off each only while both have one: one taken off and
+        // not looked at would be lost to its search.
+        while let (Some(one), Some(other)) = (ahead.last().copied(), behind.last().copied()) {
+            ahead.pop();
+            behind.pop();
             for (_, next) in self.next(step(Toward::Target), one) {
                 if forth.insert(next) {
                     ahead.push(next);
@@ -1716,5 +1720,46 @@ mod tests {
             }
         }
         assert!(finished > 500 && stopped > 500 && groups > 5000, "{finished} finished, {stopped} stopped, {groups} groups");
+    }
+
+    /// A cycle is found where the node its last edge comes to has other edges
+    /// out: the search forth from it has more to look at than the search back.
+    #[test]
+    fn a_cycle_is_one_node_whatever_else_leaves_its_nodes() {
+        let mut classes = Classes::<Words>::default();
+        let [n0, n1, n2, n3, n4] = nodes(&mut classes);
+        for (source, target) in [(n1, n2), (n1, n3), (n1, n4), (n2, n0), (n0, n1)] {
+            classes.facts().relate(Relation::Enter, source, "", target, words([]));
+        }
+        assert_eq!(classes.snapshot().node(n0.index()).ids, [n0.index(), n1.index(), n2.index()]);
+    }
+
+    /// The cycles of a relation are held to the definition on graphs of that
+    /// relation alone, which have many of them.
+    #[test]
+    fn the_cycles_of_a_relation_are_what_their_definition_works_out() {
+        use super::super::definition;
+
+        let mut seed: u64 = 0x0DDB_1A5E_5BAD_5EED;
+        let mut next = move |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % below as u64) as usize
+        };
+        for _ in 0..20000 {
+            let count = 3 + next(8);
+            let (mut kept, mut defined) = (Classes::<Words>::default(), definition::Classes::<Words>::default());
+            let made: Vec<Node<Words>> = (0..count).map(|_| kept.facts().add()).collect();
+            for _ in 0..count {
+                defined.facts().add();
+            }
+            let mut given = Vec::new();
+            for _ in 0..next(2 * count + 1) {
+                let (source, target) = (made[next(count)], made[next(count)]);
+                given.push((source.index(), target.index()));
+                kept.facts().relate(Relation::Enter, source, "", target, words([]));
+                defined.facts().relate(Relation::Enter, source, "", target, words([]));
+                assert_eq!(kept.snapshot(), defined.snapshot(), "after the edges {given:?}");
+            }
+        }
     }
 }
