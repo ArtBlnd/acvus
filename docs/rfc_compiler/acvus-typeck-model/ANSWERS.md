@@ -12,6 +12,7 @@
 - **Template**은 함수에 상태가 둘 있어서 있는 개념이다. class의 종류(`Classes<T>`)는 의도한 구분이다.
 - **receiver가 있는 호출** `1.plus(2)`는 `plus(1, 2)`와 동치다. receiver의 adjustment는 owned, mut, ref 순서로 바뀌고, 다른 것과 직교다.
 - **adjustment**는 `a.f(..)`에서 `f`의 signature가 `f(A | &A | &mut A, ...)`일 때, upper bound인 `A`, `&mut A`, `&A`를 owned, mut, ref 순서로 확인하며 확정하는 것이다. `f(&mut A)`와 `f(&A)`가 있으면 전자로 결정된다. 확정된 뒤에는 `f(&mut a)`를 넣은 것과 solver 수준에서 완전히 같은 판정이고, 여전히 동시에 풀린다. hole도 마찬가지다. 그래서 그 전에 선제적으로 풀린다고 보면 된다.
+- adjustment의 확인은 receiver를 넘긴 것이 upper bound와 **같은 head**인가다. `&mut`, `&`를 head로 본다. coercion으로 닿는가가 아니다: `a: A`에서 `f(&A)`만 있으면 `&mut a`는 reborrow로 닿지만 head가 `&mut`이 아니므로 확정되지 않고, `&a`로 확정된다.
 - adjustment와 닿는 순서 중에서는 **adjustment가 먼저**다. 타입 시스템이 아니어도 될 정도로 먼저라서, 2 step으로 풀어도 먼저다. HIR이 생긴다면 HIR이 adjustment를 풀어서 `x.f(..)`를 `f(..x, ..)` 형태로 바꿔 놓을 것이다. syntax sugar를 타입 시스템에서 일관적으로 풀기 위한 장치다.
 - **후보에 닿는 순서**는 exact, coercion, casting이다. `f(&mut a)`는 `f(&A)`에도 coercion으로 닿지만, 타입이 먼저 적용되고 그다음에 upper bound coercion이 일어나므로, adjustment와 직교하는 다른 차원에서 일관적이다.
 
@@ -53,6 +54,8 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 
 `as`는 공리꼴 같은 것이라 매번 새로운 것이 필요하다. coercion과 conversion의 차이도 그것이다. coercion은 그 cast가 계속 만들어질 수 있는 꼴이고, conversion은 아니다. `as`도 마찬가지다. 그래서 `as Vec<_>` 같은 것은 다시 엄밀하게 정의해야 하는데, 아직 그것은 하지 않는다. `_`만 허용하는 이유다.
 
+`as _`는 해가 하나뿐인데도 거절되는 프로그램을 풀려고 제공한 것이다. `pick2(0 as _, y)`에서 `pick2(i32, i32)`, `pick2(u8, u8)`이고 `y`가 `u8`이면, `0`은 `i32`로 확정되고 확정된 답은 거절이다. `u8`이 되길 원하면 `0u8`이라고 써야 한다.
+
 ## reference
 
 - `&T`에는 Send, Sync 같은 것이 붙지 않는다. 동시성 프리미티브가 아예 없어서 그런 의미론이 없다.
@@ -67,8 +70,16 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 - **brand**는 branded type이다. `split`은 `Memory<1024, brand(0)>`를 `Memory<512, brand(0)>` 둘로 쪼갠다. 합칠 때는 비용이 들지 않는다. `Arc` 같은 것이 아니라 타입에 `brand(0)`로 같음이 보장되기 때문이다. 중요한 것은 어떤 brand냐가 아니라, hole이 존재하고 그 hole에서 brand가 같은가다.
 - generic은 이 상황에서 invariant다.
 - 모든 extern 타입에 brand가 있는 것은 아니다. `Vec`에는 brand가 없다.
+- brand는 그냥 branded type이다. Rust의 HRTB를 활용한 GhostCell을 생각하면 된다. 말 그대로 정의 그대로다.
+- **scope**는 거절뿐이다. 나머지는 순수 타입 시스템의 언어로 환원 가능하다. `{ }`, `if`, `match`와 같은 scoping 같은 것이다.
 
 ## lambda
+
+- lambda는 classes를 다시 사용하는 메타 차원이다. classes가 만들어진 원인이고, lambda가 없으면 필요 없다. `Classes<Template<Class>>`와 `Classes<Class>`는 다른 것이다.
+- lambda는 2 phase로 instantiate된다.
+- 오류가 누구의 것인지(use의 것인지 본문의 것인지)를 가르는 것은 별로 중요하지 않다.
+
+아래는 그 전에 받은 답이고, 일부가 틀렸다고 확인되었다(`let f = || 1; take(f());`의 예).
 
 - **타입**은 Rust와 달리 brand가 없고, signature로만 보인다.
 - 밖에서 **opaque**다. 밖에서 아무 정보도 얻지 못한다.
@@ -78,6 +89,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 ## fallback
 
 - fixpoint에 닿으면 무조건 fallback한다.
+- fallback은 bound에 아무것도 없어야 한다. 그래서 `!`가 되기도 한다. `pick(0)`에 `pick(i32)`와 `pick(u8)`이 있으면 `0`은 둘을 받았으므로 fallback하지 않고, 정해지지 않아 거절된다.
 
 ## 예
 
@@ -128,6 +140,15 @@ let h = if c { |x| x.to_u32().to_string() } else { |x| x.to_string() };
 h(10u32);   // 성공
 h(0f32);    // 실패. to_u32()가 없다. 오류는 0f32에서.
 ```
+
+## 풀이
+
+- **되돌리지 않음**은 무조건 필요하다. 되돌리면 termination 문제로 바뀌어서 더 어려워진다.
+- `let x = parse_json(...); x.field` 뒤에 `x`의 타입을 알려 주는 문장이 오는 프로그램은 통과해야 한다. 안 그러면 structural typing이 안 된다.
+- 겉이 먼저 결정되고 안쪽이 결정된다.
+- 방법은 fixpoint에서 한 번에 결정하는 것이다. 교착 상태가 된 순간 노드끼리 SCC를 이뤄서 한 번에 결정한다.
+- 모든 교집합을 구하라고 하면 SAT 문제다. 국소적으로 revert가 존재하기 때문이다. 그것은 하지 않는다. 해가 하나뿐인데도 거절되는 프로그램은 괜찮다.
+- lower bound가 아예 없으면 upper bound만으로 정해지는 것이 당연하다.
 
 ## 정의가 아직 없는 것
 
