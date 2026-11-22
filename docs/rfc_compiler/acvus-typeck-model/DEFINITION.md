@@ -53,10 +53,12 @@
 
   | 단계 | 보는 것 | 정한다 | 거절한다 | 다음 단계로 |
   |---|---|---|---|---|
-  | 1 | lower bound의 head들 | 하나로 join되고 domain 안이다 | join이 없거나 domain 밖이다 | lower bound가 없다 |
+  | 1 | lower bound의 head들 | 모두 같고 domain 안이다 | 서로 다르거나(mismatch) domain 밖이다 | lower bound가 없다 |
   | 2 | upper bound의 head들 가운데 domain 안인 것 | 하나다 | 하나가 아니다 | upper bound가 없다 |
   | 3 | domain | domain의 fallback(`i32`, `f64`), domain을 좁힌 것이 없으면 `!` | fallback이 domain 밖이다 | |
 
+- **[정해짐]** lower bound들 사이에는 subtyping이 없다(invariant). 서로 다르면 type mismatch다. 하나가 아니면 틀린 것이므로 한 번에 결정할 수 있다. invariant가 아니면 하나를 정하고 되돌리기를 반복해야 하고, 안 되는 것을 표시해 가며 되돌리는 것은 SAT다. (풀이)
+- **[미정]** lower bound의 head가 "같다"의 범위. `primitive/ty.rs`의 `Shape::join`은 `&mut`과 `&`를 `&`로, member(variant, field, closure)가 다른 같은 생성자를 member를 합친 것으로, `!`와 다른 head를 그 head로 만든다.
 - **[정해짐]** suffix 없는 literal은 lower bound가 아니다. Rust의 `{integer}`처럼, class가 될 수 있는 타입 전체인 domain을 좁힌다. (풀이)
 - **[정해짐]** class의 domain은 그 class에 걸린 domain들의 교집합이다. 교집합이 비면 거절이다(empty domain). 정해지는 타입은 domain 안이어야 하고, fallback도 그렇다. domain은 유한한 타입 공간이고, 그 안에 들어가지 못하면 틀린 것이다. (풀이)
 - **[정해짐]** 탐색하지 않는다. 모든 교집합을 구하는 것은 SAT이고, 하지 않는다. 확실히 안 되는 것만 지운다. 해가 하나뿐인데도 거절되는 프로그램이 있어도 된다. (풀이)

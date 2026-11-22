@@ -155,6 +155,7 @@ h(0f32);    // 실패. to_u32()가 없다. 오류는 0f32에서.
 - 모든 교집합을 구하라고 하면 SAT 문제다. 국소적으로 revert가 존재하기 때문이다. 그것은 하지 않는다. 해가 하나뿐인데도 거절되는 프로그램은 괜찮다.
 - lower bound가 아예 없으면 upper bound만으로 정해지는 것이 당연하다.
 - class 하나를 정하는 단계는 lower bound, upper bound, fallback의 순서다. 단계마다 결과는 셋이다. 하나로 정해질 수 있으면 정한다. 여러 개라 하나로 정해질 수 없으면 거절한다. 아무 bound도 constraint도 없으면 다음 단계로 간다.
+- lower bound가 둘이라고 하자. lower bound에는 subtyping이 없으니 서로 invariant이고, 여러 개면 type mismatch다. 하나가 아니면 틀린 것이니 한 번에 결정할 수 있다. 아니라고 가정하면(invariant가 아니면) 하나를 결정하고 revert하면서 반복해야 하고, 그러면 한 번에 결정하는 것이 아니다. 거기에 nogood으로 마킹하면 SAT다. 이것은 여러 논증과 합쳐서 필연적으로 나오는 결론이다.
 - suffix 없는 literal은 Rust의 `{integer}`와 비슷하게 동작한다. 실제 lower bound가 존재하는 것이 아니라, 전체 타입 공간의 크기를 결정하는 domain 레벨에서 결정한다.
 - domain 밖이면 거절한다. 정확히는 두 domain의 교집합을 고르는데, 교집합이 존재하지 않으니 거절이다. literal의 domain ∧ 다른 domain = {} 이면 empty domain이다. fallback이 domain 밖인 것도 마찬가지다. domain은 유한 타입 공간이고, 그 타입 공간 안에 못 들어가면 틀린 것이다.
 - 확실히 안 되는 것만 지운다는 것도 좋다.
