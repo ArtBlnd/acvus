@@ -37,7 +37,7 @@
 
 처음부터 기록되고, 타입을 읽지 않고 닫히는 부분이다.
 
-- **[정해짐]** 결정할 때 간선이 새로 만들어지지 않는다. 관계가 닫힌 상태(고정점)에 닿은 뒤에 결정한다.
+- **[정해짐]** 텍스트만으로는 기록할 수 없는 관계가 있다. 절차의 판정이 끝나야 생기는 관계다(§3의 `first(&a)`). (풀이)
 - **[정해짐]** 구조는 순환할 수 있다. (풀이)
 - **[미정]** 관계의 목록. 논의된 안: part(`class`의 `key` 자리가 `class`다), lower bound(`class`가 `class`에 들어간다), 선언된 타입과의 같음. 셋으로 충분한가?
 - **[미정]** 닫힘의 법칙. 논의된 안: (1) 한 class에서 같은 key의 part는 한 class다. (2) 서로 들어가는 class들은 한 class다. (3) lower bound의 part는 upper의 part이기도 하다. (3)을 어떤 꼴의 법칙으로 적을 것인가?
@@ -63,6 +63,7 @@
 - **[정해짐]** structural인가는 transparency로 정해진다: 그 타입이 part를 어떻게 쓰는지 볼 수 있는가. 볼 수 있으면 transparent이고 structural이다. part가 무엇이냐에 따라 달라지는데 어떻게 달라지는지 볼 수 없으면 opaque이고 structural이 아니다. `Vec<X>`의 `Vec`은 opaque다. `Option`, object, reference는 transparent다. (풀이)
 - **[정해짐]** upper bound의 head들은 join되지 않고 같아야 한다. `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 variable은 거절이다. head가 transparent면 upper bound의 part가 그 자리 part의 upper bound가 되고, opaque면 같은 variable이다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. `[u8]`인 값은 만들 수 없어서 `a`를 init하지 못하지만, 그것은 initck가 거절한다. (풀이)
 - **[정해짐]** upper bound에 닿는지(exact, coercion, conversion)는 upper bound가 처음 붙은 자리에서, 그 자리의 타입이 part까지 모두 정해진 뒤에 타입 전체로 확인한다. part로 내려간 자리에서는 확인하지 않는다. `let a: Vec<u8>; g(&a);`에서 `g(&[u8])`이면, `a`는 `Vec<u8>`이고 `&a`는 `&Vec<u8>`로 정해져 있고, 그 정해진 타입 위에서 `&a`에 `&Vec<T> -> &[T]`를 적용한다. (풀이)
+- **[정해짐]** upper bound에 hole이 있으면, 닿는지의 판정의 결과가 그 hole의 lower bound가 된다. `let a: Vec<u8>; let n = first(&a);`에서 `first<U>: &[U] -> U`이면, `&a`가 `&Vec<u8>`로 정해진 뒤 `as_slice`를 적용한 `&[u8]`의 `u8`이 `U`의 lower bound가 된다. 이 관계는 판정에 달려 있어 텍스트만으로는 기록할 수 없고, `U`는 판정이 끝나기를 기다린다. 먼저 정해지면 `!`로 fallback해 뒤에 온 `u8`과 어긋난다. (풀이)
 - **[정해짐]** struct는 opaque로 둔다. opaque로 두면 transparent일 때보다 덜 받아들일 뿐이라 안전하다. (풀이)
 - **[정해짐]** 값에 그 field가 실제로 있는가는 initck의 일이고 타입 검사의 질문이 아니다. object의 join은 field를 합친다. (reference, 풀이)
 - **[정해짐]** suffix 없는 literal은 lower bound가 아니다. Rust의 `{integer}`처럼, class가 될 수 있는 타입 전체인 domain을 좁힌다. (풀이)

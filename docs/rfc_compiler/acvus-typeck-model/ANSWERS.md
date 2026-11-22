@@ -163,6 +163,7 @@ h(0f32);    // 실패. to_u32()가 없다. 오류는 0f32에서.
 - `{x: u8}`과 `{x: u8, y: u8}`의 join이 `y`를 가져서 "`y`가 없는 값이 `y`를 가진 타입을 갖게 된다"는 것은 질문이 아니다. 이것은 타입체커이지 initck가 아니다.
 - upper bound의 head들은 join되지 않고 같아야 한다. head가 transparent면 upper bound의 part가 그 자리 part의 upper bound가 되고, opaque면 같은 variable이다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. 물론 `[u8]`은 못 만드니 `a`를 init할 수 없고 initck에서 실패한다.
 - 닿는지 확인은 upper bound가 처음 붙은 자리에서, part까지 모두 정해진 뒤에 타입 전체로 한 번 한다. `let a: Vec<u8>; g(&a);`에서 A는 `Vec<u8>`이고 RA는 `&A`이니 이것도 정해져 있다. lower bound가 하나니 타입이 정해지고, 정해진 타입 위에서 RA에 `&Vec<T> -> &[T]`를 apply한다.
+- `let a: Vec<u8>; let n = first(&a);`에서 `first<U>: &[U] -> U`이고 `as_slice: &Vec<T> -> &[T]`이면: `&a`가 `&Vec<u8>`로 정해진 뒤 `&[U]`에 닿는지 보고, `as_slice`를 적용한 `&[u8]`의 `u8`이 `U`의 lower bound가 되어 `U`와 `n`은 `u8`이다. 닿는지의 판정은 `&a`가 정해져야 실행할 수 있고, 판정이 끝나야 `U`에 lower bound가 생기며, 그래서 `U`는 판정이 끝나기를 기다린다. 맞다.
 - suffix 없는 literal은 Rust의 `{integer}`와 비슷하게 동작한다. 실제 lower bound가 존재하는 것이 아니라, 전체 타입 공간의 크기를 결정하는 domain 레벨에서 결정한다.
 - domain 밖이면 거절한다. 정확히는 두 domain의 교집합을 고르는데, 교집합이 존재하지 않으니 거절이다. literal의 domain ∧ 다른 domain = {} 이면 empty domain이다. fallback이 domain 밖인 것도 마찬가지다. domain은 유한 타입 공간이고, 그 타입 공간 안에 못 들어가면 틀린 것이다.
 - 확실히 안 되는 것만 지운다는 것도 좋다.
