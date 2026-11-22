@@ -48,7 +48,8 @@
 - **[정해짐]** 텍스트의 순서에 의존하지 않는다. `let x = parse_json(...); x.field` 뒤에 `x`의 타입을 알려 주는 문장이 오는 프로그램은 통과한다. (풀이)
 - **[정해짐]** 겉이 먼저 결정되고 안쪽이 결정된다. (풀이)
 - **[정해짐]** 서로 기다리는 class들은 SCC를 이뤄 한 번에 결정한다. (풀이)
-- **[정해짐]** class는 lower bound에서 정해진다. lower bound가 없으면 upper bound에서 정해진다. 정해지는가는 lower bound와 upper bound와 domain의 교집합이 하나만 남느냐다. LUB는 없다. upper bound의 casting tree는 올라가지 않는다. (coercion과 conversion, 풀이)
+- **[정해짐]** class를 정하는 것은 교집합이 아니라 순서가 있는 단계다. 먼저 lower bound로 정해 보고, 정해지지 않으면 하나씩 다음 단계로 전진한다. lower bound로 정해지면 upper bound는 결정에 쓰이지 않고, coercion과 conversion이 적용될 수 있다. lower bound가 없으면 upper bound에서 정해진다. LUB는 없다. upper bound의 casting tree는 올라가지 않는다. (coercion과 conversion, 풀이)
+- **[미정]** 단계의 목록과, 단계마다 "정해졌다", "다음 단계로 간다", "거절한다"를 가르는 조건.
 - **[정해짐]** 탐색하지 않는다. 모든 교집합을 구하는 것은 SAT이고, 하지 않는다. 확실히 안 되는 것만 지운다. 해가 하나뿐인데도 거절되는 프로그램이 있어도 된다. (풀이)
 - **[정해짐]** fallback은 bound에 아무것도 없을 때만 한다. 그때 `!`가 되기도 한다. bound를 둘 받아 정해지지 않는 class는 fallback하지 않고 거절된다. (fallback)
 - **[정해짐]** upper bound를 보고 정해진 class에는 coercion과 conversion이 적용되지 않는다. (coercion과 conversion)

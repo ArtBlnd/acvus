@@ -28,7 +28,7 @@ coercion이든 conversion이든 타입이 완전히 정해진 다음에 적용�
 1. 타입이 정해질 수 있다 = 정해짐. 이 경우 coercion, conversion 등이 적용된다.
 2. 정해질 수 없어서 upper bound를 보고 정해졌다 = 정해지긴 했으나, upper bound를 후보로 정해졌으니 coercion, conversion이 적용되지 않는다. 단 하나의 upper bound만 있어야 정해진다. LUB는 없다.
 
-정해지는가는 lower bound와 upper bound와 domain의 교집합이 하나만 남느냐다. upper bound의 casting tree는 올라가지 않는다.
+타입을 정하는 것은 교집합이 아니다. 먼저 lower bound로 정해 보고, 그다음에 하나씩 전진한다. lower bound로 정해지면 coercion, conversion이 적용될 수 있고, 그때는 lower bound만으로 정해지므로 upper bound를 볼 이유가 없다. `let a: Vec<u8>; g(&a);`에서 `g(&[u8])`이면 `&a`는 lower bound만으로 `&Vec<u8>`이다. upper bound의 casting tree는 올라가지 않는다.
 
 - `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이고 `as_slice: &Vec<T> → &[T]`가 있어도 `a`는 정해지지 않는다. 불가능하다.
 - `pick(0)`에서 `pick(i32) -> i32`, `pick(String) -> String`이면 정해진다.
