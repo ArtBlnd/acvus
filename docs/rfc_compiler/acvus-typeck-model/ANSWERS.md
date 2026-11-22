@@ -156,6 +156,7 @@ h(0f32);    // 실패. to_u32()가 없다. 오류는 0f32에서.
 - lower bound가 아예 없으면 upper bound만으로 정해지는 것이 당연하다.
 - class 하나를 정하는 단계는 lower bound, upper bound, fallback의 순서다. 단계마다 결과는 셋이다. 하나로 정해질 수 있으면 정한다. 여러 개라 하나로 정해질 수 없으면 거절한다. 아무 bound도 constraint도 없으면 다음 단계로 간다.
 - suffix 없는 literal은 Rust의 `{integer}`와 비슷하게 동작한다. 실제 lower bound가 존재하는 것이 아니라, 전체 타입 공간의 크기를 결정하는 domain 레벨에서 결정한다.
+- domain 밖이면 거절한다. 정확히는 두 domain의 교집합을 고르는데, 교집합이 존재하지 않으니 거절이다. literal의 domain ∧ 다른 domain = {} 이면 empty domain이다. fallback이 domain 밖인 것도 마찬가지다. domain은 유한 타입 공간이고, 그 타입 공간 안에 못 들어가면 틀린 것이다.
 - 확실히 안 되는 것만 지운다는 것도 좋다.
 - 받아들이는 범위가 좁은 것은 상관없다. 값을 따라 자기 자신에 닿는 재귀(`let w = |g| g(g); w(w);`)는 거절해도 된다.
 - 타입은 동치류다. 각 타입은 구조가 있고, 구조가 없는 타입도 있다. 구조가 없는 타입에서 끝나므로 유한하다. 구조는 순환할 수 있고 한 번에 정해진다.

@@ -58,6 +58,7 @@
   | 3 | domain | domain의 fallback(`i32`, `f64`), domain을 좁힌 것이 없으면 `!` | fallback이 domain 밖이다 | |
 
 - **[정해짐]** suffix 없는 literal은 lower bound가 아니다. Rust의 `{integer}`처럼, class가 될 수 있는 타입 전체인 domain을 좁힌다. (풀이)
+- **[정해짐]** class의 domain은 그 class에 걸린 domain들의 교집합이다. 교집합이 비면 거절이다(empty domain). 정해지는 타입은 domain 안이어야 하고, fallback도 그렇다. domain은 유한한 타입 공간이고, 그 안에 들어가지 못하면 틀린 것이다. (풀이)
 - **[정해짐]** 탐색하지 않는다. 모든 교집합을 구하는 것은 SAT이고, 하지 않는다. 확실히 안 되는 것만 지운다. 해가 하나뿐인데도 거절되는 프로그램이 있어도 된다. (풀이)
 - **[정해짐]** fallback은 bound에 아무것도 없을 때만 한다. 그때 `!`가 되기도 한다. bound를 둘 받아 정해지지 않는 class는 fallback하지 않고 거절된다. (fallback)
 - **[정해짐]** upper bound를 보고 정해진 class에는 coercion과 conversion이 적용되지 않는다. (coercion과 conversion)
