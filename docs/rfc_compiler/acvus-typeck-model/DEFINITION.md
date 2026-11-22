@@ -59,7 +59,8 @@
 
 - **[정해짐]** 식마다 type variable이 따로 있고, head는 그 variable에 속한다. `let r = if c { &mut x } else { &y };`에서 `r`, `&mut x`, `&y`, `x`, `y`는 서로 다른 variable이다. `&mut x`는 head가 `&mut`이고 part가 `x`이며, `&y`는 head가 `&`이고 part가 `y`다. 둘은 `r`과 join 관계에 있다. (풀이)
 - **[정해짐]** lower bound들의 head는 semilattice의 join으로 하나가 된다. coercion이 아니다. `&mut`과 `&`의 join은 `&`다. join은 하나이거나 없으므로 한 번에 결정할 수 있고, 없으면 type mismatch다. 하나를 정하고 되돌리기를 반복해야 하는 규칙은 SAT이므로 두지 않는다. (풀이)
-- **[미정]** join 관계에 있는 variable들의 part끼리의 관계. `r`의 target과 `x`, `y`는 한 variable인가(invariant), 다시 join 관계인가?
+- **[정해짐]** join은 구조를 따라 안쪽으로 이어진다. 자리마다 "이 타입은 structural인가"를 묻는다. structural이면 join할 수 있고 그 part에서 다시 묻는다. structural이 아니면 join할 수 없고, 다르면 type mismatch다. `if c { Some({x: 10u8}) } else { Some({x: 10u16, y: 10u8}) }`는 `Option`이 structural이라 합쳐지고, object가 structural이라 합쳐지고, `u8`과 `u16`은 structural이 아니라 type mismatch다. (풀이)
+- **[미정]** 어떤 head가 structural인가. 받은 답: `Option`, object, reference는 structural이고 scalar는 아니다.
 - **[정해짐]** suffix 없는 literal은 lower bound가 아니다. Rust의 `{integer}`처럼, class가 될 수 있는 타입 전체인 domain을 좁힌다. (풀이)
 - **[정해짐]** class의 domain은 그 class에 걸린 domain들의 교집합이다. 교집합이 비면 거절이다(empty domain). 정해지는 타입은 domain 안이어야 하고, fallback도 그렇다. domain은 유한한 타입 공간이고, 그 안에 들어가지 못하면 틀린 것이다. (풀이)
 - **[정해짐]** 탐색하지 않는다. 모든 교집합을 구하는 것은 SAT이고, 하지 않는다. 확실히 안 되는 것만 지운다. 해가 하나뿐인데도 거절되는 프로그램이 있어도 된다. (풀이)
