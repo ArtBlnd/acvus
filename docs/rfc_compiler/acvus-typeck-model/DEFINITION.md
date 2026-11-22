@@ -62,6 +62,7 @@
 - **[정해짐]** join은 구조를 따라 안쪽으로 이어진다. 자리마다 "이 타입은 structural인가"를 묻는다. structural이면 join할 수 있고 그 part에서 다시 묻는다. structural이 아니면 join할 수 없고, 다르면 type mismatch다. `if c { Some({x: 10u8}) } else { Some({x: 10u16, y: 10u8}) }`는 `Option`이 structural이라 합쳐지고, object가 structural이라 합쳐지고, `u8`과 `u16`은 structural이 아니라 type mismatch다. (풀이)
 - **[정해짐]** structural인가는 transparency로 정해진다: 그 타입이 part를 어떻게 쓰는지 볼 수 있는가. 볼 수 있으면 transparent이고 structural이다. part가 무엇이냐에 따라 달라지는데 어떻게 달라지는지 볼 수 없으면 opaque이고 structural이 아니다. `Vec<X>`의 `Vec`은 opaque다. `Option`, object, reference는 transparent다. (풀이)
 - **[정해짐]** upper bound의 head들은 join되지 않고 같아야 한다. `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 variable은 거절이다. head가 transparent면 upper bound의 part가 그 자리 part의 upper bound가 되고, opaque면 같은 variable이다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. `[u8]`인 값은 만들 수 없어서 `a`를 init하지 못하지만, 그것은 initck가 거절한다. (풀이)
+- **[정해짐]** upper bound에 닿는지(exact, coercion, conversion)는 upper bound가 처음 붙은 자리에서, 그 자리의 타입이 part까지 모두 정해진 뒤에 타입 전체로 확인한다. part로 내려간 자리에서는 확인하지 않는다. `let a: Vec<u8>; g(&a);`에서 `g(&[u8])`이면, `a`는 `Vec<u8>`이고 `&a`는 `&Vec<u8>`로 정해져 있고, 그 정해진 타입 위에서 `&a`에 `&Vec<T> -> &[T]`를 적용한다. (풀이)
 - **[정해짐]** struct는 opaque로 둔다. opaque로 두면 transparent일 때보다 덜 받아들일 뿐이라 안전하다. (풀이)
 - **[정해짐]** 값에 그 field가 실제로 있는가는 initck의 일이고 타입 검사의 질문이 아니다. object의 join은 field를 합친다. (reference, 풀이)
 - **[정해짐]** suffix 없는 literal은 lower bound가 아니다. Rust의 `{integer}`처럼, class가 될 수 있는 타입 전체인 domain을 좁힌다. (풀이)
