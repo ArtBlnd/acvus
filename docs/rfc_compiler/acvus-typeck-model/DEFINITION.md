@@ -17,7 +17,7 @@
 | class | 같은 타입이어야 하는 것들의 동치류. 풀이의 단위다. |
 | lower bound | class에 들어오는 것. 그 class의 값이 될 수 있는 것이다. |
 | upper bound | class가 넘겨지는 곳이 요구하는 타입. |
-| domain | suffix 없는 literal이 가질 수 있는 타입의 집합. |
+| domain | class가 될 수 있는 타입 전체의 집합. 좁힌 것이 없으면 모든 타입이고, suffix 없는 literal이 좁힌다. |
 | join | 두 head를 함께 담는 가장 작은 head. 없을 수도 있다. |
 | 결정 | class의 head를 한 번 정하는 것. 정한 뒤에는 바뀌지 않는다. |
 | SCC | 서로의 결정을 기다리는 class들의 묶음(강연결 요소). |
@@ -49,7 +49,15 @@
 - **[정해짐]** 겉이 먼저 결정되고 안쪽이 결정된다. (풀이)
 - **[정해짐]** 서로 기다리는 class들은 SCC를 이뤄 한 번에 결정한다. (풀이)
 - **[정해짐]** class를 정하는 것은 교집합이 아니라 순서가 있는 단계다. 먼저 lower bound로 정해 보고, 정해지지 않으면 하나씩 다음 단계로 전진한다. lower bound로 정해지면 upper bound는 결정에 쓰이지 않고, coercion과 conversion이 적용될 수 있다. lower bound가 없으면 upper bound에서 정해진다. LUB는 없다. upper bound의 casting tree는 올라가지 않는다. (coercion과 conversion, 풀이)
-- **[미정]** 단계의 목록과, 단계마다 "정해졌다", "다음 단계로 간다", "거절한다"를 가르는 조건.
+- **[정해짐]** 단계는 셋이고, 단계마다 결과는 셋 중 하나다: 하나로 정해질 수 있으면 정한다. 여러 개라 하나로 정해질 수 없으면 거절한다. 그 단계가 보는 것이 아무것도 없으면 다음 단계로 간다. (풀이)
+
+  | 단계 | 보는 것 | 정한다 | 거절한다 | 다음 단계로 |
+  |---|---|---|---|---|
+  | 1 | lower bound의 head들 | 하나로 join되고 domain 안이다 | join이 없거나 domain 밖이다 | lower bound가 없다 |
+  | 2 | upper bound의 head들 가운데 domain 안인 것 | 하나다 | 하나가 아니다 | upper bound가 없다 |
+  | 3 | domain | domain의 fallback(`i32`, `f64`), domain을 좁힌 것이 없으면 `!` | fallback이 domain 밖이다 | |
+
+- **[정해짐]** suffix 없는 literal은 lower bound가 아니다. Rust의 `{integer}`처럼, class가 될 수 있는 타입 전체인 domain을 좁힌다. (풀이)
 - **[정해짐]** 탐색하지 않는다. 모든 교집합을 구하는 것은 SAT이고, 하지 않는다. 확실히 안 되는 것만 지운다. 해가 하나뿐인데도 거절되는 프로그램이 있어도 된다. (풀이)
 - **[정해짐]** fallback은 bound에 아무것도 없을 때만 한다. 그때 `!`가 되기도 한다. bound를 둘 받아 정해지지 않는 class는 fallback하지 않고 거절된다. (fallback)
 - **[정해짐]** upper bound를 보고 정해진 class에는 coercion과 conversion이 적용되지 않는다. (coercion과 conversion)
