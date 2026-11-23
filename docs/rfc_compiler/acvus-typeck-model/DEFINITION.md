@@ -19,10 +19,19 @@
 | head | 타입에서 part를 뺀 것. 타입을 트리로 보면 그 root다. 생성자와 나머지로 나뉜다. |
 | 생성자 | head에서 join이 바꾸지 못하는 부분. reference, `Vec`, object, `u8`. |
 | head의 나머지 | head에서 join이 합치는 부분. reference가 `&mut`인가 `&`인가, object의 field, 함수 값의 closure, `Error`의 variant. |
+| member | head의 나머지의 원소 하나. object의 field, 함수 값의 closure, `Error`의 variant. |
 | part | head의 key 하나에 있는 타입. `&T`의 part는 `T`다. `Option<T>`의 part는 `T`이고 그 key는 `Some`의 payload다. variant는 key이고 노드가 아니다. |
 | 깊이 | 타입을 트리로 볼 때의 높이. |
 | 노드 | type variable 하나. head가 정해질 대상이다. store의 class다. |
-| hole | head가 적히지 않은 노드. 선언에 적힌 `T`이고, 호출마다 새로 만들어진다. |
+| hole | 선언의 type parameter가 쓰는 곳에서 갖는 노드. head가 적히지 않았다. |
+| type parameter | 선언에 적힌 `T`. 쓰는 곳에서는 hole이고, 본문만의 풀이에서는 rigid한 타입이다. |
+| 본문 | lambda, `fn`, method, script, template의 식들. |
+| 선언 | 타입을 적는 텍스트. extern fn, extern 타입, context의 선언과 struct의 선언, `fn`과 method의 signature다(§9). |
+| signature | 함수의 선언. type parameter, parameter의 타입, 결과의 타입, bound로 이루어진다. |
+| 쓰는 곳 | 본문에서 선언된 것이나 함수 값을 쓰는 식 하나(use). 호출이 그렇다. |
+| 후보 | 한 이름에 대해 있는 signature 하나. 한 이름에 후보가 여럿일 수 있다. |
+| 풀이 | 기록된 관계에서 노드들을 결정하거나 프로그램을 거절하는 것. |
+| 거절 | 프로그램을 받아들이지 않는 판정. |
 | lower bound | "A는 B의 lower bound다"는 A인 값이 B인 값으로 쓰인다는 관계다. |
 | upper bound | A를 lower bound로 갖는 노드, 또는 A가 넘겨지는 parameter. |
 | join | 두 head의 최소 상계. |
@@ -38,18 +47,25 @@
 | fixpoint | 지금 있는 노드와 관계에서 더 기록할 관계가 없는 상태. |
 | 대입 가능하다 | 타입이 upper bound에 exact, coercion, conversion 가운데 하나로 넘겨질 수 있다는 것(assignable). |
 | 등급 | exact, coercion, conversion의 순서. exact가 가장 높다. |
-| 대안을 고르는 노드 | 유한한 대안 가운데 하나가 다른 노드에 의존해 정해지는 노드. 정해진 대안이 관계를 기록한다. |
+| exact, coercion, conversion | 대입 가능한 세 가지 방법. exact는 타입이 같은 것이다. coercion은 언어가 정한 변환이고 모든 `T`에 대해 성립하는 규칙의 꼴이다(`&mut T`에서 `&T`). conversion은 선언된 함수를 거치는 변환이다(`as_slice`). |
+| 대안을 고르는 노드 | 유한한 대안 가운데 하나가 정해지는 노드. 대안마다 조건이 있고, 조건은 다른 노드의 결정이나 생성자에 대한 술어다. 정해진 대안이 관계를 기록한다. |
 | 대응하는 노드 | parameter의 타입에서 key들의 열을 따라 이르는 노드에 대해, 인자의 타입에서 같은 열을 따라 이르는 노드. |
-| closure | lambda의 텍스트와 그것이 capture한 노드의 묶음. 함수 값의 head의 member가 가리키는 것이다. |
+| 함수 값 | lambda 식의 값, 그리고 그 타입. 타입의 head의 나머지는 closure의 집합이다. |
+| 함수 타입 | 선언에 `Fn(A) -> B`로 적는 타입. parameter와 결과가 part다. |
+| closure | lambda의 텍스트와 그것이 capture한 노드의 쌍. 함수 값의 head의 member다. |
 | template | lambda의 본문을 풀지 않은 채로 만든, 노드와 관계의 그래프. 타입 이론의 constrained type scheme이다. |
 | instantiate | template을 호출이 있는 그래프에 복사하는 것. 복사된 노드들이 instance다. |
-| 본문의 그래프 | 본문이 만든 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 하는 그래프. 간선에 방향은 없다. lambda 식의 노드는 그 lambda가 capture한 노드와 이어져 있다. capture한 노드는 바깥의 것이라 정점이 아니다. |
+| 본문의 그래프 | 본문이 만든 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 하는 그래프. 간선에 방향은 없다. lambda 식의 노드는 그 lambda가 capture한 노드와 이어져 있다. capture한 노드는 lambda가 적힌 그래프의 노드라 정점이 아니다. |
 | 일반화되는 노드 | 본문의 그래프에서 parameter 노드와 같은 연결 요소에 있는 노드. |
 | bound를 받는 capture | template 안에 그 capture와 일반화되는 노드 사이의 관계가 있는 capture. `\|x\| last = Some(x)`의 `last`는 받고, `\|y\| f(y)`의 `f`는 callee일 뿐이라 받지 않는다. |
 | bound | `where` 절에 적힌 요구. 꼴은 있어야 하는 함수의 signature다. |
-| rigid한 타입 | 본문 쪽에서 본, 선언된 type parameter. 어떤 타입인지 알려지지 않았고, 그 타입에 대해 쓸 수 있는 것은 bound에 적힌 것뿐이다(rigid type variable, skolem). bound가 없으면 그 타입의 값은 옮기고 담을 수만 있다. |
+| rigid한 타입 | 본문만의 풀이에서 type parameter가 갖는 타입. 다른 어떤 타입과도 같지 않고, 그 타입에 대한 후보는 bound에 적힌 것뿐이다(rigid type variable, skolem). |
+| 본문만의 풀이 | `fn`이나 method의 본문이 기록한 관계와 선언만으로 하는 풀이. 그 함수를 쓰는 곳이 기록하는 관계는 들어 있지 않다. |
+| `_`를 채운다 | 선언의 `_`를 본문만의 풀이에서 정해진 타입으로 바꾸는 것. |
+| 묶음 | 선언에 `_`가 있고, 호출을 따라 서로에 또는 자기 자신에 이르는 `fn`과 method들(binding group). |
+| 요구 | 쓰는 곳에서 bound 하나를 확인할 때의 호출 하나. 이름과 인자 타입으로 이루어지고, 둘이 같으면 같은 요구다. |
 | 본문의 결과 노드 | 본문에서 나가는 값이 lower bound로 모이는 노드. 나가는 곳은 마지막 식, `return e`의 `e`, `e?`의 오류다. template에서는 instance마다 하나다. |
-| 받은 말과의 대응 | join 관계 = lower bound 관계. 닿는다 = 대입 가능하다. 닿는 순서 = 등급. casting = conversion. structural = transparent. generic은 invariant다 = extern 타입은 opaque다(§4.2). LUB는 없다 = upper bound의 head들은 join되지 않는다(§5.2). 겉이 먼저 = part는 그것을 가진 노드에 의존한다(§6.1). 구조는 순환할 수 있고 한 번에 정해진다 = 서로 의존하는 노드들을 SCC로 한 번에 정한다(§6.2). 2 phase로 instantiate된다 = template을 만들어 두고, 호출마다 복사한다(§8). 굳히기 = generalization. 교집합으로 합쳐진다 = 함수 값의 join과, member마다의 instantiate(§4.1, §8). |
+| 받은 말과의 대응 | join 관계 = lower bound 관계. 닿는다 = 대입 가능하다. 닿는 순서 = 등급. casting = conversion. structural = transparent. generic은 invariant다 = extern 타입은 opaque다(§4.2). LUB는 없다 = upper bound의 head들은 join되지 않는다(§5.2). 겉이 먼저 = part는 그것을 가진 노드에 의존한다(§6.1). 구조는 순환할 수 있고 한 번에 정해진다 = 서로 의존하는 노드들을 SCC로 한 번에 정한다(§6.2). 2 phase로 instantiate된다 = template을 만들어 두고, 호출마다 복사한다(§8). 그 cast가 계속 만들어질 수 있는 꼴 = 모든 `T`에 대해 성립하는 규칙의 꼴(coercion). 굳히기 = generalization. 교집합으로 합쳐진다 = 함수 값의 join과, member마다의 instantiate(§4.1, §8). |
 
 ## 2. 요구
 
@@ -101,15 +117,15 @@
   | extern 타입, struct | 같은 노드(opaque) |
 
   - 근거(transparent면 관계가 올라간다): object의 `x.t`는 `t`의 타입이 무엇이든 field 읽기이고, 언어가 정의한 것이라 다른 뜻을 가질 수 없다.
-  - 근거(opaque): parametric하다는 보장이 없으면 `U = X`일 때의 impl이 따로 있을 수 있다. 그러면 `T<X>`와 `T<Y>` 사이에 말할 수 있는 관계는 `X`와 `Y`가 같은 타입일 때뿐이다. Rust에서 `T<X>`를 `T<Y>`로 transmute하는 것이 layout이 같아도 UB인 이유와 같다.
-  - 근거(`&mut`): 쓸 수 있는 reference를 통해서는 더 큰 타입의 값이 들어올 수 있다. `let mut a = &mut s1; let mut b = &s2; let r = if c { &mut a } else { &mut b }; *r = &s3;`에서 target이 covariant면 `r`의 target은 `&S`이고, `a`의 타입은 `&mut S`인데 `&S`인 값이 들어간다.
-  - 근거(`Fn`): `Fn(&mut T)`인 함수 값을 `Fn(&T)`가 요구되는 곳에 쓰면, 부르는 쪽은 `&`를 넘기는데 함수는 `&mut`을 기대한다. parameter는 covariant일 수 없다.
+  - 근거(opaque): parametric하다는 보장이 없으면 `U = X`일 때의 impl이 따로 있을 수 있다. 그러면 `T<X>`와 `T<Y>` 사이의 관계는 `X`와 `Y`가 같은 타입일 때에만 성립한다. Rust에서 `T<X>`를 `T<Y>`로 transmute하는 것이 layout이 같아도 UB인 이유와 같다.
+  - 근거(`&mut`): `&mut`인 reference를 거쳐 그 target에 값이 대입된다. `let mut a = &mut s1; let mut b = &s2; let r = if c { &mut a } else { &mut b }; *r = &s3;`에서 target이 covariant면 `r`의 target은 `&S`이고, `a`의 타입은 `&mut S`인데 `&S`인 값이 들어간다.
+  - 근거(`Fn`): `Fn(&mut T)`인 함수 값을 `Fn(&T)`가 요구되는 곳에 쓰면, 호출은 `&`를 넘기는데 그 함수의 parameter는 `&mut`이다. parameter는 covariant일 수 없다.
   - struct를 opaque로 두는 것과 `Fn`의 결과까지 invariant로 두는 것은 더 거절할 뿐이다(§2).
   - reference는 이 관계가 head의 나머지에 달려 있으므로, B의 결정이 필요하다(§6.1).
 
   | 프로그램 | 결과 |
   |---|---|
-  | `if c { Some({x: 10u8}) } else { Some({x: 10u16, y: 10u8}) }` | `Option`과 object를 지나 `x`끼리 만나고, `u8`과 `u16`은 mismatch |
+  | `if c { Some({x: 10u8}) } else { Some({x: 10u16, y: 10u8}) }` | `Option`과 object에서 관계가 part로 내려가 두 `x`의 타입이 한 노드의 lower bound가 되고, `u8`과 `u16`은 mismatch |
   | `Vec<&mut A>`와 `Vec<&B>`가 한 노드의 lower bound다 | `&mut A`와 `&B`가 같은 노드여야 해서 mismatch |
   | `let a; g(&a);`, `g(&[u8])` | `[u8]`이 `a`의 upper bound이고 `a`는 `[u8]` |
 
@@ -165,15 +181,15 @@
   |---|---|---|
   | lower bound 관계뿐 | 한 노드로 합친다 | §6.3 |
   | part 간선을 지나는 순환 | 거절한다 | §6.4 |
-  | 대안이 여럿 남은 노드 | 조건을 계산해 대안을 제거하고, 하나가 남지 않으면 거절한다 | §6.5 |
+  | 대안이 여럿 남은 노드 | 대안을 제거한다 | §6.5 |
 
-- **[정해짐]** 대안이 여럿 남은 SCC 안의 노드를 fallback으로 먼저 정하지 않는다. 조건을 계산해 대안을 제거하는 것(§6.5)이 먼저다. 하나로 줄면 그 대안이 관계를 기록하고, 그 뒤에 남은 노드를 세 단계로 정한다. 줄지 않으면 거절이다. (fallback)
+- **[정해짐]** 대안이 여럿 남은 SCC 안의 노드를 fallback으로 먼저 정하지 않는다. §6.5가 먼저이고, 대안이 하나로 줄어 관계가 기록된 뒤에 남은 노드를 세 단계로 정한다. (fallback)
   - 근거: fallback은 노드를 정하는 셋째 단계이고(§5.2), 노드는 자기에게 관계를 기록할 수 있는 대안을 고르는 노드가 정해진 뒤에 정한다(§6.1).
   - `pick(0)`에 후보 `(i32)`, `(u8)`이 있을 때 fallback이 먼저면 `0`이 `i32`가 되고 `(u8)`이 제거되어 통과한다. 받은 답은 거절이다(§5.2).
 
 ### 6.3 lower bound 관계뿐인 SCC
 
-- **[정해짐]** 의존의 SCC 안에 있는 관계가 lower bound 관계뿐이면 그 노드들을 한 노드로 합친다. 경우는 둘이다. (풀이)
+- **[정해짐]** 합치는 경우는 둘이다. (풀이)
 
   | 경우 | 근거 | 예 | 결과 |
   |---|---|---|---|
@@ -182,7 +198,7 @@
   | | | `let y; g(&y); let z = y;`, `g(&[u8])` | 둘 다 `[u8]` |
   | | | `let x; g(&x); let b = if c { x } else { make_vec() };`, `g(&[u8])`, `make_vec() -> Vec<u8>` | 둘 다 `Vec<u8>`. `g(&x)`는 `as_slice`로 대입 가능하다 |
 
-  - 누가 먼저 정해지는가를 두지 않는다. 둘째와 셋째 예는 순서를 둔다면 서로 반대여야 한다.
+  - X와 B 사이에 정하는 순서를 두지 않는다. 둘째와 셋째 예는 순서를 둔다면 서로 반대여야 한다.
   - 합치면 part도 같은 노드가 된다. X의 part가 B의 part의 lower bound인 것보다 더 거절할 뿐이다(§2).
 
 ### 6.4 part 간선을 지나는 순환
@@ -191,7 +207,7 @@
 
 - **[정해짐]** 이 그래프에서 part 간선을 지나는 순환 위에는 유한한 타입이 없다. `x = Some(x)`가 그렇다: `Some(x)`는 `x`의 lower bound이고, `x`는 그 payload의 lower bound이고, payload는 `Some(x)`의 part다. (풀이)
   - 근거: A가 B의 lower bound이면 깊이(A) ≤ 깊이(B)다(a ≤ a ⊔ b). P가 O의 part이면 깊이(P) < 깊이(O)다. 순환 위의 노드 N에 대해 깊이(N) < 깊이(N)이 되어 모순이다.
-- **[정해짐]** 이 그래프의 SCC 안에 part 간선이 있는가를 질의하고, 있으면 거절한다. 순환 위의 노드를 실제로 합치지는 않는다. (풀이)
+- **[정해짐]** 이 그래프의 SCC 안에 part 간선이 있는가를 질의하고, 있으면 거절한다. 순환 위의 노드를 합치지는 않는다. (풀이)
   - 근거(합치지 않는다): 노드가 정해진 뒤에 생긴 관계가 순환을 만들 수 있고, 정해진 노드는 다른 노드와 합칠 수 없다.
 - **[정해짐]** 질의는 fixpoint마다, 그 fixpoint의 결정보다 먼저 한다. (풀이)
   - 근거(먼저 한다): 순환이 있는 채로 결정을 이어 가면 part의 part가 끝없이 만들어져 종료하지 않는다.
@@ -206,7 +222,7 @@
   `x = g(x)`에서 후보가 `g(&mut A) -> &mut A`, `g(&A) -> &A`이고 `x`에 다른 lower bound `&mut A`가 있는 경우가 이것이다.
   - 등급의 비교는 `x`의 결정에, `x`는 호출의 결과에 의존하므로 SCC다(§6.1).
   - 두 후보의 조건이 의존하는 `x`의 head의 나머지가 정해지지 않아 어느 조건도 계산되지 않고, 둘이 남아 거절이다.
-  - 이 프로그램에는 실제로 해가 둘 있다. 첫째 후보를 고르면 `x`는 `&mut A`이고, 둘째를 고르면 `x`는 `&A`다.
+  - 이 프로그램에는 해가 둘 있다. 첫째 후보를 고르면 `x`는 `&mut A`이고, 둘째를 고르면 `x`는 `&A`다.
   - 두 후보가 모두 `&A`를 돌려주더라도 "결과는 `&`다"를 대안을 제거하는 데 쓰지 않는다. 그 프로그램은 해가 하나여도 거절된다.
 
 ## 7. 대안을 고르는 노드
@@ -229,7 +245,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 ### 7.2 reference를 붙이거나 떼는 노드
 
-- **[정해짐]** `x.f(..)`의 receiver와 `x.f`의 `x`에 노드가 하나씩 놓이고, 둘은 같은 꼴이다. (함수)
+- **[정해짐]** `x.f(..)`의 receiver와 `x.f`의 `x`에 노드가 하나씩 있고, 둘은 같은 꼴이다. (함수)
 
   | | receiver의 adjustment | auto-deref |
   |---|---|---|
@@ -256,7 +272,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 ### 7.3 인자 넘기기
 
-- **[정해짐]** 대안은 등급의 순서다. coercion은 그 변환이 계속 만들어질 수 있는 꼴이고, conversion은 아니다. (함수, `as _`)
+- **[정해짐]** 대안은 등급의 순서다. (함수, `as _`)
 - **[정해짐]** parameter의 노드마다, 인자의 대응하는 노드에 대해 다음과 같다. (함수, 풀이)
 
   | parameter의 노드 | 인자의 대응하는 노드 | |
@@ -265,10 +281,10 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | 생성자가 적혀 있다 | 생성자를 갖는다 | 그 생성자에 의존한다. |
   | 생성자가 적혀 있다 | 생성자를 갖지 않는다 | 의존하지 않는다. parameter의 노드가 대응하는 노드의 upper bound다. |
 
-  둘째 줄의 노드 모두에서 인자의 생성자가 parameter와 같으면 인자가 parameter의 lower bound가 된다. 다른 노드가 있으면 conversion을 찾는다.
+  둘째 줄의 노드 모두에서 인자의 생성자가 parameter와 같으면 인자가 parameter의 lower bound가 된다. 생성자가 다른 노드가 있으면 conversion의 적용을 시도한다.
 - **[정해짐]** exact인가 coercion인가는 기록되는 관계를 바꾸지 않는다. 타입이 다 정해진 뒤의 확인이다. (함수)
 - **[정해짐]** conversion은 인자의 노드에서, 그 타입 전체에 적용한다. part에 생긴 upper bound(§4.2)에는 적용하지 않는다. conversion의 결과가 parameter의 lower bound가 된다. (풀이)
-  - 근거: `as_slice: &Vec<T> -> &[T]`는 `&`까지 포함한 타입에서 찾아진다. part인 `Vec<u8>`과 `[u8]`만 비교하면 대입 가능하지 않다.
+  - 근거: `as_slice: &Vec<T> -> &[T]`의 parameter는 `&`까지 포함한 타입이다. part인 `Vec<u8>`과 `[u8]`만 비교하면 대입 가능하지 않다.
 
   | 프로그램 | 결과 |
   |---|---|
@@ -282,16 +298,16 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 ### 7.4 후보가 여럿인 함수 고르기
 
-- **[정해짐]** 후보들의 parameter 목록이 인자의 upper bound다. 조건은 생성자를 갖는 인자의 노드와 literal의 domain에 의존하고, 조건이 거짓인 후보를 제거한다. 하나가 남으면 그것이다. 그 후보의 parameter가 생성자를 갖지 않는 인자의 upper bound가 되고, 그 후보의 결과 타입이 호출의 타입이 된다. (함수, coercion과 conversion)
+- **[정해짐]** 후보들의 parameter 목록이 인자의 upper bound다. 조건은 생성자를 갖는 인자의 노드와 literal의 domain에 의존하고, 조건이 거짓인 후보는 제거되고, 하나가 남아야 한다(§7.1). 남은 후보의 parameter가 생성자를 갖지 않는 인자의 upper bound가 되고, 그 후보의 결과 타입이 호출의 타입이 된다. (함수, coercion과 conversion)
 
   | 프로그램 | 결과 |
   |---|---|
-  | `pick(0)`, 후보 `(i32)`, `(String)` | domain이 `String`을 제거한다. `0`은 `i32` |
-  | `pick2(0, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | `y`가 `(i32, i32)`를 제거한다. `0`은 `u8` |
+  | `pick(0)`, 후보 `(i32)`, `(String)` | `String`은 `0`의 domain 밖이라 제거된다. `0`은 `i32` |
+  | `pick2(0, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | `y`가 `u8`이라 `(i32, i32)`의 조건이 거짓이다. `0`은 `u8` |
 
 - **[정해짐]** 인자가 여러 후보에 대입 가능하면 등급이 높은 후보를 고른다. 인자마다 등급이 가장 높은 후보가 다르면 어느 쪽으로도 결정되지 않고 거절한다. (함수)
 - **[정해짐]** 후보의 조건은 호출 결과의 upper bound에 의존하지 않는다. 결과 타입만 다른 후보들 가운데 고르는 일은 하지 않는다. hole로 적힌 결과(`parse<T>() -> T`)는 2단계로 정해진다. (함수)
-  - 근거: 결과가 쓰이는 곳으로 후보를 고르면 정보가 인자에서 결과로 가는 방향과 반대로 흘러 에러 위치가 흐려진다.
+  - 근거: 결과의 upper bound로 후보를 고르면 인자가 결과의 타입을 정하는 것과 반대 방향의 의존이 생기고, 에러의 위치가 정확하지 않게 된다(§2).
 
 ### 7.5 호출 하나
 
@@ -301,22 +317,22 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 ## 8. lambda
 
 - **[정해짐]** lambda는 노드들의 그래프를 다시 쓰는 메타 차원이다. template의 그래프와 그것이 복사되는 그래프는 서로 다른 것이다. (lambda)
-- **[정해짐]** instantiate는 호출에서 하고, extern fn도 같다. 일반화되는 노드는 instance마다 새 노드이고, capture한 노드는 바깥의 노드 그대로다. (lambda, 함수)
-  - constrained type scheme의 instantiate와 같다(HM(X)). 복사하는 것이 풀리지 않은 관계이므로, generalize하는 조건이 따로 없고 capture가 정해지기를 기다리지 않는다. capture를 공유하는 것은 "환경에 자유롭게 나타나는 변수는 일반화하지 않는다"와 같다.
-- **[정해짐]** 본문의 노드 가운데 일반화되는 노드가 아닌 것은 lambda가 적힌 그래프에 한 번 있다. lambda 안에 있어도 바깥에 쓴 것과 같고, 그 부분의 오류는 호출이 없어도 그 자리에서 한 번 난다. (lambda)
-  - 근거(본문의 그래프에 방향을 두지 않는다): 타입의 정보는 lower bound에서 위로도(1단계), upper bound에서 아래로도(2단계) 간다.
+- **[정해짐]** instantiate는 호출에서 하고, extern fn도 같다. 일반화되는 노드는 instance마다 새 노드이고, capture한 노드는 복사되지 않는 같은 노드다. (lambda, 함수)
+  - constrained type scheme의 instantiate와 같다(HM(X)). 복사하는 것이 풀리지 않은 관계이므로, generalize하는 조건이 따로 없고 capture의 결정에 의존하지 않는다. capture를 공유하는 것은 "환경에 자유롭게 나타나는 변수는 일반화하지 않는다"와 같다.
+- **[정해짐]** 본문의 노드 가운데 일반화되는 노드가 아닌 것은 lambda가 적힌 그래프에 한 번 있다. 그 노드들은 lambda 밖에 적힌 식의 노드와 같이 풀리고, 그 거절은 호출이 없어도 한 번 난다. (lambda)
+  - 근거(본문의 그래프에 방향을 두지 않는다): 노드의 타입은 lower bound로도(1단계) upper bound로도(2단계) 정해진다.
   - 근거(일반화되는 노드를 어떻게 정의해도 더 거절할 뿐이다, §2): 복사하지 않아도 되는 노드를 복사하면 instance마다 따로 정해진다. 복사해야 할 노드를 공유하면 모든 instance의 bound가 한 노드에 모인다. 이 정의가 정하는 것은 어느 프로그램이 통과하는가와 오류가 어디서 나는가다.
-  - 일반화되는 노드와 관계로 이어진 노드는 모두 일반화되므로, 한 번 있는 본문의 노드는 instance와 관계가 없다. instance에서 bound를 받는 바깥 노드는 capture뿐이다.
-  - 치르는 값: parameter의 타입과 무관한 노드도 이어져 있으면 복사된다. `let f = |x| { let k = 1; let y = x * scale; log(k); y };`에서 `k`, `1`, `log`의 호출은 한 번 있다. 본문이 `(y, k)`를 돌려주면 tuple이 `y`와 `k`를 part로 가져 `k`와 `1`도 일반화된다.
+  - 일반화되는 노드와 관계로 이어진 노드는 모두 일반화되므로, 한 번 있는 본문의 노드는 instance와 관계가 없다. instance가 관계를 기록하는 instance 밖의 노드는 capture뿐이다.
+  - 따라 나오는 것: parameter의 타입과 무관한 노드도 이어져 있으면 복사된다. `let f = |x| { let k = 1; let y = x * scale; log(k); y };`에서 `k`, `1`, `log`의 호출은 한 번 있다. 본문이 `(y, k)`를 돌려주면 tuple이 `y`와 `k`를 part로 가져 `k`와 `1`도 일반화된다.
 - **[정해짐]** 바깥 lambda의 일반화되는 노드를 capture한 안쪽 lambda의 식은 일반화되는 노드이고, 바깥의 instance마다 복사된다. 복사된 노드는 그 instance의 노드를 capture한 새 closure다. (lambda)
   - 근거: `let outer = |x| { let inner = |y| x + y; inner(1) };`에서 `x`는 `outer`의 instance마다 다른 노드다. `inner`의 closure가 하나뿐이면 그것이 capture한 `x`가 어느 instance의 것인지 정할 수 없다.
 - **[정해짐]** instance가 기록하는 관계는 capture한 노드의 bound가 된다. (lambda)
   - 근거: 타입 주석이 없으므로, closure가 capture의 타입을 정하지 못하면 closure 안에서만 쓰이는 변수는 타입을 얻을 길이 없다.
-  - 치르는 값: capture에 모인 bound가 mismatch일 때 원인은 모인 것 전부다. 그리고 bound를 받는 capture가 호출에 의존한다(§6.1).
+  - 따라 나오는 것: capture에 모인 bound가 mismatch일 때 원인은 모인 것 전부다. 그리고 bound를 받는 capture가 호출에 의존한다(§6.1).
 - **[보류]** bound를 받는 capture의 의존(§6.1)을 정확히 구현하지 않는다. 어느 호출의 callee에 그 closure가 있는지는 callee가 정해져야 알기 때문이다. 모델은 넓혀서 구현한다: bound를 받는 capture는 함수 값을 부르는 모든 호출에 의존한다. (lambda)
   - 근거(더 거절할 뿐이다, §2): 의존을 더 두면 서로 의존하는 SCC가 더 생긴다. 그런 SCC는 lower bound 관계뿐인 SCC가 아니라서 합쳐지지 않고, 남은 대안이 하나인 노드가 없어 거절된다(§6.5).
   - 정의와 달라지는 프로그램: `let mut handlers = Vec::new(); let add = |h| handlers.push(h); add(|x| x + 1); let h = handlers.first(); h(2);`. 정의로는 통과한다. `add`의 closure는 `h`의 member가 아니기 때문이다. 모델에서는 `handlers`의 원소가 `h(2)`에, `h(2)`가 `h`의 결정에, `h`가 그 원소에 의존해 거절된다.
-  - 좁힐 때의 안: 따로 도는 분석(control-flow analysis)을 두지 않는다. 풀이가 하는 일을 한 번 더 구현하게 되기 때문이다. 함수 값의 member를 생성자처럼 lower bound마다 미리 정해지는 것으로 다룬다. 좁혀도 통과하던 프로그램이 거절로 바뀌지 않는다.
+  - 좁힐 때의 안: 별도의 분석(control-flow analysis)을 두지 않는다. 풀이가 하는 일을 한 번 더 구현하게 되기 때문이다. 함수 값의 member를 생성자처럼 lower bound마다 미리 정해지는 것으로 다룬다. 좁혀도 통과하던 프로그램이 거절로 바뀌지 않는다.
 - **[정해짐]** member가 여럿인 callee를 부르는 호출은 member마다 instantiate하고, 인자는 instance마다 그 parameter에 넘겨진다. 그래서 모든 member가 받는 인자만 통과하고, 맞지 않는 인자는 그 호출에서 거절된다. 두 closure의 결과는 호출 없이 비교되지 않는다. (lambda)
 - **[정해짐]** 이름으로 자기 자신에 이르는 재귀는 단형 재귀다. 본문 안에서 자기 자신을 부르는 호출은 instance를 새로 만들지 않고, 지금의 parameter와 결과의 노드를 쓴다. Hindley-Milner에서 자기 binding group 안의 use가 일반화되지 않는 것과 같다. (lambda)
 - **[정해짐]** 값을 따라 자기 자신에 이르는 재귀는 거절해도 된다. (풀이)
@@ -336,39 +352,39 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 ## 9. 선언이 있는 것: struct, impl, fn
 
-- **[정해짐]** 타입을 적는가는 대상으로 갈린다. 적는 대상에서는 빈 곳을 두지 않고, 본문에 맡길 곳은 `_`로 적는다. "타입 주석이 없다"(§2)는 셋째 줄에 대한 말이다. (경계의 선언)
+- **[정해짐]** 타입을 적는가는 선언이 있는가로 갈린다. 선언에는 타입을 빠짐없이 적고, 본문만의 풀이에서 정해질 곳은 `_`로 적는다. "타입 주석이 없다"(§2)는 셋째 줄에 대한 말이다. (경계의 선언)
 
-  | 대상 | 타입 | 방식 |
+  | 종류 | 타입 | 방식 |
   |---|---|---|
   | extern fn, extern 타입, context | 전부 적는다 | 선언 |
-  | struct, impl의 method, `fn` | 전부 적는다: type parameter, field와 parameter와 결과의 타입, `where` | 선언. 본문은 선언에 대해 검사한다 |
+  | struct, impl의 method, `fn` | 전부 적는다: type parameter, field와 parameter와 결과의 타입, `where` | 선언 |
   | lambda, script와 template의 본문, 지역 변수 | 적지 않는다 | 추론(§3~§8) |
 
-  - 근거(일부만 적으면 남는 것): 안 적은 부분은 본문에서 나오므로 본문을 고치면 signature가 바뀌어 사용처가 깨진다. 어디를 적어야 하는가가 프로그램의 다른 곳에 달린다(`order.qty()`는 `qty`가 하나뿐일 때만 안 적어도 된다). 읽는 사람이 계약 전체를 볼 수 없다.
-- **[정해짐]** struct는 선언을 가진 opaque한 대상이다. struct의 part는 선언된 type parameter이고, type argument가 다른 두 값은 서로 다른 타입이다. (struct와 impl)
+  - 근거(일부만 적으면 남는 것): 안 적은 부분은 본문에서 나오므로 본문을 고치면 signature가 바뀌어 쓰는 곳이 거절된다. 어디를 적어야 하는가가 프로그램의 다른 곳에 달린다(`order.qty()`는 `qty`가 하나뿐일 때만 안 적어도 된다). signature 전체가 선언에 적혀 있지 않다.
+- **[정해짐]** struct는 선언이 있는 opaque한 타입이다. struct의 part는 선언된 type parameter이고, type argument가 다른 두 값은 서로 다른 타입이다. (struct와 impl)
 
   `struct Point<X, Y> { x: X, y: Y }`이면 `Point::new(1u8, 2u8)`과 `Point::new("a", true)`는 둘 다 통과하고 타입이 다르다.
 - **[정해짐]** 밖에서는 field가 보이지 않는다. `node.a`로 접근할 수 없다. "타입에 있다"는 타입이 같은가를 가른다는 뜻이고, 밖에서 보인다는 뜻이 아니다. (struct와 impl)
   - field를 이름으로 만들고 읽는 것이 그 struct의 impl block 안에서만 된다는 것은 목표 문서의 문장이고, 받은 답은 아니다.
 - **[정해짐]** bound는 `where` 절에 적는다. signature의 집합에 이름을 붙이는 것은 줄임이고 뜻을 더하지 않는다. concept처럼 타입에 대한 술어를 따로 적는 꼴은 쓰지 않는다. (경계의 선언)
-  - 근거(concept가 안 되는 이유): C++의 concept는 쓰는 쪽만 검사하고 본문은 concept에 대해 검사하지 않는다. 본문을 고쳐 사용처가 깨지는 문제가 남는다.
+  - 근거(concept가 안 되는 이유): C++의 concept는 쓰는 곳만 검사하고 본문은 concept에 대해 검사하지 않는다. 본문을 고치면 쓰는 곳이 거절되는 일이 남는다.
 - **[정해짐]** `where`는 struct, impl block, `fn`에 붙는다. (경계의 선언)
 
-  | 붙는 곳 | 무엇에 대한 bound인가 | 누가 만족해야 하는가 |
+  | 붙는 곳 | 무엇에 대한 bound인가 | 만족해야 하는 것 |
   |---|---|---|
   | struct | struct의 type parameter | 그 struct의 모든 값. 부르지 않는 method가 쓰는 것도 포함한다 |
-  | impl block | struct의 type parameter와, 그 block의 method들의 type parameter | 그 block의 method를 부르는 쪽 |
-  | `fn` | 그 `fn`의 type parameter | 부르는 쪽 |
+  | impl block | struct의 type parameter와, 그 block의 method들의 type parameter | 그 block의 method의 호출 |
+  | `fn` | 그 `fn`의 type parameter | 그 `fn`의 호출 |
 
 - **[정해짐]** struct의 bound는 impl block에서도 요구된 것이어야 한다. (경계의 선언)
 - **[정해짐]** `fn`과 method의 본문은 선언에 대해 검사한다. 본문에서 type parameter는 rigid한 타입이고, `where`의 signature는 그 타입에 대한 후보다. parameter는 적힌 타입을 갖고, 결과 노드는 적힌 결과 타입에 대입 가능해야 한다. bound가 걸리지 않은 type parameter의 값으로 호출을 하면 후보가 없어 본문에서 거절한다. (경계의 선언)
-  - 근거(쓰는 곳이 본문을 다시 풀면 안 된다): 본문을 호출마다 복사해 다시 풀면(§8의 방식) 본문 안의 후보 고르기가 그 호출의 타입으로 다시 정해진다. 후보가 `show<T>(&T)`와 `show(&Decimal)`일 때 `show(&self.qty)`는 rigid한 `Q`에 대해서는 앞의 것이 골라지고, `Q`가 `Decimal`인 값으로 다시 풀면 둘 다 맞는다. 선언도 본문도 그대로인데 쓰는 곳에서 본문의 오류가 난다.
-- **[정해짐]** `fn`과 method의 선언에서 타입의 어느 곳에나 `_`를 적을 수 있다. 그곳의 타입은 본문이 정한다. 적기 귀찮은 곳은 `_`를 쓰고, 잘 적어야 하는 곳은 정확하게 쓴다. (경계의 선언)
-  - 본문을 혼자 한 번 풀어서 정하고, 쓰는 곳은 본문을 다시 풀지 않는다. `_`인 곳의 노드 가운데 본문이 아무것도 요구하지 않아 `!`로 fallback했을 노드는 hole이 된다.
-  - 근거(hole이 되어야 한다): 그렇지 않으면 결과가 hole인 extern fn을 감싼 `fn`이 `!`를 돌려준다. serde 같은 것을 쓸 수 없다.
-  - `_`를 적은 곳에서는 본문을 고치면 signature가 바뀐다. 적은 사람이 그곳에 대해서만 고른 것이다.
+  - 근거(본문을 쓰는 곳마다 다시 풀면 안 된다): 본문을 호출마다 복사해 다시 풀면(§8의 방식) 본문 안의 후보 고르기가 그 호출의 타입으로 다시 정해진다. 후보가 `show<T>(&T)`와 `show(&Decimal)`일 때 `show(&self.qty)`는 rigid한 `Q`에 대해서는 앞의 것이 골라지고, `Q`가 `Decimal`인 값으로 다시 풀면 둘 다 맞는다. 선언도 본문도 그대로인데 쓰는 곳에 따라 본문 안에서 거절된다.
+- **[정해짐]** `fn`과 method의 선언에서 타입의 어느 곳에나 `_`를 적을 수 있다. 그곳의 타입은 본문만의 풀이에서 정해진다. (경계의 선언)
+  - `_`인 곳의 노드 가운데, 본문만의 풀이에서 lower bound도 upper bound도 domain도 기록되지 않아 `!`로 fallback했을 노드는 hole이 된다.
+  - 근거(hole이 되어야 한다): 그렇지 않으면 결과가 hole인 extern fn의 호출을 그대로 돌려주는 `fn`의 결과가 `!`다. serde 같은 것을 쓸 수 없다.
+  - `_`를 적은 곳의 타입은 본문에 의존한다. 본문을 고치면 그곳의 타입이 바뀔 수 있다.
 
-  | 선언과 본문 | `_`가 되는 것 |
+  | 선언과 본문 | `_`에 정해지는 타입 |
   |---|---|
   | `fn step(..) -> Result<OrderId, _>`, 본문에 `?`가 둘 | 두 오류를 variant로 갖는 `Error`(§11) |
   | `fn rename(&mut self, s: _) { self.symbol = s; }` | field의 선언에서 `Symbol` |
@@ -376,10 +392,10 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `fn load(s: &str) -> _ { parse(s) }`, `parse<T>(&str) -> T` | hole. `load<T>(&str) -> T` |
   | `fn apply(&mut self, order: _) { self.add(order.qty()); }`, `qty`의 후보가 여럿 | 본문에서 거절. `order`에 생성자가 없어 후보가 하나로 줄지 않는다(§7.1). 타입이나 bound를 적어야 한다 |
 
-- **[정해짐]** 쓰는 곳은 `_`가 채워진 선언을 본다. 본문을 먼저 풀어 `_`를 채우고, 그 뒤에 쓰는 곳이 그 선언을 extern fn의 선언처럼 쓴다. 쓰는 곳과 본문은 노드를 공유하지 않는다. (경계의 선언)
-  - 근거: 노드를 공유하면 쓰는 곳의 upper bound가 본문의 노드에 닿는다. `fn pick(&self, x: _) -> _ { log_u8(x); x }`를 `take16(p.pick(v))`로 쓰면 `x`의 upper bound가 `u8`과 `u16` 둘이 되고, 틀린 것은 호출인데 거절의 원인에 본문이 들어간다.
-  - 본문이 `_`가 있는 다른 함수를 부르면 불리는 쪽을 먼저 푼다. 선언에 `_`가 없는 함수는 순서와 무관하다.
-- **[정해짐]** `_`가 있는 함수가 자기 자신을 부르거나 그런 함수들이 서로를 부르면, 그 함수들을 한 묶음으로 함께 푼다. 묶음 안의 호출은 hole을 새로 만들지 않고 불리는 함수의 parameter와 결과의 노드를 그대로 쓴다(§8의 단형 재귀와 같다). 묶음이 풀린 뒤에 `_`를 채운다. (경계의 선언)
+- **[정해짐]** 쓰는 곳은 `_`를 채운 선언만으로 관계를 기록한다. 쓰는 곳과 본문은 노드를 공유하지 않고, 본문은 쓰는 곳마다 다시 풀리지 않는다. (경계의 선언)
+  - 근거: 노드를 공유하면 쓰는 곳의 upper bound가 본문의 노드의 upper bound가 된다. `fn pick(&self, x: _) -> _ { log_u8(x); x }`를 `take16(p.pick(v))`로 쓰면 `x`의 upper bound가 `u8`과 `u16` 둘이 되고, 거절의 원인에 본문이 들어간다. `u8`을 `u16`에 넘긴 것은 호출이다.
+  - 본문이 `_`가 있는 다른 함수를 부르면 불리는 함수의 `_`를 먼저 채운다. 선언에 `_`가 없는 함수는 순서와 무관하다.
+- **[정해짐]** 묶음의 함수들은 함께 푼다. 묶음 안의 호출은 hole을 새로 만들지 않고 불리는 함수의 parameter와 결과의 노드를 그대로 쓴다(§8의 단형 재귀와 같다). 묶음이 풀린 뒤에 `_`를 채운다. (경계의 선언)
 
   | 본문 | `_` |
   |---|---|
@@ -387,14 +403,14 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `fn is_even(n: u32) -> _ { if n == 0 { true } else { is_odd(n - 1) } }`와 `is_odd`의 대칭인 본문 | 두 결과 노드가 서로의 lower bound라 한 노드로 합쳐지고(§6.3), lower bound는 `true`와 `false`다. 둘 다 `bool` |
 
 - **[정해짐]** `_`인 곳의 노드에 domain이 기록되어 있으면 hole이 되지 않고 그 domain의 fallback으로 정해진다. `fn one() -> _ { 1 }`은 `one() -> i32`다. (경계의 선언)
-  - 근거(`i32`로 fallback한다): literal은 domain만 기록하고(§5.1), 결과 노드와 `1`의 노드는 한 노드로 합쳐지며(§6.3), 본문을 혼자 풀므로 upper bound가 없어 3단계로 간다(§5.2).
-  - 근거(hole이 아니다): 쓰는 곳은 채워진 선언을 보는데, hole에 걸 수 있는 것은 함수의 signature로 적는 bound뿐이다. "정수 타입이어야 한다"는 타입에 대한 술어라 선언에 적을 수 없다. hole이 되는 것은 본문이 그 타입에 대해 아무것도 요구하지 않는 노드다.
-- **[정해짐]** 본문이 없는 선언(struct의 field, extern의 선언)에는 `_`를 적을 수 없다. 정해 줄 본문이 없다. (경계의 선언)
-- **[정해짐]** 함수 값이 적힌 함수 타입 `Fn(A) -> B`를 만나면, 그 함수 값의 closure마다 본문을 한 번 instantiate한다. parameter는 `A`, 결과는 `B`다. 그 instance는 lambda가 적힌 곳의 풀이 안에서 함께 풀리고, capture에 bound를 주는 것은 §8과 같다. 그 뒤로 그 값의 타입은 `Fn(A) -> B`이고, 어느 closure였는지는 타입에 없다. (경계의 선언)
-  - 만나는 곳은 결과 타입에 함수 타입이 적힌 `fn`과 method, 그리고 parameter에 함수 타입이 적힌 `fn`, method, extern fn에 lambda를 넘기는 곳이다.
-  - 치르는 값: 함수 타입이 된 값은 template이 아니다. 한 가지 타입으로만 부를 수 있다.
-- **[정해짐]** `_`가 함수를 만나는 곳은 `Fn(_, ..) -> _`로 읽는다. 본문이 lambda를 내놓는 `_`와, 본문이 부르는 parameter의 `_`가 그렇다. 안쪽의 `_`는 다시 본문이 정한다. (경계의 선언)
-  - 근거(함수 값은 그대로 `_`를 채울 수 없다): closure가 capture한 노드는 본문의 노드이므로 밖에서 부르면 쓰는 곳과 본문이 노드를 공유하게 되고, 호출마다 lambda의 본문을 복사해 풀면 쓰는 곳이 본문을 다시 푸는 것이 된다. 선언에 적을 수 있는 함수의 타입은 함수 타입뿐이다.
+  - 근거(`i32`로 fallback한다): literal은 domain만 기록하고(§5.1), 결과 노드와 `1`의 노드는 한 노드로 합쳐지며(§6.3), 본문만의 풀이에는 쓰는 곳의 upper bound가 없어 3단계로 간다(§5.2).
+  - 근거(hole이 아니다): 선언에서 hole에 걸 수 있는 것은 bound뿐이다. "정수 타입이어야 한다"는 타입에 대한 술어라 bound로 적을 수 없다.
+- **[정해짐]** 본문이 없는 선언(struct의 field, extern의 선언)에는 `_`를 적을 수 없다. 그곳의 타입을 정할 본문이 없다. (경계의 선언)
+- **[정해짐]** 함수 값이 head가 `Fn(A) -> B`로 적힌 노드의 lower bound가 되면, 그 함수 값의 closure마다 본문을 한 번 instantiate한다. parameter는 `A`, 결과는 `B`다. 그 instance는 lambda가 적힌 곳의 풀이 안에서 함께 풀리고, capture에 관계를 기록하는 것은 §8과 같다. 그 뒤로 그 값의 타입은 `Fn(A) -> B`이고, 어느 closure였는지는 타입에 없다. (경계의 선언)
+  - 그런 노드는 결과 타입에 함수 타입이 적힌 `fn`과 method의 결과 노드, 그리고 함수 타입이 적힌 `fn`, method, extern fn의 parameter다.
+  - 따라 나오는 것: 그 값은 호출마다 instantiate되지 않는다. 한 가지 타입으로만 부를 수 있다.
+- **[정해짐]** `_`의 노드의 lower bound가 함수 값이거나 `_`의 노드가 본문에서 호출의 callee이면, 그 `_`는 `Fn(_, ..) -> _`로 적힌 것과 같다. 안의 `_`도 본문만의 풀이에서 정해진다. (경계의 선언)
+  - 근거(함수 값은 그대로 `_`를 채울 수 없다): closure가 capture한 노드는 본문의 노드이므로, 그 함수 값을 쓰는 곳에서 부르면 쓰는 곳과 본문이 노드를 공유한다. 호출마다 그 lambda의 본문을 복사해 풀면 본문이 쓰는 곳마다 다시 풀린다. 선언에 적을 수 있는 함수의 타입은 함수 타입뿐이다.
 
   | 본문 | `_` |
   |---|---|
@@ -403,12 +419,11 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `fn bad() -> _ { \|o\| o.qty() }`, `qty`의 후보가 여럿 | 본문에서 거절. 함수 타입을 적어야 한다 |
   | `fn step(.., decide: _) { .. create_order(ex, &self.symbol, decide(&t), self.qty) }` | `decide: Fn(&Ticker) -> Side`. 인자에서 `&Ticker`, `create_order`의 parameter에서 `Side` |
 
-- **[정해짐]** 쓰는 쪽에서 `fn`과 method는 extern fn과 같다. 본문이 딸린 extern fn이다. 쓰는 곳은 hole을 새로 만들고, 인자를 넘기고, bound마다 후보 고르기를 한 번 하고, 결과를 받는다(§7). 본문은 보지 않는다. (경계의 선언)
+- **[정해짐]** 쓰는 곳에서 `fn`과 method는 extern fn과 같다. 쓰는 곳에서는 hole이 새로 만들어지고, 인자가 parameter에 넘겨지고, bound가 확인되고, 결과의 타입이 그 식의 타입이 된다(§7). (경계의 선언)
   - 선언에 `_`가 없으면 서로 부르는 `fn`과 method도 적힌 signature로 부르므로 묶음이 필요 없다. 묶음은 `_`가 있을 때만 생긴다.
-- **[정해짐]** bound를 어긴 거절은 어긴 쪽을 가리키고, 어긴 bound를 말한다. 쓰는 곳이 bound를 어기면 그곳이고, 본문이 bound에 없는 것을 쓰면 본문이다. 다른 쪽의 본문 안을 가리키지 않는다. (struct와 impl)
-- **[정해짐]** lambda는 §8 그대로다. 선언이 없고, 요구는 본문에서 나오며, 호출마다 검사된다. (경계의 선언)
+- **[정해짐]** bound에 대한 거절의 위치는 bound를 만족하지 않은 쪽이고, 거절은 그 bound를 이름한다. 쓰는 곳이 bound를 만족하지 않으면 그 쓰는 곳이고, 본문이 bound에 없는 것을 쓰면 본문이다. (struct와 impl)
 - **[미정]** impl block에 적지 않아도 struct의 bound를 요구된 것으로 보는가. Rust의 implied bounds(RFC 2089)가 같은 주제다.
-- **[정해짐]** 쓰는 곳에서 bound `f(A₁, …, Aₙ) -> R` 하나를 확인하는 것은 인자 타입이 `A₁ … Aₙ`인 `f`의 호출 하나를 확인하는 것이다. 후보는 인자로 고르고(§7.4), 고른 후보에 bound가 있으면 그것도 같은 방법으로 확인한다. 같은 요구(이름과 인자 타입이 같은 것)는 한 번만 확인한다. (경계의 선언)
+- **[정해짐]** 쓰는 곳에서 bound `f(A₁, …, Aₙ) -> R` 하나를 확인하는 것은 인자 타입이 `A₁ … Aₙ`인 `f`의 호출 하나를 확인하는 것이다. 후보는 인자로 고르고(§7.4), 고른 후보에 bound가 있으면 그것도 같은 방법으로 확인한다. 같은 요구는 한 번만 확인한다. (경계의 선언)
   - bound의 결과 타입은 인자가 정한다. 결과만 다른 후보들 가운데 고르지 않기 때문이다(§7.4).
 - **[정해짐]** bound로 적을 수 있는 것에는 제한이 둘 있다. bound의 결과 타입에는 제한이 없다. (경계의 선언)
   1. bound의 인자 타입 각각은 type parameter 하나(`T`), 그것에 reference를 붙인 것(`&T`, `&mut T`), type parameter가 전혀 없는 타입 가운데 하나다.
@@ -421,8 +436,8 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `fn chain<T, U>(x: T) where wrap(&T) -> U, chain(U) -> ()` | 제한 2를 어긴다. `U`는 `wrap`의 결과로만 정해지고, `wrap`이 `Vec<T>`를 돌려주면 요구가 끝없이 커진다 |
   | `fn print_all<C, I, X>(c: &C) where iter(&C) -> I, next(&mut I) -> Option<X>, show(&X) -> String` | 제한 2를 어긴다. `I`와 `X`가 parameter의 타입에 나오지 않는다 |
 
-  - 근거(확인이 끝난다): 쓰는 곳에서 parameter의 타입에 나오는 type parameter는 넘겨진 인자의 타입의 part로 정해진다. 두 제한에 따라 bound가 요구하는 호출의 인자 타입은 그 part이거나, 거기에 reference를 붙인 것이거나, 선언에 적힌 닫힌 타입이다. 고른 후보에도 같은 논증이 적용되므로, 요구가 이어져도 인자 타입은 처음 넘겨진 타입들의 part와 선언들에 적힌 타입을 벗어나지 않는다. 그런 타입과 이름이 유한하므로 서로 다른 요구가 유한하다. §6.4의 깊이 논증과 같은 꼴이고, System O가 종료를 위해 두는 제한과 같은 종류다.
-  - 치르는 값: 넷째 줄처럼 한 bound의 결과를 다른 bound의 인자로 이어 가는 요구(Rust의 associated type에 거는 bound)를 적을 수 없다. 컨테이너와 순회를 일반적으로 다루는 코드는 host가 extern fn으로 준다. 이 제한은 나중에 풀 수 있고, 풀면 통과하는 프로그램이 늘 뿐이다.
+  - 근거(확인이 끝난다): 쓰는 곳에서 parameter의 타입에 나오는 type parameter는 넘겨진 인자의 타입의 part로 정해진다. 두 제한에 따라 bound가 요구하는 호출의 인자 타입은 그 part이거나, 거기에 reference를 붙인 것이거나, 선언에 적힌 type parameter 없는 타입이다. 고른 후보에도 같은 논증이 적용되므로, 요구가 이어져도 인자 타입은 처음 넘겨진 타입들의 part와 선언들에 적힌 타입을 벗어나지 않는다. 그런 타입과 이름이 유한하므로 서로 다른 요구가 유한하다. §6.4의 깊이 논증과 같은 꼴이고, System O가 종료를 위해 두는 제한과 같은 종류다.
+  - 따라 나오는 것: 넷째 줄처럼 한 bound의 결과를 다른 bound의 인자로 이어 가는 요구(Rust의 associated type에 거는 bound)를 적을 수 없다. 컨테이너와 순회를 일반적으로 다루는 코드는 host의 extern fn으로 둔다. 이 제한은 나중에 풀 수 있고, 풀면 통과하는 프로그램이 늘 뿐이다.
   - 받은 말: 함수의 값으로 전달되는 함수에 대한 제약은 어렵고, 거기가 진짜 고차다. bound로 적지 않는다.
 - **[미정]** 자기 자신을 담는 struct. 선언이 field의 타입을 적으므로 `struct Node<T> { value: T, next: Option<Node<T>> }`의 타입 `Node<u8>`은 유한하다. 받아들일지는 정하지 않았다. 받은 말: 재귀하는 구조는 extern 타입으로 만드는 것이 의도였다.
 - **[미정]** 문법.
@@ -430,36 +445,37 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 ## 10. brand, scope, context
 
 - **[정해짐]** brand는 branded type이다(Rust의 HRTB를 쓴 GhostCell). extern 타입의 part이고, 모든 extern 타입에 있는 것은 아니다. 중요한 것은 hole이 있고 그 hole에서 brand가 같은가다. (context와 brand)
-- **[정해짐]** brand는 use에서 만들어지고, 그 use가 있는 scope에 속한다. brand는 생성자다. brand가 놓이는 노드의 domain은 §5.1에 있다. (context와 brand)
-  - brand가 자기 scope 밖으로 나가면 거절이다. 바깥 scope의 노드의 domain에는 안쪽에서 만든 brand가 없다. `let x; { let h = open(1); x = Some(h); }`에서 `open<B>: u8 -> Handle<; B>`이면, payload끼리 lower bound 관계이고, `Handle`이 opaque라 두 brand part가 같은 노드가 되며(§4.2), 그 노드의 domain은 바깥 scope의 것이다.
-  - 근거(거절이 반드시 난다): brand는 항상 extern 타입의 part이고 extern 타입은 opaque이므로, 값이 바깥 scope로 가는 길에는 brand의 노드가 바깥 scope의 노드와 같은 노드가 되는 지점이 있다.
+- **[정해짐]** brand는 쓰는 곳에서 만들어지고, 그 쓰는 곳이 있는 scope에 속한다. brand는 생성자다. brand가 놓이는 노드의 domain은 §5.1에 있다. (context와 brand)
+  - brand가 자기 scope 밖의 노드의 타입에 나타나면 거절이다(escape). 바깥 scope의 노드의 domain에는 안쪽에서 만든 brand가 없다. `let x; { let h = open(1); x = Some(h); }`에서 `open<B>: u8 -> Handle<; B>`이면, payload끼리 lower bound 관계이고, `Handle`이 opaque라 두 brand part가 같은 노드가 되며(§4.2), 그 노드의 domain은 바깥 scope의 것이다.
+  - 근거(거절이 반드시 난다): brand는 항상 extern 타입의 part이고 extern 타입은 opaque이므로, 그 값이 바깥 scope의 노드의 lower bound가 되면 brand의 노드가 바깥 scope의 노드와 같은 노드가 된다.
   - 서로 다른 brand는 하나가 되지 않는다. 한 노드에 두 brand가 적히면 join이 없어 mismatch다(§4.1).
   - 하나가 된 두 노드가 바깥쪽 scope에 속한다는 것은 규칙으로 두지 않는다. 두 scope에서 모두 보이는 brand는 둘을 함께 감싸는 scope에서 보이는 brand와 같으므로, domain의 교집합(§5.1)이 그것이다.
   - domain은 scope 하나로 적는다. 교집합은 두 scope를 함께 감싸는 가장 안쪽 scope이고(`Scopes::outer`), domain 안인가는 노드의 scope가 brand의 scope 안에 있는가다(`Scopes::lies_within`).
 - **[정해짐]** scope는 거절에만 쓰인다. `{ }`, `if`, `match`의 scoping을 포함해 나머지는 타입 시스템의 말로 환원된다. (context와 brand)
-- **[정해짐]** lambda의 본문에서 만든 brand는 그 lambda의 scope에 속한다. 그 brand가 붙은 값을 lambda의 결과로 돌려주면 호출한 쪽에서 거절된다. GhostCell에서 token이 closure 밖으로 나가지 못하는 것과 같다. (context와 brand)
+- **[정해짐]** lambda의 본문에서 만든 brand는 그 lambda의 scope에 속한다. 그 brand가 붙은 값을 lambda의 결과로 돌려주면 그 호출에서 거절된다. GhostCell에서 token이 closure 밖으로 나가지 못하는 것과 같다. (context와 brand)
 - **[정해짐]** `@context = 0;`은 context 타입인 extern fn의 parameter에 `0`을 넣는 것과 같다. (context와 brand)
 
 ## 11. `as`, `e?`
 
 - **[정해짐]** `as`의 의도는 국소 추론을 미리 해서 타입을 정하는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`가 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. (`as _`)
-- **[정해짐]** `as _`는 `identity(v: T) -> T { v }`와 같되, 결과 쪽의 bound가 인자 쪽으로 전파되지 않는다. 대안을 고르는 노드가 아니고 따로 규칙이 필요하다. `pick2(0 as _, y)`에서 `0`은 upper bound에 의존하지 않고 `i32`로 정해지고, 답은 거절이다. `_`만 허용한다. (`as _`)
+- **[정해짐]** `as`에 적을 수 있는 것은 지금은 `_`뿐이다. `as`의 노드는 대안을 고르는 노드가 아니다. (`as _`)
 - **[정해짐]** `e as τ`의 노드 O는 `e`의 노드 I와 다른 노드이고, 타입의 모든 깊이에서 그렇다. I는 타입이 `τ`인 parameter에 넘겨지듯 넘겨지고(§7.3), 그 결과가 O의 lower bound다. `τ`에 적힌 부분은 I의 upper bound이고 `_`는 hole이다. O는 I의 upper bound가 아니다: I는 O에 의존하지 않고, 둘은 §6.3으로 합쳐지지 않는다. (`as _`)
+  - 받은 말: `as _`는 `identity(v: T) -> T { v }`와 같되, 결과 쪽의 bound가 인자 쪽으로 전파되지 않는다.
   - O는 lower bound로 정해지는 노드이므로, O가 쓰이는 곳에서 coercion과 conversion이 적용될 수 있다(§5.2).
-  - 근거(안쪽이 바깥을 보면 안 된다): 바깥의 upper bound가 안쪽에 닿으면 `pick2(0 as _, y)`의 `0`이 `u8`이 되어 통과한다. 받은 답은 거절이다.
+  - 근거(O는 I의 upper bound가 아니어야 한다): O의 upper bound가 I의 upper bound가 되면 `pick2(0 as _, y)`의 `0`이 `u8`이 되어 통과한다. 받은 답은 거절이다.
 
   | 프로그램 | 결과 |
   |---|---|
   | `pick2(0 as _, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | 거절. `0`은 upper bound가 없어 `i32`이고, 두 후보가 모두 제거된다 |
-  | `let a = Vec::new() as Vec<u8>;` | `a`는 `Vec<u8>`. 적힌 타입이 안쪽의 upper bound다 |
+  | `let a = Vec::new() as Vec<u8>;` | `a`는 `Vec<u8>`. 적힌 타입이 I의 upper bound다 |
   | `let a; h(&a); g(&a as _);`, `h(&Vec<u8>)`, `g(&[u8])` | 통과. `a`는 `h`의 `Vec<u8>`이고, `&a as _`는 `&Vec<u8>`이며, `g`에서 `as_slice`가 적용된다 |
   | `let a; g(&a); h(&a as _);` | 거절. `a`는 `g`의 `[u8]`이고, `&[u8]`에서 `&Vec<u8>`로 가는 변환이 없다 |
 
-- **[미정]** opaque한 생성자 아래에서 I의 part와 O의 part의 관계. §4.2대로면 같은 노드이고, 그러면 O가 쓰이는 곳이 그 part를 거쳐 I에 닿는다. "모든 깊이에서 둘로 나눈다"와 맞추는 방법을 정하지 않았다.
+- **[미정]** opaque한 생성자 아래에서 I의 part와 O의 part의 관계. §4.2대로면 같은 노드이고, 그러면 O의 upper bound가 그 part의 upper bound가 되고, 그 part는 I의 part다. "모든 깊이에서 둘로 나눈다"와 맞추는 방법을 정하지 않았다.
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
 - **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`가 오류로 나가는 곳은 본문의 결과 노드의 오류 부분에 lower bound를 더하고, 그 lower bound들의 `Error`는 join으로 variant가 합쳐진다(§4.1). (`e?`)
   - 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.2). 선언이 없는 본문(lambda, script)에서는 오류의 타입이 나가는 곳들이 모여서 만들어진다. 선언이 있는 `fn`과 method에서는 결과 타입의 그곳에 `_`를 적는다(§9).
-- **[정해짐]** `e?`가 오류 `x`로 나가는 곳은 결과 노드에 `Result<?, T>`를 lower bound로 더하는 것이고, 나머지는 join이 한다. `T`는 `x`의 타입에 이름이 있는가로 갈린다. (`e?`)
+- **[정해짐]** `e?`가 오류 `x`로 나가는 곳이 결과 노드에 더하는 lower bound는 `Result<?, T>`다. `T`는 `x`의 타입에 이름이 있는가로 갈린다. (`e?`)
 
   | `x`의 타입 | `T` |
   |---|---|
@@ -471,10 +487,10 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   |---|---|
   | `ParseErr`, `IoErr` | variant가 `ParseErr(..)`, `IoErr(..)`인 `Error` |
   | `i32`, `i32` | `Error<i32>` |
-  | `i32`, `u8` | mismatch. 이름이 없는 타입은 같은 part에서 만난다 |
+  | `i32`, `u8` | mismatch. `Error<i32>`와 `Error<u8>`의 part가 같은 key다 |
   | `i32`, `ParseErr` | mismatch. 생성자가 다르다(§4.1) |
 
-- **[미정]** desugar한 꼴. 논의된 안: `match e { Ok(v) => v, Err(x) => return Err(lift(x)) }`이고, `lift`는 `x`의 생성자를 읽어 위 표의 줄을 고르는 노드다(§7.1). `?`는 결과 노드를 읽지 않는다.
+- **[미정]** desugar한 꼴. 논의된 안: `match e { Ok(v) => v, Err(x) => return Err(lift(x)) }`이고, `lift`는 `x`의 생성자에 의존해 위 표의 줄을 고르는 노드다(§7.1). `?`의 판정은 결과 노드에 의존하지 않는다.
 - **[미정]** `x`가 생성자를 갖지 않을 때. 나가는 곳이 자기 자신을 부르는 호출의 `f()?`뿐인 본문이 이 경우다(§7.1의 `let x; x = x.clone();`과 같은 꼴).
 - **[미정]** `?`가 `Option`에도 쓰이는가.
 
@@ -489,7 +505,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 논증하지 않았거나 손으로만 따라간 것이다. 모델에서 확인한다.
 
 - **[미정]** §6.4의 질의를 매번 통과하면 결정이 끝난다는 것.
-- **[미정]** §6.4의 질의에서 완전히 결정된 노드를 빼도 되는가. 완전히 결정된 노드의 lower bound와 part가 모두 완전히 결정되어 있다는 전제를, 2단계로 정해지는 노드가 끼는 경우에 확인하지 않았다. 결정되었지만 완전히 결정되지는 않은 노드는 순환 위에 있을 수 있어 빼지 못한다.
+- **[미정]** §6.4의 질의에서 완전히 결정된 노드를 빼도 되는가. 완전히 결정된 노드의 lower bound와 part가 모두 완전히 결정되어 있다는 전제를, 2단계로 정해지는 노드가 있는 경우에 확인하지 않았다. 결정되었지만 완전히 결정되지는 않은 노드는 순환 위에 있을 수 있어 빼지 못한다.
 - **[미정]** §6.3의 합치기와 "생성자를 갖는다"의 순서. "생성자를 갖는다"는 lower bound 관계만 따라 정의하고 합치기는 거기에 넣지 않는다. `x`가 adjustment가 기록하는 upper bound에 의존하므로 adjustment가 `x`의 SCC보다 먼저 정해진다고 보았다.
 - **[미정]** 값을 따라 자기 자신에 이르는 재귀의 거절이 §6.5에서 나오는가. `f = f(..)`에서 호출은 `f`의 member에 의존하고, member는 head의 나머지라 `f`의 lower bound가 모두 정해져야 하는데, 그 lower bound에 호출의 결과가 있다.
 - **[미정]** §8의 표의 결과. 손으로 따라간 것이다.
