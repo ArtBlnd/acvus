@@ -18,7 +18,7 @@
 | 타입 | head 하나와, head의 key마다 있는 part로 이루어진 것. |
 | head | 타입에서 part를 뺀 것. 타입을 트리로 보면 그 root다. 생성자와 나머지로 나뉜다. |
 | 생성자 | head에서 join이 바꾸지 못하는 부분. reference, `Vec`, object, `u8`. |
-| head의 나머지 | head에서 join이 합치는 부분. reference가 `&mut`인가 `&`인가, object의 field, 함수 값의 closure. |
+| head의 나머지 | head에서 join이 합치는 부분. reference가 `&mut`인가 `&`인가, object의 field, 함수 값의 closure, `Error`의 variant. |
 | part | head의 key 하나에 있는 타입. `&T`의 part는 `T`다. `Option<T>`의 part는 `T`이고 그 key는 `Some`의 payload다. variant는 key이고 노드가 아니다. |
 | 깊이 | 타입을 트리로 볼 때의 높이. |
 | 노드 | type variable 하나. head가 정해질 대상이다. store의 class다. |
@@ -48,6 +48,7 @@
 | bound를 받는 capture | template 안에 그 capture와 일반화되는 노드 사이의 관계가 있는 capture. `\|x\| last = Some(x)`의 `last`는 받고, `\|y\| f(y)`의 `f`는 callee일 뿐이라 받지 않는다. |
 | bound | `where` 절에 적힌 요구. 꼴은 있어야 하는 함수의 signature다. |
 | rigid한 타입 | 본문 쪽에서 본, 선언된 type parameter나 parameter의 타입. 어떤 타입인지 알려지지 않았고, 그 타입에 대해 쓸 수 있는 것은 bound에 적힌 것뿐이다(rigid type variable, skolem). bound가 없으면 그 타입의 값은 옮기고 담을 수만 있다. |
+| 본문의 결과 노드 | 본문에서 나가는 값이 lower bound로 모이는 노드. 나가는 곳은 마지막 식, `return e`의 `e`, `e?`의 오류다. template에서는 instance마다 하나다. |
 | 받은 말과의 대응 | join 관계 = lower bound 관계. 닿는다 = 대입 가능하다. 닿는 순서 = 등급. casting = conversion. structural = transparent. generic은 invariant다 = extern 타입은 opaque다(§4.2). LUB는 없다 = upper bound의 head들은 join되지 않는다(§5.2). 겉이 먼저 = part는 그것을 가진 노드에 의존한다(§6.1). 구조는 순환할 수 있고 한 번에 정해진다 = 서로 의존하는 노드들을 SCC로 한 번에 정한다(§6.2). 2 phase로 instantiate된다 = template을 만들어 두고, 호출마다 복사한다(§8). 굳히기 = generalization. 교집합으로 합쳐진다 = 함수 값의 join과, member마다의 instantiate(§4.1, §8). |
 
 ## 2. 요구
@@ -82,6 +83,7 @@
   | `&mut`과 `&` | `&` |
   | object와 object | field의 합집합 |
   | 함수 값과 함수 값 | closure의 합집합 |
+  | `Error`와 `Error` | variant의 합집합 |
   | `!`와 h | h. `!`가 가장 작은 원소다 |
 
 - **[정해짐]** 노드의 생성자는 lower bound 하나의 생성자가 정해지면 정해진다. head의 나머지는 lower bound가 모두 정해져야 정해진다. (함수)
@@ -396,7 +398,18 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 - **[미정]** opaque한 생성자 아래에서 I의 part와 O의 part의 관계. §4.2대로면 같은 노드이고, 그러면 O가 쓰이는 곳이 그 part를 거쳐 I에 닿는다. "모든 깊이에서 둘로 나눈다"와 맞추는 방법을 정하지 않았다.
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
-- **[미정]** `e?`를 desugar한 꼴. 목표 문서의 O25에 안이 있다.
+- **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`가 오류로 나가는 곳은 본문의 결과 노드의 오류 부분에 lower bound를 더하고, 그 lower bound들의 `Error`는 join으로 variant가 합쳐진다(§4.1). (`e?`)
+  - 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.2). 반환 타입의 주석이 없으므로 오류의 타입은 나가는 곳들이 모여서 만들어진다.
+- **[미정]** desugar한 꼴과 감싸는 규칙. 논의된 안: `match e { Ok(v) => v, Err(x) => return Err(lift(x)) }`이고, `lift`는 `x`의 생성자를 읽는 대안을 고르는 노드다(§7.1). `?`는 결과 노드를 읽지 않는다. 대안은 목표 문서 O25의 표다.
+
+  | `x`의 생성자 | 결과의 오류에 들어가는 것 |
+  |---|---|
+  | 이름이 있는 타입 `N`(enum, struct, extern 타입) | variant가 `N(x)` 하나인 `Error` |
+  | `Error` | 그 `Error` 그대로 |
+  | 이름이 없는 타입(`i32` 등) | `Error<x>`. variant가 있는 `Error`와 생성자가 다르다 |
+
+- **[미정]** `x`가 생성자를 갖지 않을 때. 나가는 곳이 자기 자신을 부르는 호출의 `f()?`뿐인 본문이 이 경우다(§7.1의 `let x; x = x.clone();`과 같은 꼴).
+- **[미정]** `?`가 `Option`에도 쓰이는가.
 
 ## 12. 거절의 보고
 

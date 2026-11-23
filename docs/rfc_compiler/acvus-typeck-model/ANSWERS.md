@@ -77,6 +77,11 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 
 의도는 국소 추론을 미리 해서 타입을 정하자는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`의 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. `as`라는 문법의 의미론을 확장하면 그렇다.
 
+## `e?`
+
+- `e?`에서 정해야 하는 것은 desugar한 꼴보다는, return type의 type variable을 어떻게 다룰 것인가에 가깝다.
+- `?`에는 `Error`라는 센티널 타입이 하나 있다(lang item). 그 `Error` 위에 lower bound가 계속 들어와 enum의 variant로 합쳐진다.
+
 ## reference
 
 - `&T`에는 Send, Sync 같은 것이 붙지 않는다. 동시성 프리미티브가 아예 없어서 그런 의미론이 없다.
