@@ -136,10 +136,6 @@
 
 ### 5.1 노드 하나의 결정
 
-- **[정해짐]** lower bound들의 head는 join으로 하나가 된다. coercion이 아니다. join이 없으면 type mismatch다. (풀이)
-  - 근거(한 번에 결정된다): join은 두 head에 대해 하나이거나 없고, 어떤 순서로 합쳐도 같다. 고를 것이 없으므로 되돌릴 일이 없다.
-- **[정해짐]** 노드의 생성자는 lower bound 하나의 생성자가 정해지면 정해진다. head의 나머지는 lower bound가 모두 정해져야 정해진다. (함수)
-  - 근거: join은 생성자가 같을 때만 있으므로, 다른 lower bound의 생성자가 다르면 거절된다.
 - **[정해짐]** 노드는 순서가 있는 세 단계로 정해진다. 교집합이 아니다. 단계마다 결과는 셋 중 하나다: 하나로 정해질 수 있으면 정한다. 하나로 정해질 수 없으면 거절한다. 그 단계의 입력이 없으면 다음 단계로 간다. (풀이, coercion과 conversion)
 
   | 단계 | 입력 | 정한다 | 거절한다 | 다음 단계로 |
@@ -151,6 +147,10 @@
   - 1단계로 정해지는 노드는 upper bound에 의존하지 않는다.
   - `pick(0)`에서 후보가 `(i32)`, `(u8)`이면 `0`은 upper bound가 둘이라 2단계에서 거절이고, 3단계로 가지 않는다. (fallback)
 
+- **[정해짐]** lower bound들의 head는 join으로 하나가 된다. coercion이 아니다. join이 없으면 type mismatch다. (풀이)
+  - 근거(한 번에 결정된다): join은 두 head에 대해 하나이거나 없고, 어떤 순서로 합쳐도 같다. 고를 것이 없으므로 되돌릴 일이 없다.
+- **[정해짐]** 노드의 생성자는 lower bound 하나의 생성자가 정해지면 정해진다. head의 나머지는 lower bound가 모두 정해져야 정해진다. (함수)
+  - 근거: join은 생성자가 같을 때만 있으므로, 다른 lower bound의 생성자가 다르면 거절된다.
 - **[정해짐]** 2단계에서 upper bound의 head들은 join되지 않고 같아야 한다. `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 노드는 거절이다. 이것은 head가 적힌 upper bound끼리의 규칙이다. head가 적히지 않은 upper bound와는 한 노드가 된다(§5.5). (풀이, coercion과 conversion)
 - **[정해짐]** 2단계로 정해진 노드에는 coercion과 conversion이 적용되지 않는다. upper bound로 conversion되는 타입을 찾아 그 노드의 타입으로 정하지 않는다. `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이면 `as_slice`가 있어도 `a`는 거절이다. (coercion과 conversion)
 
@@ -257,7 +257,7 @@
 
 ## 6. 호출
 
-receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것이다.
+대안을 고르는 노드는 넷이다: receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기.
 
 - **[정해짐]** 이 노드들의 조건은 receiver와 인자의 노드 가운데 생성자를 갖는 것의 생성자를 이름한다. 그 노드의 결정에 의존하면 그 노드와 서로 의존한다(§6.2의 근거). (풀이, 함수)
 
@@ -469,7 +469,6 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 ### 8.6 호출과 묶음
 
 - **[정해짐]** 호출에서 `fn`과 method는 extern fn과 같다. hole이 새로 만들어지고, 인자가 parameter에 넘겨지고, bound가 확인되고, 결과의 타입이 그 호출의 타입이 된다(§6). (경계의 선언)
-  - 선언에 `_`가 없으면 서로 부르는 `fn`과 method도 적힌 signature로 부르므로 묶음이 필요 없다. 묶음은 `_`가 있을 때만 생긴다.
 - **[정해짐]** `fn`과 method의 호출은 `_`를 채운 선언만으로 관계를 기록한다. 호출과 본문은 노드를 공유하지 않고, 본문은 호출마다 다시 풀리지 않는다. (경계의 선언)
   - 근거: 노드를 공유하면 호출의 결과의 upper bound가 본문의 노드의 upper bound가 된다. `fn pick(&self, x: _) -> _ { log_u8(x); x }`를 `take16(p.pick(v))`로 쓰면 `x`의 upper bound가 `u8`과 `u16` 둘이 되고, 거절의 원인에 본문이 들어간다. `u8`을 `u16`에 넘긴 것은 호출이다.
   - 본문이 `_`가 있는 다른 함수를 부르면 불리는 함수의 `_`를 먼저 채운다. 선언에 `_`가 없는 함수는 순서와 무관하다.
