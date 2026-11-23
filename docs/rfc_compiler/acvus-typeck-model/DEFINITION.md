@@ -41,6 +41,8 @@
 | scheme | lambda 본문의 타입을, 풀리지 않은 제약과 함께 일반화한 것(constrained type scheme). |
 | instantiate | scheme의 instance를 호출하는 쪽에 만드는 것. |
 | instance | instantiate가 만든 노드들. |
+| closure | lambda의 텍스트와 그것이 capture한 노드의 묶음. |
+| 일반화되는 노드 | lambda 본문의 노드 가운데 instance마다 새로 만들어지는 것(§9). |
 | 완전히 결정된 | 노드가 결정되었고, 그 part도 모두 완전히 결정되었다는 것. |
 
 ## 2. 범위와 요구
@@ -251,7 +253,16 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** 값을 따라 자기 자신에 이르는 재귀는 거절해도 된다. 받아들이는 범위가 좁은 것은 상관없다. (풀이)
   - 논의된 안: 따로 둔 규칙 없이 §6.4에서 나온다. `f = f(..)`에서 호출은 `f`의 member(어느 closure인가)에 의존하고, member는 head의 나머지라 `f`의 lower bound가 모두 정해져야 하는데, 그 lower bound에 호출의 결과가 있다.
 - **[정해짐]** 본문의 노드 가운데 parameter와 이어진 것만 instance마다 복사하고, 나머지는 바깥 그래프에 한 번 둔다. parameter와 이어지지 않은 것은 lambda 안에 있어도 바깥에 쓴 것과 같다. 그래서 그 부분의 오류는 호출이 없어도 그 자리에서 한 번 난다. `let f = || 1; take16(f()); take32(f());`는 `1`이 바깥의 노드 하나라서 거절이다. (lambda)
-- **[미정]** "parameter와 이어져 있다"의 정의. 논의된 안: 본문이 만든 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 하는 그래프에서, parameter 노드와 같은 연결 요소에 있다. capture한 노드는 정점이 아니다. 이런 노드를 일반화되는 노드라고 부른다.
+- **[정해짐]** 본문의 그래프는 본문이 만든 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 한다. 간선에 방향은 없다. capture한 노드는 바깥의 것이라 정점이 아니다. **일반화되는 노드**는 본문의 그래프에서 parameter 노드와 같은 연결 요소에 있는 노드다. (lambda)
+
+  `let f = |x| { let k = 1; let y = x * scale; log(k); y };`에서 `x`, `*`의 호출, `y`, 결과는 일반화되는 노드다. `scale`은 capture다. `k`, `1`, `log`의 호출은 `x`와 이어지지 않아 바깥에 하나 있다. 본문이 `(y, k)`를 돌려주면 tuple이 `y`와 `k`를 part로 가져 `k`와 `1`도 일반화된다.
+  - 근거(방향을 두지 않는다): 타입의 정보는 lower bound에서 위로도(1단계), upper bound에서 아래로도(2단계) 간다.
+  - 근거(어떻게 나누어도 틀린 프로그램이 통과하지 않는다): 복사하지 않아도 되는 노드를 복사하면 instance마다 따로 정해질 뿐이다. 복사해야 할 노드를 공유하면 모든 instance의 bound가 한 노드에 모여 더 거절될 뿐이다. 이 정의가 정하는 것은 어느 프로그램이 통과하는가와 오류가 어디서 나는가다.
+  - 일반화되는 노드와 관계로 이어진 노드는 모두 일반화되므로, 바깥에 둔 본문의 노드는 instance와 관계가 없다. instance에서 bound를 받는 바깥 노드는 capture뿐이다.
+  - 치르는 값: parameter의 타입과 무관한 노드도 이어져 있으면 복사된다(위의 `k`).
+- **[정해짐]** lambda 식의 노드는 그 lambda가 capture한 노드와 이어져 있다. 그래서 바깥 lambda의 일반화되는 노드를 capture한 안쪽 lambda의 식은 일반화되는 노드이고, 바깥의 instance마다 복사된다. 복사된 노드는 그 instance의 노드를 capture한 새 closure다. 그런 capture가 없는 안쪽 lambda는 바깥에 하나 있다. (lambda)
+  - 근거: `let outer = |x| { let inner = |y| x + y; inner(1) };`에서 `x`는 `outer`의 instance마다 다른 노드다. `inner`의 closure가 하나뿐이면 그것이 capture한 `x`가 어느 instance의 것인지 정할 수 없다.
+- **[정해짐]** closure는 lambda의 텍스트와 capture한 노드의 묶음이다. 함수 값의 head의 member가 가리키는 것이 이것이다. (lambda)
 - **[정해짐]** instance가 기록하는 관계는 capture한 노드의 bound가 된다. `let mut last = None; let remember = |x| last = Some(x); remember(1u8);`에서 `last`는 `Option<u8>`이다. `let mut out = Vec::new(); let push = |x| out.push(x); push(1u8);`은 통과하고 `out`은 `Vec<u8>`이다. (lambda)
   - 근거: 타입 주석이 없으므로, closure가 capture의 타입을 정하지 못하면 closure 안에서만 쓰이는 변수는 타입을 얻을 길이 없다.
   - 치르는 값: capture에 모인 bound가 mismatch일 때 원인은 모인 것 전부다. 그리고 capture한 노드가 호출에 의존한다(아래).
@@ -276,7 +287,6 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `let h = if c { \|x\| 0u8 } else { \|x\| "a" };` | 부르지 않아도 mismatch로 거절 | 부르지 않으면 통과. 부르면 그 호출의 결과에서 mismatch |
 
 - **[정해짐]** 만나는 두 lambda의 결과는 호출 없이 비교되지 않는다. `if c { |x| 0u8 } else { |x| "a" }`는 두 결과가 각각 바깥의 노드(`u8`, `&str`)이고 둘 사이에 관계가 없다. 부르는 호출이 있으면 그 결과에서 mismatch다. (lambda)
-- **[미정]** lambda 안의 lambda. 안쪽 lambda가 바깥 lambda의 일반화되는 노드를 capture할 때, 안쪽 closure가 바깥의 instance마다 따로 있는가.
 
 ## 10. 거절, brand와 scope
 
