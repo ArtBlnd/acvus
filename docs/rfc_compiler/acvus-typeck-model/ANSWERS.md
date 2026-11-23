@@ -138,6 +138,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 - 이렇게 하면 함수의 값으로 전달되는 함수에 대한 제약은 어렵다. 여기가 진짜 고차다.
 - 이렇게 가 본다: impl block에 함수 제약(있어야 하는 함수의 signature)을 붙일 수 있다. 이것만으로도 많은 문제가 풀릴 것 같다. signature의 집합에 이름을 붙이는 것은 사실상 sugar라서 괜찮다. lambda는 use case 자체가 괜찮다(그대로 둔다). 함수 본문에서 제약을 가져오는 것보다 이것이 더 편할 것이고, 기존 방식보다 좁으므로 이것도 걱정되지 않는다.
 - impl block에만 붙이는 것으로는 안 될 것 같다. 그러면 struct도 선언해야 한다. struct 안의 field도 선언적이고, 마찬가지로 직접 where 절로 bound를 가져야 한다.
+- where는 struct와 impl block 둘 다에 있어야 한다. impl block의 where는 함수의 parameter 부분에 제약을 넣을 수 있다. 당연하지만 struct가 요구하는 제약은 impl block에서도 요구해야 한다. 그것을 기본으로 요구하게 할지(적지 않아도 요구된 것으로 볼지)는 나중에 결정한다.
 
 ## fallback
 
