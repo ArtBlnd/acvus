@@ -44,6 +44,7 @@ coercion이든 conversion이든 타입이 완전히 정해진 다음에 적용�
 
 - `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이고 `as_slice: &Vec<T> → &[T]`가 있어도 `a`는 정해지지 않는다. 불가능하다.
 - `pick(0)`에서 `pick(i32) -> i32`, `pick(String) -> String`이면 정해진다.
+- coercion의 목록은 목표 문서의 것을 그대로 쓴다(`&mut T`에서 `&T`, `!`에서 아무 타입, variant가 더 많은 enum이나 `Error`로, closure가 더 많은 함수 값으로, 함수 값에서 함수 타입으로, `&[T; n]`에서 `&[T]`, object에서 field가 더 적은 것으로). conversion은 선언된 함수이고, 이을 수 있으며, 길이 정확히 하나여야 한다. OK. object의 줄이 join과 방향이 반대인 것은 variance 때문이다. join과 다른 부분이다.
 
 coercion과 conversion은 어려운 것이 아니다. 타입이 다 정해지고 나서 apply를 시도하는 것이 전부이고, 일부러 그렇게 만들었다. lower bound를 먼저 보고, lower bound로 정해지면 upper bound를 보지 않는다. casting이 되는지 안 되는지는 그때의 관심사가 아니다. lower bound를 apply했을 때, 곧 첫 페이즈에 성공하면 그때만 그다음에 upper bound를 보고 coercion과 conversion을 apply해 보려고 시도한다. 그것이 끝이다. upper bound 하나로 정해진 것에는 casting tree가 없고, 거기서부터는 casting 자체가 일어나지 않는다.
 
@@ -67,7 +68,9 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 
 `as Vec<_>`도 같은 원리다. `f(x: T) -> Vec<_> { x }`인 함수이고, 그러면 `x`가 `Vec<_>`의 shape로 미리 정해진다. `as`는 굉장히 단순하게 만들었다.
 
-`as`는 그 타입의 모든 깊이에서 class를 둘로 나누고, 위에서 아래로 lower bound를 갖는다. opaque한 타입의 part도 그렇게 둘로 나뉜다. OK.
+`as`는 그 타입의 모든 깊이에서 class를 둘로 나누고, 위에서 아래로 lower bound를 갖는다.
+
+opaque한 생성자 아래의 part도 그렇게 둘로 나뉜다. OK.
 
 `as`는 공리꼴 같은 것이라 매번 새로운 것이 필요하다. coercion과 conversion의 차이도 그것이다. coercion은 그 cast가 계속 만들어질 수 있는 꼴이고, conversion은 아니다. `as`도 마찬가지다. 그래서 `as Vec<_>` 같은 것은 다시 엄밀하게 정의해야 하는데, 아직 그것은 하지 않는다. `_`만 허용하는 이유다.
 
@@ -82,6 +85,8 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - `e?`에서 정해야 하는 것은 desugar한 꼴보다는, return type의 type variable을 어떻게 다룰 것인가에 가깝다.
 - `?`에는 `Error`라는 센티널 타입이 하나 있다(lang item). 그 `Error` 위에 lower bound가 계속 들어와 enum의 variant로 합쳐진다.
 - `Error<i32>`일 수 있다. 이름이 없는 타입이 (다른 것과 함께) 들어오면 type mismatch가 나야 한다. `a?`에서 `?` 쪽의 type variable은 그냥 `Result<?, T>`를 합치는 판정이다. `i32` 같은 경우는 이름이 겹쳐서 안 된다.
+
+- `e?`에 따로 desugar한 꼴을 정할 것은 아니다. `Result<T, Error<...>>`에서 `Error`의 variant가 해당 타입의 이름으로 계속 생성되는 판정이다.
 - `?`는 일단 `Result`만 한다. `Option`도 어렵지 않을 것이고, 잘 일반화하면 된다.
 
 ## reference
@@ -150,6 +155,8 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - impl의 본문은 한 번 풀어서 signature로 만드는 것이 맞다고 본다. 그러면 그것이 extern fn과 같은가가 핵심 쟁점이다. 같다면 훨씬 쉬워진다. extern fn도 함수를 bound로 요구할 수 있다.
 - 어떤 입력 타입이 정해지면 함수의 출력 타입은 필연적으로 결정되므로, 어느 단계에서든 결정된다. 그렇게 보면 return type은 선언이 필요 없다.
 - 풀린 본문에서, 결과에 닿는 노드가 bound가 없으면 그것도 hole이 되는 쪽이 맞다. 그렇지 않으면 serde 같은 것이 안 된다.
+- 자기 자신을 담는 struct는 받아들인다. 선언이 field의 타입을 적으므로 타입이 유한하고, 크기는 범위 밖이다. OK.
+- struct의 bound는 impl block에 적어야 한다. 적지 않아도 요구된 것으로 보는 것은 나중에 더할 수 있다. OK.
 - 결과에 lambda가 있으면 Rust의 `impl Trait` 같은 것이 필요해서 골치 아프다. (함수 값을 함수 타입으로 바꾸는 안이 논의되었고, 답은 받지 않았다.)
 - 결국 문제는 어디까지 signature에 명시적으로 적어 둘 것인가다. 적는다고 하면 안 적거나 제약이 약한 것을 거부해야 하고, 둘 다 허용하고 framework가 유연하게 푼다고 하면 안 적어도 넓고 적어도 넓어서 이상하다.
 - 이왕 적을 것이면 다 적는 것이 낫다. 왜 일부만 적어야 하는가.
@@ -161,8 +168,6 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - 함수 값이 적힌 함수 타입 `Fn(A) -> B`를 만나면 closure마다 본문을 한 번 instantiate하고, 그 뒤로 그 타입으로 고정한다. 좋다.
 - `_`가 함수를 만나는 곳(본문이 lambda를 내놓는 곳, 본문이 부르는 parameter)을 `Fn(_, ..) -> _`로 읽는 것도 OK다.
 - bound로 적을 수 있는 범위는 제한 둘로 간다. bound의 인자 타입 각각은 type parameter 하나이거나, 그것에 reference를 붙인 것이거나, type parameter가 없는 타입이다. bound의 인자 타입에 나오는 type parameter는 그 선언의 parameter의 타입에 나오는 것이다. 좋다.
-- 자기 자신을 담는 struct는 받아들인다(선언이 field의 타입을 적으므로 타입은 유한하고, 크기는 범위 밖이다). OK.
-- struct의 bound는 impl block에 적어야 한다. 적지 않으면 본문에서 후보가 없어 거절되는 것이 따로 둔 규칙 없이 나온다. OK.
 
 ## fallback
 
