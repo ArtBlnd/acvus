@@ -113,7 +113,7 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - 이름으로 자기 자신에 이르는 재귀는 단형 재귀다. 만나는 lambda는 교집합으로 합쳐지는 것(join)이 맞다. `if c { |x| 0u8 } else { |x| "a" }`가 부르지 않아도 mismatch라는 예전 답은 고집하지 않는다. 부를 때까지 두어도 상관없다.
 - 일반화되는 노드는 본문의 그래프에서 parameter 노드와 같은 연결 요소에 있는 노드다. capture한 노드에서 멈추고, 관계의 방향은 따지지 않는다. lambda 식의 노드는 그 lambda가 capture한 노드와 이어져 있어서, 바깥 lambda의 일반화되는 노드를 capture한 안쪽 lambda는 바깥의 instance마다 새 closure가 된다. closure는 텍스트와 capture한 노드의 묶음이다. OK.
 
-아래는 그 전에 받은 답이고, 일부가 틀렸다고 확인되었다(`let f = || 1; take(f());`의 예). 지금의 정의로 따라간 결과는 `DEFINITION.md` §8의 표에 있다. "밖에서 opaque다"와 "capture가 정해지기 전까지는 instantiate 가능한 상태가 될 수 없다"는 유효하지 않다. instance가 capture에 bound를 주고, instantiate는 capture를 기다리지 않기 때문이다.
+아래는 그 전에 받은 답이고, 일부가 틀렸다고 확인되었다(`let f = || 1; take(f());`의 예). 지금의 정의로 따라간 결과는 `DEFINITION.md` §7의 표에 있다. "밖에서 opaque다"와 "capture가 정해지기 전까지는 instantiate 가능한 상태가 될 수 없다"는 유효하지 않다. instance가 capture에 bound를 주고, instantiate는 capture를 기다리지 않기 때문이다.
 
 - **타입**은 Rust와 달리 brand가 없고, signature로만 보인다.
 - 밖에서 **opaque**다. 밖에서 아무 정보도 얻지 못한다.
@@ -169,7 +169,7 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 
 ## 예
 
-이 절의 예는 예전 답이다. 지금의 정의로 따라간 결과는 `DEFINITION.md` §8의 표에 있고, 첫 세 예는 답이 바뀌었다.
+이 절의 예는 예전 답이다. 지금의 정의로 따라간 결과는 `DEFINITION.md` §7의 표에 있고, 첫 세 예는 답이 바뀌었다.
 
 ```rust
 let f = || 1;
