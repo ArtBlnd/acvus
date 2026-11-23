@@ -35,7 +35,9 @@
 | 대안을 고르는 노드 | 유한한 대안 가운데 하나가 다른 노드에 의존해 정해지는 노드. 정해진 대안이 관계를 기록한다. |
 | 대응하는 노드 | parameter의 타입에서 key들을 따라 닿는 노드에 대해, 인자의 타입에서 같은 key들을 따라 닿는 노드. |
 | scheme | lambda 본문의 타입을, 풀리지 않은 제약과 함께 일반화한 것(constrained type scheme). |
-| instantiate | scheme의 사본을 호출하는 쪽에 만드는 것. |
+| instantiate | scheme의 instance를 호출하는 쪽에 만드는 것. |
+| instance | instantiate가 만든 노드들. |
+| 완전히 결정된 | 노드가 결정되었고, 그 part도 모두 완전히 결정되었다는 것. |
 
 ## 2. 범위와 요구
 
@@ -66,7 +68,7 @@
 
   `if c { Some({x: 10u8}) } else { Some({x: 10u16, y: 10u8}) }`는 `Option`이 transparent라 두 payload가 결과의 payload의 lower bound이고, object가 transparent라 두 `x`가 그 `x`의 lower bound이며, `u8`과 `u16`은 생성자가 달라 mismatch다. `Vec<&mut A>`와 `Vec<&B>`는 `Vec`이 opaque라 mismatch다.
   - 근거(opaque면 같은 노드): `T<X>`인 값을 `T<Y>`로 쓸 수 있는가는 `T`가 part를 어떻게 쓰는지 알아야 말할 수 있다. opaque한 `T`는 part에 따라 달라질 수 있고(`U = X`일 때의 impl) 어떻게 달라지는지 볼 수 없다.
-- **[정해짐]** `Option`, object, reference는 transparent다. extern 타입(`Vec`)과 struct는 opaque다. struct를 opaque로 두면 덜 받아들일 뿐이라 안전하다. (풀이)
+- **[정해짐]** `Option`, object, reference는 transparent다. extern 타입(`Vec`)과 struct는 opaque다. struct를 opaque로 두면 통과하는 프로그램의 집합이 부분집합이 될 뿐이다. (풀이)
 - **[정해짐]** object의 join은 field를 합친다. (풀이)
 - **[미정]** 나머지 생성자(tuple, array, slice, `Result`, `Error`, `Fn`, enum)의 transparency. 논의된 안: 언어가 정의한 생성자이므로 transparent.
 - **[미정]** `!`인 lower bound. 논의된 안: `!`는 어떤 head와도 join되므로, `!`가 적힌 노드는 생성자를 갖지 않는 것으로 친다(§7.1).
@@ -94,11 +96,11 @@
 
 ### 6.1 의존
 
-- **[정해짐]** "정해질 수 있다"는 지금 가진 bound로 하나가 나온다는 뜻이 아니다. 그 노드에 bound를 줄 수 있는 노드가 모두 정해졌고, 그 bound로 하나가 나온다는 뜻이다. 곧 노드는 자기에게 bound를 줄 수 있는 노드에 의존한다. (풀이)
+- **[정해짐]** "정해질 수 있다"는 지금 가진 bound로 하나가 나온다는 뜻이 아니다. 그 노드가 의존하는 노드가 모두 정해졌고, 그 bound로 하나가 나온다는 뜻이다. (풀이)
 - **[정해짐]** 겉이 먼저 결정되고 안쪽이 결정된다. part는 그것을 가진 노드에 의존한다. (풀이)
   - 근거: part끼리 lower bound 관계인지 같은 노드인지는 그것을 가진 노드의 생성자가 transparent인지에 달려 있다(§4).
 - **[정해짐]** 서로 의존하는 노드들은 SCC를 이뤄 한 번에 결정한다. 경우는 둘이다: SCC가 노드 하나인 경우와 여럿인 경우. 여럿인 경우는 §6.2, §6.3, §6.4의 셋이고, 셋 다 결정되거나 거절된다. (풀이)
-- **[정해짐]** 노드는 자기 lower bound에 의존한다. lower bound가 없는 노드는 자기 upper bound에 의존한다. 예외를 두지 않는다. (풀이)
+- **[정해짐]** 노드가 의존하는 것은 셋이다: 자기 lower bound인 노드. lower bound가 없으면 자기 upper bound인 노드. 자기에게 관계를 기록할 수 있는 대안을 고르는 노드. 예외를 두지 않는다. (풀이)
 - **[미정]** SCC 안에서 fallback과 "지우기"(§6.4)의 순서. fallback으로 정해진 것이 다시 지우기를 일으키는가?
 
 ### 6.2 lower bound 관계뿐인 SCC
@@ -114,7 +116,7 @@
   - 근거(첫째): 서로의 lower bound이면 같은 타입이다.
   - 근거(둘째): lower bound가 없는 X는 2단계로 정해지고, 2단계는 upper bound의 head를 그대로 갖는다(§5). B가 X의 upper bound이므로 X의 head와 B의 head는 같다.
   - 누가 먼저 정해지는가를 두지 않으므로, 위 두 프로그램에서 순서가 반대라는 문제가 없다.
-- **[정해짐]** 합치면 part도 같은 노드가 된다. 합치지 않았다면 X의 part가 B의 part의 lower bound였을 곳에서 덜 받아들인다. (풀이)
+- **[정해짐]** 합치면 part도 같은 노드가 된다. 합치지 않았다면 X의 part가 B의 part의 lower bound였을 프로그램 가운데 일부가 거절된다. (풀이)
 - **[정해짐]** `let x; g(&x); let b = if c { x } else { make_vec() };`에서 `g(&[u8])`, `make_vec() -> Vec<u8>`이면 `x`와 `b`가 한 노드이고 lower bound가 `Vec<u8>`이라 `Vec<u8>`이며, `g(&x)`는 `as_slice`로 닿아 통과한다. "upper bound의 head들은 같아야 한다"(§5)는 head가 적힌 upper bound끼리의 규칙이다. (풀이)
 - **[미정]** 합치기와 §7.1의 "생성자를 갖는다"의 순서. §7.1은 lower bound 관계만 따라 정의하고 합치기는 거기에 넣지 않는다. `x`가 adjustment의 결과에 의존하므로 adjustment가 `x`의 SCC보다 먼저 정해진다고 보았으나 모델로 확인하지 않았다.
 
@@ -130,7 +132,7 @@
   - 근거(먼저 한다): 순환이 있는 채로 결정을 이어 가면 part의 part가 끝없이 만들어져 종료하지 않는다.
   - 근거(매번 한다): `y = x; if let Some(p) = x {..} if let Some(q) = y {..} p = Some(q);`에서 "`p`는 `q`의 lower bound다"는 `x`와 `y`가 `Option`으로 정해진 뒤에 생기고, 그때 순환이 생긴다.
 - **[정해짐]** 전체 비용을 O(n)에 가깝게 하려면 이 그래프의 SCC를 store 안에서 점진적으로 유지해야 한다. 의존의 그래프와는 lower bound 간선의 방향이 반대다. 모델에서는 fixpoint마다 `snapshot` 위에서 계산해도 된다. (풀이)
-- **[미정]** 질의에서 뺄 수 있는 노드. 논의된 안: 타입이 끝까지 정해진 노드는 뺀다. head만 정해지고 part가 아직인 노드는 순환 위에 있을 수 있어 빼지 못한다. 끝까지 정해진 노드의 lower bound와 part가 모두 끝까지 정해져 있다는 전제는, 2단계로 정해지는 노드가 끼는 경우를 확인하지 않았다.
+- **[미정]** 질의에서 뺄 수 있는 노드. 논의된 안: 완전히 결정된 노드는 뺀다. 결정되었지만 완전히 결정되지는 않은 노드는 순환 위에 있을 수 있어 빼지 못한다. 완전히 결정된 노드의 lower bound와 part가 모두 완전히 결정되어 있다는 전제는, 2단계로 정해지는 노드가 끼는 경우를 확인하지 않았다.
 - **[미정]** 질의를 매번 통과하면 결정이 끝난다는 것. 논증하지 않았다.
 
 ### 6.4 대안이 여럿 남은 노드가 있는 SCC
@@ -237,9 +239,9 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** 2 phase로 instantiate된다. instantiate는 호출에서 하고, extern fn도 같다. (lambda, 함수)
 - **[정해짐]** 값을 따라 자기 자신에 닿는 재귀는 거절해도 된다. 받아들이는 범위가 좁은 것은 상관없다. (풀이)
 - **[미정]** 본문 중 어디까지를 바깥과 함께 풀고, 어디부터를 scheme으로 남기는가. 논의된 안: 바깥이 의존하는 부분만 함께 푼다(부분 평가).
-- **[미정]** scheme을 굳히는 조건. 논의된 안: 남는 부분과 이어진 바깥의 노드가 전부 결정되었을 때.
-- **[미정]** 값이 좁혀진 결과로 SCC 안에 새 노드가 생겨야 할 때 그것을 어떻게 넣는가. `let mut acc = 0u8; let add = |x| acc + x; acc = add(1);`에서 `add`의 사본을 만들고 그 결과가 `acc`의 lower bound라는 관계를 기록해야 하는데, `acc`와 호출과 `add`의 scheme이 한 SCC다.
-- **[미정]** 이름으로 자기 자신에 닿는 재귀. 논의된 안: 사본을 만들지 않고 그 본문의 parameter와 결과에 잇는다(단형 재귀).
+- **[미정]** scheme을 generalize하는 조건(받은 말로는 굳히기). 논의된 안: 남는 부분과 이어진 바깥의 노드가 전부 결정되었을 때.
+- **[미정]** 값이 좁혀진 결과로 SCC 안에 새 노드가 생겨야 할 때 그것을 어떻게 넣는가. `let mut acc = 0u8; let add = |x| acc + x; acc = add(1);`에서 `add`의 instance를 만들고 그 결과가 `acc`의 lower bound라는 관계를 기록해야 하는데, `acc`와 호출과 `add`의 scheme이 한 SCC다.
+- **[미정]** 이름으로 자기 자신에 닿는 재귀. 논의된 안: instance를 만들지 않고 그 본문의 parameter와 결과에 잇는다(단형 재귀).
 - **[미정]** 한 번도 불리지 않는 lambda의 본문을 검사하는가.
 - **[미정]** 만나는 lambda. 예전 답은 "교집합으로 합쳐진다"이다.
 - **[미정]** `ANSWERS.md`의 lambda 절에 있는 예전 답과 예들 가운데 어느 것이 유효한가.

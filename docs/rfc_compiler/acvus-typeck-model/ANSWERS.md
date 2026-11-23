@@ -100,6 +100,8 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 - capture가 정해지기 전까지는 **instantiate 가능한 상태**가 될 수 없다. body가 건드리는 capture 전부를 기다리고, signature에 나오는지와 무관하다.
 - **만나는 lambda**는 교집합으로 합쳐진다. 교집합에 맞지 않는 인자는 호출에서 거절된다.
 
+지난 논의에서 "scheme을 굳힌다"고 부른 것은 generalization이거나 instantiation인데, scheme을 굳히는 것이니 generalization일 것이다.
+
 ## fallback
 
 - fixpoint에 닿으면 무조건 fallback한다.
