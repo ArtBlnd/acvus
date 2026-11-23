@@ -81,6 +81,7 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 
 - `e?`에서 정해야 하는 것은 desugar한 꼴보다는, return type의 type variable을 어떻게 다룰 것인가에 가깝다.
 - `?`에는 `Error`라는 센티널 타입이 하나 있다(lang item). 그 `Error` 위에 lower bound가 계속 들어와 enum의 variant로 합쳐진다.
+- `Error<i32>`일 수 있다. 이름이 없는 타입이 (다른 것과 함께) 들어오면 type mismatch가 나야 한다. `a?`에서 `?` 쪽의 type variable은 그냥 `Result<?, T>`를 합치는 판정이다. `i32` 같은 경우는 이름이 겹쳐서 안 된다.
 
 ## reference
 

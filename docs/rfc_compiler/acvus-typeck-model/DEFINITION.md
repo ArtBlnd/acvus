@@ -400,14 +400,22 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
 - **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`가 오류로 나가는 곳은 본문의 결과 노드의 오류 부분에 lower bound를 더하고, 그 lower bound들의 `Error`는 join으로 variant가 합쳐진다(§4.1). (`e?`)
   - 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.2). 반환 타입의 주석이 없으므로 오류의 타입은 나가는 곳들이 모여서 만들어진다.
-- **[미정]** desugar한 꼴과 감싸는 규칙. 논의된 안: `match e { Ok(v) => v, Err(x) => return Err(lift(x)) }`이고, `lift`는 `x`의 생성자를 읽는 대안을 고르는 노드다(§7.1). `?`는 결과 노드를 읽지 않는다. 대안은 목표 문서 O25의 표다.
+- **[정해짐]** `e?`가 오류 `x`로 나가는 곳은 결과 노드에 `Result<?, T>`를 lower bound로 더하는 것이고, 나머지는 join이 한다. `T`는 `x`의 타입에 이름이 있는가로 갈린다. (`e?`)
 
-  | `x`의 생성자 | 결과의 오류에 들어가는 것 |
+  | `x`의 타입 | `T` |
   |---|---|
   | 이름이 있는 타입 `N`(enum, struct, extern 타입) | variant가 `N(x)` 하나인 `Error` |
   | `Error` | 그 `Error` 그대로 |
   | 이름이 없는 타입(`i32` 등) | `Error<x>`. variant가 있는 `Error`와 생성자가 다르다 |
 
+  | 나가는 오류들 | 결과의 오류 |
+  |---|---|
+  | `ParseErr`, `IoErr` | variant가 `ParseErr(..)`, `IoErr(..)`인 `Error` |
+  | `i32`, `i32` | `Error<i32>` |
+  | `i32`, `u8` | mismatch. 이름이 없는 타입은 같은 part에서 만난다 |
+  | `i32`, `ParseErr` | mismatch. 생성자가 다르다(§4.1) |
+
+- **[미정]** desugar한 꼴. 논의된 안: `match e { Ok(v) => v, Err(x) => return Err(lift(x)) }`이고, `lift`는 `x`의 생성자를 읽어 위 표의 줄을 고르는 노드다(§7.1). `?`는 결과 노드를 읽지 않는다.
 - **[미정]** `x`가 생성자를 갖지 않을 때. 나가는 곳이 자기 자신을 부르는 호출의 `f()?`뿐인 본문이 이 경우다(§7.1의 `let x; x = x.clone();`과 같은 꼴).
 - **[미정]** `?`가 `Option`에도 쓰이는가.
 
