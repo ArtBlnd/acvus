@@ -250,8 +250,20 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** 값을 따라 자기 자신에 이르는 재귀는 거절해도 된다. 받아들이는 범위가 좁은 것은 상관없다. (풀이)
   - 논의된 안: 따로 둔 규칙 없이 §6.4에서 나온다. `f = f(..)`에서 호출은 `f`의 member(어느 closure인가)에 의존하고, member는 head의 나머지라 `f`의 lower bound가 모두 정해져야 하는데, 그 lower bound에 호출의 결과가 있다.
 - **[정해짐]** 본문의 노드 가운데 parameter와 이어진 것만 instance마다 복사하고, 나머지는 바깥 그래프에 한 번 둔다. parameter와 이어지지 않은 것은 lambda 안에 있어도 바깥에 쓴 것과 같다. 그래서 그 부분의 오류는 호출이 없어도 그 자리에서 한 번 난다. `let f = || 1; take16(f()); take32(f());`는 `1`이 바깥의 노드 하나라서 거절이다. (lambda)
-- **[미정]** "parameter와 이어져 있다"의 정의. 논의된 안: 본문이 만든 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 하는 그래프에서, parameter 노드와 같은 연결 요소에 있다. capture한 노드는 정점이 아니다. 이런 노드를 일반화되는 노드라고 부른다.
-- **[미정]** capture한 노드는 그것을 capture한 closure의 instance가 기록하는 관계에서 bound를 받는다. 그 노드가 어느 호출에 의존하는가.
+- **[정해짐]** 본문이 만든 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 하는 그래프를 본문의 그래프라 한다. capture한 노드는 바깥의 것이라 정점이 아니다. **일반화되는 노드**는 본문의 그래프에서 parameter 노드와 같은 연결 요소에 있는 노드이고, instance마다 복사되는 것이 이것이다. (lambda)
+
+  | 본문 | 일반화되는 노드 | 바깥에 한 번 있는 노드 |
+  |---|---|---|
+  | `\|x\| acc + x` | `x`, `+`의 호출, 그 결과 | 없음. `acc`는 capture다 |
+  | `\|x\| { let k = 1; x }` | `x`, 결과 | `k`, `1` |
+  | `\|x\| { let k = 1; f2(k, x) }` | 전부. `f2`의 호출이 `k`와 `x`를 잇는다 | 없음 |
+  | `\|x\| { acc = x; let k = acc; }` | `x` | `k`. `x`와는 `acc`를 거쳐서만 이어진다 |
+  | `\|\| 1` | 없음 | 전부 |
+
+  - 어떻게 나누어도 틀린 프로그램이 통과하지는 않는다. 복사하지 않아도 되는 노드를 복사하면 instance마다 따로 정해질 뿐이고, 복사해야 할 노드를 공유하면 모든 instance의 bound가 한 노드에 모여 더 거절될 뿐이다. 이 정의가 정하는 것은 어느 프로그램이 통과하는가와 오류가 나는 곳이다.
+  - 바깥에 둔 노드는 instance와 관계가 없다. 일반화되는 노드와 관계로 이어진 노드는 정의상 모두 일반화되기 때문이다. instance에서 bound를 받는 바깥 노드는 capture뿐이다.
+- **[정해짐]** `let mut last = None; let remember = |x| last = Some(x); remember(1u8);`에서 `last`는 `Option<u8>`이다. instance의 `Some(X₁)`이 `last`의 lower bound가 된다. `remember(1u16)`이 더 있으면 payload에서 mismatch로 거절이다. `let mut a = None; let f = || a = Some(0u8);`는 부르지 않아도 `a`가 `Option<u8>`이다. (lambda)
+- **[미정]** capture한 노드가 무엇에 의존하는가. 받은 말: `last`가 정해지는 조건 자체가 `remember`가 정해지는 조건이 되고, `remember`가 정해져야 `remember`를 use할 수 있다. 논의된 안: `remember`의 값 노드가 정해져야 호출이 instantiate할 수 있고, `last`는 그 호출들에 의존한다. closure의 값이 다른 노드로 넘어간 경우(`let r2 = remember; r2(1u8);`) 어느 호출까지인지는 정하지 않았다.
 - **[미정]** 이름으로 자기 자신에 이르는 재귀. 논의된 안: instance를 만들지 않고 그 본문의 parameter와 결과에 잇는다(단형 재귀).
 - **[미정]** 만나는 lambda. 예전 답은 "교집합으로 합쳐진다"이다.
 - **[미정]** `ANSWERS.md`의 lambda 절에 있는 예전 답과 예들 가운데 어느 것이 유효한가.

@@ -92,6 +92,8 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 - lambda는 classes를 다시 사용하는 메타 차원이다. classes가 만들어진 원인이고, lambda가 없으면 필요 없다. `Classes<Template<Class>>`와 `Classes<Class>`는 다른 것이다.
 - lambda는 2 phase로 instantiate된다. 본문을 풀지 않은 채로 template으로 만들고, 호출마다 그 그래프를 바깥 그래프에 복사한다. capture한 노드는 바깥의 노드에 잇고, 나머지는 새 노드다. 그래서 아래의 예전 답 "capture가 정해지기 전까지는 instantiate 가능한 상태가 될 수 없다"는 유효하지 않다.
 - 본문에서 parameter와 이어진 것만 instance마다 복사하고, 나머지는 바깥 그래프에 한 번 둔다. `let f = || 1; take16(f()); take32(f());`는 거절이다. 괜찮아 보인다.
+- instance마다 복사되는 것은 본문의 그래프에서 parameter 노드와 같은 연결 요소에 있는 노드다(일반화되는 노드). 이 정의가 더 좋다. `let mut last = None; let remember = |x| last = Some(x); remember(1u8);`에서 `last`는 `Option<u8>`이다. 원래 이쪽으로 하고 싶었고, 아래 예의 `Option<!>`는 임의로 막아 둔 것이었다.
+- `last`가 정해지는 조건 자체가 `remember`가 정해지는 조건이 되는 것이 맞다. 그리고 `remember`가 정해져야 `remember`를 use할 수 있다.
 - 오류가 누구의 것인지(use의 것인지 본문의 것인지)를 가르는 것은 별로 중요하지 않다.
 
 아래는 그 전에 받은 답이고, 일부가 틀렸다고 확인되었다(`let f = || 1; take(f());`의 예).
