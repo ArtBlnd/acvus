@@ -243,12 +243,14 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 - **[정해짐]** lambda는 노드들의 그래프를 다시 쓰는 메타 차원이다. scheme을 담는 그래프와 그것이 instantiate되는 그래프는 서로 다른 것이다. (lambda)
 - **[정해짐]** 2 phase로 instantiate된다. instantiate는 호출에서 하고, extern fn도 같다. (lambda, 함수)
-- **[정해짐]** 값을 따라 자기 자신에 닿는 재귀는 거절해도 된다. 받아들이는 범위가 좁은 것은 상관없다. (풀이)
-- **[미정]** 본문 중 어디까지를 바깥과 함께 풀고, 어디부터를 scheme으로 남기는가. 논의된 안: 바깥이 의존하는 부분만 함께 푼다(부분 평가).
-- **[미정]** scheme을 generalize하는 조건(받은 말로는 굳히기). 논의된 안: 남는 부분과 이어진 바깥의 노드가 전부 결정되었을 때.
-- **[미정]** 값이 좁혀진 결과로 SCC 안에 새 노드가 생겨야 할 때 그것을 어떻게 넣는가. `let mut acc = 0u8; let add = |x| acc + x; acc = add(1);`에서 `add`의 instance를 만들고 그 결과가 `acc`의 lower bound라는 관계를 기록해야 하는데, `acc`와 호출과 `add`의 scheme이 한 SCC다.
-- **[미정]** 이름으로 자기 자신에 닿는 재귀. 논의된 안: instance를 만들지 않고 그 본문의 parameter와 결과에 잇는다(단형 재귀).
-- **[미정]** 한 번도 불리지 않는 lambda의 본문을 검사하는가.
+  1. 본문을 풀지 않은 채로 노드와 관계의 그래프로 만든다. 이것이 template이다.
+  2. 호출마다 그 그래프를 바깥 그래프에 복사한다. capture한 노드는 바깥의 노드이고, 나머지는 새 노드다.
+- **[정해짐]** 이것은 constrained type scheme의 instantiate다(HM(X)). 복사하는 것은 풀린 타입이 아니라 풀리지 않은 관계다. 그래서 scheme을 generalize하는 조건이 따로 없고, instantiate는 capture가 정해지기를 기다리지 않는다. capture한 노드를 바깥과 공유하는 것은 "환경에 자유롭게 나타나는 변수는 일반화하지 않는다"는 generalization의 규칙이다. (lambda)
+- `let mut acc = 0u8; let add = |x| acc + x; acc = add(1);`은 통과하고 `acc`는 `u8`이다. `add(1)`의 instance에서 parameter와 본문의 결과가 새 노드이고 `acc`는 바깥의 노드다. `+`의 후보 고르기는 `acc`의 생성자에만 의존하고(§7.1) 그것은 lower bound `0u8` 하나로 정해지므로, 호출의 결과에 의존하지 않는다. 손으로 따라간 것이고 모델로 확인하지 않았다.
+- **[정해짐]** 값을 따라 자기 자신에 이르는 재귀는 거절해도 된다. 받아들이는 범위가 좁은 것은 상관없다. (풀이)
+  - 논의된 안: 따로 둔 규칙 없이 §6.4에서 나온다. `f = f(..)`에서 호출은 `f`의 member(어느 closure인가)에 의존하고, member는 head의 나머지라 `f`의 lower bound가 모두 정해져야 하는데, 그 lower bound에 호출의 결과가 있다.
+- **[미정]** 본문에서 parameter에 의존하지 않는 노드가 instance마다 복사되는가, 바깥 그래프에 한 번만 있는가. 호출되지 않은 lambda의 본문을 검사하는가도 여기에 달려 있다.
+- **[미정]** 이름으로 자기 자신에 이르는 재귀. 논의된 안: instance를 만들지 않고 그 본문의 parameter와 결과에 잇는다(단형 재귀).
 - **[미정]** 만나는 lambda. 예전 답은 "교집합으로 합쳐진다"이다.
 - **[미정]** `ANSWERS.md`의 lambda 절에 있는 예전 답과 예들 가운데 어느 것이 유효한가.
 
