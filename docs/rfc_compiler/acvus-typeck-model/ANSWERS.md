@@ -45,6 +45,8 @@ coercion이든 conversion이든 타입이 완전히 정해진 다음에 적용�
 - `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이고 `as_slice: &Vec<T> → &[T]`가 있어도 `a`는 정해지지 않는다. 불가능하다.
 - `pick(0)`에서 `pick(i32) -> i32`, `pick(String) -> String`이면 정해진다.
 
+coercion과 conversion은 어려운 것이 아니다. 타입이 다 정해지고 나서 apply를 시도하는 것이 전부이고, 일부러 그렇게 만들었다. lower bound를 먼저 보고, lower bound로 정해지면 upper bound를 보지 않는다. casting이 되는지 안 되는지는 그때의 관심사가 아니다. lower bound를 apply했을 때, 곧 첫 페이즈에 성공하면 그때만 그다음에 upper bound를 보고 coercion과 conversion을 apply해 보려고 시도한다. 그것이 끝이다. upper bound 하나로 정해진 것에는 casting tree가 없고, 거기서부터는 casting 자체가 일어나지 않는다.
+
 ## `as _`
 
 upper bound의 casting tree를 올라가지 않으면 불편하므로, 타입 시스템의 일관성을 맞추고 대신 도구를 하나 추가했다. `as` expr이고, `as _`로 쓴다. `as ..` 자리에 무엇이든 써도 되지만 문법적으로 어떻게 넣을지 확신하지 못해서 `_`만 허용한다.
