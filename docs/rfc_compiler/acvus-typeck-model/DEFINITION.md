@@ -103,13 +103,19 @@
 - **[정해짐]** receiver를 그대로, `&mut`, `&`의 순서로 확인해서, 후보의 첫 파라미터와 같은 head인 첫 번째로 확정한다. coercion으로 닿는가는 보지 않는다. (함수)
 - **[정해짐]** 다른 어떤 것보다 먼저다. 타입 시스템이 아니어도 될 정도로 먼저이고, HIR이 있다면 HIR이 푼다. 확정된 뒤에는 그 호출을 풀어 쓴 것과 완전히 같은 판정이다. (함수)
 - **[정해짐]** adjustment는 타입을 읽고 대안을 고르는 절차와 같은 꼴이 아니다. 선제적으로 이루어져야 `x.f()`가 `f(&x)`를 호출하는 것과 같아진다. (함수)
-- **[미정]** 선제적으로 하려면 receiver의 head를 기다리지 않아야 하는데, "그대로"를 확인하려면 receiver가 reference인지를 알아야 한다. receiver가 이미 reference일 때 `x.f()`가 무엇이 되는가. 논의된 안: adjustment를 노드로 둔다. receiver와 첫 parameter 사이에 놓인 함수이고, parameter의 head(upper bound)를 본다. receiver에 lower bound가 있으면 그 head를 읽어 그대로, `&mut`, `&`의 순서로 맞는 첫째를 고른다. receiver에 lower bound가 없으면 읽을 것이 없으므로 기다리지 않고 parameter의 head만으로 고른다.
+- **[정해짐]** adjustment는 노드 하나다. receiver와 첫 parameter 사이에 놓인 함수이고, parameter의 head를 upper bound로 본다. 국소적으로 교착이 생기지 않는 노드이고, 그 논증은 이 노드 하나만으로 성립한다. (함수)
+  - 대안은 그대로, `&mut x`, `&x`이고 이 순서로 확인해 맞는 첫째를 고른다. `&mut x`와 `&x`는 head가 텍스트에 있으므로 parameter의 head와 바로 비교한다.
+  - receiver에 lower bound가 있으면 "그대로"는 receiver의 head를 읽어 parameter의 head와 같을 때 맞는다. receiver는 upper bound를 읽지 않고 정해지므로 이 노드에 의존하지 않는다.
+  - receiver에 lower bound가 없으면 읽을 것이 없으므로 기다리지 않는다. "그대로"는 parameter가 reference가 아닐 때 맞는다.
+  - `let x; x.f();`에서 `f(&[u8])`이면 `f(&x)`이고 `x`는 `[u8]`이다. `x: &X`에서 `f(&X)`이면 `f(x)`다. `let x; x.g();`에서 `g(A)`이면 `g(x)`이고 `x`는 `A`다.
+- **[미정]** receiver의 lower bound에 그 호출의 결과가 있는 경우(`x = x.clone()`).
 - **[미정]** "같은 head"의 정확한 뜻. 논의된 안: 두 head가 join되는가로 보고, `&mut`과 `&`만 구별한다.
 - **[미정]** 입력이 되는 "receiver의 head"가 다른 절차(후보 고르기, lambda 호출)의 결과에 달린 프로그램을 받아들이는가?
 
 ### 4.2 `x.f`의 auto-deref
 
-- **[미정]** 정의 전체. 논의된 안: `x`가 reference인가만 보고 정하며, 4.1과 같은 앞 단계에서 푼다.
+- **[정해짐]** 4.1과 같은 adjustment 노드 하나로 푼다. (함수)
+- **[미정]** 그 노드의 규칙. 논의된 안: 대안은 그대로(`x.f`)와 deref(`(*x).f`)다. `x`에 lower bound가 있으면 head를 읽어, reference면 deref이고 아니면 그대로다. `x`에 lower bound가 없으면 기다리지 않고 그대로다.
 
 ### 4.3 coercion과 conversion
 
