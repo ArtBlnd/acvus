@@ -85,7 +85,7 @@
   여기서 따라 나오는 것:
   - 1단계로 정해지는 노드는 upper bound에 의존하지 않는다.
   - fallback은 bound가 하나도 없을 때만 한다. bound가 둘 있어 하나로 정해지지 않는 노드는 fallback하지 않고 거절된다. (fallback)
-- **[정해짐]** upper bound의 head들은 join되지 않고 같아야 한다(받은 말: LUB는 없다). `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 노드는 거절이다. (풀이, coercion과 conversion)
+- **[정해짐]** upper bound의 head들은 join되지 않고 같아야 한다(받은 말: LUB는 없다). `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 노드는 거절이다. upper bound가 head가 적히지 않은 노드이면 그 노드와는 먼저 한 노드가 된다(§6.2). (풀이, coercion과 conversion)
 - **[정해짐]** B가 A의 upper bound이면, head가 transparent일 때 B의 part는 A의 같은 key의 part의 upper bound이고, opaque일 때 같은 노드다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. (풀이)
 - **[정해짐]** 2단계로 정해진 노드에는 coercion과 conversion이 적용되지 않는다. upper bound로 conversion되는 타입을 찾아 그 노드의 타입으로 정하지 않는다. `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이면 `as_slice`가 있어도 `a`는 거절이다. (coercion과 conversion)
 - **[미정]** 무엇이 free인가. 예: 결정되지 않았고, lower bound가 없고, domain이 integer인 노드. (정의가 아직 없는 것)
@@ -98,14 +98,25 @@
 - **[정해짐]** 겉이 먼저 결정되고 안쪽이 결정된다. part는 그것을 가진 노드에 의존한다. (풀이)
   - 근거: part끼리 lower bound 관계인지 같은 노드인지는 그것을 가진 노드의 생성자가 transparent인지에 달려 있다(§4).
 - **[정해짐]** 서로 의존하는 노드들은 SCC를 이뤄 한 번에 결정한다. 경우는 둘이다: SCC가 노드 하나인 경우와 여럿인 경우. 여럿인 경우는 §6.2, §6.3, §6.4의 셋이고, 셋 다 결정되거나 거절된다. (풀이)
-- **[미정]** 생성자를 갖지 않는(§7.1) 노드 X가 B의 lower bound일 때, X와 B 가운데 어느 쪽이 어느 쪽에 의존하는가. §5의 세 단계에서 "lower bound가 없다", "upper bound가 없다"가 이 경우에 무엇을 뜻하는가도 여기에 달려 있다.
-  - B에 생성자를 갖는 다른 lower bound가 있는 경우(`let x; let b = if c { x } else { 0u8 };`). 논의된 안: B는 X에 의존하지 않는다. X는 2단계에서 B의 head로 정해지므로 B의 join을 바꾸지 않는다. B를 먼저 정하고 X를 정한다.
-  - B에 다른 lower bound가 없는 경우(`let y; g(&y); let z = y;`에서 `g(&[u8])`). 기대하는 답은 `y`도 `z`도 `[u8]`이다. 위의 안을 그대로 쓰면 `z`가 먼저 `!`로 fallback하고, `y`의 upper bound가 `[u8]`과 `!` 둘이 되어 거절된다. 정한 규칙이 없다.
+- **[정해짐]** 노드는 자기 lower bound에 의존한다. lower bound가 없는 노드는 자기 upper bound에 의존한다. 예외를 두지 않는다. (풀이)
 - **[미정]** SCC 안에서 fallback과 "지우기"(§6.4)의 순서. fallback으로 정해진 것이 다시 지우기를 일으키는가?
 
-### 6.2 서로의 lower bound인 노드들
+### 6.2 lower bound 관계뿐인 SCC
 
-- **[정해짐]** 서로의 lower bound인 노드들은 같은 타입이므로 한 노드다. 호출의 결과가 그 호출의 인자의 lower bound인 `acc = id(acc)`가 이것이다: `id<T>: T -> T`의 parameter가 hole이라 `acc`가 hole의 lower bound이고, hole이 결과의, 결과가 `acc`의 lower bound다. (풀이)
+- **[정해짐]** 의존의 SCC 안에 있는 관계가 lower bound 관계뿐이면 그 노드들을 한 노드로 합친다. 경우는 둘이다. (풀이)
+
+  | 경우 | 예 | 합친 노드 |
+  |---|---|---|
+  | 서로의 lower bound다 | `acc = id(acc)`, `id<T>: T -> T`. parameter가 hole이라 `acc`가 hole의, hole이 결과의, 결과가 `acc`의 lower bound다 | `acc`의 다른 lower bound로 정해진다 |
+  | lower bound가 없는 노드와 그 upper bound다 | `let x; let b = if c { x } else { 0u8 };` | lower bound가 `u8`이라 둘 다 `u8` |
+  | | `let y; g(&y); let z = y;`, `g(&[u8])` | lower bound가 없고 upper bound가 `[u8]`이라 둘 다 `[u8]` |
+
+  - 근거(첫째): 서로의 lower bound이면 같은 타입이다.
+  - 근거(둘째): lower bound가 없는 X는 2단계로 정해지고, 2단계는 upper bound의 head를 그대로 갖는다(§5). B가 X의 upper bound이므로 X의 head와 B의 head는 같다.
+  - 누가 먼저 정해지는가를 두지 않으므로, 위 두 프로그램에서 순서가 반대라는 문제가 없다.
+- **[정해짐]** 합치면 part도 같은 노드가 된다. 합치지 않았다면 X의 part가 B의 part의 lower bound였을 곳에서 덜 받아들인다. (풀이)
+- **[정해짐]** `let x; g(&x); let b = if c { x } else { make_vec() };`에서 `g(&[u8])`, `make_vec() -> Vec<u8>`이면 `x`와 `b`가 한 노드이고 lower bound가 `Vec<u8>`이라 `Vec<u8>`이며, `g(&x)`는 `as_slice`로 닿아 통과한다. "upper bound의 head들은 같아야 한다"(§5)는 head가 적힌 upper bound끼리의 규칙이다. (풀이)
+- **[미정]** 합치기와 §7.1의 "생성자를 갖는다"의 순서. §7.1은 lower bound 관계만 따라 정의하고 합치기는 거기에 넣지 않는다. `x`가 adjustment의 결과에 의존하므로 adjustment가 `x`의 SCC보다 먼저 정해진다고 보았으나 모델로 확인하지 않았다.
 
 ### 6.3 part 간선을 지나는 순환
 

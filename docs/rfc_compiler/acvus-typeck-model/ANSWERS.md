@@ -176,6 +176,8 @@ h(0f32);    // 실패. to_u32()가 없다. 오류는 0f32에서.
 - 모든 조각은 서로 다른 type variable이고, 그 type variable에서 타입이 정해질 수 있으면 정한다. 경우는 둘이다. 교착이 없고 SCC가 노드 하나일 때, 교착이 있고 SCC 안의 노드가 여러 개일 때. 둘째의 위상이 몇 개인지를 봐야 한다. 위상이 무한히 만들어질 수 있으면 잘못된 방식이다. 첫째는 둘째의 위상 중 하나이기도 하다.
 - 순서 없이 풀려고 하니 어려운 것이다. `put(&a, 0u8)`에서 `0u8`을 먼저 적용하고 `&a`를 적용할 수도 있지만, 다른 argument가 있을 때 순서가 생길 수 있다. 전부 다 collect하고 한 번에 정해야 하고, hole이 있는 type variable을 한 번에 결정하는 방법이 hole이 없는 것의 일반화로 있어야 한다.
 - 호출이 자신의 결과에 의존하는 것(`acc = id(acc)`)은 노드 하나짜리 경우다. 직교하는 위상이라 하나의 노드로 풀면 풀린다.
+- 노드가 "생성자를 갖는다"는 것은 텍스트가 그 노드에 head를 적었거나, 생성자를 갖는 lower bound가 있다는 것이다. 대안을 고르는 노드가 묻는 "lower bound가 있는가"가 이것이다. 맞는 것 같다.
+- lower bound가 없는 노드와 그 upper bound 사이에는 순서를 두지 않는다. 노드는 자기 lower bound에 의존하고, lower bound가 없는 노드는 자기 upper bound에 의존하며, 그렇게 서로 의존하는 SCC가 lower bound 관계뿐이면 한 노드로 합친다. `let x; let b = if c { x } else { 0u8 };`는 둘 다 `u8`이고, `let y; g(&y); let z = y;`는 `g(&[u8])`이면 둘 다 `[u8]`이다. 좋다.
 - suffix 없는 literal은 Rust의 `{integer}`와 비슷하게 동작한다. 실제 lower bound가 존재하는 것이 아니라, 전체 타입 공간의 크기를 결정하는 domain 레벨에서 결정한다.
 - domain 밖이면 거절한다. 정확히는 두 domain의 교집합을 고르는데, 교집합이 존재하지 않으니 거절이다. literal의 domain ∧ 다른 domain = {} 이면 empty domain이다. fallback이 domain 밖인 것도 마찬가지다. domain은 유한 타입 공간이고, 그 타입 공간 안에 못 들어가면 틀린 것이다.
 - 확실히 안 되는 것만 지운다는 것도 좋다.
