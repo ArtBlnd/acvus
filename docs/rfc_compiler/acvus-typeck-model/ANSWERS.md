@@ -61,7 +61,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 
 `as _`는 해가 하나뿐인데도 거절되는 프로그램을 풀려고 제공한 것이다. `pick2(0 as _, y)`에서 `pick2(i32, i32)`, `pick2(u8, u8)`이고 `y`가 `u8`이면, `0`은 `i32`로 확정되고 확정된 답은 거절이다. `u8`이 되길 원하면 `0u8`이라고 써야 한다.
 
-`e?`와 `as _`는 특수한 문제가 아니다. desugar하면 trivial하다. `as _`는 `fn identity<T>(v: T) -> T { v }` 꼴의 함수를 한 번 통과시키는 것과 같고, `_`를 바꾸면 `T`가 바뀌는 것뿐이다. `take(0 as _)`에서 `take(u8)`이어도 `0`은 `i32`인 것이 맞다. 그래서 엄밀하게 정의하면 `identity`가 opaque여야 하고, `T`도 opaque여야 한다.
+`as _`는 특수화가 필요하다. 역방향으로 전파가 안 된다. `identity(v: T) -> T { v }`와 같은데, return type 쪽 bound가 전파되지 않는 identity다. `a?`는 desugar하면 쉽게 풀린다.
 
 ## reference
 
