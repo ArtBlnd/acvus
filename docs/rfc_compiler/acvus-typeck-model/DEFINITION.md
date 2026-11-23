@@ -390,14 +390,25 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   - 근거(`i32`로 fallback한다): literal은 domain만 기록하고(§5.1), 결과 노드와 `1`의 노드는 한 노드로 합쳐지며(§6.3), 본문을 혼자 풀므로 upper bound가 없어 3단계로 간다(§5.2).
   - 근거(hole이 아니다): 쓰는 곳은 채워진 선언을 보는데, hole에 걸 수 있는 것은 함수의 signature로 적는 bound뿐이다. "정수 타입이어야 한다"는 타입에 대한 술어라 선언에 적을 수 없다. hole이 되는 것은 본문이 그 타입에 대해 아무것도 요구하지 않는 노드다.
 - **[정해짐]** 본문이 없는 선언(struct의 field, extern의 선언)에는 `_`를 적을 수 없다. 정해 줄 본문이 없다. (경계의 선언)
-- **[미정]** `_`인 곳에 함수 값이 올 때. `fn rule(&self) -> _ { |t| last(t) > self.entry }`. 논의된 안: 함수 타입으로 고정하거나 거절한다.
+- **[정해짐]** 함수 값이 적힌 함수 타입 `Fn(A) -> B`를 만나면, 그 함수 값의 closure마다 본문을 한 번 instantiate한다. parameter는 `A`, 결과는 `B`다. 그 instance는 lambda가 적힌 곳의 풀이 안에서 함께 풀리고, capture에 bound를 주는 것은 §8과 같다. 그 뒤로 그 값의 타입은 `Fn(A) -> B`이고, 어느 closure였는지는 타입에 없다. (경계의 선언)
+  - 만나는 곳은 결과 타입에 함수 타입이 적힌 `fn`과 method, 그리고 parameter에 함수 타입이 적힌 `fn`, method, extern fn에 lambda를 넘기는 곳이다.
+  - 치르는 값: 함수 타입이 된 값은 template이 아니다. 한 가지 타입으로만 부를 수 있다.
+- **[정해짐]** `_`가 함수를 만나는 곳은 `Fn(_, ..) -> _`로 읽는다. 본문이 lambda를 내놓는 `_`와, 본문이 부르는 parameter의 `_`가 그렇다. 안쪽의 `_`는 다시 본문이 정한다. (경계의 선언)
+  - 근거(함수 값은 그대로 `_`를 채울 수 없다): closure가 capture한 노드는 본문의 노드이므로 밖에서 부르면 쓰는 곳과 본문이 노드를 공유하게 되고, 호출마다 lambda의 본문을 복사해 풀면 쓰는 곳이 본문을 다시 푸는 것이 된다. 선언에 적을 수 있는 함수의 타입은 함수 타입뿐이다.
+
+  | 본문 | `_` |
+  |---|---|
+  | `fn rule(&self) -> _ { \|t\| last(t) > self.entry }`, `last(&Ticker) -> Decimal` | `Fn(&Ticker) -> bool` |
+  | `fn ident() -> _ { \|x\| x }` | `x`는 hole. `ident<X>() -> Fn(X) -> X`. `let f = ident(); f(1u8); f("a");`는 둘째 호출이 거절이다 |
+  | `fn bad() -> _ { \|o\| o.qty() }`, `qty`의 후보가 여럿 | 본문에서 거절. 함수 타입을 적어야 한다 |
+  | `fn step(.., decide: _) { .. create_order(ex, &self.symbol, decide(&t), self.qty) }` | `decide: Fn(&Ticker) -> Side`. 인자에서 `&Ticker`, `create_order`의 parameter에서 `Side` |
+
 - **[정해짐]** 쓰는 쪽에서 `fn`과 method는 extern fn과 같다. 본문이 딸린 extern fn이다. 쓰는 곳은 hole을 새로 만들고, 인자를 넘기고, bound마다 후보 고르기를 한 번 하고, 결과를 받는다(§7). 본문은 보지 않는다. (경계의 선언)
   - 선언에 `_`가 없으면 서로 부르는 `fn`과 method도 적힌 signature로 부르므로 묶음이 필요 없다. 묶음은 `_`가 있을 때만 생긴다.
 - **[정해짐]** bound를 어긴 거절은 어긴 쪽을 가리키고, 어긴 bound를 말한다. 쓰는 곳이 bound를 어기면 그곳이고, 본문이 bound에 없는 것을 쓰면 본문이다. 다른 쪽의 본문 안을 가리키지 않는다. (struct와 impl)
 - **[정해짐]** lambda는 §8 그대로다. 선언이 없고, 요구는 본문에서 나오며, 호출마다 검사된다. (경계의 선언)
 - **[미정]** impl block에 적지 않아도 struct의 bound를 요구된 것으로 보는가. Rust의 implied bounds(RFC 2089)가 같은 주제다.
 - **[미정]** bound로 적을 수 있는 것의 범위. 논의된 안: signature의 결과는 인자의 타입이 정한다. bound를 만족시키는 후보가 다시 bound를 가질 때 그 bound는 인자의 part에만 걸린다(System O의 제한이고, 탐색 없이 끝난다). 받은 말: 함수의 값으로 전달되는 함수에 대한 제약은 어렵고, 거기가 진짜 고차다.
-- **[미정]** 함수 값이 선언된 함수 타입 `Fn(A) -> B`를 만나는 곳(parameter, 결과). 논의된 안: 각 closure를 그 타입으로 한 번 instantiate한다(목표 문서 O30). 그 뒤로는 한 가지 타입으로 고정된다.
 - **[미정]** 자기 자신을 담는 struct. 선언이 field의 타입을 적으므로 `struct Node<T> { value: T, next: Option<Node<T>> }`의 타입 `Node<u8>`은 유한하다. 받아들일지는 정하지 않았다. 받은 말: 재귀하는 구조는 extern 타입으로 만드는 것이 의도였다.
 - **[미정]** 문법.
 
