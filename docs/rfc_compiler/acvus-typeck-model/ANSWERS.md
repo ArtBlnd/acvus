@@ -63,6 +63,8 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 
 `as _`는 특수화가 필요하다. 역방향으로 전파가 안 된다. `identity(v: T) -> T { v }`와 같은데, return type 쪽 bound가 전파되지 않는 identity다. `a?`는 desugar하면 쉽게 풀린다.
 
+`as`는 따로 다시 정해야 한다. 이 절의 위 설명과 예는 그때 다시 본다. 의도는 국소 추론을 미리 해서 타입을 정하자는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`의 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. `as`라는 문법의 의미론을 확장하면 그렇다.
+
 ## reference
 
 - `&T`에는 Send, Sync 같은 것이 붙지 않는다. 동시성 프리미티브가 아예 없어서 그런 의미론이 없다.
