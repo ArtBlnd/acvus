@@ -46,11 +46,14 @@
 | 본문의 그래프 | 본문이 만든 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 하는 그래프. 간선에 방향은 없다. lambda 식의 노드는 그 lambda가 capture한 노드와 이어져 있다. capture한 노드는 바깥의 것이라 정점이 아니다. |
 | 일반화되는 노드 | 본문의 그래프에서 parameter 노드와 같은 연결 요소에 있는 노드. |
 | bound를 받는 capture | template 안에 그 capture와 일반화되는 노드 사이의 관계가 있는 capture. `\|x\| last = Some(x)`의 `last`는 받고, `\|y\| f(y)`의 `f`는 callee일 뿐이라 받지 않는다. |
+| bound | `where` 절에 적힌 요구. 꼴은 있어야 하는 함수의 signature다. |
+| rigid한 타입 | 본문 쪽에서 본, 선언된 type parameter나 parameter의 타입. 어떤 타입인지 알려지지 않았고, 그 타입에 대해 쓸 수 있는 것은 bound에 적힌 것뿐이다(rigid type variable, skolem). bound가 없으면 그 타입의 값은 옮기고 담을 수만 있다. |
 | 받은 말과의 대응 | join 관계 = lower bound 관계. 닿는다 = 대입 가능하다. 닿는 순서 = 등급. casting = conversion. structural = transparent. generic은 invariant다 = extern 타입은 opaque다(§4.2). LUB는 없다 = upper bound의 head들은 join되지 않는다(§5.2). 겉이 먼저 = part는 그것을 가진 노드에 의존한다(§6.1). 구조는 순환할 수 있고 한 번에 정해진다 = 서로 의존하는 노드들을 SCC로 한 번에 정한다(§6.2). 2 phase로 instantiate된다 = template을 만들어 두고, 호출마다 복사한다(§8). 굳히기 = generalization. 교집합으로 합쳐진다 = 함수 값의 join과, member마다의 instantiate(§4.1, §8). |
 
 ## 2. 요구
 
 - **[정해짐]** 이 타입 시스템은 한 질문에서 도출한 것이다: 타입 주석이 없으면서 에러 위치가 정확한 타입 시스템은 무엇이 되어야 하는가. (풀이)
+- **[정해짐]** 더 추상적인 목표는 Python과 비슷한 경험을 주면서 완전한 강타입인 언어다. 글루 언어이고, 일반 언어인 척하지 않는다. 이것은 철학이고 금지가 아니다: 도메인의 개념은 언어 안에서 만든다. (목표)
 - **[정해짐]** borrowck, initck, exhaustiveness는 범위 밖이다. 값에 어떤 field가 실제로 있는가, 그 타입의 값을 만들 수 있는가는 initck의 범위다. (reference, 풀이)
 - **[정해짐]** reference는 "빌렸는데 공유하는가, 공유하지 않는가, 아니면 소유했는가"뿐이다. 포인터의 의미가 없다. (reference)
 - **[정해짐]** 되돌리지 않는다. 되돌리면 종료의 문제가 된다. 그래서 탐색하지 않는다: 대안을 가정해 그 결과를 따져 보는 것은 되돌리는 것이고, 가능한 조합을 모두 구하는 것은 SAT이다. (풀이)
@@ -327,7 +330,41 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `let h = if c { \|x\| x.to_u32().to_string() } else { \|x\| x.to_string() }; h(10u32); h(0f32);` | 첫째 통과, 둘째 거절 |
   | `let h = if c { \|x\| 0u8 } else { \|x\| "a" };` | 부르지 않으면 통과. 부르면 그 호출의 결과에서 mismatch |
 
-## 9. brand, scope, context
+## 9. struct와 impl
+
+- **[정해짐]** struct는 선언을 가진 opaque한 대상이다. 선언은 type parameter와 field의 타입을 적는다. struct의 part는 선언된 type parameter이고, type argument가 다른 두 값은 서로 다른 타입이다. (struct와 impl, 경계의 선언)
+
+  `struct Point<X, Y> { x: X, y: Y }`이면 `Point::new(1u8, 2u8)`과 `Point::new("a", true)`는 둘 다 통과하고 타입이 다르다.
+- **[정해짐]** 밖에서는 field가 보이지 않는다. `node.a`로 접근할 수 없다. "타입에 있다"는 타입이 같은가를 가른다는 뜻이고, 밖에서 보인다는 뜻이 아니다. (struct와 impl)
+  - field를 이름으로 만들고 읽는 것이 그 struct의 impl block 안에서만 된다는 것은 목표 문서의 문장이고, 받은 답은 아니다.
+- **[정해짐]** bound는 `where` 절에 적는다. signature의 집합에 이름을 붙이는 것은 줄임이고 뜻을 더하지 않는다. concept처럼 타입에 대한 술어를 따로 적는 꼴은 쓰지 않는다. (경계의 선언)
+  - 근거(concept가 안 되는 이유): C++의 concept는 쓰는 쪽만 검사하고 본문은 concept에 대해 검사하지 않는다. 본문을 고쳐 사용처가 깨지는 문제가 남는다.
+- **[정해짐]** `where`는 struct와 impl block 둘 다에 붙는다. (경계의 선언)
+
+  | 붙는 곳 | 무엇에 대한 bound인가 | 누가 만족해야 하는가 |
+  |---|---|---|
+  | struct | struct의 type parameter | 그 struct의 모든 값. 부르지 않는 method가 쓰는 것도 포함한다 |
+  | impl block | struct의 type parameter와, 그 block의 method들의 parameter | 그 block의 method를 부르는 쪽 |
+
+- **[정해짐]** struct의 bound는 impl block에서도 요구된 것이어야 한다. (경계의 선언)
+- **[미정]** impl block에 적지 않아도 struct의 bound를 요구된 것으로 보는가. Rust의 implied bounds(RFC 2089)가 같은 주제다.
+- **[정해짐]** impl의 본문은 선언에 대해 검사한다. 본문에서 struct의 type parameter와 method의 parameter는 rigid한 타입이다. bound가 걸리지 않은 것으로 본문이 호출을 하면 본문에서 거절한다. 이 제한은 나중에 풀 수 있고, 다른 결정과 직교한다. (경계의 선언)
+
+  `impl Position<Q, E> { fn fill(&mut self, order) { self.qty = self.qty + order.qty(); } }`에서 `order`에 bound가 없으면 `order.qty()`는 본문에서 거절이다.
+  - 그래서 struct와 impl에는 호출마다 검사되는 부분이 없다. 그런 부분은 lambda에 있다(§8).
+  - 근거(더 거절할 뿐이다, §2): 본문이 bound에 없는 것을 쓸 수 없으므로, 본문에서 요구를 추론하는 것보다 통과하는 프로그램이 적다.
+  - 치르지 않게 되는 값: 본문을 고쳐도 선언이 그대로면 사용처가 깨지지 않는다. 쓰는 곳이 없는 method도 검사된다.
+- **[정해짐]** bound를 어긴 거절은 어긴 쪽을 가리키고, 어긴 bound를 말한다. 값을 만드는 곳이 struct의 bound를 어기면 그곳이고, 본문이 bound에 없는 것을 쓰면 본문이다. 다른 쪽의 본문 안을 가리키지 않는다. (struct와 impl)
+- **[정해짐]** lambda는 §8 그대로다. 선언이 없고, 요구는 본문에서 나오며, 호출마다 검사된다. (경계의 선언)
+- **[미정]** "타입 주석이 없다"(§2)와의 관계. 주석이 없는 것은 본문(식, 지역 변수, lambda의 parameter)이고 opaque한 대상의 선언(extern fn, extern 타입, context, struct)에는 타입이 있다고 읽었다. 확인받지 않았다.
+- **[미정]** 검사의 방법. 논의된 안: 본문 쪽은 rigid한 타입에 대해 보이는 후보가 `where`에 적힌 signature뿐이다. 쓰는 쪽은 bound마다 후보 고르기(§7.4)를 한 번 한다.
+- **[미정]** bound로 적을 수 있는 것의 범위. 논의된 안: signature의 결과는 인자의 타입이 정한다. bound를 만족시키는 후보가 다시 bound를 가질 때 그 bound는 인자의 part에만 걸린다(System O의 제한이고, 탐색 없이 끝난다). 함수 값에 대한 bound(고차)는 적지 않는다. 받은 말: 함수의 값으로 전달되는 함수에 대한 제약은 어렵고, 거기가 진짜 고차다.
+- **[미정]** 자기 자신을 담는 struct. 선언이 field의 타입을 적으므로 `struct Node<T> { value: T, next: Option<Node<T>> }`의 타입 `Node<u8>`은 유한하다. 받아들일지는 정하지 않았다. 받은 말: 재귀하는 구조는 extern 타입으로 만드는 것이 의도였다.
+- **[미정]** 문법. bound가 type parameter와 method의 parameter를 무엇으로 가리키는가.
+- **[미정]** `fn`(impl 밖의 함수)의 본문이 lambda처럼 풀리는가 선언을 갖는가, 그리고 서로 부르는 `fn`들.
+- **[미정]** lambda와 struct + impl을 그 위에 올리는 일반 framework의 꼴. 받은 말: lambda는 capture가 template에 대한 제약이고, struct + impl은 `self`에 걸리는 모든 제약이다.
+
+## 10. brand, scope, context
 
 - **[정해짐]** brand는 branded type이다(Rust의 HRTB를 쓴 GhostCell). extern 타입의 part이고, 모든 extern 타입에 있는 것은 아니다. 중요한 것은 hole이 있고 그 hole에서 brand가 같은가다. (context와 brand)
 - **[정해짐]** brand는 use에서 만들어지고, 그 use가 있는 scope에 속한다. brand는 생성자다. brand가 놓이는 노드의 domain은 §5.1에 있다. (context와 brand)
@@ -340,7 +377,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** lambda의 본문에서 만든 brand는 그 lambda의 scope에 속한다. 그 brand가 붙은 값을 lambda의 결과로 돌려주면 호출한 쪽에서 거절된다. GhostCell에서 token이 closure 밖으로 나가지 못하는 것과 같다. (context와 brand)
 - **[정해짐]** `@context = 0;`은 context 타입인 extern fn의 parameter에 `0`을 넣는 것과 같다. (context와 brand)
 
-## 10. `as`, `e?`
+## 11. `as`, `e?`
 
 - **[정해짐]** `as`의 의도는 국소 추론을 미리 해서 타입을 정하는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`가 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. (`as _`)
 - **[정해짐]** `as _`는 `identity(v: T) -> T { v }`와 같되, 결과 쪽의 bound가 인자 쪽으로 전파되지 않는다. 대안을 고르는 노드가 아니고 따로 규칙이 필요하다. `pick2(0 as _, y)`에서 `0`은 upper bound에 의존하지 않고 `i32`로 정해지고, 답은 거절이다. `_`만 허용한다. (`as _`)
@@ -348,13 +385,13 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
 - **[미정]** `e?`를 desugar한 꼴. 목표 문서의 O25에 안이 있다.
 
-## 11. 거절의 보고
+## 12. 거절의 보고
 
 - **[정해짐]** 거절은 원인이 겹치는 것이 맞다. (함수)
 - 모든 노드가 결정된 뒤에 따로 질의하는 거절은 지금까지 없다. 순환은 fixpoint마다 하는 질의이고(§6.4), brand는 결정할 때의 domain 확인이다(§5.1).
 - **[미정]** 거절이 이름하는 것. 무엇을 원인으로 보고하는가?
 
-## 12. 확인할 것
+## 13. 확인할 것
 
 논증하지 않았거나 손으로만 따라간 것이다. 모델에서 확인한다.
 
