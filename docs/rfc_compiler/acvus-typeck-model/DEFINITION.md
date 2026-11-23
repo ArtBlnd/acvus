@@ -332,10 +332,10 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
   - 둘째 예에서 `U`의 lower bound는 인자 넘기기가 정해져야 기록되므로, `U`는 그 인자 넘기기에 의존한다(§5.3). `U`가 먼저 정해지면 `!`로 fallback하고, 뒤에 기록되는 `u8`과 다르다.
 
-- **[미정]** coercion의 목록과 각각의 조건.
-- **[미정]** 생성자를 바꾸는 coercion(배열에서 slice로, `!`에서 다른 타입으로)이 있는가. 있다면 "생성자가 같으면 lower bound 관계, 다르면 conversion"과 어떻게 맞추는가.
-- **[미정]** conversion의 조건. 목표 문서에는 "선언된 함수를 거치는 길이 정확히 하나"로 적혀 있다.
-- **[미정]** conversion을 찾을 때 인자의 어느 깊이의 노드까지 의존하는가. 선언된 함수의 parameter가 upper bound보다 깊이 적혀 있을 수 있다(`&Vec<u8> -> &str`).
+- **[정해짐]** conversion의 적용은 인자의 타입이 완전히 결정된 뒤에 시도한다. (coercion과 conversion)
+  - 받은 말: coercion과 conversion은 타입이 다 정해지고 나서 apply를 시도하는 것이 전부다.
+  - 그래서 conversion의 적용은 인자의 노드의 어느 깊이까지가 아니라 그 타입 전체의 결정에 의존한다. 선언된 함수의 parameter가 upper bound보다 깊이 적혀 있어도(`&Vec<u8> -> &str`) 같다.
+- **[미정]** coercion과 conversion의 목록과 각각의 조건. 생성자를 바꾸는 것(배열에서 slice로, `!`에서 다른 타입으로)이 coercion에 드는가도 이 목록의 질문이다. conversion에 대해 목표 문서에는 "선언된 함수를 거치는 길이 정확히 하나"로 적혀 있다.
 
 ## 7. lambda
 
