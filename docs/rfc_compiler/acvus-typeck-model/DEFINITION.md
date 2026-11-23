@@ -273,9 +273,9 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `let mut a = None; let f = \|\| a = Some(0u8);` | 부르지 않아도 `a`는 `Option<u8>` | 같음 |
   | 앞에 `last = Some(0u8);`이 있고 `remember(1u16)` | 그 인자에서 거절 | 거절. 원인은 `last`의 payload에 모인 것 전부 |
   | `let h = if c { \|x\| x.to_u32().to_string() } else { \|x\| x.to_string() }; h(10u32); h(0f32);` | 첫째 통과, 둘째 거절 | 같음 |
-  | `let h = if c { \|x\| 0u8 } else { \|x\| "a" };` | 부르지 않아도 mismatch로 거절 | 아래 [미정] |
+  | `let h = if c { \|x\| 0u8 } else { \|x\| "a" };` | 부르지 않아도 mismatch로 거절 | 부르지 않으면 통과. 부르면 그 호출의 결과에서 mismatch |
 
-- **[미정]** 만나는 두 lambda의 결과가 호출 없이 비교되는가. 예전 답은 `if c { |x| 0u8 } else { |x| "a" }`가 부르지 않아도 mismatch라는 것이다. 지금의 정의로는 두 결과가 각각 바깥의 노드(`u8`, `&str`)이고 둘 사이에 관계가 없어서, 호출이 있어야 그 결과에서 mismatch가 난다.
+- **[정해짐]** 만나는 두 lambda의 결과는 호출 없이 비교되지 않는다. `if c { |x| 0u8 } else { |x| "a" }`는 두 결과가 각각 바깥의 노드(`u8`, `&str`)이고 둘 사이에 관계가 없다. 부르는 호출이 있으면 그 결과에서 mismatch다. (lambda)
 - **[미정]** lambda 안의 lambda. 안쪽 lambda가 바깥 lambda의 일반화되는 노드를 capture할 때, 안쪽 closure가 바깥의 instance마다 따로 있는가.
 
 ## 10. 거절, brand와 scope
