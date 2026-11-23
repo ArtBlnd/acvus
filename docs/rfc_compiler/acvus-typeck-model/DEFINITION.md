@@ -64,6 +64,10 @@
 - **[정해짐]** upper bound의 head들은 join되지 않고 같아야 한다. `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 variable은 거절이다. head가 transparent면 upper bound의 part가 그 자리 part의 upper bound가 되고, opaque면 같은 variable이다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. `[u8]`인 값은 만들 수 없어서 `a`를 init하지 못하지만, 그것은 initck가 거절한다. (풀이)
 - **[정해짐]** upper bound에 닿는지(exact, coercion, conversion)는 upper bound가 처음 붙은 자리에서, 그 자리의 타입이 part까지 모두 정해진 뒤에 타입 전체로 확인한다. part로 내려간 자리에서는 확인하지 않는다. `let a: Vec<u8>; g(&a);`에서 `g(&[u8])`이면, `a`는 `Vec<u8>`이고 `&a`는 `&Vec<u8>`로 정해져 있고, 그 정해진 타입 위에서 `&a`에 `&Vec<T> -> &[T]`를 적용한다. (풀이)
 - **[정해짐]** upper bound에 hole이 있으면, 닿는지의 판정의 결과가 그 hole의 lower bound가 된다. `let a: Vec<u8>; let n = first(&a);`에서 `first<U>: &[U] -> U`이면, `&a`가 `&Vec<u8>`로 정해진 뒤 `as_slice`를 적용한 `&[u8]`의 `u8`이 `U`의 lower bound가 된다. 이 관계는 판정에 달려 있어 텍스트만으로는 기록할 수 없고, `U`는 판정이 끝나기를 기다린다. 먼저 정해지면 `!`로 fallback해 뒤에 온 `u8`과 어긋난다. (풀이)
+- **[정해짐]** "정해질 수 있다"는 지금 가진 bound로 하나가 나온다는 뜻이 아니다. bound를 줄 수 있는 type variable이 모두 정해졌고, 그 bound로 하나가 나온다는 뜻이다. 경우는 둘이다: 교착이 없어 SCC가 노드 하나인 경우와, 교착이 있어 SCC 안의 노드가 여럿인 경우. (풀이)
+- **[정해짐]** 서로의 lower bound인 variable들은 같은 타입이므로 한 노드로 푼다. 호출의 결과가 그 호출의 인자에 들어가는 순환(`acc = id(acc)`)이 이것이다. (풀이)
+- **[미정]** hole이 있는 호출을 한 번에 정하는 방법. 인자를 하나씩 적용하면 순서가 생기므로 전부 모은 뒤 한 번에 정해야 하고, hole이 없는 경우의 일반화여야 한다. 논의된 안(맞는 것 같다는 답을 받음): 호출 하나가 한 단위다. 인자에서 lower bound가 있는 자리는 스스로 정해져 입력이 되고, hole은 모든 인자에서 모은 lower bound의 join으로 한 번에 정해지며, lower bound가 없는 자리와 결과는 그 뒤에 타입을 받는 출력이다. local type argument inference(Pierce & Turner)와 같은 꼴이다.
+- **[미정]** 순환 안에 있는 선택(exact, coercion, conversion)이 그 순환의 결과에 달린 경우.
 - **[정해짐]** struct는 opaque로 둔다. opaque로 두면 transparent일 때보다 덜 받아들일 뿐이라 안전하다. (풀이)
 - **[정해짐]** 값에 그 field가 실제로 있는가는 initck의 일이고 타입 검사의 질문이 아니다. object의 join은 field를 합친다. (reference, 풀이)
 - **[정해짐]** suffix 없는 literal은 lower bound가 아니다. Rust의 `{integer}`처럼, class가 될 수 있는 타입 전체인 domain을 좁힌다. (풀이)

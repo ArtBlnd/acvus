@@ -164,6 +164,9 @@ h(0f32);    // 실패. to_u32()가 없다. 오류는 0f32에서.
 - upper bound의 head들은 join되지 않고 같아야 한다. head가 transparent면 upper bound의 part가 그 자리 part의 upper bound가 되고, opaque면 같은 variable이다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. 물론 `[u8]`은 못 만드니 `a`를 init할 수 없고 initck에서 실패한다.
 - 닿는지 확인은 upper bound가 처음 붙은 자리에서, part까지 모두 정해진 뒤에 타입 전체로 한 번 한다. `let a: Vec<u8>; g(&a);`에서 A는 `Vec<u8>`이고 RA는 `&A`이니 이것도 정해져 있다. lower bound가 하나니 타입이 정해지고, 정해진 타입 위에서 RA에 `&Vec<T> -> &[T]`를 apply한다.
 - `let a: Vec<u8>; let n = first(&a);`에서 `first<U>: &[U] -> U`이고 `as_slice: &Vec<T> -> &[T]`이면: `&a`가 `&Vec<u8>`로 정해진 뒤 `&[U]`에 닿는지 보고, `as_slice`를 적용한 `&[u8]`의 `u8`이 `U`의 lower bound가 되어 `U`와 `n`은 `u8`이다. 닿는지의 판정은 `&a`가 정해져야 실행할 수 있고, 판정이 끝나야 `U`에 lower bound가 생기며, 그래서 `U`는 판정이 끝나기를 기다린다. 맞다.
+- 모든 조각은 서로 다른 type variable이고, 그 type variable에서 타입이 정해질 수 있으면 정한다. 경우는 둘이다. 교착이 없고 SCC가 노드 하나일 때, 교착이 있고 SCC 안의 노드가 여러 개일 때. 둘째의 위상이 몇 개인지를 봐야 한다. 위상이 무한히 만들어질 수 있으면 잘못된 방식이다. 첫째는 둘째의 위상 중 하나이기도 하다.
+- 순서 없이 풀려고 하니 어려운 것이다. `put(&a, 0u8)`에서 `0u8`을 먼저 적용하고 `&a`를 적용할 수도 있지만, 다른 argument가 있을 때 순서가 생길 수 있다. 전부 다 collect하고 한 번에 정해야 하고, hole이 있는 type variable을 한 번에 결정하는 방법이 hole이 없는 것의 일반화로 있어야 한다.
+- 호출이 자신의 결과에 의존하는 것(`acc = id(acc)`)은 노드 하나짜리 경우다. 직교하는 위상이라 하나의 노드로 풀면 풀린다.
 - suffix 없는 literal은 Rust의 `{integer}`와 비슷하게 동작한다. 실제 lower bound가 존재하는 것이 아니라, 전체 타입 공간의 크기를 결정하는 domain 레벨에서 결정한다.
 - domain 밖이면 거절한다. 정확히는 두 domain의 교집합을 고르는데, 교집합이 존재하지 않으니 거절이다. literal의 domain ∧ 다른 domain = {} 이면 empty domain이다. fallback이 domain 밖인 것도 마찬가지다. domain은 유한 타입 공간이고, 그 타입 공간 안에 못 들어가면 틀린 것이다.
 - 확실히 안 되는 것만 지운다는 것도 좋다.
