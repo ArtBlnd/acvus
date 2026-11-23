@@ -108,7 +108,7 @@
   - receiver에 lower bound가 있으면 "그대로"는 receiver의 head를 읽어 parameter의 head와 같을 때 맞는다. receiver는 upper bound를 읽지 않고 정해지므로 이 노드에 의존하지 않는다.
   - receiver에 lower bound가 없으면 읽을 것이 없으므로 기다리지 않는다. "그대로"는 parameter가 reference가 아닐 때 맞는다.
   - `let x; x.f();`에서 `f(&[u8])`이면 `f(&x)`이고 `x`는 `[u8]`이다. `x: &X`에서 `f(&X)`이면 `f(x)`다. `let x; x.g();`에서 `g(A)`이면 `g(x)`이고 `x`는 `A`다.
-- **[미정]** receiver의 lower bound에 그 호출의 결과가 있는 경우(`x = x.clone()`).
+- **[미정]** receiver의 lower bound에 그 호출의 결과가 있는 경우(`let mut x = make(); x = x.clone();`). 논의된 안: 새 가정을 들이지 않고 노드의 정의를 기존 가정 위에 다시 적는다. lower bound끼리는 생성자가 다르면 mismatch이므로, 노드의 생성자는 lower bound 하나만 정해져도 안다. adjustment 노드는 receiver의 결정이 아니라 생성자만 읽고, "그대로"는 receiver의 생성자가 parameter의 생성자와 같을 때(두 head가 join될 때) 맞는다. 그러면 노드는 생성자를 주는 lower bound 하나를 기다릴 뿐 receiver의 결정을 기다리지 않는다. "lower bound가 없다"는 생성자를 주는 lower bound가 없다는 뜻이 된다.
 - **[미정]** "같은 head"의 정확한 뜻. 논의된 안: 두 head가 join되는가로 보고, `&mut`과 `&`만 구별한다.
 - **[미정]** 입력이 되는 "receiver의 head"가 다른 절차(후보 고르기, lambda 호출)의 결과에 달린 프로그램을 받아들이는가?
 
