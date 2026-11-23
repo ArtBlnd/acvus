@@ -85,6 +85,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 - generic은 이 상황에서 invariant다.
 - 모든 extern 타입에 brand가 있는 것은 아니다. `Vec`에는 brand가 없다.
 - brand는 그냥 branded type이다. Rust의 HRTB를 활용한 GhostCell을 생각하면 된다. 말 그대로 정의 그대로다.
+- brand는 그냥 domain이다. 그러면 쉽게 풀린다. brand가 놓이는 노드는 만들어진 scope에서 보이는 brand의 집합을 domain으로 갖고, 노드의 domain은 교집합이며, 정해지는 타입은 domain 안이어야 한다. 그래서 brand가 scope 밖으로 나가면 domain 밖이라 거절이다. lambda의 본문에서 만든 brand가 붙은 값을 결과로 돌려주면 호출한 쪽에서 거절되는 것도 맞다.
 - **scope**는 거절뿐이다. 나머지는 순수 타입 시스템의 언어로 환원 가능하다. `{ }`, `if`, `match`와 같은 scoping 같은 것이다.
 
 ## lambda

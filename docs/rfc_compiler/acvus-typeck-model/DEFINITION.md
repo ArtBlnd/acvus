@@ -302,10 +302,20 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 ## 10. 거절, brand와 scope
 
-- 앞 절들에서 정해진 거절을 모으면 이렇다: join이 없다(§4), domain이 비거나 정해진 타입이 domain 밖이다(§5), upper bound의 head가 하나가 아니다(§5), part 간선을 지나는 순환 위에 있다(§6.3), 대안이 없거나 여럿이다(§6.4, §7), 타입이 upper bound에 대입 가능하지 않다(§7.4).
+- 앞 절들에서 정해진 거절을 모으면 이렇다: join이 없다(§4), domain이 비거나 정해진 타입이 domain 밖이다(§5, brand가 scope 밖으로 나가는 것을 포함한다), upper bound의 head가 하나가 아니다(§5), part 간선을 지나는 순환 위에 있다(§6.3), 대안이 없거나 여럿이다(§6.4, §7), 타입이 upper bound에 대입 가능하지 않다(§7.4).
 - **[정해짐]** 거절은 원인이 겹치는 것이 맞다. (함수)
 - **[정해짐]** brand는 branded type이다(Rust의 HRTB를 쓴 GhostCell). extern 타입의 part이고, 모든 extern 타입에 있는 것은 아니다. 중요한 것은 hole이 있고 그 hole에서 brand가 같은가다. generic은 invariant다. (context와 brand)
 - **[정해짐]** scope는 거절에만 쓰인다. `{ }`, `if`, `match`의 scoping을 포함해 나머지는 타입 시스템의 말로 환원된다. (context와 brand)
-- **[미정]** brand가 자기 scope 밖으로 나가는 것의 거절. 목표 문서에 안이 있다.
-- **[미정]** 모든 노드가 결정된 뒤에 질의하는 거절이 더 있는가.
+- **[정해짐]** brand는 domain으로 다룬다. (context와 brand)
+  1. brand는 use에서 만들어지고, 그 use가 있는 scope에 속한다.
+  2. brand가 놓이는 노드(extern 타입의 brand part)는 만들어진 scope를 domain으로 기록한다. scope S가 기록하는 domain은 S에서 보이는 brand의 집합, 곧 S가 그 brand의 scope 안에 있는 brand 전부다.
+  3. brand는 생성자다. 서로 다른 brand 사이에는 join이 없다.
+- 여기서 다음이 나온다.
+  - brand가 자기 scope 밖으로 나가면 거절이다. 바깥 scope의 노드의 domain에는 안쪽에서 만든 brand가 없고, 정해지는 타입은 domain 안이어야 한다(§5). `let x; { let h = open(1); x = Some(h); }`에서 `open<B>: u8 -> Handle<; B>`이면, `Option`이 covariant라 payload끼리 lower bound 관계이고, `Handle`이 opaque라 두 brand part가 같은 노드가 되며, 그 노드의 domain은 바깥 scope의 것이라 안쪽에서 만든 brand가 domain 밖이다.
+  - 서로 다른 brand는 하나가 되지 않는다. extern 타입이 opaque라 brand의 part는 같은 노드가 되고(§4), 한 노드에 두 brand가 적히면 mismatch다.
+  - 하나가 된 두 노드가 바깥쪽 scope에 속한다는 것은 규칙으로 두지 않는다. 노드의 domain은 교집합이고(§5), 두 scope에서 모두 보이는 brand는 둘을 함께 감싸는 scope에서 보이는 brand와 같다.
+  - 근거(거절이 반드시 난다): brand는 항상 extern 타입의 part이고 extern 타입은 opaque이므로, 값이 바깥 scope로 가는 길에는 brand의 노드가 바깥 scope의 노드와 같은 노드가 되는 지점이 있다.
+  - domain은 scope 하나로 적는다. 교집합은 두 scope를 함께 감싸는 가장 안쪽 scope이고(`Scopes::outer`), domain 안인가는 노드의 scope가 brand의 scope 안에 있는가다(`Scopes::lies_within`).
+- **[정해짐]** lambda의 본문에서 만든 brand는 그 lambda의 scope에 속한다. 그 brand가 붙은 값을 lambda의 결과로 돌려주면 호출한 쪽에서 거절된다. GhostCell에서 token이 closure 밖으로 나가지 못하는 것과 같다. (context와 brand)
+- 모든 노드가 결정된 뒤에 따로 질의하는 거절은 지금까지 없다. 순환은 fixpoint마다 하는 질의이고(§6.3), brand는 결정할 때의 domain 확인이다.
 - **[미정]** 거절이 이름하는 것. 무엇을 원인으로 보고하는가?
