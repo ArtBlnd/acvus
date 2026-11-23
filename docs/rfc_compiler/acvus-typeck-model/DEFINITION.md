@@ -13,6 +13,8 @@
 
 ## 1. 용어
 
+### 1.1 타입과 순서
+
 | 용어 | 뜻 |
 |---|---|
 | 타입 | head 하나와, head의 key마다 있는 part로 이루어진 것. |
@@ -22,34 +24,49 @@
 | member | head의 나머지의 원소 하나. object의 field, 함수 값의 closure, `Error`의 variant. |
 | part | head의 key 하나에 있는 타입. `&T`의 part는 `T`다. `Option<T>`의 part는 `T`이고 그 key는 `Some`의 payload다. variant는 key이고 노드가 아니다. |
 | 깊이 | 타입을 트리로 볼 때의 높이. |
-| 노드 | type variable 하나. head가 정해질 대상이다. store의 class다. |
-| hole | 선언의 type parameter가 호출에서 갖는 노드. head가 적히지 않았다. |
-| type parameter | 선언에 적힌 `T`. 호출에서는 hole이고, 본문만의 풀이에서는 rigid한 타입이다. |
-| 본문 | `fn`, method, lambda에서 parameter 뒤에 적힌 식, 그리고 script와 template의 텍스트 전체. |
-| 선언 | extern fn, extern 타입, context의 선언과 struct의 선언, `fn`과 method의 signature. 타입이 적힌다(§8). |
-| signature | 함수의 선언. type parameter, parameter의 타입, 결과의 타입, bound로 이루어진다. |
-| 호출 | 식 `f(a, ..)`, `x.f(a, ..)`, 그리고 연산자 식. |
-| 후보 | 한 이름에 대해 있는 signature 하나. 한 이름에 후보가 여럿일 수 있다. |
-| 풀이 | 노드와 관계에 §5와 §6의 규칙을 fixpoint까지 되풀이해 적용하는 것. |
-| 통과, 거절 | 타입 시스템이 프로그램에 내리는 두 판정. 거절에는 위치와 원인이 있다(§11). |
-| lower bound | 노드 사이의 관계. "A는 B의 lower bound다"는 B의 타입이 A의 타입의 상계라는 것이다. |
-| upper bound | A를 lower bound로 갖는 노드, 또는 A가 넘겨지는 parameter. |
 | join | 두 head의 최소 상계. |
 | parametric | 생성자가 part에 대해 parametric하다는 것은, part의 타입에 따라 갈리는 정의가 없다는 것이다(parametricity). |
 | transparent | 언어가 정의한 생성자. part에 대해 parametric하다. |
 | opaque | parametric하다는 보장이 없는 생성자. part의 타입에 따라 갈리는 정의(특수화된 impl, associated type)가 있을 수 있다. Haskell의 nominal role에 해당한다. |
+
+### 1.2 그래프
+
+| 용어 | 뜻 |
+|---|---|
+| 노드 | type variable 하나. head가 정해질 대상이다. store의 class다. |
+| lower bound | 노드 사이의 관계. "A는 B의 lower bound다"는 B의 타입이 A의 타입의 상계라는 것이다. |
+| upper bound | A를 lower bound로 갖는 노드, 또는 A가 넘겨지는 parameter. |
 | domain | 노드가 될 수 있는 타입의 집합. |
+| 대안을 고르는 노드 | 유한한 대안 가운데 하나가 정해지는 노드. 대안마다 조건이 있고, 조건은 다른 노드의 결정이나 생성자에 대한 술어다. 정해진 대안이 관계를 기록한다. |
+| SCC | 그래프의 강연결 요소. 어느 그래프의 것인지는 쓸 때마다 적는다. |
+
+### 1.3 풀이
+
+| 용어 | 뜻 |
+|---|---|
+| 풀이 | 노드와 관계에 §5와 §6의 규칙을 fixpoint까지 되풀이해 적용하는 것. |
 | 결정 | 노드의 head를 한 번 정하는 것. 정한 뒤에는 바뀌지 않는다. |
 | 완전히 결정된 | 노드가 결정되었고, 그 part도 모두 완전히 결정되었다는 것. |
 | 의존 | "N은 M에 의존한다"는 N을 정하려면 M이 먼저 정해져야 한다는 것이다. "M의 생성자에 의존한다"는 M의 생성자만 정해지면 된다는 것이다. |
 | 생성자를 갖는다 | 노드가 생성자를 갖는다는 것은 다음 가운데 하나다: 텍스트가 그 노드에 `!`가 아닌 head를 적었다. 또는 생성자를 갖는 lower bound가 있다. |
-| SCC | 그래프의 강연결 요소. 어느 그래프의 것인지는 쓸 때마다 적는다. |
 | fixpoint | 지금 있는 노드와 관계에서 더 기록할 관계가 없는 상태. |
 | 대입 가능하다 | 타입이 upper bound에 exact, coercion, conversion 가운데 하나로 넘겨질 수 있다는 것(assignable). |
 | 등급 | exact, coercion, conversion의 순서. exact가 가장 높다. |
 | exact, coercion, conversion | 대입 가능한 세 가지 방법. exact는 타입이 같은 것이다. coercion은 언어가 정한 변환이고 모든 `T`에 대해 성립하는 규칙의 꼴이다(`&mut T`에서 `&T`). conversion은 선언된 함수를 거치는 변환이다(`as_slice`). |
-| 대안을 고르는 노드 | 유한한 대안 가운데 하나가 정해지는 노드. 대안마다 조건이 있고, 조건은 다른 노드의 결정이나 생성자에 대한 술어다. 정해진 대안이 관계를 기록한다. |
+
+### 1.4 호출, lambda, 선언
+
+| 용어 | 뜻 |
+|---|---|
+| 본문 | `fn`, method, lambda에서 parameter 뒤에 적힌 식, 그리고 script와 template의 텍스트 전체. |
+| 호출 | 식 `f(a, ..)`, `x.f(a, ..)`, 그리고 연산자 식. |
+| 후보 | 한 이름에 대해 있는 signature 하나. 한 이름에 후보가 여럿일 수 있다. |
 | 대응하는 노드 | parameter의 타입에서 key들의 열을 따라 이르는 노드에 대해, 인자의 타입에서 같은 열을 따라 이르는 노드. |
+| hole | 선언의 type parameter가 호출에서 갖는 노드. head가 적히지 않았다. |
+| type parameter | 선언에 적힌 `T`. 호출에서는 hole이고, 본문만의 풀이에서는 rigid한 타입이다. |
+| 선언 | extern fn, extern 타입, context의 선언과 struct의 선언, `fn`과 method의 signature. 타입이 적힌다(§8). |
+| signature | 함수의 선언. type parameter, parameter의 타입, 결과의 타입, bound로 이루어진다. |
+| 본문의 결과 노드 | 본문마다 하나 있는 노드. 본문의 마지막 식, `return e`의 `e`, `e?`의 오류가 그 lower bound다. template에서는 instance마다 하나다. |
 | 함수 값 | lambda 식의 타입. head의 나머지는 closure의 집합이다. |
 | 함수 타입 | 선언에 `Fn(A) -> B`로 적는 타입. parameter와 결과가 part다. |
 | closure | lambda의 텍스트와 그것이 capture한 노드의 쌍. 함수 값의 head의 member다. |
@@ -64,7 +81,17 @@
 | `_`를 채운다 | 선언의 `_`를 본문만의 풀이에서 정해진 타입으로 바꾸는 것. |
 | 묶음 | 선언에 `_`가 있고, 호출을 따라 서로에 또는 자기 자신에 이르는 `fn`과 method들(binding group). |
 | 요구 | bound 하나의 type parameter를 호출에서 정해진 타입으로 바꾼 것. 이름과 인자 타입으로 이루어지고, 둘이 같으면 같은 요구다. |
-| 본문의 결과 노드 | 본문마다 하나 있는 노드. 본문의 마지막 식, `return e`의 `e`, `e?`의 오류가 그 lower bound다. template에서는 instance마다 하나다. |
+
+### 1.5 판정
+
+| 용어 | 뜻 |
+|---|---|
+| 통과, 거절 | 타입 시스템이 프로그램에 내리는 두 판정. 거절에는 위치와 원인이 있다(§11). |
+
+### 1.6 받은 말과의 대응
+
+| 용어 | 뜻 |
+|---|---|
 | 받은 말과의 대응 | join 관계 = lower bound 관계. 닿는다 = 대입 가능하다. 닿는 순서 = 등급. casting = conversion. structural = transparent. generic은 invariant다 = extern 타입은 opaque다(§5.2). LUB는 없다 = upper bound의 head들은 join되지 않는다(§5.1). 겉이 먼저 = part는 그것을 가진 노드에 의존한다(§5.3). 구조는 순환할 수 있고 한 번에 정해진다 = 서로 의존하는 노드들을 SCC로 한 번에 정한다(§5.4). 2 phase로 instantiate된다 = template을 만들어 두고, 호출마다 복사한다(§7). 그 cast가 계속 만들어질 수 있는 꼴 = 모든 `T`에 대해 성립하는 규칙의 꼴(coercion). 굳히기 = generalization. 교집합으로 합쳐진다 = 함수 값의 join과, member마다의 instantiate(§3, §7). |
 
 ## 2. 요구
