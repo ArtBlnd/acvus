@@ -109,6 +109,17 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 
 지난 논의에서 "scheme을 굳힌다"고 부른 것은 generalization이거나 instantiation인데, scheme을 굳히는 것이니 generalization일 것이다.
 
+## struct와 impl
+
+- 필요한 것은 lambda든 struct + impl이든 표현할 수 있는 일반 타입 시스템 framework다. 그 위에 lambda와 struct + impl을 임의의 제약에 대해 구현한다. lambda는 capture가 lambda의 template에 대한 제약이고, struct + impl은 `self`에 걸리는 모든 제약이다. 이것을 잘 정의하는 것이 중점이다.
+- struct는 opaque다. signature에 object처럼 보이는 것이 없다. `struct Node { a: .. }`라고 하고 `node.a`로 접근할 수 없다.
+- field의 타입이 다른 두 값은 서로 다른 타입이어야 한다. 안 그러면 polymorphic한 시스템이 필요 없다. "타입에 있다"는 타입이 같은가를 가른다는 뜻이고, 밖에서 보인다는 뜻이 아니다.
+- 타입 주석이 없으니 `Point::new(1u8, 2u8)`과 `Point::new("a", true)`가 둘 다 통과하는 식으로 동작해야 한다. 엄밀하게 어떻게 정의할지는 아직 생각하지 못했다.
+- 재귀하는 구조는 extern 타입으로 만드는 것이 의도였다.
+- struct인 값은 부르지 않는 method의 제약도 만족해야 한다. `fn inc(&mut self) { self.x = self.x + 1u8; }`가 있으면 `inc`를 부르지 않아도 `Point::new("a", true)`는 거절이다.
+- 만들려는 것은 `Cell`의 요구조건에 trait을 넣는 것과 마찬가지다. `Cell { v }`일 때 `v: T`로 언제나 취급하고 `T`에 bound를 넣는다. 어디서부터 어디까지 허용하고 그것이 현실적으로 구현 가능하면서 성능도 나오는지, 그 경계는 아직 모른다.
+- C++ template처럼 가는 것은 좋은 방향이 아닐 수 있다. 오류는 bound처럼 나는 것이 맞는 것 같다: 위의 `Point::new("a", true)`에서 오류는 그 값을 만든 곳을 가리키고, `inc`가 요구한 것을 말한다. `inc`의 본문 안을 가리키는 것이 아니다.
+
 ## fallback
 
 - fixpoint에 닿으면 무조건 fallback한다.
