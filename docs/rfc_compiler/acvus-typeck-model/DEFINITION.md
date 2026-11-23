@@ -25,15 +25,18 @@
 | lower bound | "A는 B의 lower bound다"는 A인 값이 B인 값으로 쓰인다는 관계다. 받은 말로는 join 관계다. |
 | upper bound | A를 lower bound로 갖는 노드, 또는 A가 넘겨지는 parameter. A에게 요구되는 타입이다. |
 | join | 두 head의 최소 상계. 생성자가 같을 때만 있다. |
-| transparent, opaque | 생성자가 part를 어떻게 쓰는지 볼 수 있으면 transparent, 볼 수 없으면 opaque다. 받은 말의 structural은 transparent와 같다. |
+| parametric | 생성자가 part에 대해 parametric하다는 것은, part의 타입에 따라 갈리는 정의가 없다는 것이다(parametricity). |
+| transparent | 언어가 정의한 생성자. part에 대해 parametric하고 covariant다. 받은 말의 structural과 같다. |
+| opaque | parametric하다는 보장이 없는 생성자. part의 타입에 따라 갈리는 정의(특수화된 impl, associated type)가 있을 수 있다. part에 대해 invariant다. Haskell의 nominal role에 해당한다. |
 | domain | 노드가 될 수 있는 타입 전체의 집합. |
 | 결정 | 노드의 head를 한 번 정하는 것. 정한 뒤에는 바뀌지 않는다. |
 | 의존 | "N은 M에 의존한다"는 N을 정하려면 M이 먼저 정해져야 한다는 것이다. "M의 생성자에 의존한다"는 M의 생성자만 정해지면 된다는 것이다. |
 | SCC | 그래프의 강연결 요소. 어느 그래프의 것인지는 쓸 때마다 적는다. |
 | fixpoint | 지금 있는 노드와 관계에서 더 기록할 관계가 없는 상태. |
-| 닿는다 | 타입이 upper bound에 exact, coercion, conversion 가운데 하나로 넘겨질 수 있다는 것. 받은 말의 casting은 conversion과 같다. |
+| 대입 가능하다 | 타입이 upper bound에 exact, coercion, conversion 가운데 하나로 넘겨질 수 있다는 것(assignable). 받은 말로는 "닿는다"다. 받은 말의 casting은 conversion과 같다. |
+| 등급 | exact, coercion, conversion의 순서. exact가 가장 높다. 받은 말로는 "닿는 순서"다. |
 | 대안을 고르는 노드 | 유한한 대안 가운데 하나가 다른 노드에 의존해 정해지는 노드. 정해진 대안이 관계를 기록한다. |
-| 대응하는 노드 | parameter의 타입에서 key들을 따라 닿는 노드에 대해, 인자의 타입에서 같은 key들을 따라 닿는 노드. |
+| 대응하는 노드 | parameter의 타입에서 key들의 열을 따라 이르는 노드에 대해, 인자의 타입에서 같은 열을 따라 이르는 노드. |
 | scheme | lambda 본문의 타입을, 풀리지 않은 제약과 함께 일반화한 것(constrained type scheme). |
 | instantiate | scheme의 instance를 호출하는 쪽에 만드는 것. |
 | instance | instantiate가 만든 노드들. |
@@ -67,7 +70,8 @@
 - **[정해짐]** A가 B의 lower bound이면, B의 생성자가 transparent일 때 A의 part는 B의 같은 key의 part의 lower bound이고, opaque일 때 같은 노드다. (풀이)
 
   `if c { Some({x: 10u8}) } else { Some({x: 10u16, y: 10u8}) }`는 `Option`이 transparent라 두 payload가 결과의 payload의 lower bound이고, object가 transparent라 두 `x`가 그 `x`의 lower bound이며, `u8`과 `u16`은 생성자가 달라 mismatch다. `Vec<&mut A>`와 `Vec<&B>`는 `Vec`이 opaque라 mismatch다.
-  - 근거(opaque면 같은 노드): `T<X>`인 값을 `T<Y>`로 쓸 수 있는가는 `T`가 part를 어떻게 쓰는지 알아야 말할 수 있다. opaque한 `T`는 part에 따라 달라질 수 있고(`U = X`일 때의 impl) 어떻게 달라지는지 볼 수 없다.
+  - 근거(opaque면 같은 노드): `T`가 parametric하다는 보장이 없으면 `U = X`일 때의 impl이 따로 있을 수 있다. 그러면 `T<X>`와 `T<Y>` 사이에 말할 수 있는 관계는 `X`와 `Y`가 같은 타입일 때뿐이다. Rust에서 `T<X>`를 `T<Y>`로 transmute하는 것이 layout이 같아도 UB인 이유와 같다.
+  - 근거(transparent면 lower bound 관계): object의 `x.t`는 `t`의 타입이 무엇이든 field 읽기이고, 언어가 정의한 것이라 다른 뜻을 가질 수 없다.
 - **[정해짐]** `Option`, object, reference는 transparent다. extern 타입(`Vec`)과 struct는 opaque다. struct를 opaque로 두면 통과하는 프로그램의 집합이 부분집합이 될 뿐이다. (풀이)
 - **[정해짐]** object의 join은 field를 합친다. (풀이)
 - **[미정]** 나머지 생성자(tuple, array, slice, `Result`, `Error`, `Fn`, enum)의 transparency. 논의된 안: 언어가 정의한 생성자이므로 transparent.
@@ -97,7 +101,7 @@
 ### 6.1 의존
 
 - **[정해짐]** "정해질 수 있다"는 지금 가진 bound로 하나가 나온다는 뜻이 아니다. 그 노드가 의존하는 노드가 모두 정해졌고, 그 bound로 하나가 나온다는 뜻이다. (풀이)
-- **[정해짐]** part는 그것을 가진 노드에 의존한다(받은 말: 겉이 먼저 결정되고 안쪽이 결정된다). (풀이)
+- **[정해짐]** 겉이 먼저 결정되고 안쪽이 결정된다. part는 그것을 가진 노드에 의존한다. (풀이)
   - 근거: part끼리 lower bound 관계인지 같은 노드인지는 그것을 가진 노드의 생성자가 transparent인지에 달려 있다(§4).
 - **[정해짐]** 서로 의존하는 노드들은 SCC를 이뤄 한 번에 결정한다. 경우는 둘이다: SCC가 노드 하나인 경우와 여럿인 경우. 여럿인 경우는 §6.2, §6.3, §6.4의 셋이고, 셋 다 결정되거나 거절된다. (풀이)
 - **[정해짐]** 노드가 의존하는 것은 셋이다: 자기 lower bound인 노드. lower bound가 없으면 자기 upper bound인 노드. 자기에게 관계를 기록할 수 있는 대안을 고르는 노드. 예외를 두지 않는다. (풀이)
@@ -117,7 +121,7 @@
   - 근거(둘째): lower bound가 없는 X는 2단계로 정해지고, 2단계는 upper bound의 head를 그대로 갖는다(§5). B가 X의 upper bound이므로 X의 head와 B의 head는 같다.
   - 누가 먼저 정해지는가를 두지 않으므로, 위 두 프로그램에서 순서가 반대라는 문제가 없다.
 - **[정해짐]** 합치면 part도 같은 노드가 된다. 합치지 않았다면 X의 part가 B의 part의 lower bound였을 프로그램 가운데 일부가 거절된다. (풀이)
-- **[정해짐]** `let x; g(&x); let b = if c { x } else { make_vec() };`에서 `g(&[u8])`, `make_vec() -> Vec<u8>`이면 `x`와 `b`가 한 노드이고 lower bound가 `Vec<u8>`이라 `Vec<u8>`이며, `g(&x)`는 `as_slice`로 닿아 통과한다. "upper bound의 head들은 같아야 한다"(§5)는 head가 적힌 upper bound끼리의 규칙이다. (풀이)
+- **[정해짐]** `let x; g(&x); let b = if c { x } else { make_vec() };`에서 `g(&[u8])`, `make_vec() -> Vec<u8>`이면 `x`와 `b`가 한 노드이고 lower bound가 `Vec<u8>`이라 `Vec<u8>`이며, `g(&x)`는 `as_slice`로 대입 가능해 통과한다. "upper bound의 head들은 같아야 한다"(§5)는 head가 적힌 upper bound끼리의 규칙이다. (풀이)
 - **[미정]** 합치기와 §7.1의 "생성자를 갖는다"의 순서. §7.1은 lower bound 관계만 따라 정의하고 합치기는 거기에 넣지 않는다. `x`가 adjustment의 결과에 의존하므로 adjustment가 `x`의 SCC보다 먼저 정해진다고 보았으나 모델로 확인하지 않았다.
 
 ### 6.3 part 간선을 지나는 순환
@@ -159,7 +163,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 ### 7.2 receiver의 adjustment
 
 - **[정해짐]** `1.plus(2)`는 `plus(1, 2)`와 동치다. adjustment는 `x.f()`가 있고 `f(&X)`일 때 `f(&x)`로 바꾸는 것이다. 대안이 정해진 뒤에는 풀어 쓴 호출과 완전히 같은 판정이다. (함수)
-- **[정해짐]** receiver와 첫 parameter 사이의 노드 하나다. 첫 parameter의 head가 그 upper bound다. 대안은 그대로, `&mut x`, `&x`이고, 이 순서에서 조건이 성립하는 첫째를 고른다. coercion으로 닿는가는 조건에 넣지 않는다. `f(&mut A)`와 `f(&A)`가 있으면 전자로 결정된다. (함수)
+- **[정해짐]** receiver와 첫 parameter 사이의 노드 하나다. 첫 parameter의 head가 그 upper bound다. 대안은 그대로, `&mut x`, `&x`이고, 이 순서에서 조건이 성립하는 첫째를 고른다. coercion으로 대입 가능한가는 조건에 넣지 않는다. `f(&mut A)`와 `f(&A)`가 있으면 전자로 결정된다. (함수)
 
   | 대안 | 조건 |
   |---|---|
@@ -185,7 +189,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 ### 7.4 인자 넘기기
 
-- **[정해짐]** 닿는 순서는 exact, coercion, conversion이다. coercion은 그 변환이 계속 만들어질 수 있는 꼴이고, conversion은 아니다. (함수, `as _`)
+- **[정해짐]** 등급은 exact, coercion, conversion의 순서다. coercion은 그 변환이 계속 만들어질 수 있는 꼴이고, conversion은 아니다. (함수, `as _`)
 - **[정해짐]** parameter의 노드마다, 인자의 대응하는 노드에 대해 다음과 같다. (함수, 풀이)
 
   | parameter의 노드 | 인자의 대응하는 노드 | |
@@ -196,7 +200,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
   둘째 줄의 노드 모두에서 인자의 생성자가 parameter와 같으면 인자가 parameter의 lower bound가 된다. 다른 노드가 있으면 conversion을 찾는다. exact인가 coercion인가는 관계를 바꾸지 않고, 타입이 다 정해진 뒤의 확인이다.
 - **[정해짐]** conversion은 인자의 노드에서, 그 타입 전체에 적용한다. part에 생긴 upper bound(§5)에는 적용하지 않는다. `let a: Vec<u8>; g(&a);`에서 `g(&[u8])`이면 `a`는 `Vec<u8>`, `&a`는 `&Vec<u8>`이고, `&a`에 `as_slice: &Vec<T> -> &[T]`를 적용한다. (풀이)
-  - 근거: `as_slice`는 `&`까지 포함한 타입에서 찾아진다. part인 `Vec<u8>`과 `[u8]`만 비교하면 닿지 않는다.
+  - 근거: `as_slice`는 `&`까지 포함한 타입에서 찾아진다. part인 `Vec<u8>`과 `[u8]`만 비교하면 대입 가능하지 않다.
 - **[정해짐]** conversion의 결과가 parameter의 lower bound가 된다. `let a: Vec<u8>; let n = first(&a);`에서 `first<U>: &[U] -> U`이면, `as_slice`를 적용한 `&[u8]`의 `u8`이 `U`의 lower bound이고 `n`은 `u8`이다. 이 관계는 텍스트만으로는 기록할 수 없고, `U`는 이 노드에 의존한다. (풀이)
   - 근거: `U`가 먼저 정해지면 bound가 없어 `!`로 fallback하고, 뒤에 기록되는 `u8`과 다르다.
 - **[미정]** coercion의 목록과 각각의 조건.
@@ -214,8 +218,8 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
   | `pick(0)`, 후보 `(i32)`, `(u8)` | 둘이 남아 거절. fallback하지 않는다 |
   | `pick2(0, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | `y`가 `(i32, i32)`를 제거한다. `0`은 `u8` |
 
-- **[정해짐]** 여럿이 닿으면 닿는 순서(§7.4)로 고른다. 인자마다 먼저 닿는 후보가 다르면 어느 쪽으로도 결정되지 않고 거절한다. (함수)
-- **[정해짐]** 닿는 순서의 비교(exact인가 coercion인가)는 생성자만으로 되지 않고 인자의 head의 나머지가 필요하다. 그래서 이 비교는 그 인자의 결정에 의존한다. (함수)
+- **[정해짐]** 인자가 여러 후보에 대입 가능하면 등급(§7.4)이 높은 후보를 고른다. 인자마다 등급이 가장 높은 후보가 다르면 어느 쪽으로도 결정되지 않고 거절한다. (함수)
+- **[정해짐]** 등급의 비교(exact인가 coercion인가)는 생성자만으로 되지 않고 인자의 head의 나머지가 필요하다. 그래서 이 비교는 그 인자의 결정에 의존한다. (함수)
 - **[정해짐]** 그 인자의 lower bound에 이 호출의 결과가 있으면 거절이다. 따로 둔 규칙이 아니라 도출이다. `x = g(x)`에서 후보가 `g(&mut A) -> &mut A`, `g(&A) -> &A`이고 `x`에 다른 lower bound `&mut A`가 있는 경우다. (풀이)
   - 근거: 호출은 `x`의 결정에, `x`는 호출의 결과에 의존하므로 SCC다(§6.1). 두 후보의 조건이 의존하는 `x`의 head의 나머지가 정해지지 않아 어느 조건도 계산되지 않고, 둘이 남는다. 남은 대안이 하나인 노드가 없으므로 거절이다(§6.4).
   - 이 프로그램에는 실제로 해가 둘 있다. 첫째 후보를 고르면 `x`는 `&mut A`이고, 둘째를 고르면 `x`는 `&A`다.
@@ -249,7 +253,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 ## 10. 거절, brand와 scope
 
-- 앞 절들에서 정해진 거절을 모으면 이렇다: join이 없다(§4), domain이 비거나 정해진 타입이 domain 밖이다(§5), upper bound의 head가 하나가 아니다(§5), part 간선을 지나는 순환 위에 있다(§6.3), 대안이 없거나 여럿이다(§6.4, §7), 타입이 upper bound에 닿지 않는다(§7.4).
+- 앞 절들에서 정해진 거절을 모으면 이렇다: join이 없다(§4), domain이 비거나 정해진 타입이 domain 밖이다(§5), upper bound의 head가 하나가 아니다(§5), part 간선을 지나는 순환 위에 있다(§6.3), 대안이 없거나 여럿이다(§6.4, §7), 타입이 upper bound에 대입 가능하지 않다(§7.4).
 - **[정해짐]** 거절은 원인이 겹치는 것이 맞다. (함수)
 - **[정해짐]** brand는 branded type이다(Rust의 HRTB를 쓴 GhostCell). extern 타입의 part이고, 모든 extern 타입에 있는 것은 아니다. 중요한 것은 hole이 있고 그 hole에서 brand가 같은가다. generic은 invariant다. (context와 brand)
 - **[정해짐]** scope는 거절에만 쓰인다. `{ }`, `if`, `match`의 scoping을 포함해 나머지는 타입 시스템의 말로 환원된다. (context와 brand)
