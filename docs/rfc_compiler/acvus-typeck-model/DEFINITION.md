@@ -397,7 +397,8 @@
 
 - **[정해짐]** 밖에서는 field가 보이지 않는다. `node.a`로 접근할 수 없다. "타입에 있다"는 타입이 같은가를 가른다는 뜻이고, 밖에서 보인다는 뜻이 아니다. (struct와 impl)
   - field를 이름으로 만들고 읽는 것이 그 struct의 impl block 안에서만 된다는 것은 목표 문서의 문장이고, 받은 답은 아니다.
-- **[미정]** 자기 자신을 담는 struct. 선언이 field의 타입을 적으므로 `struct Node<T> { value: T, next: Option<Node<T>> }`의 타입 `Node<u8>`은 유한하다. 받아들일지는 정하지 않았다. 받은 말: 재귀하는 구조는 extern 타입으로 만드는 것이 의도였다.
+- **[정해짐]** 자기 자신을 담는 struct는 받아들인다. `struct Node<T> { value: T, next: Option<Node<T>> }`. (경계의 선언)
+  - 근거: 선언이 field의 타입을 적으므로 타입 `Node<u8>`은 유한하다. 거절할 규칙이 없다. 크기가 정해지는가는 범위 밖이다(§2).
 
 ### 8.3 bound
 
@@ -412,7 +413,9 @@
   | `fn` | 그 `fn`의 type parameter | 그 `fn`의 호출 |
 
 - **[정해짐]** struct의 bound는 impl block에서도 요구된 것이어야 한다. (경계의 선언)
-- **[미정]** impl block에 적지 않아도 struct의 bound를 요구된 것으로 보는가. Rust의 implied bounds(RFC 2089)가 같은 주제다.
+- **[정해짐]** struct의 bound는 impl block에 적어야 한다. 적지 않아도 요구된 것으로 보지 않는다. (경계의 선언)
+  - 근거: 적지 않으면 그 bound의 signature가 본문만의 풀이에서 후보가 아니다. 본문이 그것을 부르거나 그 struct의 값을 만들면 후보가 없어 본문에서 거절된다. 따로 둔 규칙이 아니다.
+  - 적지 않아도 요구된 것으로 보는 것(Rust의 implied bounds, RFC 2089)은 나중에 더할 수 있고, 더하면 통과하는 프로그램이 늘 뿐이다.
 - **[정해짐]** bound로 적을 수 있는 것에는 제한이 둘 있다. bound의 결과 타입에는 제한이 없다. (경계의 선언)
   1. bound의 인자 타입 각각은 type parameter 하나(`T`), 그것에 reference를 붙인 것(`&T`, `&mut T`), type parameter가 전혀 없는 타입 가운데 하나다.
   2. bound의 인자 타입에 나오는 type parameter는 그 선언의 parameter의 타입에(어느 깊이에든) 나오는 것이다. method에서는 `self`도 parameter이고, struct의 선언에서는 struct의 type parameter가 그것이다.
@@ -514,7 +517,8 @@
   | `let a; h(&a); g(&a as _);`, `h(&Vec<u8>)`, `g(&[u8])` | 통과. `a`는 `h`의 `Vec<u8>`이고, `&a as _`는 `&Vec<u8>`이며, `g`에서 `as_slice`가 적용된다 |
   | `let a; g(&a); h(&a as _);` | 거절. `a`는 `g`의 `[u8]`이고, `&[u8]`에서 `&Vec<u8>`로 가는 변환이 없다 |
 
-- **[미정]** opaque한 생성자 아래에서 I의 part와 O의 part의 관계. §5.2대로면 같은 노드이고, 그러면 O의 upper bound가 그 part의 upper bound가 되고, 그 part는 I의 part다. "모든 깊이에서 둘로 나눈다"와 맞추는 방법을 정하지 않았다.
+- **[정해짐]** opaque한 생성자 아래에서도 I의 part와 O의 part는 두 노드이고, I의 part가 O의 part의 lower bound다. §5.2의 "같은 노드"를 여기에는 적용하지 않는다. (`as _`)
+  - 근거(part의 타입이 달라지지 않는다): O의 part의 lower bound는 I의 part 하나뿐이라, 1단계에서 I의 part의 타입 그대로 정해진다.
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
 - **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`는 `e`가 오류일 때 본문의 결과 노드의 오류 부분에 lower bound를 더하고, 그 lower bound들의 `Error`는 join으로 variant가 합쳐진다(§3). (`e?`)
   - 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.1). 선언이 없는 본문(lambda, script)에서는 오류의 타입이 그 lower bound들의 join이다. 선언이 있는 `fn`과 method에서는 결과 타입의 그곳에 `_`를 적는다(§8.5).
@@ -534,8 +538,7 @@
   | `i32`, `ParseErr` | mismatch. 생성자가 다르다(§3) |
 
 - **[미정]** desugar한 꼴. 논의된 안: `match e { Ok(v) => v, Err(x) => return Err(lift(x)) }`이고, `lift`는 `x`의 생성자에 의존해 위 표의 줄을 고르는 노드다(§5.8). `?`의 판정은 결과 노드에 의존하지 않는다.
-- **[미정]** `x`가 생성자를 갖지 않을 때. 결과 노드의 오류의 lower bound가 자기 자신을 부르는 `f()?`의 것뿐인 본문이 이 경우다(§5.8의 `let x; x = x.clone();`과 같은 꼴).
-- **[미정]** `?`가 `Option`에도 쓰이는가.
+- **[정해짐]** `?`는 지금은 `Result`에만 쓴다. `Option`은 나중에 같은 꼴로 일반화한다. (`e?`)
 
 ## 11. 판정
 
@@ -553,3 +556,4 @@
 - **[미정]** §5.5의 합치기와 "생성자를 갖는다"의 순서. "생성자를 갖는다"는 lower bound 관계만 따라 정의하고 합치기는 거기에 넣지 않는다. `x`가 adjustment가 기록하는 upper bound에 의존하므로 adjustment가 `x`의 SCC보다 먼저 정해진다고 보았다.
 - **[미정]** 값을 따라 자기 자신에 이르는 재귀의 거절이 §5.7에서 나오는가. `f = f(..)`에서 호출은 `f`의 member에 의존하고, member는 head의 나머지라 `f`의 lower bound가 모두 정해져야 하는데, 그 lower bound에 호출의 결과가 있다.
 - **[미정]** §7의 표의 결과. 손으로 따라간 것이다.
+- **[미정]** `e?`의 오류 `x`가 생성자를 갖지 않는 프로그램이 §5.7에서 거절되는가. `fn f(n: u8) -> Result<u8, _> { let v = f(n - 1)?; Ok(v) }`처럼 결과의 오류의 lower bound가 자기 자신을 부르는 `?`의 것뿐인 본문이다.

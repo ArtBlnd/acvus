@@ -67,7 +67,7 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 
 `as Vec<_>`도 같은 원리다. `f(x: T) -> Vec<_> { x }`인 함수이고, 그러면 `x`가 `Vec<_>`의 shape로 미리 정해진다. `as`는 굉장히 단순하게 만들었다.
 
-`as`는 그 타입의 모든 깊이에서 class를 둘로 나누고, 위에서 아래로 lower bound를 갖는다.
+`as`는 그 타입의 모든 깊이에서 class를 둘로 나누고, 위에서 아래로 lower bound를 갖는다. opaque한 타입의 part도 그렇게 둘로 나뉜다. OK.
 
 `as`는 공리꼴 같은 것이라 매번 새로운 것이 필요하다. coercion과 conversion의 차이도 그것이다. coercion은 그 cast가 계속 만들어질 수 있는 꼴이고, conversion은 아니다. `as`도 마찬가지다. 그래서 `as Vec<_>` 같은 것은 다시 엄밀하게 정의해야 하는데, 아직 그것은 하지 않는다. `_`만 허용하는 이유다.
 
@@ -82,6 +82,7 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - `e?`에서 정해야 하는 것은 desugar한 꼴보다는, return type의 type variable을 어떻게 다룰 것인가에 가깝다.
 - `?`에는 `Error`라는 센티널 타입이 하나 있다(lang item). 그 `Error` 위에 lower bound가 계속 들어와 enum의 variant로 합쳐진다.
 - `Error<i32>`일 수 있다. 이름이 없는 타입이 (다른 것과 함께) 들어오면 type mismatch가 나야 한다. `a?`에서 `?` 쪽의 type variable은 그냥 `Result<?, T>`를 합치는 판정이다. `i32` 같은 경우는 이름이 겹쳐서 안 된다.
+- `?`는 일단 `Result`만 한다. `Option`도 어렵지 않을 것이고, 잘 일반화하면 된다.
 
 ## reference
 
@@ -160,6 +161,8 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - 함수 값이 적힌 함수 타입 `Fn(A) -> B`를 만나면 closure마다 본문을 한 번 instantiate하고, 그 뒤로 그 타입으로 고정한다. 좋다.
 - `_`가 함수를 만나는 곳(본문이 lambda를 내놓는 곳, 본문이 부르는 parameter)을 `Fn(_, ..) -> _`로 읽는 것도 OK다.
 - bound로 적을 수 있는 범위는 제한 둘로 간다. bound의 인자 타입 각각은 type parameter 하나이거나, 그것에 reference를 붙인 것이거나, type parameter가 없는 타입이다. bound의 인자 타입에 나오는 type parameter는 그 선언의 parameter의 타입에 나오는 것이다. 좋다.
+- 자기 자신을 담는 struct는 받아들인다(선언이 field의 타입을 적으므로 타입은 유한하고, 크기는 범위 밖이다). OK.
+- struct의 bound는 impl block에 적어야 한다. 적지 않으면 본문에서 후보가 없어 거절되는 것이 따로 둔 규칙 없이 나온다. OK.
 
 ## fallback
 
