@@ -4,6 +4,7 @@
 
 - **[정해짐]** 은 받은 답이다. 끝의 괄호는 그 답이 있는 `ANSWERS.md`의 절이다.
 - **[미정]** 은 아직 정하지 않은 것이다. 질문으로 두고, 논의에서 나온 안은 "논의된 안"으로만 적는다.
+- **[보류]** 는 정했지만 모델에는 당장 구현하지 않기로 한 것이다. 모델이 그 대신 무엇을 하는지와, 그래서 정의와 달라지는 프로그램을 함께 적는다.
 - **근거** 는 그 문장이 다른 문장에서 따라 나올 때, 전제가 되는 문장이다.
 
 `docs/transparency-constraint-type-system.md`는 정의가 아니라 목표를 적어 둔 것이다. 어긋나면 이 문서와 `ANSWERS.md`가 우선한다.
@@ -254,7 +255,12 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** instance가 기록하는 관계는 capture한 노드의 bound가 된다. `let mut last = None; let remember = |x| last = Some(x); remember(1u8);`에서 `last`는 `Option<u8>`이다. `let mut out = Vec::new(); let push = |x| out.push(x); push(1u8);`은 통과하고 `out`은 `Vec<u8>`이다. (lambda)
   - 근거: 타입 주석이 없으므로, closure가 capture의 타입을 정하지 못하면 closure 안에서만 쓰이는 변수는 타입을 얻을 길이 없다.
   - 치르는 값: capture에 모인 bound가 mismatch일 때 원인은 모인 것 전부다. 그리고 capture한 노드가 호출에 의존한다(아래).
-- **[미정]** capture한 노드가 어느 호출에 의존하는가. 그 closure를 instantiate하는 호출이 어느 것인지는 callee가 정해져야 안다.
+- **[정해짐]** capture가 bound를 받는다는 것은, template 안에 그 capture와 일반화되는 노드 사이의 관계가 있다는 것이다. `|x| last = Some(x)`의 `last`는 bound를 받고, `|y| f(y)`의 `f`는 callee일 뿐이라 받지 않는다. (lambda)
+- **[정해짐]** closure c에서 bound를 받는 capture는, callee의 head의 member에 c가 있는 호출에 의존한다. (lambda)
+- **[보류]** 위 의존을 정확히 구현하지 않는다. 어느 호출의 callee에 c가 있는지는 callee가 정해져야 알기 때문이다. 모델은 넓혀서 구현한다: bound를 받는 capture는 함수 값을 부르는 모든 호출에 의존한다. (lambda)
+  - 근거(넓혀도 안전하다): 의존을 더 두면 서로 의존하는 SCC가 더 생길 뿐이다. 그런 SCC는 lower bound 관계뿐인 SCC가 아니라서 합쳐지지 않고, 남은 대안이 하나인 노드가 없어 거절된다(§6.4). 틀린 프로그램이 통과하지는 않는다.
+  - 정의와 달라지는 프로그램: `let mut handlers = Vec::new(); let add = |h| handlers.push(h); add(|x| x + 1); let h = handlers.first(); h(2);`. 정의로는 통과한다. `add`의 closure는 `h`의 member가 아니기 때문이다. 모델에서는 `handlers`의 원소가 `h(2)`에, `h(2)`가 `h`의 결정에, `h`가 그 원소에 의존해 거절된다.
+  - 좁힐 때의 안: 따로 도는 분석(control-flow analysis)을 두지 않는다. 풀이가 하는 일을 한 번 더 구현하게 되기 때문이다. 함수 값의 member를 생성자처럼 lower bound마다 미리 정해지는 것으로 다룬다. 좁혀도 통과하던 프로그램이 거절로 바뀌지 않는다.
 - **[미정]** 이름으로 자기 자신에 이르는 재귀. 논의된 안: instance를 만들지 않고 그 본문의 parameter와 결과에 잇는다(단형 재귀).
 - **[미정]** 만나는 lambda. 예전 답은 "교집합으로 합쳐진다"이다.
 - **[미정]** `ANSWERS.md`의 lambda 절에 있는 예전 답과 예들 가운데 어느 것이 유효한가.

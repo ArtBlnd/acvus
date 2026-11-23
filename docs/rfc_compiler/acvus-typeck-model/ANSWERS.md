@@ -93,6 +93,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 - lambda는 2 phase로 instantiate된다. 본문을 풀지 않은 채로 template으로 만들고, 호출마다 그 그래프를 바깥 그래프에 복사한다. capture한 노드는 바깥의 노드에 잇고, 나머지는 새 노드다. 그래서 아래의 예전 답 "capture가 정해지기 전까지는 instantiate 가능한 상태가 될 수 없다"는 유효하지 않다.
 - 본문에서 parameter와 이어진 것만 instance마다 복사하고, 나머지는 바깥 그래프에 한 번 둔다. `let f = || 1; take16(f()); take32(f());`는 거절이다. 괜찮아 보인다.
 - instance는 capture한 노드에 bound를 준다. `let mut out = Vec::new(); let push = |x| out.push(x); push(1u8);`은 통과하는 것이 좋다. `let mut last = None; let remember = |x| last = Some(x); remember(1u8);`에서 `last`는 `Option<u8>`이다. 이것이 가장 오랫동안의 질문이었다. 아래 예의 예전 답(`last`는 `Option<!>`)은 유효하지 않다.
+- capture한 노드가 어느 호출에 의존하는가는 미정으로 두지 않는다. 정하고, 당장은 구현하지 않기로 선택한다. 정의는 "callee의 member에 그 closure가 있는 호출에 의존한다"이고, 모델은 "함수 값을 부르는 모든 호출에 의존한다"로 넓혀 구현한다.
 - 오류가 누구의 것인지(use의 것인지 본문의 것인지)를 가르는 것은 별로 중요하지 않다.
 
 아래는 그 전에 받은 답이고, 일부가 틀렸다고 확인되었다(`let f = || 1; take(f());`의 예).
