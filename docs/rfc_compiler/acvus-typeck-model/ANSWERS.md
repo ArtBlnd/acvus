@@ -190,6 +190,7 @@ h(0f32);    // 실패. to_u32()가 없다. 오류는 0f32에서.
 - 호출이 자신의 결과에 의존하는 것(`acc = id(acc)`)은 노드 하나짜리 경우다. 직교하는 위상이라 하나의 노드로 풀면 풀린다.
 - 노드가 "생성자를 갖는다"는 것은 텍스트가 그 노드에 head를 적었거나, 생성자를 갖는 lower bound가 있다는 것이다. 대안을 고르는 노드가 묻는 "lower bound가 있는가"가 이것이다. 맞는 것 같다.
 - lower bound가 없는 노드와 그 upper bound 사이에는 순서를 두지 않는다. 노드는 자기 lower bound에 의존하고, lower bound가 없는 노드는 자기 upper bound에 의존하며, 그렇게 서로 의존하는 SCC가 lower bound 관계뿐이면 한 노드로 합친다. `let x; let b = if c { x } else { 0u8 };`는 둘 다 `u8`이고, `let y; g(&y); let z = y;`는 `g(&[u8])`이면 둘 다 `[u8]`이다. 좋다.
+- 다음 여섯은 제안을 그대로 받았다. (1) join에서 `!`는 가장 작은 원소이고, 대안을 고르는 노드가 묻는 "생성자를 갖는다"에서 `!`가 적힌 노드는 갖지 않는 것으로 친다. (2) part끼리의 관계는 생성자마다 다르다: `&`, tuple, array, slice, `Option`, `Result`, `Error`, enum, object는 covariant이고, `&mut`의 target과 `Fn`의 parameter와 결과는 invariant이며, extern 타입과 struct는 opaque다. (3) hole이 있는 호출은 호출 하나를 한 단위로 한 번에 정한다. (4) 후보의 조건은 호출 결과의 upper bound에 의존하지 않는다. (5) "구조는 순환할 수 있고 한 번에 정해진다"는 서로 의존하는 노드들을 SCC로 한 번에 정한다는 뜻이다. (6) adjustment는 풀이 안의 노드이고, "HIR이 푼다"는 예전 답을 대신한다.
 - suffix 없는 literal은 Rust의 `{integer}`와 비슷하게 동작한다. 실제 lower bound가 존재하는 것이 아니라, 전체 타입 공간의 크기를 결정하는 domain 레벨에서 결정한다.
 - domain 밖이면 거절한다. 정확히는 두 domain의 교집합을 고르는데, 교집합이 존재하지 않으니 거절이다. literal의 domain ∧ 다른 domain = {} 이면 empty domain이다. fallback이 domain 밖인 것도 마찬가지다. domain은 유한 타입 공간이고, 그 타입 공간 안에 못 들어가면 틀린 것이다.
 - 확실히 안 되는 것만 지운다는 것도 좋다. 다만 "확실히 안 되는"이라는 문장 자체는 타입 시스템을 만드는 데 도움이 되지 않는다. 규칙은 이것이다: 대안의 조건이 의존하는 것이 정해졌으면 그 조건을 계산하고, 거짓인 대안을 제거한다. 조건의 계산이 아닌 추론(두 후보가 같은 것을 돌려주니 결과는 그것이다)은 하지 않는다.

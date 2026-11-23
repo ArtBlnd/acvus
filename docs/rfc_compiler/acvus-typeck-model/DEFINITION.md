@@ -27,7 +27,7 @@
 | upper bound | A를 lower bound로 갖는 노드, 또는 A가 넘겨지는 parameter. A에게 요구되는 타입이다. |
 | join | 두 head의 최소 상계. 생성자가 같을 때만 있다. |
 | parametric | 생성자가 part에 대해 parametric하다는 것은, part의 타입에 따라 갈리는 정의가 없다는 것이다(parametricity). |
-| transparent | 언어가 정의한 생성자. part에 대해 parametric하고 covariant다. 받은 말의 structural과 같다. |
+| transparent | 언어가 정의한 생성자. part에 대해 parametric하다. part끼리의 관계가 covariant인가 invariant인가는 생성자마다 정해져 있다(§4). 받은 말의 structural과 같다. |
 | opaque | parametric하다는 보장이 없는 생성자. part의 타입에 따라 갈리는 정의(특수화된 impl, associated type)가 있을 수 있다. part에 대해 invariant다. Haskell의 nominal role에 해당한다. |
 | domain | 노드가 될 수 있는 타입 전체의 집합. |
 | 결정 | 노드의 head를 한 번 정하는 것. 정한 뒤에는 바뀌지 않는다. |
@@ -63,7 +63,7 @@
   `let r = if c { &mut x } else { &y };`에서 `r`, `&mut x`, `&y`, `x`, `y`는 서로 다른 노드다. `&mut x`는 head가 `&mut`이고 part가 `x`다. `&mut x`와 `&y`는 `r`의 lower bound다.
 - **[정해짐]** 관계가 기록되는 때는 둘이다. 텍스트만으로 기록되는 것이 있고, 대안을 고르는 노드(§7)가 정해진 뒤에야 기록되는 것이 있다. (풀이)
 - **[정해짐]** 타입은 유한하다. part가 없는 타입에서 끝나기 때문이다. (풀이)
-- **[미정]** 받은 말 "구조는 순환할 수 있고 한 번에 정해진다"가 가리키는 것. 논의된 안: 서로 의존하는 노드들을 한 번에 정한다는 뜻이고(§6), 자기 part인 노드는 거절한다(§6.3).
+- **[정해짐]** 받은 말 "구조는 순환할 수 있고 한 번에 정해진다"는 서로 의존하는 노드들을 SCC로 한 번에 정한다는 뜻이다(§6). 자기 part에 이르는 노드는 거절한다(§6.3). (풀이)
 
 ## 4. head의 join
 
@@ -71,15 +71,26 @@
   - 근거(한 번에 결정된다): join은 두 head에 대해 하나이거나 없고, 어떤 순서로 합쳐도 같다. 고를 것이 없으므로 되돌릴 일이 없다.
 - **[정해짐]** join은 생성자가 같을 때만 있다. 그래서 노드의 생성자는 lower bound 하나의 생성자가 정해지면 정해진다. head의 나머지는 lower bound가 모두 정해져야 정해진다. (함수)
   - 근거: 다른 lower bound의 생성자가 다르면 mismatch로 거절되므로, 거절되지 않는 한 생성자는 그 하나와 같다.
-- **[정해짐]** A가 B의 lower bound이면, B의 생성자가 transparent일 때 A의 part는 B의 같은 key의 part의 lower bound이고, opaque일 때 같은 노드다. (풀이)
+- **[정해짐]** A가 B의 lower bound이면, A의 part와 B의 같은 key의 part는 B의 head에 따라 lower bound 관계이거나 같은 노드다. transparent이고 covariant인 part는 lower bound 관계이고, 그 밖에는 같은 노드다(아래 표). (풀이)
 
   `if c { Some({x: 10u8}) } else { Some({x: 10u16, y: 10u8}) }`는 `Option`이 transparent라 두 payload가 결과의 payload의 lower bound이고, object가 transparent라 두 `x`가 그 `x`의 lower bound이며, `u8`과 `u16`은 생성자가 달라 mismatch다. `Vec<&mut A>`와 `Vec<&B>`는 `Vec`이 opaque라 mismatch다.
   - 근거(opaque면 같은 노드): `T`가 parametric하다는 보장이 없으면 `U = X`일 때의 impl이 따로 있을 수 있다. 그러면 `T<X>`와 `T<Y>` 사이에 말할 수 있는 관계는 `X`와 `Y`가 같은 타입일 때뿐이다. Rust에서 `T<X>`를 `T<Y>`로 transmute하는 것이 layout이 같아도 UB인 이유와 같다.
   - 근거(transparent면 lower bound 관계): object의 `x.t`는 `t`의 타입이 무엇이든 field 읽기이고, 언어가 정의한 것이라 다른 뜻을 가질 수 없다.
 - **[정해짐]** `Option`, object, reference는 transparent다. extern 타입(`Vec`)과 struct는 opaque다. struct를 opaque로 두면 통과하는 프로그램의 집합이 부분집합이 될 뿐이다. (풀이)
 - **[정해짐]** object의 join은 field를 합친다. (풀이)
-- **[미정]** 나머지 생성자(tuple, array, slice, `Result`, `Error`, `Fn`, enum)의 transparency. 논의된 안: 언어가 정의한 생성자이므로 transparent.
-- **[미정]** `!`인 lower bound. 논의된 안: `!`는 어떤 head와도 join되므로, `!`가 적힌 노드는 생성자를 갖지 않는 것으로 친다(§7.1).
+- **[정해짐]** part끼리의 관계는 생성자마다 이렇다. (풀이)
+
+  | 생성자 | part의 관계 |
+  |---|---|
+  | `&`, tuple, array, slice, `Option`, `Result`, `Error`, enum, object | lower bound 관계(covariant) |
+  | `&mut`의 target | 같은 노드(invariant) |
+  | `Fn`의 parameter와 결과 | 같은 노드(invariant) |
+  | extern 타입, struct | 같은 노드(opaque) |
+
+  - 근거(`&mut`): 쓸 수 있는 reference를 통해서는 더 큰 타입의 값이 들어올 수 있다. `let mut a = &mut s1; let mut b = &s2; let r = if c { &mut a } else { &mut b }; *r = &s3;`에서 target이 covariant면 `r`의 target은 `&S`이고, `a`의 타입은 `&mut S`인데 `&S`인 값이 들어간다.
+  - 근거(`Fn`): `Fn(&mut T)`인 함수 값을 `Fn(&T)`가 요구되는 곳에 쓰면, 부르는 쪽은 `&`를 넘기는데 함수는 `&mut`을 기대한다. parameter는 covariant일 수 없다. 결과만 covariant로 둘 수도 있으나 단순한 쪽으로 둔다.
+  - reference는 part의 관계가 생성자가 아니라 head의 나머지(`&mut`인가 `&`인가)에 달려 있다. part는 그것을 가진 노드의 결정에 의존하므로(§6.1) 순서의 문제는 없다.
+- **[정해짐]** join에서 `!`는 가장 작은 원소다. `!`와 h의 join은 h다. §7.1의 "생성자를 갖는다"에서 `!`가 적힌 노드는 갖지 않는 것으로 친다. (풀이)
 
 ## 5. 노드 하나의 결정
 
@@ -96,7 +107,7 @@
   - 1단계로 정해지는 노드는 upper bound에 의존하지 않는다.
   - fallback은 bound가 하나도 없을 때만 한다. bound가 둘 있어 하나로 정해지지 않는 노드는 fallback하지 않고 거절된다. (fallback)
 - **[정해짐]** upper bound의 head들은 join되지 않고 같아야 한다(받은 말: LUB는 없다). `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 노드는 거절이다. upper bound가 head가 적히지 않은 노드이면 그 노드와는 먼저 한 노드가 된다(§6.2). (풀이, coercion과 conversion)
-- **[정해짐]** B가 A의 upper bound이면, head가 transparent일 때 B의 part는 A의 같은 key의 part의 upper bound이고, opaque일 때 같은 노드다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. (풀이)
+- **[정해짐]** B가 A의 upper bound이면, B의 part와 A의 같은 key의 part는 §4의 표에 따라 upper bound 관계이거나 같은 노드다. `let a; g(&a);`에서 `g(&[u8])`이면 `a`는 `[u8]`이다. (풀이)
 - **[정해짐]** 2단계로 정해진 노드에는 coercion과 conversion이 적용되지 않는다. upper bound로 conversion되는 타입을 찾아 그 노드의 타입으로 정하지 않는다. `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이면 `as_slice`가 있어도 `a`는 거절이다. (coercion과 conversion)
 - **[미정]** 무엇이 free인가. 예: 결정되지 않았고, lower bound가 없고, domain이 integer인 노드. (정의가 아직 없는 것)
 
@@ -106,7 +117,7 @@
 
 - **[정해짐]** "정해질 수 있다"는 지금 가진 bound로 하나가 나온다는 뜻이 아니다. 그 노드가 의존하는 노드가 모두 정해졌고, 그 bound로 하나가 나온다는 뜻이다. (풀이)
 - **[정해짐]** 겉이 먼저 결정되고 안쪽이 결정된다. part는 그것을 가진 노드에 의존한다. (풀이)
-  - 근거: part끼리 lower bound 관계인지 같은 노드인지는 그것을 가진 노드의 생성자가 transparent인지에 달려 있다(§4).
+  - 근거: part끼리 lower bound 관계인지 같은 노드인지는 그것을 가진 노드의 head에 달려 있다(§4).
 - **[정해짐]** 서로 의존하는 노드들은 SCC를 이뤄 한 번에 결정한다. 경우는 둘이다: SCC가 노드 하나인 경우와 여럿인 경우. 여럿인 경우는 §6.2, §6.3, §6.4의 셋이고, 셋 다 결정되거나 거절된다. (풀이)
 - **[정해짐]** 노드가 의존하는 것은 셋이다: 자기 lower bound인 노드. lower bound가 없으면 자기 upper bound인 노드. 자기에게 관계를 기록할 수 있는 대안을 고르는 노드. 예외를 두지 않는다. (풀이)
 - **[미정]** SCC 안에서 fallback과 대안의 제거(§6.4)의 순서. fallback으로 정해진 것이 다시 대안을 제거하게 하는가?
@@ -177,7 +188,7 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
   `let x; x.f();`에서 `f(&[u8])`이면 `f(&x)`이고 `x`는 `[u8]`이다. `x: &X`에서 `f(&X)`이면 `f(x)`다. `let x; x.g();`에서 `g(A)`이면 `g(x)`이고 `x`는 `A`다.
   - 근거(receiver의 결정에 의존하면 안 된다): `let x; x.f();`에서 노드가 `x`의 결정에 의존하면, `x`의 upper bound는 노드가 정해져야 기록되므로 서로 의존하고, 풀어 쓴 `f(&x)`와 다른 답이 된다.
-- **[미정]** 받은 답 "다른 어떤 것보다 먼저이고, HIR이 있다면 HIR이 푼다"와 이 노드의 관계. receiver에 lower bound가 없을 때만 텍스트와 선언으로 정해진다.
+- **[정해짐]** adjustment는 따로 도는 앞 단계가 아니라 풀이 안의 노드다. 생성자에만 의존하므로 다른 결정을 기다리지 않는다. 예전 답 "다른 어떤 것보다 먼저이고, HIR이 있다면 HIR이 푼다"는 이 정의가 대신한다. (함수)
 
 ### 7.3 `x.f`의 auto-deref
 
@@ -227,11 +238,12 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** 그 인자의 lower bound에 이 호출의 결과가 있으면 거절이다. 따로 둔 규칙이 아니라 도출이다. `x = g(x)`에서 후보가 `g(&mut A) -> &mut A`, `g(&A) -> &A`이고 `x`에 다른 lower bound `&mut A`가 있는 경우다. (풀이)
   - 근거: 호출은 `x`의 결정에, `x`는 호출의 결과에 의존하므로 SCC다(§6.1). 두 후보의 조건이 의존하는 `x`의 head의 나머지가 정해지지 않아 어느 조건도 계산되지 않고, 둘이 남는다. 남은 대안이 하나인 노드가 없으므로 거절이다(§6.4).
   - 이 프로그램에는 실제로 해가 둘 있다. 첫째 후보를 고르면 `x`는 `&mut A`이고, 둘째를 고르면 `x`는 `&A`다.
-- **[미정]** 후보의 조건이 호출 결과의 upper bound에도 의존하는가.
+- **[정해짐]** 후보의 조건은 호출 결과의 upper bound에 의존하지 않는다. 결과는 후보에서 타입을 받는 쪽이다. 결과 타입만 다른 후보들 가운데 고르는 일은 하지 않는다. hole로 적힌 결과(`parse<T>() -> T`)는 upper bound에서 정해진다(§5). (함수)
+  - 근거: 결과가 쓰이는 곳으로 후보를 고르면 정보가 인자에서 결과로 가는 방향과 반대로 흘러 에러 위치가 흐려진다.
 
 ### 7.6 호출 하나
 
-- **[미정]** hole이 있는 호출을 한 번에 정하는 방법. 인자를 하나씩 적용하면 순서가 생기므로 전부 모은 뒤 한 번에 정해야 하고, hole이 없는 경우의 일반화여야 한다(받은 말). 논의된 안(맞는 것 같다는 답을 받음): 호출 하나가 한 단위다. 인자의 노드 가운데 lower bound가 있는 것이 입력이고, hole은 모든 인자에서 모은 lower bound의 join으로 한 번에 정해지며, lower bound가 없는 노드와 결과가 출력이다. receiver의 adjustment, 후보 고르기, 인자 넘기기가 이 한 단위에 든다. local type argument inference(Pierce & Turner)와 같은 꼴이다.
+- **[정해짐]** hole이 있는 호출은 한 번에 정한다. 인자를 하나씩 적용하면 순서가 생기기 때문이다. 호출 하나가 한 단위다. 인자의 노드 가운데 lower bound가 있는 것이 입력이고, hole은 모든 인자에서 모은 lower bound의 join으로 정해지며, lower bound가 없는 노드와 결과가 출력이다. hole이 없는 호출은 모을 것이 없는 경우다. receiver의 adjustment, 후보 고르기, 인자 넘기기가 이 한 단위에 든다. local type argument inference(Pierce & Turner)와 같은 꼴이다. (풀이)
 
 ## 8. `as`, `e?`, context
 
