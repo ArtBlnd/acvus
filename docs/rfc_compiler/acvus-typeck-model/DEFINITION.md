@@ -363,9 +363,20 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** struct의 bound는 impl block에서도 요구된 것이어야 한다. (경계의 선언)
 - **[정해짐]** `fn`과 method의 본문은 선언에 대해 검사한다. 본문에서 type parameter는 rigid한 타입이고, `where`의 signature는 그 타입에 대한 후보다. parameter는 적힌 타입을 갖고, 결과 노드는 적힌 결과 타입에 대입 가능해야 한다. bound가 걸리지 않은 type parameter의 값으로 호출을 하면 후보가 없어 본문에서 거절한다. (경계의 선언)
   - 근거(쓰는 곳이 본문을 다시 풀면 안 된다): 본문을 호출마다 복사해 다시 풀면(§8의 방식) 본문 안의 후보 고르기가 그 호출의 타입으로 다시 정해진다. 후보가 `show<T>(&T)`와 `show(&Decimal)`일 때 `show(&self.qty)`는 rigid한 `Q`에 대해서는 앞의 것이 골라지고, `Q`가 `Decimal`인 값으로 다시 풀면 둘 다 맞는다. 선언도 본문도 그대로인데 쓰는 곳에서 본문의 오류가 난다.
-- **[정해짐]** `fn`과 method의 선언에서 타입의 한 곳에 `_`를 적을 수 있다. 그곳의 타입은 본문이 정한다. `fn step(..) -> Result<OrderId, _>`이면 오류의 타입은 본문의 `?`들이 모여서 정해진다(§11). (경계의 선언)
+- **[정해짐]** `fn`과 method의 선언에서 타입의 어느 곳에나 `_`를 적을 수 있다. 그곳의 타입은 본문이 정한다. 적기 귀찮은 곳은 `_`를 쓰고, 잘 적어야 하는 곳은 정확하게 쓴다. (경계의 선언)
+  - 본문을 혼자 한 번 풀어서 정하고, 쓰는 곳은 본문을 다시 풀지 않는다. `_`인 곳의 노드 가운데 본문이 아무것도 요구하지 않아 `!`로 fallback했을 노드는 hole이 된다.
+  - 근거(hole이 되어야 한다): 그렇지 않으면 결과가 hole인 extern fn을 감싼 `fn`이 `!`를 돌려준다. serde 같은 것을 쓸 수 없다.
   - `_`를 적은 곳에서는 본문을 고치면 signature가 바뀐다. 적은 사람이 그곳에 대해서만 고른 것이다.
-- **[미정]** `_`의 세부. 논의된 안: `_`는 hole이 아니고 본문이 정하는 타입 하나다(hole은 type parameter로 적는다). 본문만으로 정하고 쓰는 곳의 upper bound는 닿지 않는다(§11의 `as`와 같은 끊기). 본문이 없는 선언(struct의 field, extern)에는 적을 수 없다.
+
+  | 선언과 본문 | `_`가 되는 것 |
+  |---|---|
+  | `fn step(..) -> Result<OrderId, _>`, 본문에 `?`가 둘 | 두 오류를 variant로 갖는 `Error`(§11) |
+  | `fn rename(&mut self, s: _) { self.symbol = s; }` | field의 선언에서 `Symbol` |
+  | `fn pair(&self, x: _) -> _ { (x, self.qty) }` | `x`는 hole. `pair<X>(&Self, X) -> (X, Q)` |
+  | `fn load(s: &str) -> _ { parse(s) }`, `parse<T>(&str) -> T` | hole. `load<T>(&str) -> T` |
+  | `fn apply(&mut self, order: _) { self.add(order.qty()); }`, `qty`의 후보가 여럿 | 본문에서 거절. `order`에 생성자가 없어 후보가 하나로 줄지 않는다(§7.1). 타입이나 bound를 적어야 한다 |
+
+- **[미정]** `_`의 세부. 쓰는 곳의 upper bound가 `_`의 노드에 닿지 않게 하는 방법(논의된 안: §11의 `as`와 같은 끊기). 기록된 domain만 있는 노드(`fn one() -> _ { 1 }`; 논의된 안: hole이 아니고 `i32`). `_`인 곳에 함수 값이 올 때(논의된 안: 함수 타입으로 고정하거나 거절). 본문이 없는 선언(struct의 field, extern)에는 적을 수 없다는 것.
 - **[정해짐]** 쓰는 쪽에서 `fn`과 method는 extern fn과 같다. 본문이 딸린 extern fn이다. 쓰는 곳은 hole을 새로 만들고, 인자를 넘기고, bound마다 후보 고르기를 한 번 하고, 결과를 받는다(§7). 본문은 보지 않는다. (경계의 선언)
   - 서로 부르는 `fn`과 method도 선언된 signature로 부르므로 묶음의 규칙이 필요 없다. §8의 단형 재귀는 lambda에 대한 것이다.
 - **[정해짐]** bound를 어긴 거절은 어긴 쪽을 가리키고, 어긴 bound를 말한다. 쓰는 곳이 bound를 어기면 그곳이고, 본문이 bound에 없는 것을 쓰면 본문이다. 다른 쪽의 본문 안을 가리키지 않는다. (struct와 impl)
