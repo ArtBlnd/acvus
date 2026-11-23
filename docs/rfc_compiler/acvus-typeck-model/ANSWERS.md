@@ -146,6 +146,7 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - impl block에만 붙이는 것으로는 안 될 것 같다. 그러면 struct도 선언해야 한다. struct 안의 field도 선언적이고, 마찬가지로 직접 where 절로 bound를 가져야 한다.
 - where는 struct와 impl block 둘 다에 있어야 한다. impl block의 where는 함수의 parameter 부분에 제약을 넣을 수 있다. 당연하지만 struct가 요구하는 제약은 impl block에서도 요구해야 한다. 그것을 기본으로 요구하게 할지(적지 않아도 요구된 것으로 볼지)는 나중에 결정한다.
 - impl block의 where가 제약을 걸지 않은 parameter로 본문이 무엇인가를 하는 것(`fn fill(&mut self, order) { .. order.qty() .. }`에서 `order`에 제약이 없는 경우)은 거절한다. 일관적으로 간다. 나중에 relax할 수 있는 부분이고, 어느 방향이든 직교다.
+- impl의 본문은 한 번 풀어서 signature로 만드는 것이 맞다고 본다. 그러면 그것이 extern fn과 같은가가 핵심 쟁점이다. 같다면 훨씬 쉬워진다. extern fn도 함수를 bound로 요구할 수 있다.
 
 ## fallback
 
