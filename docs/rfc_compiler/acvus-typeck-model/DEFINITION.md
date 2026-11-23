@@ -383,7 +383,18 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 - **[정해짐]** `as`의 의도는 국소 추론을 미리 해서 타입을 정하는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`가 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. (`as _`)
 - **[정해짐]** `as _`는 `identity(v: T) -> T { v }`와 같되, 결과 쪽의 bound가 인자 쪽으로 전파되지 않는다. 대안을 고르는 노드가 아니고 따로 규칙이 필요하다. `pick2(0 as _, y)`에서 `0`은 upper bound에 의존하지 않고 `i32`로 정해지고, 답은 거절이다. `_`만 허용한다. (`as _`)
-- **[미정]** `as`의 규칙 전체. 받은 답 "그 타입의 모든 깊이에서 노드를 둘로 나누고, 위에서 아래로 lower bound를 갖는다"와 `ANSWERS.md`의 `let a; g(&a); h(&a as _);` 예는 다시 정할 대상이다. 논의된 안: type ascription이다. 안쪽 식의 노드가 `as` 식의 노드의 lower bound이되, `as` 식의 노드는 안쪽 노드의 upper bound가 아니다. 적힌 타입은 안쪽에는 upper bound이고 `as` 식의 노드에는 텍스트가 쓴 head다.
+- **[정해짐]** `e as τ`의 노드 O는 `e`의 노드 I와 다른 노드이고, 타입의 모든 깊이에서 그렇다. I는 타입이 `τ`인 parameter에 넘겨지듯 넘겨지고(§7.3), 그 결과가 O의 lower bound다. `τ`에 적힌 부분은 I의 upper bound이고 `_`는 hole이다. O는 I의 upper bound가 아니다: I는 O에 의존하지 않고, 둘은 §6.3으로 합쳐지지 않는다. (`as _`)
+  - O는 lower bound로 정해지는 노드이므로, O가 쓰이는 곳에서 coercion과 conversion이 적용될 수 있다(§5.2).
+  - 근거(안쪽이 바깥을 보면 안 된다): 바깥의 upper bound가 안쪽에 닿으면 `pick2(0 as _, y)`의 `0`이 `u8`이 되어 통과한다. 받은 답은 거절이다.
+
+  | 프로그램 | 결과 |
+  |---|---|
+  | `pick2(0 as _, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | 거절. `0`은 upper bound가 없어 `i32`이고, 두 후보가 모두 제거된다 |
+  | `let a = Vec::new() as Vec<u8>;` | `a`는 `Vec<u8>`. 적힌 타입이 안쪽의 upper bound다 |
+  | `let a; h(&a); g(&a as _);`, `h(&Vec<u8>)`, `g(&[u8])` | 통과. `a`는 `h`의 `Vec<u8>`이고, `&a as _`는 `&Vec<u8>`이며, `g`에서 `as_slice`가 적용된다 |
+  | `let a; g(&a); h(&a as _);` | 거절. `a`는 `g`의 `[u8]`이고, `&[u8]`에서 `&Vec<u8>`로 가는 변환이 없다 |
+
+- **[미정]** opaque한 생성자 아래에서 I의 part와 O의 part의 관계. §4.2대로면 같은 노드이고, 그러면 O가 쓰이는 곳이 그 part를 거쳐 I에 닿는다. "모든 깊이에서 둘로 나눈다"와 맞추는 방법을 정하지 않았다.
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
 - **[미정]** `e?`를 desugar한 꼴. 목표 문서의 O25에 안이 있다.
 

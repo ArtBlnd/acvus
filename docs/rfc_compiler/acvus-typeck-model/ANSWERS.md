@@ -55,17 +55,15 @@ upper bound의 casting tree를 올라가지 않으면 불편하므로, 타입 �
 
 ```rust
 let a;
-g(&a);          // g(&[u8])
-h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
+h(&a);          // h(&Vec<u8>)
+g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 ```
 
-`&a as _`에서 `a`는 `_` 때 settle되고 lower bound로 들어가서, 그다음 `g`가 settle된다.
+`&a as _`의 안쪽은 바깥이 어떻게 쓰이는지 보지 않는다. 그래서 `a`의 upper bound는 `h`의 것 하나이고 `a`는 `Vec<u8>`이다. `&a as _`는 lower bound로 정해진 `&Vec<u8>`이므로 `g`에 넘길 때 `as_slice`가 적용된다. `as _`는 타입을 주는 호출이 아니라 변환이 필요한 호출 쪽에 붙는다. 맞다.
 
-1. `h`에서 upper bound가 하나밖에 없으니 `Vec<u8>`이 settle된다.
-2. 그것이 `a`의 lower bound가 된다.
-3. `g`에 `Vec<u8> -> &[u8]`이 있으니 성립한다.
+예전의 예는 `as _`가 반대쪽에 있었고(`let a; g(&a); h(&a as _);`) 통과한다는 답이었다. 그 예와 그 설명("`a`는 `_` 때 settle되고 lower bound로 들어간다", "upper bound가 lower bound로 실제로 변환된다", "둘을 upper bound -> lower bound로 이어진 다른 class로 만든다")은 유효하지 않다. 그 설명대로면 아래의 `pick2(0 as _, y)`에서 `0`이 `u8`이 되어 통과하기 때문이다. 예전의 예는 이제 거절이다: `a`는 `g`의 `[u8]`로 정해지고, `&[u8]`에서 `&Vec<u8>`로 가는 변환이 없다.
 
-`_`는 `f(T) -> T`인 identity 함수라고 보면 된다. 이 경우 upper bound가 lower bound로 실제로 변환된다. `as _`는 사실상 둘을 upper bound -> lower bound로 이어진 다른 class로 만든다.
+`_`는 `f(T) -> T`인 identity 함수라고 보면 된다.
 
 `as Vec<_>`도 같은 원리다. `f(x: T) -> Vec<_> { x }`인 함수이고, 그러면 `x`가 `Vec<_>`의 shape로 미리 정해진다. `as`는 굉장히 단순하게 만들었다.
 
@@ -77,7 +75,7 @@ h(&a as _);     // h(&Vec<u8>); as_slice: &Vec<T> -> &[T]
 
 `as _`는 특수화가 필요하다. 역방향으로 전파가 안 된다. `identity(v: T) -> T { v }`와 같은데, return type 쪽 bound가 전파되지 않는 identity다. `a?`는 desugar하면 쉽게 풀린다.
 
-`as`는 따로 다시 정해야 한다. 이 절의 위 설명과 예는 그때 다시 본다. 의도는 국소 추론을 미리 해서 타입을 정하자는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`의 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. `as`라는 문법의 의미론을 확장하면 그렇다.
+의도는 국소 추론을 미리 해서 타입을 정하자는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`의 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. `as`라는 문법의 의미론을 확장하면 그렇다.
 
 ## reference
 
