@@ -352,16 +352,34 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 
 - **[정해짐]** struct의 bound는 impl block에서도 요구된 것이어야 한다. (경계의 선언)
 - **[미정]** impl block에 적지 않아도 struct의 bound를 요구된 것으로 보는가. Rust의 implied bounds(RFC 2089)가 같은 주제다.
-- **[정해짐]** impl의 본문은 선언에 대해 검사한다. 본문에서 struct의 type parameter와 method의 parameter는 rigid한 타입이다. bound가 걸리지 않은 것으로 본문이 호출을 하면 본문에서 거절한다. 이 제한은 나중에 풀 수 있고, 다른 결정과 직교한다. (경계의 선언)
+- **[정해짐]** impl의 본문은 혼자 한 번 풀어서 signature로 만든다. 쓰는 곳은 본문을 다시 풀지 않는다. (경계의 선언)
+  - 근거: 본문을 호출마다 복사해 다시 풀면(§8의 방식) 본문 안의 후보 고르기가 그 호출의 타입으로 다시 정해진다. 후보가 `show<T>(&T)`와 `show(&Decimal)`일 때 `fn print(&self) { show(&self.qty) }`는 rigid한 `Q`에 대해서는 앞의 것이 골라지고, `Position<Decimal, ..>`로 다시 풀면 둘 다 맞는다. 선언도 본문도 그대로인데 쓰는 곳에서 본문의 오류가 난다.
+  - Hindley-Milner의 일반화와 같다: 본문을 풀고, 풀린 타입을 일반화한다. lambda는 풀지 않은 관계를 복사한다(§8).
+  - 그래서 struct와 impl에는 호출마다 검사되는 부분이 없다. 본문을 고쳐도 선언과 signature가 그대로면 사용처가 깨지지 않고, 쓰는 곳이 없는 method도 검사된다.
+  - 근거(return type의 선언이 필요 없다): 결과 노드는 나가는 값들의 join이고(§5.2), 후보는 인자로만 고르며(§7.4), bound가 요구하는 함수도 인자의 타입이 결과의 타입을 정한다. 그래서 입력의 타입이 주어지면 출력의 타입이 정해진다.
+- **[정해짐]** 본문을 풀 때 struct의 type parameter와 `where`가 가리키는 것은 rigid한 타입이고, `where`의 signature는 그 타입에 대한 후보다. 그 밖의 parameter는 보통의 노드이고 본문이 정한다. (경계의 선언)
 
-  `impl Position<Q, E> { fn fill(&mut self, order) { self.qty = self.qty + order.qty(); } }`에서 `order`에 bound가 없으면 `order.qty()`는 본문에서 거절이다.
-  - 그래서 struct와 impl에는 호출마다 검사되는 부분이 없다. 그런 부분은 lambda에 있다(§8).
+  | 본문 | parameter |
+  |---|---|
+  | `fn rename(&mut self, s) { self.symbol = s; }` | `s`는 field의 선언에서 `Symbol`이다 |
+  | `fn fill(&mut self, order) { self.qty = self.qty + order.qty(); }`, `qty`의 후보가 여럿이고 `order`에 bound가 없다 | `order`에 생성자가 없어 후보가 하나로 줄지 않는다. 본문에서 거절이다(§7.1) |
+
+  - 둘째 줄이 받은 답 "bound가 걸리지 않은 parameter로 호출하면 거절한다"이고, 따로 둔 규칙이 아니다. 이 제한은 나중에 풀 수 있고 다른 결정과 직교한다.
   - 근거(더 거절할 뿐이다, §2): 본문이 bound에 없는 것을 쓸 수 없으므로, 본문에서 요구를 추론하는 것보다 통과하는 프로그램이 적다.
-  - 치르지 않게 되는 값: 본문을 고쳐도 선언이 그대로면 사용처가 깨지지 않는다. 쓰는 곳이 없는 method도 검사된다.
+- **[정해짐]** signature는 parameter와 결과의 정해진 타입이다. 그 타입에 나타나는 노드 가운데 rigid한 타입과, 본문이 아무것도 요구하지 않아 `!`로 fallback했을 노드는 hole이 된다. (경계의 선언)
+  - 근거(결과에만 나타나는 hole이 있어야 한다): 그렇지 않으면 결과가 hole인 extern fn을 감싼 method가 `!`를 돌려준다. serde 같은 것을 쓸 수 없다.
+
+  | 본문 | signature |
+  |---|---|
+  | `fn pair(&self, x) { (x, self.qty) }` | `pair<X>(&Self, X) -> (X, Q)` |
+  | `fn empty() { Vec::new() }` | `empty<T>() -> Vec<T>` |
+  | `fn load(&self, s) { parse(s) }`, `parse<T>(&str) -> T` | `load<T>(&Self, &str) -> T` |
+
+- **[미정]** 기록된 domain만 있는 노드가 signature에 나타날 때(`fn one() { 1 }`의 `1`). 논의된 안: hole이 아니고 `i32`로 fallback한다. domain은 본문이 요구한 것이다.
+- **[미정]** 풀린 method가 extern fn의 선언과 같은가. 쓰는 쪽에서는 같다: hole을 새로 만들고, 인자를 넘기고, bound마다 후보 고르기를 한 번 하고, 결과를 받는다(§7). 만드는 쪽에서 같으려면 필요한 것으로 논의된 안은 넷이다. 결과에 든 함수 값은 본문 안에서 한 번 instantiate해서 함수 타입 `Fn(A) -> B`로 바꾼다(목표 문서 O30의 변환이고, `impl Trait` 같은 선언을 두지 않는다). 생성자가 없는 parameter를 부르면 함수 타입이 그 노드의 upper bound가 된다. 본문에서 만든 brand가 결과에 들면 거절한다(§10). 서로 부르는 method는 묶음으로 함께 풀고, 묶음 안의 호출은 같은 노드를 쓴다.
 - **[정해짐]** bound를 어긴 거절은 어긴 쪽을 가리키고, 어긴 bound를 말한다. 값을 만드는 곳이 struct의 bound를 어기면 그곳이고, 본문이 bound에 없는 것을 쓰면 본문이다. 다른 쪽의 본문 안을 가리키지 않는다. (struct와 impl)
 - **[정해짐]** lambda는 §8 그대로다. 선언이 없고, 요구는 본문에서 나오며, 호출마다 검사된다. (경계의 선언)
 - **[미정]** "타입 주석이 없다"(§2)와의 관계. 주석이 없는 것은 본문(식, 지역 변수, lambda의 parameter)이고 opaque한 대상의 선언(extern fn, extern 타입, context, struct)에는 타입이 있다고 읽었다. 확인받지 않았다.
-- **[미정]** 검사의 방법. 논의된 안: 본문 쪽은 rigid한 타입에 대해 보이는 후보가 `where`에 적힌 signature뿐이다. 쓰는 쪽은 bound마다 후보 고르기(§7.4)를 한 번 한다.
 - **[미정]** bound로 적을 수 있는 것의 범위. 논의된 안: signature의 결과는 인자의 타입이 정한다. bound를 만족시키는 후보가 다시 bound를 가질 때 그 bound는 인자의 part에만 걸린다(System O의 제한이고, 탐색 없이 끝난다). 함수 값에 대한 bound(고차)는 적지 않는다. 받은 말: 함수의 값으로 전달되는 함수에 대한 제약은 어렵고, 거기가 진짜 고차다.
 - **[미정]** 자기 자신을 담는 struct. 선언이 field의 타입을 적으므로 `struct Node<T> { value: T, next: Option<Node<T>> }`의 타입 `Node<u8>`은 유한하다. 받아들일지는 정하지 않았다. 받은 말: 재귀하는 구조는 extern 타입으로 만드는 것이 의도였다.
 - **[미정]** 문법. bound가 type parameter와 method의 parameter를 무엇으로 가리키는가.

@@ -147,6 +147,9 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - where는 struct와 impl block 둘 다에 있어야 한다. impl block의 where는 함수의 parameter 부분에 제약을 넣을 수 있다. 당연하지만 struct가 요구하는 제약은 impl block에서도 요구해야 한다. 그것을 기본으로 요구하게 할지(적지 않아도 요구된 것으로 볼지)는 나중에 결정한다.
 - impl block의 where가 제약을 걸지 않은 parameter로 본문이 무엇인가를 하는 것(`fn fill(&mut self, order) { .. order.qty() .. }`에서 `order`에 제약이 없는 경우)은 거절한다. 일관적으로 간다. 나중에 relax할 수 있는 부분이고, 어느 방향이든 직교다.
 - impl의 본문은 한 번 풀어서 signature로 만드는 것이 맞다고 본다. 그러면 그것이 extern fn과 같은가가 핵심 쟁점이다. 같다면 훨씬 쉬워진다. extern fn도 함수를 bound로 요구할 수 있다.
+- 어떤 입력 타입이 정해지면 함수의 출력 타입은 필연적으로 결정되므로, 어느 단계에서든 결정된다. 그렇게 보면 return type은 선언이 필요 없다.
+- 풀린 본문에서, 결과에 닿는 노드가 bound가 없으면 그것도 hole이 되는 쪽이 맞다. 그렇지 않으면 serde 같은 것이 안 된다.
+- 결과에 lambda가 있으면 Rust의 `impl Trait` 같은 것이 필요해서 골치 아프다. (함수 값을 함수 타입으로 바꾸는 안이 논의되었고, 답은 받지 않았다.)
 
 ## fallback
 
