@@ -134,7 +134,6 @@
   - `pick(0)`에서 후보가 `(i32)`, `(u8)`이면 `0`은 upper bound가 둘이라 2단계에서 거절이고, 3단계로 가지 않는다. (fallback)
 - **[정해짐]** 2단계에서 upper bound의 head들은 join되지 않고 같아야 한다. `g(&mut u8)`과 `h(&u8)`에 넘겨지고 lower bound가 없는 노드는 거절이다. 이것은 head가 적힌 upper bound끼리의 규칙이다. head가 적히지 않은 upper bound와는 한 노드가 된다(§6.3). (풀이, coercion과 conversion)
 - **[정해짐]** 2단계로 정해진 노드에는 coercion과 conversion이 적용되지 않는다. upper bound로 conversion되는 타입을 찾아 그 노드의 타입으로 정하지 않는다. `let a; g(&a); h(&a);`에서 `g(&[u8])`, `h(&Vec<u8>)`이면 `as_slice`가 있어도 `a`는 거절이다. (coercion과 conversion)
-- **[미정]** 무엇이 free인가. 예: 결정되지 않았고, lower bound가 없고, domain이 integer인 노드. (정의가 아직 없는 것)
 
 ## 6. 의존과 SCC
 
