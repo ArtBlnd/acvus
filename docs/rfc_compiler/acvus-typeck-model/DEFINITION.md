@@ -32,7 +32,7 @@
 | 후보 | 한 이름에 대해 있는 signature 하나. 한 이름에 후보가 여럿일 수 있다. |
 | 풀이 | 노드와 관계에 §5, §6, §7의 규칙을 fixpoint까지 되풀이해 적용하는 것. |
 | 통과, 거절 | 타입 시스템이 프로그램에 내리는 두 판정. 거절에는 위치와 원인이 있다(§12). |
-| lower bound | 텍스트가 두 노드 사이에 기록하는 관계. "A는 B의 lower bound다"는 A의 값이 B에 대입되거나 넘겨지는 식에서 기록된다(타입 이론의 flow, A ≤ B). |
+| lower bound | 노드 사이의 관계. "A는 B의 lower bound다"는 B의 타입이 A의 타입의 상계라는 것이다. |
 | upper bound | A를 lower bound로 갖는 노드, 또는 A가 넘겨지는 parameter. |
 | join | 두 head의 최소 상계. |
 | parametric | 생성자가 part에 대해 parametric하다는 것은, part의 타입에 따라 갈리는 정의가 없다는 것이다(parametricity). |
