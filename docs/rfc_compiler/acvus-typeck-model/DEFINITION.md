@@ -115,7 +115,8 @@
 ### 4.2 `x.f`의 auto-deref
 
 - **[정해짐]** 4.1과 같은 adjustment 노드 하나로 푼다. (함수)
-- **[미정]** 그 노드의 규칙. 논의된 안: 대안은 그대로(`x.f`)와 deref(`(*x).f`)다. `x`에 lower bound가 있으면 head를 읽어, reference면 deref이고 아니면 그대로다. `x`에 lower bound가 없으면 기다리지 않고 그대로다.
+- **[정해짐]** 대안은 그대로(`x.f`)와 deref(`(*x).f`)이고, upper bound는 field `f`를 가진 타입이다(reference가 아니다). `x`에 lower bound가 있으면 head를 읽어, reference면 deref하고 target에서 다시 묻고, 아니면 그대로다. `x`에 lower bound가 없으면 기다리지 않고 그대로다. (함수)
+- **[정해짐]** `let x = parse_json(..); x.field`는 `x`에 lower bound가 없어 그대로이고 통과한다. `x`가 reference라는 것이 upper bound에서만 오면(`let x; h(x); x.f;`에서 `h(&S)`) 거절한다. `(*x).f`라고 쓰면 통과한다. (함수)
 
 ### 4.3 coercion과 conversion
 

@@ -18,6 +18,7 @@
 - adjustment와 닿는 순서 중에서는 **adjustment가 먼저**다. 타입 시스템이 아니어도 될 정도로 먼저라서, 2 step으로 풀어도 먼저다. HIR이 생긴다면 HIR이 adjustment를 풀어서 `x.f(..)`를 `f(..x, ..)` 형태로 바꿔 놓을 것이다. syntax sugar를 타입 시스템에서 일관적으로 풀기 위한 장치다.
 - adjustment는 타입을 읽고 대안을 고르는 절차(인자 넘기기, 후보 고르기)와 같은 꼴이 아니다. Rust의 adjustment 같은 것으로, `x.f()`가 있고 `f(&X)`일 때 `x.f()`를 `f(&x)`로 바꿔 주는, 말 그대로 adjustment다. 선제적으로 이루어져야 그냥 `f(&x)`를 호출하는 것과 같아진다. adjustment와 auto-deref는 둘 다 `x.f`와 `(*x).f` 같은 꼴이다. auto-deref가 어느 쪽인지는 확신이 없다.
 - adjustment를 노드로 만든다. 어떤 함수로 두고, 그 upper bound를 기다리는 함수다. 정해지지 않으면 전진한다. receiver에 lower bound가 없고 parameter가 reference가 아니면 그대로다. 국소적으로 교착이 생기지 않는 노드 하나를 두고 풀자는 것이고, 노드 하나만으로도 그 논증이 성립한다. auto-deref도 비슷하게 풀린다. 둘 다 adjustment의 노드 하나로 풀린다고 본다.
+- auto-deref의 노드는 `x`에 lower bound가 있으면 head를 읽어 reference면 deref하고, lower bound가 없으면 기다리지 않고 그대로 둔다. reference라는 것이 upper bound에서만 오면(`let x; h(x); x.f;`에서 `h(&S)`) 거절해도 된다.
 - **후보에 닿는 순서**는 exact, coercion, casting이다. `f(&mut a)`는 `f(&A)`에도 coercion으로 닿지만, 타입이 먼저 적용되고 그다음에 upper bound coercion이 일어나므로, adjustment와 직교하는 다른 차원에서 일관적이다.
 - 인자가 여럿일 때 한 인자에서는 한 후보가 먼저 닿고 다른 인자에서는 다른 후보가 먼저 닿으면, 어느 쪽으로도 결정되지 않는다. 모호한 것들은 확실히 거절한다.
 - 거절은 원인이 겹치는 것이 맞다.
