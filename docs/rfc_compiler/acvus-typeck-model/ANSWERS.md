@@ -159,6 +159,7 @@ g(&a as _);     // g(&[u8]); as_slice: &Vec<T> -> &[T]
 - `fn one() -> _ { 1 }`이 `i32`인 것은 OK다. (hole이 아닌 이유는 받은 답이 아니라 도출이다: domain이 걸린 hole은 선언으로 적을 수 없다.)
 - 함수 값이 적힌 함수 타입 `Fn(A) -> B`를 만나면 closure마다 본문을 한 번 instantiate하고, 그 뒤로 그 타입으로 고정한다. 좋다.
 - `_`가 함수를 만나는 곳(본문이 lambda를 내놓는 곳, 본문이 부르는 parameter)을 `Fn(_, ..) -> _`로 읽는 것도 OK다.
+- bound로 적을 수 있는 범위는 제한 둘로 간다. bound의 인자 타입 각각은 type parameter 하나이거나, 그것에 reference를 붙인 것이거나, type parameter가 없는 타입이다. bound의 인자 타입에 나오는 type parameter는 그 선언의 parameter의 타입에 나오는 것이다. 좋다.
 
 ## fallback
 

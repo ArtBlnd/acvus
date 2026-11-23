@@ -408,7 +408,22 @@ receiver의 adjustment, auto-deref, 인자 넘기기, 후보 고르기가 이것
 - **[정해짐]** bound를 어긴 거절은 어긴 쪽을 가리키고, 어긴 bound를 말한다. 쓰는 곳이 bound를 어기면 그곳이고, 본문이 bound에 없는 것을 쓰면 본문이다. 다른 쪽의 본문 안을 가리키지 않는다. (struct와 impl)
 - **[정해짐]** lambda는 §8 그대로다. 선언이 없고, 요구는 본문에서 나오며, 호출마다 검사된다. (경계의 선언)
 - **[미정]** impl block에 적지 않아도 struct의 bound를 요구된 것으로 보는가. Rust의 implied bounds(RFC 2089)가 같은 주제다.
-- **[미정]** bound로 적을 수 있는 것의 범위. 논의된 안: signature의 결과는 인자의 타입이 정한다. bound를 만족시키는 후보가 다시 bound를 가질 때 그 bound는 인자의 part에만 걸린다(System O의 제한이고, 탐색 없이 끝난다). 받은 말: 함수의 값으로 전달되는 함수에 대한 제약은 어렵고, 거기가 진짜 고차다.
+- **[정해짐]** 쓰는 곳에서 bound `f(A₁, …, Aₙ) -> R` 하나를 확인하는 것은 인자 타입이 `A₁ … Aₙ`인 `f`의 호출 하나를 확인하는 것이다. 후보는 인자로 고르고(§7.4), 고른 후보에 bound가 있으면 그것도 같은 방법으로 확인한다. 같은 요구(이름과 인자 타입이 같은 것)는 한 번만 확인한다. (경계의 선언)
+  - bound의 결과 타입은 인자가 정한다. 결과만 다른 후보들 가운데 고르지 않기 때문이다(§7.4).
+- **[정해짐]** bound로 적을 수 있는 것에는 제한이 둘 있다. bound의 결과 타입에는 제한이 없다. (경계의 선언)
+  1. bound의 인자 타입 각각은 type parameter 하나(`T`), 그것에 reference를 붙인 것(`&T`, `&mut T`), type parameter가 전혀 없는 타입 가운데 하나다.
+  2. bound의 인자 타입에 나오는 type parameter는 그 선언의 parameter의 타입에(어느 깊이에든) 나오는 것이다. method에서는 `self`도 parameter이고, struct의 선언에서는 struct의 type parameter가 그것이다.
+
+  | 선언 | 판정 |
+  |---|---|
+  | `fn total<T>(xs: &Vec<T>) -> T where add(T, T) -> T` | 통과. `T`는 `xs`의 타입에 나온다 |
+  | `fn f<T>(x: T) where f(Vec<T>) -> ()` | 제한 1을 어긴다. `f(u8)`가 `f(Vec<u8>)`를, 그것이 `f(Vec<Vec<u8>>)`를 요구한다 |
+  | `fn chain<T, U>(x: T) where wrap(&T) -> U, chain(U) -> ()` | 제한 2를 어긴다. `U`는 `wrap`의 결과로만 정해지고, `wrap`이 `Vec<T>`를 돌려주면 요구가 끝없이 커진다 |
+  | `fn print_all<C, I, X>(c: &C) where iter(&C) -> I, next(&mut I) -> Option<X>, show(&X) -> String` | 제한 2를 어긴다. `I`와 `X`가 parameter의 타입에 나오지 않는다 |
+
+  - 근거(확인이 끝난다): 쓰는 곳에서 parameter의 타입에 나오는 type parameter는 넘겨진 인자의 타입의 part로 정해진다. 두 제한에 따라 bound가 요구하는 호출의 인자 타입은 그 part이거나, 거기에 reference를 붙인 것이거나, 선언에 적힌 닫힌 타입이다. 고른 후보에도 같은 논증이 적용되므로, 요구가 이어져도 인자 타입은 처음 넘겨진 타입들의 part와 선언들에 적힌 타입을 벗어나지 않는다. 그런 타입과 이름이 유한하므로 서로 다른 요구가 유한하다. §6.4의 깊이 논증과 같은 꼴이고, System O가 종료를 위해 두는 제한과 같은 종류다.
+  - 치르는 값: 넷째 줄처럼 한 bound의 결과를 다른 bound의 인자로 이어 가는 요구(Rust의 associated type에 거는 bound)를 적을 수 없다. 컨테이너와 순회를 일반적으로 다루는 코드는 host가 extern fn으로 준다. 이 제한은 나중에 풀 수 있고, 풀면 통과하는 프로그램이 늘 뿐이다.
+  - 받은 말: 함수의 값으로 전달되는 함수에 대한 제약은 어렵고, 거기가 진짜 고차다. bound로 적지 않는다.
 - **[미정]** 자기 자신을 담는 struct. 선언이 field의 타입을 적으므로 `struct Node<T> { value: T, next: Option<Node<T>> }`의 타입 `Node<u8>`은 유한하다. 받아들일지는 정하지 않았다. 받은 말: 재귀하는 구조는 extern 타입으로 만드는 것이 의도였다.
 - **[미정]** 문법.
 
