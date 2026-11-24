@@ -19,8 +19,8 @@
 | 타입 | head 하나와, head의 key마다 있는 part로 이루어진 것. |
 | head | 타입에서 part를 뺀 것. 타입을 트리로 보면 그 root다. 생성자와 나머지로 나뉜다. |
 | 생성자 | head의 두 성분 가운데 하나. head가 어느 semilattice에 속하는가를 가른다(§3). reference, `Vec`, object, `u8`. |
-| head의 나머지 | head의 다른 성분. 그 생성자의 semilattice의 원소다(§3). reference가 `&mut`인가 `&`인가, object의 field, 함수 값의 closure, `Error`의 variant. |
-| member | head의 나머지의 원소 하나. object의 field, 함수 값의 closure, `Error`의 variant. |
+| head의 나머지 | head의 다른 성분. 그 생성자의 semilattice의 원소다(§3). reference가 `&mut`인가 `&`인가, object의 field, 함수 값의 closure, enum과 `Error`의 variant. |
+| member | head의 나머지의 원소 하나. object의 field, 함수 값의 closure, enum과 `Error`의 variant. |
 | part | head의 key 하나에 있는 타입. `&T`의 part는 `T`다. `Option<T>`의 part는 `T`이고 그 key는 `Some`의 payload다. variant는 key이고 노드가 아니다. |
 | 깊이 | 타입을 트리로 볼 때의 높이. |
 | join | 두 head의 최소 상계. |
@@ -66,7 +66,7 @@
 | 선언 | extern fn, extern 타입, context의 선언과 struct의 선언, `fn`과 method의 signature. 타입이 적힌다(§8). |
 | signature | 함수의 선언. type parameter, parameter의 타입, 결과의 타입, bound로 이루어진다. |
 | `return` | `return e`는 타입이 `R -> !`인 함수의 호출이고 `e`가 그 인자다(return continuation). `R`은 그 본문의 결과 타입이다. 본문의 마지막 식도 그 함수의 인자다(§6). |
-| 본문의 결과 노드 | `return`의 parameter의 노드. 결과 타입이 선언에 적혀 있으면 그 타입이 적힌 노드이고, 적혀 있지 않거나 `_`이면 hole이다. template에서는 instance마다 하나다. |
+| 본문의 결과 노드 | `return`의 parameter의 노드. 본문마다 하나다. 결과 타입에서 선언에 적힌 곳은 그 head가 적힌 노드이고, `_`인 곳과 적히지 않은 곳은 head가 적히지 않은 노드다. template에서는 instance마다 하나다. |
 | 함수 값 | lambda 식의 타입. head의 나머지는 closure의 집합이다. |
 | 함수 타입 | 선언에 `Fn(A) -> B`로 적는 타입. parameter와 결과가 part다. |
 | closure | lambda의 텍스트와 그것이 capture한 노드의 쌍. 함수 값의 head의 member다. |
@@ -115,10 +115,11 @@
   | reference | `&mut`이 `&` 아래다 | `&mut`과 `&`는 `&` |
   | object | field의 집합 | field의 합집합 |
   | 함수 값 | closure의 집합 | closure의 합집합 |
-  | `Error` | variant의 집합 | variant의 합집합 |
+  | enum, `Error` | variant의 집합 | variant의 합집합 |
   | 나머지가 없는 생성자(`u8`, `Vec`) | 한 점 | 자기 자신 |
 
   - 받은 말: structural subtyping은 처음부터 의도한 것이다.
+  - enum과 `Error`에서 이름이 같은 variant는 하나다. 그 payload는 같은 key의 part이고(§5.2), 두 payload에 join이 없으면 type mismatch다.
   - 따라 나오는 것: 생성자가 다른 두 head에는 join이 없다. 생성자가 같으면 join은 그 semilattice 안에서 정해진다. `!`와 h의 join은 h다.
   - 일반적인 structural subtyping과 다른 곳은 셋이다. 순서가 있는 두 타입이 함께 갖는 것이 타입 전체의 모양이 아니라 head의 생성자 하나다(part끼리는 §5.2로 따로 이어진다). `!`는 생성자가 없는 가장 작은 원소다. 순서는 lower bound의 join에만 쓰인다(§5.1).
 
@@ -202,7 +203,7 @@
   | 의존하는 것 | 의존하는 대상 |
   |---|---|
   | 노드 | 자기 lower bound인 노드 |
-  | lower bound인 노드가 없는 노드 | 자기 upper bound인 노드 |
+  | lower bound의 join이 `!`인 노드(§5.1). lower bound인 노드가 없는 노드가 여기에 든다 | 자기 upper bound인 노드 |
   | 노드 | 자기에게 관계를 기록할 수 있는 것: 대안을 고르는 노드(§5.8), instance(§7), 자기 lower bound의 part에 관계를 기록하는 노드의 결정(§5.2) |
   | part | 그것을 가진 노드 |
   | 대안을 고르는 노드 | 그 조건이 이름하는 노드의 생성자. 조건이 head의 나머지에 달려 있으면 그 노드의 결정. 어느 조건이 무엇을 이름하는가는 §6에 있다 |
@@ -227,7 +228,7 @@
   | 경우 | 예 | 결과 |
   |---|---|---|
   | 서로의 lower bound다 | `acc = id(acc)`, `id<T>: T -> T`. `acc`가 hole의, hole이 결과의, 결과가 `acc`의 lower bound다 | `acc`의 다른 bound로 정해진다 |
-  | lower bound가 없는 노드 X와 그 upper bound B다 | `let x; let b = if c { x } else { 0u8 };` | 둘 다 `u8` |
+  | lower bound의 join이 `!`인 노드 X(§5.1)와 그 upper bound B다 | `let x; let b = if c { x } else { 0u8 };` | 둘 다 `u8` |
   | | `let y; g(&y); let z = y;`, `g(&[u8])` | 둘 다 `[u8]` |
   | | `let x; g(&x); let b = if c { x } else { make_vec() };`, `g(&[u8])`, `make_vec() -> Vec<u8>` | 둘 다 `Vec<u8>`. `g(&x)`는 `as_slice`로 대입 가능하다 |
 
@@ -268,14 +269,14 @@
 대안을 고르는 노드는 넷이다: receiver의 adjustment, auto-deref, 등급 고르기, 후보 고르기.
 
 - **[정해짐]** 이 노드들의 조건은 receiver와 인자의 노드 가운데 생성자를 갖는 것의 생성자를 이름한다. (풀이, 함수)
-- **[정해짐]** `return e`는 타입이 `R -> !`인 함수의 호출이고, `e`가 그 인자다. 본문의 마지막 식도 그 함수의 인자다. `R`은 그 본문의 결과 타입이고, 선언에 적혀 있지 않거나 `_`이면 hole이다. (함수, 경계의 선언)
-  - 따라 나오는 것: 적힌 결과 타입은 `return`의 인자의 upper bound다. upper bound의 둘째 경우(§1.2)이고, 따로 정한 것이 아니다. 결과 타입이 hole이면 인자들이 그 hole의 lower bound이고, hole은 그 join으로 정해진다(§6.4).
+- **[정해짐]** `return e`는 타입이 `R -> !`인 함수의 호출이고, `e`가 그 인자다. 본문의 마지막 식도 그 함수의 인자다. `R`은 그 본문의 결과 타입이다. `R`에서 `_`인 곳과 적히지 않은 곳의 노드는 head가 적히지 않은 노드이고, 본문에 하나다: 그 함수는 instantiate하지 않고, 한 본문의 모든 `return`이 같은 parameter의 노드를 갖는다. (함수, 경계의 선언)
+  - 따라 나오는 것: 적힌 결과 타입은 `return`의 인자의 upper bound다. upper bound의 둘째 경우(§1.2)이고, 따로 정한 것이 아니다. head가 적히지 않은 곳에서는 인자의 대응하는 노드들이 그 노드의 lower bound이고, 그 노드는 그 join으로 정해진다. §6.4의 표에서 hole의 줄과 같다.
   - 따라 나오는 것: 결과 타입이 적힌 본문에서 대입 가능한가는 `return`마다 확인되고, 거절의 위치는 그 `return`이다. `return`들의 식을 먼저 join하지 않는다.
 
   | 프로그램 | 결과 |
   |---|---|
   | `fn one() -> u16 { 1 }` | `1`은 parameter `u16`의 인자다. `1`은 `u16` |
-  | `fn one() -> _ { 1 }` | parameter가 hole이고 `1`이 그 lower bound다. upper bound가 없어 `i32`(§8.5) |
+  | `fn one() -> _ { 1 }` | parameter에 head가 적혀 있지 않고 `1`이 그 lower bound다. upper bound가 없어 `i32`(§8.5) |
 
 ### 6.1 호출 하나
 
@@ -316,7 +317,7 @@
   | `pick(0)`, 후보 `(i32)`, `(String)` | `String`은 `0`의 domain 밖이라 `(String)`의 조건이 거짓이다. `0`은 `i32` |
   | `pick2(0, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | `y`가 `u8`이라 `(i32, i32)`의 조건이 거짓이다. `0`은 `u8` |
 
-- **[정해짐]** 후보의 조건은 "인자가 그 parameter에 대입 가능한가"다. 인자의 노드가 갖는 생성자와 parameter의 생성자 사이에 exact, coercion, conversion 가운데 하나가 성립할 수 있는가로 답한다. conversion의 적용은 인자가 완전히 결정된 뒤이지만(§6.4), 이 답은 생성자와 선언만의 함수라 그 전에 정해진다. (함수, coercion과 conversion)
+- **[정해짐]** 후보의 조건은 "인자가 그 parameter에 대입 가능한가"다. 인자의 노드들 가운데 생성자를 갖는 것들과 parameter의 대응하는 노드들의 생성자 사이에 exact, coercion, conversion 가운데 하나가 성립할 수 있는가로 답한다. conversion의 적용은 인자가 완전히 결정된 뒤이지만(§6.4), 이 답은 생성자와 선언만의 함수라 그 전에 정해진다. (함수, coercion과 conversion)
 
   | 프로그램 | 결과 |
   |---|---|
@@ -327,7 +328,7 @@
   - 생성자라는 말이 필요한 것은 생성자가 head의 전부가 아닌 경우다. reference에는 나머지(`&mut`인가 `&`인가)가 있고, `u8`에는 나머지가 없다.
 - **[정해짐]** 인자가 여러 후보에 대입 가능하면 등급이 높은 후보를 고른다. 인자마다 등급이 가장 높은 후보가 다르면 어느 쪽으로도 결정되지 않고 거절한다. (함수)
   - 등급의 비교가 인자의 결정에 의존하는 것은 후보들이 head의 나머지로 갈릴 때다(§5.3). exact인가 coercion인가는 head의 나머지에 달려 있다.
-  - 생성자가 같은 후보와 conversion으로만 대입 가능한 후보 사이에서는 앞의 것이 등급이 높고, 이것은 생성자만으로 답해진다. `let mut x = make(); x = g(x);`에서 후보가 `g(Vec<u8>) -> Vec<u8>`, `g(&A) -> Vec<u8>`이고 `view: Vec<u8> -> &A`가 있으면 첫 후보가 골라지고 통과한다.
+  - 생성자만으로 등급이 갈리는 후보 사이의 비교는 생성자만으로 답해진다. conversion으로만 대입 가능한 후보는 그렇지 않은 후보보다 등급이 낮다. `let mut x = make(); x = g(x);`에서 후보가 `g(Vec<u8>) -> Vec<u8>`, `g(&A) -> Vec<u8>`이고 `view: Vec<u8> -> &A`가 있으면 첫 후보가 골라지고 통과한다.
 - **[정해짐]** 후보의 조건은 호출 결과의 upper bound에 의존하지 않는다. 결과 타입만 다른 후보들 가운데 고르는 일은 하지 않는다. hole로 적힌 결과(`parse<T>() -> T`)는 2단계로 정해진다. (함수)
 - **[정해짐]** §5.7에 해당하는 것은 등급을 비교하는 후보 고르기뿐이다. (풀이)
 
@@ -537,8 +538,8 @@
   - 받은 말: `as`는 그 타입의 모든 깊이에서 class를 둘로 나누고, 위에서 아래로 lower bound를 갖는다.
 - **[정해짐]** I와 O는 생성자를 함께 갖지 않는다. 이 절에서 "I가 O의 lower bound다"는 I의 정해진 타입이 O의 1단계의 입력이라는 뜻이고, §4의 lower bound 관계의 두 성분 가운데 생성자의 성분이 없다. O 쪽에 적힌 생성자는 I에서 읽히지 않는다. (`as _`)
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
-- **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`는 `e`의 오류를 `return`한다(§6). 결과 타입의 오류 부분이 hole이면 그 오류들이 hole의 lower bound이고, 그 `Error`들의 join은 variant의 합집합이다(§3). (`e?`)
-  - hole인 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.1). 선언이 없는 본문(lambda, script)에서는 오류의 타입이 그 lower bound들의 join이다. 선언이 있는 `fn`과 method에서는 결과 타입의 그곳에 `_`를 적는다(§8.5).
+- **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`는 `e`의 오류를 `return`한다(§6). 결과 타입의 오류 부분에 head가 적혀 있지 않으면 그 오류들이 그 노드의 lower bound이고, 그 `Error`들의 join은 variant의 합집합이다(§3). (`e?`)
+  - head가 적히지 않은 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.1). 선언이 없는 본문(lambda, script)에서는 오류의 타입이 그 lower bound들의 join이다. 선언이 있는 `fn`과 method에서는 결과 타입의 그곳에 `_`를 적는다(§8.5).
 - **[정해짐]** `e`의 오류가 `x`일 때 `e?`가 `return`하는 것의 타입은 `Result<?, T>`다. `T`는 `x`의 타입에 이름이 있는가로 갈린다. (`e?`)
   - variant의 이름은 `x`의 타입의 이름이다. 그래서 `T`는 `x`의 생성자에 의존한다.
 
