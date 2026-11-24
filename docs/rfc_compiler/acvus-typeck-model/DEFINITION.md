@@ -517,7 +517,7 @@
 
 - **[정해짐]** 호출에서 `fn`과 method는 extern fn과 같다. hole이 새로 만들어지고, parameter가 인자의 upper bound가 되고, bound가 확인되고, 결과의 타입이 그 호출의 타입이 된다(§6). (경계의 선언)
 - **[정해짐]** `fn`과 method의 호출은 `_`를 채운 선언만으로 관계를 기록한다. 호출과 본문은 노드를 공유하지 않고, 본문은 호출마다 다시 풀리지 않는다. (경계의 선언)
-  - 근거: 노드를 공유하면 호출의 결과의 upper bound가 본문의 노드의 upper bound가 된다. `fn pick(&self, x: _) -> _ { log_u8(x); x }`를 `take16(p.pick(v))`로 쓰면 `x`의 upper bound가 `u8`과 `u16` 둘이 되고, 거절의 원인에 본문이 들어간다. `u8`을 `u16`에 넘긴 것은 호출이다.
+  - 근거: 노드를 공유하면 호출의 결과의 upper bound가 본문의 노드의 upper bound가 된다. `fn pick(&self, x: _) -> _ { log_u8(x); x }`를 `take16(p.pick(v))`로 쓰면 `x`의 upper bound가 `u8`과 `u16` 둘이 되고, 거절의 원인에 본문이 들어간다. `u8`인 결과에 `u16`을 upper bound로 둔 것은 호출이다.
   - 본문이 `_`가 있는 다른 함수를 부르면 불리는 함수의 `_`를 먼저 채운다. 선언에 `_`가 없는 함수는 순서와 무관하다.
 - **[정해짐]** 묶음의 함수들은 함께 푼다. 묶음 안의 호출은 hole을 새로 만들지 않고 불리는 함수의 parameter와 결과의 노드를 그대로 쓴다(§7의 단형 재귀와 같다). 묶음이 풀린 뒤에 `_`를 채운다. (경계의 선언)
 
@@ -528,9 +528,9 @@
 
 ### 8.7 함수 값과 함수 타입
 
-- **[정해짐]** 함수 값이 head가 `Fn(A) -> B`로 적힌 노드의 lower bound가 되면, 그 함수 값의 closure마다 본문을 한 번 instantiate한다. parameter는 `A`, 결과는 `B`다. 그 instance는 lambda가 적힌 곳의 풀이 안에서 함께 풀리고, capture에 관계를 기록하는 것은 §7과 같다. 그 뒤로 그 값의 타입은 `Fn(A) -> B`이고, 어느 closure였는지는 타입에 없다. (경계의 선언)
-  - 그런 노드는 결과 타입에 함수 타입이 적힌 `fn`과 method의 결과 노드, 그리고 함수 타입이 적힌 `fn`, method, extern fn의 parameter다.
-  - 따라 나오는 것: 그 값은 호출마다 instantiate되지 않는다. 한 가지 타입으로만 부를 수 있다.
+- **[정해짐]** 함수 값인 노드의 upper bound가 `Fn(A) -> B`로 적힌 타입이면, 그 함수 값의 closure마다 본문을 한 번 instantiate한다. parameter는 `A`, 결과는 `B`다. 그 instance는 lambda가 적힌 곳의 풀이 안에서 함께 풀리고, capture에 관계를 기록하는 것은 §7과 같다. 타입 `Fn(A) -> B`에는 어느 closure인가가 없다. (경계의 선언)
+  - 그런 upper bound는 둘이다: 본문의 결과 노드에 대해 `fn`과 method의 선언에 적힌 결과 타입, 그리고 인자에 대해 `fn`, method, extern fn의 선언에 적힌 parameter의 타입.
+  - 따라 나오는 것: 타입이 `Fn(A) -> B`인 callee의 호출은 instantiate하지 않는다. 한 가지 타입으로만 부를 수 있다.
 
 ## 9. brand, scope, context
 
