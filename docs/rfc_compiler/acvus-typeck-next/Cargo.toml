@@ -1,0 +1,13 @@
+[package]
+name = "acvus-typeck-next"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+lalrpop-util = { version = "0.22", features = ["lexer"] }
+
+[build-dependencies]
+lalrpop = "0.22"

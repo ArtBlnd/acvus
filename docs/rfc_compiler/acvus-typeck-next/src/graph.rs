@@ -1,0 +1,659 @@
+//! Dimension 2, §4.1: vertices, the relations between them, and the two
+//! quotients (S1 vertex equivalence, S2-1 lower-bound classes).
+//!
+//! Signature: `new_vertex`, `write_head`, `register_domain`, `child`,
+//! `set_child`, `record_lower`, `record_param_upper`, `record_as`, `merge`,
+//! `decide`, `settle_full`, `settle_no_ctor`.
+//! Axioms (G2): every operation adds; nothing recorded is removed; a
+//! decision is stored in a `Once`, and so is the constructor of a vertex:
+//! `settle_ctor` gives it to the members of a class that have none yet,
+//! once the caller has established that nothing can add a source.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use crate::once::Once;
+use crate::order::{Ctor, Domain, Head, Position, ScopeId, Scopes};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct V(pub u32);
+
+/// The piece of program text a vertex or relation came from.
+pub type Site = Rc<str>;
+
+const NAME_OPEN: char = '\u{1}';
+const NAME_CLOSE: char = '\u{2}';
+
+/// §1.2: whether the place demands a type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Type,
+    Scheme,
+}
+
+/// S6: the stage that decided a vertex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Written,
+    Lower,
+    Upper,
+    Default,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Head(Head, Stage),
+    Rejected,
+}
+
+impl Decision {
+    pub fn head(&self) -> Option<&Head> {
+        match self {
+            Decision::Head(head, _) => Some(head),
+            Decision::Rejected => None,
+        }
+    }
+}
+
+/// S3: the constructor of a lower-bound class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClassCtor {
+    Has(Ctor),
+    Absent,
+    Conflict,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edge {
+    pub other: V,
+    pub site: Site,
+}
+
+#[derive(Clone, Debug)]
+pub struct Vertex {
+    pub kind: Kind,
+    pub scope: ScopeId,
+    pub sites: BTreeSet<Site>,
+    pub written: Vec<(Head, Site)>,
+    pub domains: Vec<(Domain, Site)>,
+    pub children: BTreeMap<Position, V>,
+    pub parents: Vec<V>,
+    pub lowers: Vec<Edge>,
+    pub uppers: Vec<Edge>,
+    pub param_uppers: Vec<Edge>,
+    pub as_operands: Vec<V>,
+    pub decision: Once<Decision>,
+    pub full: Once<bool>,
+    /// S3: the constructor of the vertex's class, as it was when settled.
+    pub ctor: Once<ClassCtor>,
+    /// Created only as the child of a vertex that came to have a head, and
+    /// merged with nothing else since.
+    pub derived: bool,
+}
+
+/// What a recording operation found broken in the vertex it touched (R1:
+/// reported where the rule failed).
+#[derive(Clone, Debug)]
+pub enum Fault {
+    EmptyDomain(V),
+}
+
+#[derive(Debug, Default)]
+pub struct Graph {
+    pub scopes: Scopes,
+    cut: Vec<V>,
+    same: Vec<u32>,
+    class: Vec<u32>,
+    data: Vec<Option<Vertex>>,
+    /// What the sources of each class give so far (S3-1, S3-2).
+    class_ctor: Vec<Option<ClassCtor>>,
+    faults: Vec<Fault>,
+}
+
+impl Graph {
+    pub fn new(scopes: Scopes) -> Self {
+        Self { scopes, ..Self::default() }
+    }
+
+    pub fn find(&self, v: V) -> V {
+        let mut at = v.0;
+        while self.same[at as usize] != at {
+            at = self.same[at as usize];
+        }
+        V(at)
+    }
+
+    pub fn class_of(&self, v: V) -> V {
+        let mut at = self.find(v).0;
+        while self.class[at as usize] != at {
+            at = self.class[at as usize];
+        }
+        V(at)
+    }
+
+    pub fn vertex(&self, v: V) -> &Vertex {
+        self.data[self.find(v).0 as usize].as_ref().expect("a representative holds its data")
+    }
+
+    fn vertex_mut(&mut self, v: V) -> &mut Vertex {
+        let root = self.find(v);
+        self.data[root.0 as usize].as_mut().expect("a representative holds its data")
+    }
+
+    pub fn vertices(&self) -> impl Iterator<Item = V> + '_ {
+        (0..self.data.len() as u32).filter(|i| self.data[*i as usize].is_some()).map(V)
+    }
+
+    pub fn class_members(&self, class: V) -> Vec<V> {
+        let class = self.class_of(class);
+        self.vertices().filter(|v| self.class_of(*v) == class).collect()
+    }
+
+    pub fn take_faults(&mut self) -> Vec<Fault> {
+        std::mem::take(&mut self.faults)
+    }
+
+    pub fn new_vertex(&mut self, kind: Kind, scope: ScopeId, site: Site) -> V {
+        let id = self.data.len() as u32;
+        self.same.push(id);
+        self.class.push(id);
+        self.class_ctor.push(None);
+        self.data.push(Some(Vertex {
+            kind,
+            scope,
+            sites: BTreeSet::from([site]),
+            written: Vec::new(),
+            domains: Vec::new(),
+            children: BTreeMap::new(),
+            parents: Vec::new(),
+            lowers: Vec::new(),
+            uppers: Vec::new(),
+            param_uppers: Vec::new(),
+            as_operands: Vec::new(),
+            decision: Once::new(),
+            full: Once::new(),
+            ctor: Once::new(),
+            derived: false,
+        }));
+        V(id)
+    }
+
+    // ---- S3: the constructor of a class -------------------------------
+
+    /// S3: the constructor of the class of `v`, once settled.
+    pub fn ctor(&self, v: V) -> Option<&ClassCtor> {
+        self.vertex(v).ctor.get()
+    }
+
+    /// Whether the class has a source of constructor already (S3-1, S3-2).
+    pub fn has_ctor_source(&self, v: V) -> bool {
+        self.class_ctor[self.class_of(v).0 as usize].is_some()
+    }
+
+    /// What the sources of the class give so far: with a source, the
+    /// constructor will be that one or a conflict, never absent or another.
+    pub fn ctor_so_far(&self, v: V) -> Option<&ClassCtor> {
+        self.class_ctor[self.class_of(v).0 as usize].as_ref()
+    }
+
+    /// S3-1/S3-2: one more source of constructor for the class of `v`.
+    pub fn add_ctor_source(&mut self, v: V, ctor: Ctor) {
+        let class = self.class_of(v).0 as usize;
+        let next = match self.class_ctor[class].take() {
+            None | Some(ClassCtor::Absent) => ClassCtor::Has(ctor),
+            Some(ClassCtor::Has(old)) if old == ctor => ClassCtor::Has(old),
+            Some(_) => ClassCtor::Conflict,
+        };
+        self.class_ctor[class] = Some(next);
+    }
+
+    /// S3: the constructor is what the sources so far give — `Absent`
+    /// (S3-3) where there is none. The caller has established that
+    /// nothing can still add a source.
+    pub fn settle_ctor(&mut self, v: V) {
+        let class = self.class_of(v);
+        let value = self.class_ctor[class.0 as usize].clone().unwrap_or(ClassCtor::Absent);
+        self.give_ctor(class, value);
+    }
+
+    /// S4: a failed dependency is absorbed as a conflict of the class.
+    pub fn fail_ctor(&mut self, v: V) {
+        let class = self.class_of(v);
+        self.class_ctor[class.0 as usize] = Some(ClassCtor::Conflict);
+        self.give_ctor(class, ClassCtor::Conflict);
+    }
+
+    fn give_ctor(&mut self, class: V, value: ClassCtor) {
+        for member in self.class_members(class) {
+            // G2: a member that has its constructor keeps it.
+            let _ = self.vertex_mut(member).ctor.set(value.clone());
+        }
+    }
+
+    fn union_classes(&mut self, a: V, b: V) {
+        let (a, b) = (self.class_of(a), self.class_of(b));
+        if a == b {
+            return;
+        }
+        let merged = match (self.class_ctor[a.0 as usize].take(), self.class_ctor[b.0 as usize].take())
+        {
+            (None, other) | (other, None) => other,
+            (Some(ClassCtor::Absent), other) | (other, Some(ClassCtor::Absent)) => other,
+            (Some(ClassCtor::Has(x)), Some(ClassCtor::Has(y))) if x == y => Some(ClassCtor::Has(x)),
+            _ => Some(ClassCtor::Conflict),
+        };
+        self.class[b.0 as usize] = a.0;
+        self.class_ctor[a.0 as usize] = merged;
+    }
+
+    // ---- recording ----------------------------------------------------
+
+    /// G2: a decision is taken once every relation it is read from has
+    /// been recorded (S5-1). A lower bound, a written head, a domain or an
+    /// `as _` operand that comes to a decided vertex is one the
+    /// dependencies did not hold.
+    fn assert_undecided(&self, v: V, what: &str) {
+        let decided = matches!(self.vertex(v).decision.get(), Some(Decision::Head(..)));
+        assert!(!decided, "G2: {what} recorded on the decided vertex {}", self.site(v));
+    }
+
+    /// G2: an upper bound is read by stages 2 and 3 only (S6).
+    fn assert_reads_no_upper(&self, v: V, what: &str) {
+        let read = matches!(self.vertex(v).decision.get(), Some(Decision::Head(_, Stage::Upper | Stage::Default)));
+        assert!(!read, "G2: {what} recorded on {}, decided from its upper bounds", self.site(v));
+    }
+
+    pub fn write_head(&mut self, v: V, head: Head, site: Site) {
+        self.assert_undecided(v, "a written head");
+        if let Some(ctor) = head.ctor() {
+            self.add_ctor_source(v, ctor.clone());
+        }
+        // Kept in one order whatever the order of writing: which of two
+        // heads that differ is met first is not for the order to say (G3).
+        let written = &mut self.vertex_mut(v).written;
+        if !written.iter().any(|(h, s)| *h == head && *s == site) {
+            written.push((head, site));
+            written.sort();
+        }
+    }
+
+    pub fn register_domain(&mut self, v: V, domain: Domain, site: Site) {
+        self.assert_undecided(v, "a domain");
+        self.vertex_mut(v).domains.push((domain, site));
+        self.check_domain(v);
+    }
+
+    /// §1.2: the child vertex at a position, created on first use. A child
+    /// at a brand position carries the domain of its scope (T5).
+    pub fn child(&mut self, parent: V, position: Position) -> V {
+        if let Some(child) = self.vertex(parent).children.get(&position) {
+            return self.find(*child);
+        }
+        let scope = self.vertex(parent).scope;
+        let site = Site::from(format!("{}.{position:?}", self.site(parent)));
+        let child = self.new_vertex(Kind::Type, scope, site.clone());
+        self.vertex_mut(child).derived = true;
+        self.attach(parent, position.clone(), child, site);
+        child
+    }
+
+    /// Places an existing vertex at a child position (S1 if one is there).
+    pub fn set_child(&mut self, parent: V, position: Position, child: V) {
+        if let Some(old) = self.vertex(parent).children.get(&position).copied() {
+            self.merge(old, child);
+            return;
+        }
+        let site = self.vertex(child).sites.iter().next().cloned().unwrap_or_else(|| "?".into());
+        self.attach(parent, position, child, site);
+    }
+
+    fn attach(&mut self, parent: V, position: Position, child: V, site: Site) {
+        let (parent, child) = (self.find(parent), self.find(child));
+        let scope = self.vertex(parent).scope;
+        let is_brand = matches!(position, Position::BrandParam(_));
+        self.vertex_mut(parent).children.insert(position, child);
+        self.vertex_mut(child).parents.push(parent);
+        if is_brand {
+            self.register_domain(child, Domain::Brand(scope), site);
+        }
+        self.pair_as(parent);
+    }
+
+    /// B4: at every depth the result of `as _` has a vertex of its own,
+    /// fed by the operand's vertex at the same depth. This holds of every
+    /// child the result has, however it came to have it — made for it,
+    /// placed there, or shared by a merge — once the operand is decided to
+    /// a head with that position.
+    ///
+    /// A vertex on a cycle S7 rejected has no finite depth to pair to:
+    /// the pairing stops there, as S8 does (G1).
+    pub fn pair_as(&mut self, result: V) {
+        let result = self.find(result);
+        if self.on_cycle(result) {
+            return;
+        }
+        let data = self.vertex(result);
+        let (operands, children) = (data.as_operands.clone(), data.children.clone());
+        for operand in operands {
+            let Some(Decision::Head(head, _)) = self.decision(operand).cloned() else {
+                continue;
+            };
+            if self.on_cycle(operand) {
+                continue;
+            }
+            for (position, child) in children.iter().filter(|(k, _)| head.positions().contains(k)) {
+                let from = self.child(operand, position.clone());
+                let paired = self.vertex(*child).as_operands.iter().any(|i| self.find(*i) == self.find(from));
+                if !paired {
+                    self.record_as(from, *child);
+                }
+            }
+        }
+    }
+
+    /// §1.2: the vertex stands at a child position from now on — the
+    /// target of a reference B6 adds — and so is a type vertex. G2: this
+    /// is settled before the vertex is decided and before a scheme is
+    /// connected to it (see `Solver::kind_waits`).
+    pub fn demand_type(&mut self, v: V) {
+        if self.vertex(v).kind == Kind::Type {
+            return;
+        }
+        self.assert_undecided(v, "a demand for a type");
+        self.vertex_mut(v).kind = Kind::Type;
+    }
+
+    /// S7: the vertices on the cycles rejected so far.
+    pub fn cut(&mut self, vertices: impl IntoIterator<Item = V>) {
+        self.cut.extend(vertices);
+    }
+
+    fn on_cycle(&self, v: V) -> bool {
+        let v = self.find(v);
+        self.cut.iter().any(|c| self.find(*c) == v)
+    }
+
+    /// S2: `a` is a general lower bound of `b`.
+    pub fn record_lower(&mut self, a: V, b: V, site: Site) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            self.assert_undecided(b, "a lower bound");
+            self.assert_reads_no_upper(a, "an upper bound");
+        }
+        self.vertex_mut(b).lowers.push(Edge { other: a, site: site.clone() });
+        self.vertex_mut(a).uppers.push(Edge { other: b, site });
+        self.union_classes(a, b);
+    }
+
+    /// §1.2: `p` is a parameter upper bound of `a` (no constructor sharing).
+    pub fn record_param_upper(&mut self, a: V, p: V, site: Site) {
+        let p = self.find(p);
+        self.assert_reads_no_upper(a, "a parameter upper bound");
+        self.vertex_mut(a).param_uppers.push(Edge { other: p, site });
+    }
+
+    /// B4: `result` takes the decision of `operand` as a lower head and as
+    /// a source of constructor, and gives nothing back.
+    pub fn record_as(&mut self, operand: V, result: V) {
+        let operand = self.find(operand);
+        self.assert_undecided(result, "an `as _` operand");
+        self.vertex_mut(result).as_operands.push(operand);
+        // S3: an operand decided already is a source at once.
+        let decided = self.decision(operand).and_then(Decision::head).and_then(Head::ctor).cloned();
+        if let Some(ctor) = decided {
+            self.add_ctor_source(result, ctor);
+        }
+        self.pair_as(result);
+    }
+
+    /// S1: the two become one vertex and share everything, children at the
+    /// same position included.
+    pub fn merge(&mut self, a: V, b: V) {
+        let mut work = vec![(a, b)];
+        while let Some((a, b)) = work.pop() {
+            let (a, b) = (self.find(a), self.find(b));
+            if a == b {
+                continue;
+            }
+            self.union_classes(a, b);
+            let from = self.data[b.0 as usize].take().expect("a representative holds its data");
+            self.same[b.0 as usize] = a.0;
+            let into = self.data[a.0 as usize].as_mut().expect("a representative holds its data");
+            // What a vertex without a decision would bring to one that
+            // has it: a relation the decision is read from (S6).
+            let brings = |open: &Vertex, decided: &Decision| {
+                let upper = matches!(decided, Decision::Head(_, Stage::Upper | Stage::Default));
+                let read = !(open.lowers.is_empty()
+                    && open.written.is_empty()
+                    && open.domains.is_empty()
+                    && open.as_operands.is_empty());
+                matches!(decided, Decision::Head(..))
+                    && (read || upper && !(open.uppers.is_empty() && open.param_uppers.is_empty()))
+            };
+            let disagree = match (into.decision.get(), from.decision.get()) {
+                (None, None) => false,
+                (Some(x), Some(y)) => x.head() != y.head(),
+                (Some(decided), None) => brings(&from, decided),
+                (None, Some(decided)) => brings(into, decided),
+            };
+            if from.kind == Kind::Type {
+                into.kind = Kind::Type;
+            }
+            if let Some(scope) = self.scopes.join(into.scope, from.scope) {
+                into.scope = scope;
+            }
+            into.derived &= from.derived;
+            into.sites.extend(from.sites);
+            into.written.extend(from.written);
+            into.domains.extend(from.domains);
+            into.parents.extend(from.parents);
+            into.lowers.extend(from.lowers);
+            into.uppers.extend(from.uppers);
+            into.param_uppers.extend(from.param_uppers);
+            into.as_operands.extend(from.as_operands);
+            // G2: a merge gives each vertex the relations of the other.
+            if let Some(decision) = from.decision.get().cloned() {
+                let _ = into.decision.set(decision);
+            }
+            if let Some(full) = from.full.get().copied() {
+                let _ = into.full.set(full);
+            }
+            if let Some(ctor) = from.ctor.get().cloned() {
+                let _ = into.ctor.set(ctor);
+            }
+            for (position, child) in from.children {
+                match into.children.get(&position) {
+                    Some(mine) => work.push((*mine, child)),
+                    None => {
+                        into.children.insert(position, child);
+                    }
+                }
+            }
+            assert!(!disagree, "G2: a decided vertex is merged with {}", self.site(a));
+            self.check_domain(a);
+            self.pair_as(a);
+        }
+    }
+
+    fn check_domain(&mut self, v: V) {
+        let domains = &self.vertex(v).domains;
+        let empty = domains
+            .iter()
+            .enumerate()
+            .any(|(i, (d1, _))| domains[..i].iter().any(|(d2, _)| !d1.meets(d2, &self.scopes)));
+        if empty {
+            self.faults.push(Fault::EmptyDomain(self.find(v)));
+        }
+    }
+
+    // ---- S4: settling properties ---------------------------------------
+
+    pub fn decide(&mut self, v: V, decision: Decision) {
+        self.vertex_mut(v)
+            .decision
+            .set(decision)
+            .expect("G2: a vertex is decided once");
+    }
+
+    pub fn settle_full(&mut self, v: V, ok: bool) {
+        self.vertex_mut(v).full.set(ok).expect("G2: a full decision is settled once");
+    }
+
+    // ---- reading ------------------------------------------------------
+
+    pub fn decision(&self, v: V) -> Option<&Decision> {
+        self.vertex(v).decision.get()
+    }
+
+    /// §1.2: whether the vertex is a type vertex — some place it stands
+    /// for demands a type. Merged vertices are one vertex (S1), so this is
+    /// asked of the whole vertex and not of the name it is reached by.
+    pub fn kind(&self, v: V) -> Kind {
+        self.vertex(v).kind
+    }
+
+    pub fn is_written(&self, v: V) -> bool {
+        !self.vertex(v).written.is_empty()
+    }
+
+    pub fn written_head(&self, v: V) -> Option<&Head> {
+        self.vertex(v).written.first().map(|(head, _)| head)
+    }
+
+    pub fn existing_child(&self, parent: V, position: &Position) -> Option<V> {
+        self.vertex(parent).children.get(position).map(|c| self.find(*c))
+    }
+
+    /// T5: whether every registered domain, and the kind of the vertex,
+    /// admits the head.
+    pub fn admits(&self, v: V, head: &Head) -> bool {
+        let data = self.vertex(v);
+        let kind_ok = match (data.kind, head.ctor()) {
+            (Kind::Type, Some(ctor)) => ctor.is_type(),
+            _ => true,
+        };
+        kind_ok && data.domains.iter().all(|(d, _)| d.admits(head, &self.scopes))
+    }
+
+    /// T5: the default head of the domain, `!` where nothing is registered.
+    pub fn default_head(&self, v: V) -> Option<Head> {
+        let data = self.vertex(v);
+        let Some((first, _)) = data.domains.first() else {
+            return Some(Head::Bottom);
+        };
+        let default = first.default_head()?;
+        data.domains.iter().all(|(d, _)| d.default_head().is_some()).then_some(default)
+    }
+
+    /// A reference to the name of `v`. The name itself is read with
+    /// `resolve` once the graph is final: merging adds to a vertex's
+    /// names, and a name read earlier would depend on the order (G3).
+    pub fn site(&self, v: V) -> Site {
+        format!("{NAME_OPEN}{}{NAME_CLOSE}", v.0).into()
+    }
+
+    /// The name of a vertex: the pieces of text it and the vertices merged
+    /// with it came from, joined by `≡`. `naming` holds the vertices whose
+    /// names are being written; a vertex named through its own child (a
+    /// cycle of child vertices) is written `…` where it comes round.
+    fn name(&self, v: V, naming: &mut Vec<V>) -> String {
+        let v = self.find(v);
+        if naming.contains(&v) {
+            return "\u{2026}".into();
+        }
+        naming.push(v);
+        let mut names: Vec<String> =
+            self.vertex(v).sites.iter().map(|site| self.resolve_within(site, naming)).collect();
+        naming.pop();
+        names.sort();
+        names.dedup();
+        names.join(" \u{2261} ")
+    }
+
+    fn resolve_within(&self, text: &str, naming: &mut Vec<V>) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once(NAME_OPEN) {
+            let (id, after) = after.split_once(NAME_CLOSE).expect("a name reference is closed");
+            let id = id.parse().expect("a name reference holds a vertex");
+            out.push_str(before);
+            out.push_str(&self.name(V(id), naming));
+            rest = after;
+        }
+        out + rest
+    }
+
+    /// `text` with every reference `site` made replaced by the name.
+    pub fn resolve(&self, text: &str) -> Site {
+        self.resolve_within(text, &mut Vec::new()).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::order::{RefKind, Scalar};
+
+    fn graph() -> (Graph, ScopeId) {
+        let mut scopes = Scopes::default();
+        let root = scopes.root();
+        (Graph::new(scopes), root)
+    }
+
+    fn vertex(g: &mut Graph, scope: ScopeId, name: &str) -> V {
+        g.new_vertex(Kind::Scheme, scope, name.into())
+    }
+
+    #[test]
+    fn merged_vertices_share_heads_bounds_and_children() {
+        let (mut g, s) = graph();
+        let (a, b, low) = (vertex(&mut g, s, "a"), vertex(&mut g, s, "b"), vertex(&mut g, s, "low"));
+        g.write_head(a, Head::reference(RefKind::Mut), "a".into());
+        g.record_lower(low, b, "low <= b".into());
+        let (ka, kb) = (g.child(a, Position::Target), g.child(b, Position::Target));
+        g.merge(a, b);
+        assert_eq!(g.find(a), g.find(b));
+        assert_eq!(g.find(ka), g.find(kb));
+        assert!(g.is_written(b));
+        assert_eq!(g.vertex(a).lowers.len(), 1);
+    }
+
+    #[test]
+    fn a_general_lower_bound_shares_the_class_and_a_parameter_upper_bound_does_not() {
+        let (mut g, s) = graph();
+        let (a, b, p) = (vertex(&mut g, s, "a"), vertex(&mut g, s, "b"), vertex(&mut g, s, "p"));
+        g.record_lower(a, b, "a <= b".into());
+        g.record_param_upper(a, p, "a under p".into());
+        assert_eq!(g.class_of(a), g.class_of(b));
+        assert_ne!(g.class_of(a), g.class_of(p));
+    }
+
+    #[test]
+    fn a_class_has_the_constructor_its_sources_give_once_settled() {
+        let (mut g, s) = graph();
+        let (a, b, c) = (vertex(&mut g, s, "a"), vertex(&mut g, s, "b"), vertex(&mut g, s, "c"));
+        g.write_head(a, Head::scalar(Scalar::U8), "a".into());
+        g.record_lower(a, b, "a <= b".into());
+        assert_eq!(g.ctor(b), None);
+        g.settle_ctor(b);
+        assert_eq!(g.ctor(b), Some(&ClassCtor::Has(Ctor::Scalar(Scalar::U8))));
+        // A vertex that joins later is settled on its own; `b` keeps its.
+        g.write_head(c, Head::scalar(Scalar::Bool), "c".into());
+        g.record_lower(c, b, "c <= b".into());
+        g.settle_ctor(c);
+        assert_eq!(g.ctor(c), Some(&ClassCtor::Conflict));
+        assert_eq!(g.ctor(b), Some(&ClassCtor::Has(Ctor::Scalar(Scalar::U8))));
+        let alone = vertex(&mut g, s, "alone");
+        g.settle_ctor(alone);
+        assert_eq!(g.ctor(alone), Some(&ClassCtor::Absent));
+    }
+
+    #[test]
+    #[should_panic(expected = "G2")]
+    fn a_vertex_is_decided_once() {
+        let (mut g, s) = graph();
+        let a = vertex(&mut g, s, "a");
+        g.decide(a, Decision::Head(Head::Bottom, Stage::Default));
+        g.decide(a, Decision::Rejected);
+    }
+}

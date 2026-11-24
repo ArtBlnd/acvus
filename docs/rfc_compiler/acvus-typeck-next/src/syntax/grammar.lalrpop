@@ -1,0 +1,305 @@
+use lalrpop_util::ParseError;
+
+use crate::ast::{Block, Expr, ExprKind, FnDecl, Item, Pat, Req, Stmt, Ty};
+use crate::order::RefKind;
+use crate::syntax::{Entry, Head, literal, node, text};
+
+grammar(src: &str);
+
+extern {
+    type Error = String;
+}
+
+match {
+    r"\s*" => { },
+    r"//[^\n\r]*" => { },
+    _
+}
+
+// An expression is carried with the offset its text starts at, so that a
+// left-recursive rule can name its whole text without a leading `@L`.
+
+pub Program: (Vec<Entry>, Option<Expr>) = <entries:Entry*> <tail:Expr?> => (entries, tail.map(|e| e.1));
+
+Entry: Entry = {
+    Item => Entry::Item(<>),
+    Stmt => Entry::Stmt(<>),
+};
+
+// ---- declarations ----------------------------------------------------------
+
+Item: Item = {
+    @L "extern" "type" <name:Ident> <generics:Generics> ";" => Item::ExternType {
+        name,
+        params: generics.0,
+        brands: generics.1,
+    },
+    <l:@L> "extern" <conversion:"conv"?> "fn" <head:Signature> <r:@R> ";" => {
+        Item::Fn(head.declared(conversion.is_some(), text(src, l, r), None))
+    },
+    <Function> => Item::Fn(<>),
+    <l:@L> "struct" <name:Ident> <generics:Generics> "{" <fields:Comma<Field>> "}" <r:@R> => Item::Struct {
+        name,
+        params: generics.0,
+        fields,
+        wheres: Vec::new(),
+        text: text(src, l, r),
+    },
+    <l:@L> "struct" <name:Ident> <generics:Generics> "{" <fields:Comma<Field>> "}" <wheres:Where> <r:@R> ";" => {
+        Item::Struct { name, params: generics.0, fields, wheres, text: text(src, l, r) }
+    },
+    @L "enum" <name:Ident> "{" <variants:Comma<Variant>> "}" => Item::Enum { name, variants },
+    <l:@L> "context" <name:Ident> ":" <ty:Type> ";" <r:@R> => Item::Context { name, ty, text: text(src, l, r) },
+    <l:@L> "impl" <generics:Generics> <target:Type> <wheres:Where?> <r:@R> "{" <methods:Function*> "}" => Item::Impl {
+        generics: generics.0,
+        target,
+        wheres: wheres.unwrap_or_default(),
+        methods,
+        text: text(src, l, r),
+    },
+};
+
+Function: FnDecl = <l:@L> "fn" <head:Signature> <r:@R> <body:Block> => {
+    head.declared(false, text(src, l, r), Some(body))
+};
+
+Signature: Head = {
+    <name:Path> <generics:Generics> "(" <params:Comma<Param>> ")" <ret:("->" <Type>)?> <wheres:Where?> => Head {
+        name,
+        generics,
+        params,
+        ret,
+        wheres: wheres.unwrap_or_default(),
+    },
+};
+
+Param: (Option<String>, Ty) = {
+    <name:Ident> ":" <ty:Type> => (Some(name), ty),
+    <ty:Type> => (None, ty),
+};
+
+/// `<T, U; B>`: type parameters, then brand parameters.
+Generics: (Vec<String>, Vec<String>) = {
+    () => (Vec::new(), Vec::new()),
+    "<" <params:Comma<Ident>> <brands:(";" <Comma<Ident>>)?> ">" => (params, brands.unwrap_or_default()),
+};
+
+Where: Vec<Req> = "where" <Comma<Req>>;
+
+Req: Req = <l:@L> <name:Path> "(" <params:Comma<Type>> ")" <ret:("->" <Type>)?> <r:@R> => Req {
+    name,
+    params,
+    ret: ret.unwrap_or(Ty::Unit),
+    text: text(src, l, r),
+};
+
+Field: (String, Ty) = <Ident> ":" <Type>;
+
+Payload: (String, Ty) = <Ident> "(" <Type> ")";
+
+Variant: (String, Option<Ty>) = <Ident> <("(" <Type> ")")?>;
+
+// ---- types -----------------------------------------------------------------
+
+Type: Ty = {
+    "_" => Ty::Infer,
+    "!" => Ty::Never,
+    "&" "mut" <Type> => Ty::Ref(RefKind::Mut, Box::new(<>)),
+    "&" <Type> => Ty::Ref(RefKind::Shared, Box::new(<>)),
+    "(" <mut items:Comma<Type>> ")" => match items.len() {
+        0 => Ty::Unit,
+        1 => items.remove(0),
+        _ => Ty::Tuple(items),
+    },
+    "[" <Type> "]" => Ty::Slice(Box::new(<>)),
+    "[" <elem:Type> ";" <n:Length> "]" => Ty::Array(Box::new(elem), n),
+    "{" <Comma<Field>> "}" => Ty::Record(<>),
+    "Fn" "(" <params:Comma<Type>> ")" <ret:("->" <Type>)?> => Ty::Fn(params, Box::new(ret.unwrap_or(Ty::Unit))),
+    "Option" "<" <Type> ">" => Ty::Option(Box::new(<>)),
+    "Result" "<" <ok:Type> "," <err:Type> ">" => Ty::Result(Box::new(ok), Box::new(err)),
+    "Error" "<" <Type> ">" => Ty::AnonError(Box::new(<>)),
+    "Error" "{" <Comma<Payload>> "}" => Ty::VariantError(<>),
+    <name:Ident> => Ty::Named { name, args: Vec::new(), brands: Vec::new() },
+    <name:Ident> "<" <args:Comma<Type>> <brands:(";" <Comma<Brand>>)?> ">" => Ty::Named {
+        name,
+        args,
+        brands: brands.unwrap_or_default(),
+    },
+};
+
+/// A brand position holds a brand parameter, or `_` (P7).
+Brand: String = {
+    Ident,
+    "_" => "_".to_owned(),
+};
+
+// ---- statements ------------------------------------------------------------
+
+Block: Block = "{" <stmts:Stmt*> <tail:Expr?> "}" => Block { stmts, tail: tail.map(|e| Box::new(e.1)) };
+
+Stmt: Stmt = {
+    <l:@L> "let" "mut"? <pat:Pattern> <ty:(":" <Type>)?> <init:("=" <Expr>)?> ";" <r:@R> => Stmt::Let {
+        pat,
+        ty,
+        init: init.map(|e| e.1),
+        text: text(src, l, r),
+    },
+    <l:@L> "return" <value:Expr?> ";" <r:@R> => Stmt::Return { value: value.map(|e| e.1), text: text(src, l, r) },
+    <place:Unary> "=" <value:Expr> ";" <r:@R> => Stmt::Assign {
+        text: text(src, place.0, r),
+        place: place.1,
+        value: value.1,
+    },
+    <Expr> ";" => Stmt::Expr(<>.1),
+};
+
+Pattern: Pat = {
+    "_" => Pat::Wild,
+    <path:Path> => match path.contains("::") {
+        true => Pat::Variant(path, None),
+        false => Pat::Name(path),
+    },
+    <path:Path> "(" <payload:Pattern> ")" => Pat::Variant(path, Some(Box::new(payload))),
+    "(" <Comma<Pattern>> ")" => Pat::Tuple(<>),
+};
+
+Arm: (Pat, Expr) = <pat:Pattern> "=>" <body:Expr> => (pat, body.1);
+
+// ---- expressions -----------------------------------------------------------
+
+Expr: (usize, Expr) = {
+    <l:@L> "|" <params:Comma<Ident>> "|" <body:LambdaBody> <r:@R> => {
+        node(src, l, r, ExprKind::Lambda(params, Box::new(body)))
+    },
+    Compare,
+};
+
+/// The body of a lambda may be an assignment: a block of that one statement.
+LambdaBody: Expr = {
+    <Expr> => <>.1,
+    <place:Unary> "=" <value:Expr> <r:@R> => {
+        let text = text(src, place.0, r);
+        let assign = Stmt::Assign { place: place.1, value: value.1, text: text.clone() };
+        Expr { kind: ExprKind::Block(Block { stmts: vec![assign], tail: None }), text }
+    },
+};
+
+// An operator is a call of the function with the operator's name.
+Binary<Op, Left, Right>: (usize, Expr) = <a:Left> <name:Op> <b:Right> <r:@R> => {
+    node(src, a.0, r, ExprKind::Binary(name, Box::new(a.1), Box::new(b.1)))
+};
+
+CompareOp: &'static str = {
+    "==" => "eq",
+    "<" => "lt",
+};
+
+SumOp: &'static str = {
+    "+" => "add",
+    "-" => "sub",
+};
+
+ProductOp: &'static str = "*" => "mul";
+
+Compare: (usize, Expr) = {
+    Binary<CompareOp, Compare, Sum>,
+    Sum,
+};
+
+Sum: (usize, Expr) = {
+    Binary<SumOp, Sum, Product>,
+    Product,
+};
+
+Product: (usize, Expr) = {
+    Binary<ProductOp, Product, Cast>,
+    Cast,
+};
+
+/// B4: `e as _`, which binds looser than `&`.
+Cast: (usize, Expr) = {
+    <e:Cast> "as" "_" <r:@R> => node(src, e.0, r, ExprKind::As(Box::new(e.1))),
+    Unary,
+};
+
+Unary: (usize, Expr) = {
+    <l:@L> "&" "mut" <e:Unary> <r:@R> => node(src, l, r, ExprKind::Ref(RefKind::Mut, Box::new(e.1))),
+    <l:@L> "&" <e:Unary> <r:@R> => node(src, l, r, ExprKind::Ref(RefKind::Shared, Box::new(e.1))),
+    <l:@L> "*" <e:Unary> <r:@R> => node(src, l, r, ExprKind::Deref(Box::new(e.1))),
+    Postfix,
+};
+
+Postfix: (usize, Expr) = {
+    <e:Postfix> "." <field:Ident> <r:@R> => node(src, e.0, r, ExprKind::Field(Box::new(e.1), field)),
+    Callable,
+};
+
+/// What `(..)` may follow as a call: anything but a bare field access,
+/// which followed by `(..)` is a method call (B6).
+Callable: (usize, Expr) = {
+    <e:Callable> "(" <args:Comma<Expr>> ")" <r:@R> => {
+        node(src, e.0, r, ExprKind::Call(Box::new(e.1), args.into_iter().map(|a| a.1).collect()))
+    },
+    <e:Postfix> "." <name:Ident> "(" <args:Comma<Expr>> ")" <r:@R> => {
+        node(src, e.0, r, ExprKind::Method(Box::new(e.1), name, args.into_iter().map(|a| a.1).collect()))
+    },
+    <e:Postfix> "?" <r:@R> => node(src, e.0, r, ExprKind::Try(Box::new(e.1))),
+    Primary,
+};
+
+Primary: (usize, Expr) = {
+    <l:@L> <s:r"[0-9]+"> <r:@R> =>? Ok(node(src, l, r, literal(s)?)),
+    <l:@L> <s:r"[0-9]+[ui](8|16|32|64)"> <r:@R> =>? Ok(node(src, l, r, literal(s)?)),
+    <l:@L> <s:r"[0-9]+\.[0-9]+"> <r:@R> =>? Ok(node(src, l, r, literal(s)?)),
+    <l:@L> <s:r"[0-9]+\.[0-9]+f(32|64)"> <r:@R> =>? Ok(node(src, l, r, literal(s)?)),
+    <l:@L> "true" <r:@R> => node(src, l, r, ExprKind::Bool),
+    <l:@L> "false" <r:@R> => node(src, l, r, ExprKind::Bool),
+    <l:@L> r#""[^"]*""# <r:@R> => node(src, l, r, ExprKind::Str),
+    <l:@L> "@" <name:Ident> <r:@R> => node(src, l, r, ExprKind::Context(name)),
+    <l:@L> "(" <mut items:Comma<Expr>> ")" <r:@R> => match items.len() {
+        0 => node(src, l, r, ExprKind::Unit),
+        1 => items.remove(0),
+        _ => node(src, l, r, ExprKind::Tuple(items.into_iter().map(|e| e.1).collect())),
+    },
+    <l:@L> "[" <elem:Expr> ";" <n:Length> "]" <r:@R> => node(src, l, r, ExprKind::Repeat(Box::new(elem.1), n)),
+    <l:@L> "{" <fields:Inits> "}" <r:@R> => node(src, l, r, ExprKind::Record(fields)),
+    <l:@L> <block:Block> <r:@R> => node(src, l, r, ExprKind::Block(block)),
+    <l:@L> "if" <cond:Expr> <then:Block> "else" <otherwise:Block> <r:@R> => {
+        node(src, l, r, ExprKind::If(Box::new(cond.1), then, otherwise))
+    },
+    <l:@L> "match" <scrutinee:Expr> "{" <arms:Comma<Arm>> "}" <r:@R> => {
+        node(src, l, r, ExprKind::Match(Box::new(scrutinee.1), arms))
+    },
+    <l:@L> "while" <cond:Expr> <body:Block> <r:@R> => node(src, l, r, ExprKind::While(Box::new(cond.1), body)),
+    <l:@L> "loop" <body:Block> <r:@R> => node(src, l, r, ExprKind::Loop(body)),
+    // A struct value is `S::{ f: e }`: after a condition, `S { .. }` would
+    // read as the block of an `if`.
+    <l:@L> <name:Path> "::" "{" <fields:Comma<Init>> "}" <r:@R> => node(src, l, r, ExprKind::StructLit(name, fields)),
+    <l:@L> <path:Path> <r:@R> => node(src, l, r, ExprKind::Path(path)),
+};
+
+/// `name: value`. The `@L` keeps the choice between a record and a block
+/// open until the `:`.
+Init: (String, Expr) = @L <name:Ident> ":" <value:Expr> => (name, value.1);
+
+/// The fields of a record value: at least one, so that `{}` is a block.
+Inits: Vec<(String, Expr)> = <first:Init> <rest:("," <Init>)*> ","? => {
+    std::iter::once(first).chain(rest).collect()
+};
+
+// ---- names and numbers -----------------------------------------------------
+
+Path: String = {
+    Ident,
+    <path:Path> "::" <name:Ident> => format!("{path}::{name}"),
+};
+
+Comma<Item>: Vec<Item> = {
+    <items:(<Item> ",")*> <last:Item?> => items.into_iter().chain(last).collect(),
+};
+
+Length: u64 = r"[0-9]+" =>? <>.parse().map_err(|_| ParseError::User {
+    error: format!("`{}` is too large a length", <>),
+});
+
+Ident: String = r"[a-zA-Z_][a-zA-Z0-9_]*" => <>.to_owned();
