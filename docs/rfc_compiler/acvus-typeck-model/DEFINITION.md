@@ -556,7 +556,7 @@
 
   | 프로그램 | 결과 |
   |---|---|
-  | `pick2(0 as _, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | 거절. `0`은 upper bound가 없어 `i32`이고, `u8`인 parameter에 대입 가능하지 않다 |
+  | `pick2(0 as _, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | 거절. `0`은 upper bound가 없어 `i32`이고, 두 후보의 조건이 모두 거짓이다 |
   | `let a = Vec::new() as Vec<u8>;` | `a`는 `Vec<u8>`. 적힌 타입이 I의 upper bound다 |
   | `let a; h(&a); g(&a as _);`, `h(&Vec<u8>)`, `g(&[u8])` | 통과. `a`는 `h`의 `Vec<u8>`이고, `&a as _`는 `&Vec<u8>`이며, `g`에서 `as_slice`가 적용된다 |
   | `let a; g(&a); h(&a as _);` | 거절. `a`는 `g`의 `[u8]`이고, `&[u8]`에서 `&Vec<u8>`로 가는 변환이 없다 |
