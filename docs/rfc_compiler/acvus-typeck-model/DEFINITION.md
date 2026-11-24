@@ -140,11 +140,13 @@
 
   | 단계 | 입력 | 정한다 | 거절한다 | 다음 단계로 |
   |---|---|---|---|---|
-  | 1 | lower bound의 head들 | join이 있고 domain 안이다 | join이 없거나 domain 밖이다 | lower bound가 없다 |
+  | 1 | lower bound의 head들 | join이 있고, `!`가 아니며, domain 안이다 | join이 없다. 또는 `!`가 아닌데 domain 밖이다 | join이 `!`다. lower bound가 없는 경우가 여기에 든다 |
   | 2 | upper bound의 head들 가운데 domain 안인 것 | 하나다 | 하나가 아니다 | upper bound가 없다 |
   | 3 | domain | domain의 fallback(`i32`, `f64`). 기록된 domain이 없으면 `!` | fallback이 domain 밖이다 | |
 
   - 1단계로 정해지는 노드는 upper bound에 의존하지 않는다.
+  - `!`는 값이 없는 타입이고 join의 항등원이다(§3). 그래서 lower bound가 모두 `!`인 것과 lower bound가 없는 것은 같은 경우다. `let x = if c { 1 } else { return };`에서 `return`의 `!`는 1단계에서 아무것도 정하지 않고, `x`는 literal의 domain의 fallback인 `i32`다.
+    - 받은 말: `i32`와 `!`의 join은 `i32`여야 한다. `!`는 공집합이고, 그렇지 않으면 never type을 둘 이유가 없다.
   - `pick(0)`에서 후보가 `(i32)`, `(u8)`이면 `0`은 upper bound가 둘이라 2단계에서 거절이고, 3단계로 가지 않는다. (fallback)
 
 - **[정해짐]** lower bound들의 head는 join으로 하나가 된다. coercion이 아니다. join이 없으면 type mismatch다. (풀이)
