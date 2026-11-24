@@ -66,14 +66,15 @@
 | type parameter | 선언에 적힌 `T`. 호출에서는 hole이고, 본문만의 풀이에서는 rigid한 타입이다. |
 | 선언 | extern fn, extern 타입, context의 선언과 struct의 선언, `fn`과 method의 signature. 타입이 적힌다(§8). |
 | signature | 함수의 선언. type parameter, parameter의 타입, 결과의 타입, bound로 이루어진다. |
-| 본문의 결과 노드 | 본문마다 하나 있는 노드. 본문의 마지막 식, `return e`의 `e`, `e?`의 오류가 그 lower bound다. template에서는 instance마다 하나다. |
+| `return` | `return e`는 타입이 `R -> !`인 함수의 호출이고 `e`가 그 인자다(return continuation). `R`은 그 본문의 결과 타입이다. 본문의 마지막 식도 그 함수의 인자다(§6). |
+| 본문의 결과 노드 | `return`의 parameter의 노드. 결과 타입이 선언에 적혀 있으면 그 타입이 적힌 노드이고, 적혀 있지 않거나 `_`이면 hole이다. template에서는 instance마다 하나다. |
 | 함수 값 | lambda 식의 타입. head의 나머지는 closure의 집합이다. |
 | 함수 타입 | 선언에 `Fn(A) -> B`로 적는 타입. parameter와 결과가 part다. |
 | closure | lambda의 텍스트와 그것이 capture한 노드의 쌍. 함수 값의 head의 member다. |
 | template | lambda의 본문의 노드와 관계의 그래프. 결정이 없다. 타입 이론의 constrained type scheme이다. |
 | instantiate | template의 그래프에서 호출이 있는 그래프로 가는, 관계를 보존하는 사상. 일반화되는 노드의 상은 서로 다른 새 노드이고, capture한 노드의 상은 자기 자신이다. 일반화되는 노드의 상들이 instance다. |
 | 본문의 그래프 | 본문의 식, part, hole의 노드와 본문의 대안을 고르는 노드를 정점으로, 본문이 기록하는 관계를 간선으로 하는 그래프. 간선에 방향은 없다. lambda 식의 노드는 그 lambda가 capture한 노드와 이어져 있다. capture한 노드는 lambda가 적힌 그래프의 노드라 정점이 아니다. |
-| 일반화되는 노드 | 본문의 그래프에서 parameter 노드와 같은 연결 요소에 있는 노드. |
+| 일반화되는 노드 | 본문의 그래프에서 그 lambda의 parameter의 노드와 같은 연결 요소에 있는 노드. |
 | bound를 받는 capture | template 안에 그 capture와 일반화되는 노드 사이의 관계가 있는 capture. `\|x\| last = Some(x)`의 `last`는 받고, `\|y\| f(y)`의 `f`는 callee일 뿐이라 받지 않는다. |
 | bound | `where` 절에 적힌 요구. 꼴은 있어야 하는 함수의 signature다. |
 | rigid한 타입 | 본문만의 풀이에서 type parameter가 갖는 타입. 다른 어떤 타입과도 같지 않고, 그 타입에 대한 후보는 bound에 적힌 것뿐이다(rigid type variable, skolem). |
@@ -133,7 +134,7 @@
   | 생성자 | 하나를 함께 갖는다 | 동치 |
   | head의 나머지 | A의 것이 B의 것 아래다 | 순서 |
 
-  - 생성자는 노드의 집합을 lower bound 관계가 생성하는 동치 관계로 나눈 몫 위의 사상이다. "함께 갖는다"는 두 노드가 그 몫의 같은 원소에 든다는 것이다. 텍스트가 그 원소의 어느 노드에 head를 적으면 그 head의 생성자가 그 원소의 생성자다. `!`는 생성자를 정하지 않는다.
+  - 생성자는 노드의 집합을 lower bound 관계가 생성하는 동치 관계로 나눈 몫 위의 사상이다. "함께 갖는다"는 두 노드가 그 몫의 같은 원소에 든다는 것이다. 텍스트가 그 원소의 어느 노드에 head를 적으면 그 head의 생성자가 그 원소의 생성자다. `as`의 O가 그 원소에 있으면 I의 정해진 head의 생성자도 그렇다(§10). `!`는 생성자를 정하지 않는다.
   - 따라 나오는 것: 노드가 생성자를 갖는가(§1.3)에는 방향이 없다. 서로 다른 생성자가 둘 적히면 mismatch이고, 거절의 위치는 그 둘을 lower bound로 갖는 노드다(§11). 1단계의 join(§5.1)이 다루는 것은 나머지뿐이다.
   - 이 관계가 아닌 것이 둘 있다: head가 적힌 parameter가 인자의 upper bound인 것(§6.3)과, `as`의 I와 O 사이(§10). 그 노드들은 생성자를 함께 갖지 않고, 인자는 parameter의 lower bound가 아니다. 그 사이에 있는 것은 대입 가능이고, 대입 가능한 두 타입은 생성자가 다를 수 있다.
 
@@ -143,7 +144,7 @@
   | `let x; h(x); x.f;`, `h(&S)` | `x`는 생성자를 갖지 않는다. `&S`는 적힌 parameter다. 거절(§6.2) |
   | `let x; let o = x as _; o = make_ref(); x.f();` | `x`는 생성자를 갖지 않는다. `f(&x)`이고 `x`는 `A`다. `o`의 lower bound가 `A`와 `&A`라 거절 |
 
-- **[정해짐]** 관계는 텍스트만으로 기록되거나, 대안을 고르는 노드(§5.8)가 정해진 뒤에 기록된다. (풀이)
+- **[정해짐]** 관계는 텍스트만으로 기록되거나, 대안을 고르는 노드(§5.8)나 노드(§5.2)가 정해진 뒤에 기록되거나, instance(§7)가 기록한다. (풀이, lambda)
 - **[정해짐]** 노드의 domain은 그 노드에 기록된 domain들의 교집합이고, 기록된 것이 없으면 모든 타입이다. 교집합이 비면 거절이다(empty domain). 정해지는 타입은 domain 안이어야 하고 fallback도 그렇다. (풀이)
 - **[정해짐]** domain을 기록하는 것은 둘이다. (풀이, context와 brand)
 
@@ -281,6 +282,14 @@
 대안을 고르는 노드는 넷이다: receiver의 adjustment, auto-deref, 등급 고르기, 후보 고르기.
 
 - **[정해짐]** 이 노드들의 조건은 receiver와 인자의 노드 가운데 생성자를 갖는 것의 생성자를 이름한다. 그 노드의 결정에 의존하면 그 노드와 서로 의존한다(§6.2의 근거). (풀이, 함수)
+- **[정해짐]** `return e`는 타입이 `R -> !`인 함수의 호출이고, `e`가 그 인자다. 본문의 마지막 식도 그 함수의 인자다. `R`은 그 본문의 결과 타입이고, 선언에 적혀 있지 않거나 `_`이면 hole이다. (함수, 경계의 선언)
+  - 따라 나오는 것: 적힌 결과 타입은 `return`의 인자의 upper bound다. upper bound의 둘째 경우(§1.2)이고, 따로 정한 것이 아니다. 결과 타입이 hole이면 인자들이 그 hole의 lower bound이고, hole은 그 join으로 정해진다(§6.4).
+  - 따라 나오는 것: 결과 타입이 적힌 본문에서 대입 가능한가는 `return`마다 확인되고, 거절의 위치는 그 `return`이다. `return`들의 식을 먼저 join하지 않는다.
+
+  | 프로그램 | 결과 |
+  |---|---|
+  | `fn one() -> u16 { 1 }` | `1`은 parameter `u16`의 인자다. `1`은 `u16` |
+  | `fn one() -> _ { 1 }` | parameter가 hole이고 `1`이 그 lower bound다. upper bound가 없어 `i32`(§8.5) |
 
 ### 6.1 호출 하나
 
@@ -350,7 +359,7 @@
   | 생성자가 적혀 있다 | 생성자를 갖는다 | 그 생성자에 의존한다. |
   | 생성자가 적혀 있다 | 생성자를 갖지 않는다 | 의존하지 않는다. parameter의 노드가 대응하는 노드의 upper bound다. |
 
-  어느 줄에서나 parameter의 노드는 인자의 대응하는 노드의 upper bound이고(§6.3), part끼리의 관계는 §5.2를 따른다. 둘째 줄의 노드 가운데 생성자가 다른 것이 있으면 conversion의 적용을 시도한다.
+  어느 줄에서나 parameter의 노드는 인자의 대응하는 노드의 upper bound이고(§6.3), part끼리의 관계는 §5.2를 따른다. 둘째 줄의 노드 가운데 생성자가 다른 것이 있고 coercion도 성립하지 않으면 conversion의 적용을 시도한다.
 
 - **[정해짐]** exact인가 coercion인가는 기록되는 관계를 바꾸지 않는다. 타입이 다 정해진 뒤의 확인이다. (함수)
 - **[정해짐]** conversion은 인자의 노드에서, 그 타입 전체에 적용한다. part에 생긴 upper bound(§5.2)에는 적용하지 않는다. conversion이 적용되면 parameter는 인자가 아니라 그 결과의 upper bound다. (풀이)
@@ -480,7 +489,7 @@
 
 ### 8.4 본문의 검사
 
-- **[정해짐]** `fn`과 method의 본문은 선언에 대해 검사한다. 본문에서 type parameter는 rigid한 타입이고, `where`의 signature는 그 타입에 대한 후보다. parameter는 적힌 타입을 갖고, 결과 노드는 적힌 결과 타입에 대입 가능해야 한다. bound가 없는 type parameter가 타입인 값이 인자인 호출은 후보가 없어 본문에서 거절한다. (경계의 선언)
+- **[정해짐]** `fn`과 method의 본문은 선언에 대해 검사한다. 본문에서 type parameter는 rigid한 타입이고, `where`의 signature는 그 타입에 대한 후보다. parameter는 적힌 타입을 갖고, 적힌 결과 타입은 `return`의 parameter다(§6). bound가 없는 type parameter가 타입인 값이 인자인 호출은 후보가 없어 본문에서 거절한다. (경계의 선언)
   - 근거(본문을 호출마다 다시 풀면 안 된다): 본문을 호출마다 instantiate해 풀면(§7의 방식) 본문 안의 후보 고르기가 그 호출의 타입으로 다시 정해진다. 후보가 `show<T>(&T)`와 `show(&Decimal)`일 때 `show(&self.qty)`는 rigid한 `Q`에 대해서는 앞의 것이 골라지고, `Q`가 `Decimal`인 값으로 다시 풀면 둘 다 맞는다. 선언도 본문도 그대로인데 호출에 따라 본문 안에서 거절된다.
 
 ### 8.5 `_`
@@ -529,7 +538,7 @@
 ### 8.7 함수 값과 함수 타입
 
 - **[정해짐]** 함수 값인 노드의 upper bound가 `Fn(A) -> B`로 적힌 타입이면, 그 함수 값의 closure마다 본문을 한 번 instantiate한다. parameter는 `A`, 결과는 `B`다. 그 instance는 lambda가 적힌 곳의 풀이 안에서 함께 풀리고, capture에 관계를 기록하는 것은 §7과 같다. 타입 `Fn(A) -> B`에는 어느 closure인가가 없다. (경계의 선언)
-  - 그런 upper bound는 둘이다: 본문의 결과 노드에 대해 `fn`과 method의 선언에 적힌 결과 타입, 그리고 인자에 대해 `fn`, method, extern fn의 선언에 적힌 parameter의 타입.
+  - 그런 upper bound는 호출의 parameter다: `fn`, method, extern fn의 선언에 적힌 parameter의 타입, 그리고 `return`의 parameter인 적힌 결과 타입(§6).
   - 따라 나오는 것: 타입이 `Fn(A) -> B`인 callee의 호출은 instantiate하지 않는다. 한 가지 타입으로만 부를 수 있다.
 
 ## 9. brand, scope, context
@@ -566,9 +575,9 @@
 - **[정해짐]** I와 O는 생성자를 함께 갖지 않는다. 이 절에서 "I가 O의 lower bound다"는 I의 정해진 타입이 O의 1단계의 입력이라는 뜻이고, §4의 lower bound 관계의 두 성분 가운데 생성자의 성분이 없다. O 쪽에 적힌 생성자는 I에서 읽히지 않는다. (`as _`)
   - 근거: 함께 가지면 O 쪽에 적힌 생성자가, I의 생성자를 이름하는 조건의 값을 정한다. 받은 말의 "결과 쪽의 bound가 인자 쪽으로 전파된다"가 이것이다. 프로그램은 §4의 표 셋째 줄이고, 받은 답은 거절이다.
 - **[정해짐]** `e?`는 desugar해서 푼다. (`as _`)
-- **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`는 본문의 결과 노드의 오류 부분의 lower bound를 하나 기록하고, 그 lower bound들의 `Error`의 join은 variant의 합집합이다(§3). (`e?`)
-  - 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.1). 선언이 없는 본문(lambda, script)에서는 오류의 타입이 그 lower bound들의 join이다. 선언이 있는 `fn`과 method에서는 결과 타입의 그곳에 `_`를 적는다(§8.5).
-- **[정해짐]** `e`의 오류가 `x`일 때 `e?`가 결과 노드에 기록하는 lower bound는 `Result<?, T>`다. `T`는 `x`의 타입에 이름이 있는가로 갈린다. (`e?`)
+- **[정해짐]** `Error`는 언어가 정의한 타입 하나다(lang item). `e?`는 `e`의 오류를 `return`한다(§6). 결과 타입의 오류 부분이 hole이면 그 오류들이 hole의 lower bound이고, 그 `Error`들의 join은 variant의 합집합이다(§3). (`e?`)
+  - hole인 결과 노드는 다른 노드와 같이 lower bound의 join으로 정해진다(§5.1). 선언이 없는 본문(lambda, script)에서는 오류의 타입이 그 lower bound들의 join이다. 선언이 있는 `fn`과 method에서는 결과 타입의 그곳에 `_`를 적는다(§8.5).
+- **[정해짐]** `e`의 오류가 `x`일 때 `e?`가 `return`하는 것의 타입은 `Result<?, T>`다. `T`는 `x`의 타입에 이름이 있는가로 갈린다. (`e?`)
   - variant의 이름은 `x`의 타입의 이름이다. 그래서 `T`는 `x`의 생성자에 의존한다.
 
   | `x`의 타입 | `T` |
