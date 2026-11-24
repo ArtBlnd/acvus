@@ -547,9 +547,9 @@
 
 ## 10. `as`, `e?`
 
-- **[정해짐]** `as`의 의도는 국소 추론을 미리 해서 타입을 정하는 것이다. `let a = Vec::new() as Vec<u8>;`는 `a`가 upper bound를 받기 전에 국소적으로 미리 정하겠다는 것이다. (`as _`)
+- **[정해짐]** `as`의 의도는 국소 추론을 미리 해서 타입을 정하는 것이다. (`as _`)
 - **[정해짐]** `as`에 적을 수 있는 것은 지금은 `_`뿐이다. `as`의 노드는 대안을 고르는 노드가 아니다. (`as _`)
-- **[정해짐]** `e as τ`의 노드 O는 `e`의 노드 I와 다른 노드이고, 타입의 모든 깊이에서 그렇다. `τ`는 parameter의 타입과 같이 다뤄진다(§6.4): 적힌 부분은 I의 upper bound이고 `_`는 hole이다. I의 타입이, conversion이 적용되면 그 결과가, O의 lower bound다. O는 I의 upper bound가 아니다: I는 O에 의존하지 않고, 둘은 §5.5의 같은 노드가 아니다. (`as _`)
+- **[정해짐]** `e as _`의 노드 O는 `e`의 노드 I와 다른 노드이고, 타입의 모든 깊이에서 그렇다. I의 타입이 O의 lower bound다. O는 I의 upper bound가 아니다: I는 O에 의존하지 않고, 둘은 §5.5의 같은 노드가 아니다. (`as _`)
   - 받은 말: `as _`는 `identity(v: T) -> T { v }`와 같되, 결과 쪽의 bound가 인자 쪽으로 전파되지 않는다.
   - O는 lower bound로 정해지는 노드이므로, O가 인자인 호출에서 coercion과 conversion이 적용될 수 있다(§5.1).
   - 근거(O는 I의 upper bound가 아니어야 한다): O의 upper bound가 I의 upper bound가 되면 `pick2(0 as _, y)`의 `0`이 `u8`이 되어 통과한다. 받은 답은 거절이다.
@@ -557,7 +557,6 @@
   | 프로그램 | 결과 |
   |---|---|
   | `pick2(0 as _, y)`, `y: u8`, 후보 `(i32, i32)`, `(u8, u8)` | 거절. `0`은 upper bound가 없어 `i32`이고, 두 후보의 조건이 모두 거짓이다 |
-  | `let a = Vec::new() as Vec<u8>;` | `a`는 `Vec<u8>`. 적힌 타입이 I의 upper bound다 |
   | `let a; h(&a); g(&a as _);`, `h(&Vec<u8>)`, `g(&[u8])` | 통과. `a`는 `h`의 `Vec<u8>`이고, `&a as _`는 `&Vec<u8>`이며, `g`에서 `as_slice`가 적용된다 |
   | `let a; g(&a); h(&a as _);` | 거절. `a`는 `g`의 `[u8]`이고, `&[u8]`에서 `&Vec<u8>`로 가는 변환이 없다 |
 
