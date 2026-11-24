@@ -1,9 +1,0 @@
-[package]
-name = "acvus-typeck-next"
-version = "0.1.0"
-edition = "2024"
-publish = false
-
-# An empty workspace table keeps this crate out of the repository workspace:
-# it is built and tested on its own.
-[workspace]
