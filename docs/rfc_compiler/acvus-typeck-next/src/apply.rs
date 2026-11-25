@@ -779,9 +779,6 @@ impl Solver<'_> {
                 }
                 GradeAlt::Conversion => self.spawn(Rule::Convert { arg, param, site }, context),
             },
-            (Rule::Connect { arg, param, site, conversions }, Eval::Connect(arity)) => {
-                self.connect_now(arg, param, &site, conversions, arity, context);
-            }
             (Rule::Convert { arg, param, site }, Eval::Convert(path)) => {
                 // B2: the instances of the signatures on the path, composed:
                 // the argument under the first parameter, each result under

@@ -25,13 +25,6 @@ pub enum Rule {
     Convert { arg: V, param: V, site: Site },
     /// S8, with the check of B8-2 where `param` (a parameter upper bound).
     Propagate { lower: V, upper: V, site: Site, param: bool },
-    /// §1.2 target connection, in every place the definition connects
-    /// (B3, B8-1, B8-3, P3, S8). It depends on nothing (B8-1): it records
-    /// a general lower bound where the target is a vertex no text wrote
-    /// the head of, and a parameter upper bound where one did — after
-    /// P1-1, which reads the graph as it stands.
-    /// `conversions`: the root of a call argument (B8-2).
-    Connect { arg: V, param: V, site: Site, conversions: bool },
     /// B7.
     Select { name: String, args: Vec<V>, result: V, site: Site, scope: ScopeId },
     /// B6, method call. `value`: the receiver as it is; `receiver`: the
@@ -55,7 +48,6 @@ impl Rule {
         !matches!(
             self,
             Rule::Propagate { .. }
-                | Rule::Connect { .. }
                 | Rule::Instantiate { .. }
                 | Rule::Requirement { .. }
         )
@@ -78,7 +70,6 @@ impl Rule {
             Rule::Grade { site, .. }
             | Rule::Convert { site, .. }
             | Rule::Propagate { site, .. }
-            | Rule::Connect { site, .. }
             | Rule::Select { site, .. }
             | Rule::Receiver { site, .. }
             | Rule::Field { site, .. }
@@ -133,9 +124,6 @@ pub enum Eval {
     Absorb,
     Reject(Cause, Vec<Site>),
     Grade(Chosen<GradeAlt>),
-    /// The connection is made now; with an arity where P1-1 makes the
-    /// target a vertex with the head `Fn` of that many parameters.
-    Connect(Option<usize>),
     Convert(Path),
     Propagate { lower: Head, upper: Head, array: Option<u64> },
     Select(Chosen<Rc<Sig>>),
@@ -747,23 +735,6 @@ impl Solver<'_> {
                 // (B8-2). S8 reads the two decisions and nothing else.
                 let array = param.then(|| self.settled_slice(*lower, *upper)).flatten();
                 Eval::Propagate { lower: a, upper: b, array }
-            }
-            // §1.2, P1-1: the connection depends on nothing (B8-1). It reads
-            // the graph as it stands: whether the target is a type vertex
-            // without a written head, and whether what is passed to it is
-            // a scheme — the argument's written head or, without one, the
-            // constructor the sources of its class give.
-            Rule::Connect { arg, param, .. } => {
-                let asks = self.g.kind(*param) == Kind::Type && self.g.own_head(*param).is_none();
-                if !asks || self.g.kind(*arg) == Kind::Type {
-                    return Eval::Connect(None);
-                }
-                if let Some(head) = self.g.written_head(*arg) {
-                    return Eval::Connect(head.closures().and_then(|set| self.arity(set)));
-                }
-                let scheme = ClassCtor::Has(Ctor::Scheme);
-                let is_scheme = self.g.ctor(*arg).or_else(|| self.g.ctor_so_far(*arg)) == Some(&scheme);
-                Eval::Connect(self.scheme_arities(*arg).into_iter().next().filter(|_| is_scheme))
             }
             Rule::Select { name, args, .. } => self.select(reader, name, args),
             // B6, the column of the receiver: the heads of the first

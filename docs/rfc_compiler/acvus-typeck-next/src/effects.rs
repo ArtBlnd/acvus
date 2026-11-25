@@ -263,10 +263,6 @@ impl Marks<'_, '_> {
             Rule::Propagate { lower, upper, param: true, .. } | Rule::Grade { arg: lower, param: upper, .. } => {
                 (fn_head(*upper) && solver.may_be_scheme(*lower)).then_some(*lower)
             }
-            Rule::Connect { arg, param, .. } => {
-                let places = (fn_head(*param) && solver.may_be_scheme(*arg)) || solver.may_monomorphize(*arg, *param);
-                places.then_some(*arg)
-            }
             _ => None,
         }
     }
@@ -435,12 +431,6 @@ impl Marks<'_, '_> {
                 solver.link_trees(*arg, *param, &mut self.links);
                 self.link_conversions(*arg, *param);
             }
-            Rule::Connect { arg, param, conversions, .. } => {
-                solver.link_trees(*arg, *param, &mut self.links);
-                if *conversions {
-                    self.link_conversions(*arg, *param);
-                }
-            }
             Rule::Propagate { lower, upper, .. } => solver.link_trees(*lower, *upper, &mut self.links),
             _ => self.loose = true,
         }
@@ -484,27 +474,6 @@ impl Marks<'_, '_> {
                     for merged in ak.into_iter().chain(bk) {
                         self.reach(merged, can::ANY);
                     }
-                }
-            }
-            Rule::Connect { arg, param, conversions, .. } if g.own_head(*param).is_some() => {
-                self.boundary(Some(*arg), Shape::Vertex(*param));
-                if *conversions {
-                    self.conversions(*arg);
-                }
-            }
-            // The target may still get a written head: either case of the
-            // connection is possible. P1-1 writes the head itself.
-            Rule::Connect { arg, param, conversions, .. } => {
-                if *conversions {
-                    self.conversions(*arg);
-                }
-                let writes = if solver.may_monomorphize(*arg, *param) { can::MERGE } else { 0 };
-                self.reach(*arg, can::UPPER | can::CLASS);
-                self.reach(*param, can::LOWER | can::CLASS | writes);
-                // P4: a type vertex may come to have the head `Fn`, and a
-                // scheme passed to it is then instantiated (P1-2).
-                if self.instantiates_at(*param) {
-                    self.passed(*arg);
                 }
             }
             Rule::Select { name, args, result, .. } => {
