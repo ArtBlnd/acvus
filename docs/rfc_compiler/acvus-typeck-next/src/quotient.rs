@@ -156,6 +156,12 @@ impl Solver<'_> {
             if !closed {
                 continue;
             }
+            // The components were read of the classes of one generation.
+            // A judgment that makes vertices one ends the reading: the
+            // rest is judged of what is read anew.
+            if self.g.generation() != self.read {
+                break;
+            }
             judged = true;
             if self.holds_itself_within(&component, nodes, blocked, effects) {
                 continue;

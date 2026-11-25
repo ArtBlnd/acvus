@@ -240,6 +240,9 @@ pub struct Solver<'a> {
     pub asking: Vec<(V, V, Site, bool, Chain)>,
     /// How many bodies are being placed, one within another.
     pub placing: usize,
+    /// The generation of the graph's classes that this turn's reading —
+    /// the effects, the dependency nodes — is of (`Graph::generation`).
+    pub read: u64,
     /// P10: each requirement checked — once — with the places it stands.
     pub requirements: HashMap<Rc<Requirement>, Checked>,
     /// P10: the requirements whose check failed.
@@ -311,6 +314,7 @@ impl<'a> Solver<'a> {
             instantiated: HashSet::new(),
             fn_by_use: Vec::new(),
             asking: Vec::new(),
+            read: 0,
             placing: 0,
             requirements: HashMap::new(),
             unmet: HashSet::new(),
@@ -359,6 +363,13 @@ impl<'a> Solver<'a> {
     // ---- S5: dependencies ----------------------------------------------
 
     pub fn recorders(&self, effects: &Effects, v: V, flag: u8) -> impl Iterator<Item = usize> + '_ {
+        // `effects` is keyed by the classes of the generation it was
+        // computed in: read in another, it would answer for other classes.
+        assert_eq!(
+            self.read,
+            self.g.generation(),
+            "what a turn read of the classes is stale: vertices were made one since"
+        );
         let hits = effects.get(&self.g.find(v)).cloned().unwrap_or_default();
         hits.into_iter().filter(move |(_, flags)| flags & flag != 0).map(|(rule, _)| rule)
     }
@@ -785,6 +796,7 @@ impl<'a> Solver<'a> {
             self.g.settle_sourced();
             self.absorb_faults();
             let effects = self.effects();
+            self.read = self.g.generation();
             let mut steps = Vec::new();
             let mut blocked: HashMap<usize, Blocked> = HashMap::new();
             let mut missing = Vec::new();

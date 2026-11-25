@@ -20,6 +20,22 @@ use crate::trace::Event;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct V(pub u32);
 
+/// An equivalence class of vertices as it was when the handle was taken
+/// (`Graph::class`): its representative and the generation of that class.
+///
+/// A vertex number names a place of the text and is good for ever; what
+/// class it is in changes when vertices are made one. A handle is what
+/// may be kept of a class — as a key, or to come back to — and it is good
+/// only while the class is the one it was taken of: a class that has been
+/// made one with another since is another class, and the handle is stale.
+/// Using a stale handle stops the solve (`Graph::vertex_of`); it is never
+/// silently read as some other class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Class {
+    rep: V,
+    generation: u32,
+}
+
 /// The piece of program text a vertex or relation came from.
 pub type Site = Rc<str>;
 
@@ -117,6 +133,11 @@ pub struct Graph {
     /// The parameter upper bounds whose edge is in `flow`.
     upper_flow: BTreeSet<(u32, u32)>,
     same: Vec<u32>,
+    /// Per vertex: how many times the class it represents has changed —
+    /// taken in another, or taken another in.
+    generation: Vec<u32>,
+    /// How many times two vertices were made one.
+    unions: u64,
     class: Vec<u32>,
     data: Vec<Option<Vertex>>,
     /// What the sources of each class give so far (S3-1, S3-2).
@@ -181,6 +202,39 @@ impl Graph {
         out + rest
     }
 
+    /// The generation of the classes as a whole: it moves whenever two
+    /// vertices are made one. What was computed over the classes of one
+    /// generation — a map keyed by them, a list of them — is of no use in
+    /// the next.
+    pub fn generation(&self) -> u64 {
+        self.unions
+    }
+
+    /// The class `v` is in, as it is now.
+    pub fn class(&self, v: V) -> Class {
+        let rep = self.find(v);
+        Class { rep, generation: self.generation[rep.0 as usize] }
+    }
+
+    /// Whether the handle is of a class that is still as it was.
+    pub fn is_current(&self, class: Class) -> bool {
+        self.find(class.rep) == class.rep && self.generation[class.rep.0 as usize] == class.generation
+    }
+
+    /// The representative vertex of a class. A stale handle stops the
+    /// solve: what was kept of the class is of a class there no longer is.
+    pub fn vertex_of(&self, class: Class) -> V {
+        assert!(
+            self.is_current(class),
+            "a stale class handle: {} was generation {} and is generation {} of {}",
+            self.own_name(class.rep),
+            class.generation,
+            self.generation[self.find(class.rep).0 as usize],
+            self.own_name(self.find(class.rep)),
+        );
+        class.rep
+    }
+
     pub fn find(&self, v: V) -> V {
         let mut at = v.0;
         while self.same[at as usize] != at {
@@ -227,6 +281,7 @@ impl Graph {
     pub fn new_vertex(&mut self, kind: Kind, scope: ScopeId, site: Site) -> V {
         let id = self.data.len() as u32;
         self.same.push(id);
+        self.generation.push(0);
         self.class.push(id);
         self.class_ctor.push(None);
         let node = self.flow.node();
@@ -561,6 +616,10 @@ impl Graph {
                 continue;
             }
             self.log(|| Event::Same { a: given_a, b: given_b });
+            // Neither class is what it was: the handles of both are stale.
+            self.generation[a.0 as usize] += 1;
+            self.generation[b.0 as usize] += 1;
+            self.unions += 1;
             self.flow.unite(a.0, b.0);
             self.union_classes(a, b);
             let from = self.data[b.0 as usize].take().expect("a representative holds its data");
@@ -865,4 +924,29 @@ mod tests {
         g.decide(a, Decision::Head(Head::Bottom, Stage::Default));
         g.decide(a, Decision::Rejected);
     }
+    #[test]
+    fn a_class_handle_is_good_until_its_class_is_made_one_with_another() {
+        let (mut g, scope) = graph();
+        let [a, b, c] = ["a", "b", "c"].map(|name| vertex(&mut g, scope, name));
+        let (of_a, of_c) = (g.class(a), g.class(c));
+        assert_eq!(g.vertex_of(of_a), a);
+        g.merge(a, b);
+        // `c` is in the class it was in; `a` is not.
+        assert!(g.is_current(of_c));
+        assert!(!g.is_current(of_a));
+        // Taken again, the handles of `a` and `b` are of one class.
+        assert_eq!(g.class(a), g.class(b));
+        assert_eq!(g.vertex_of(g.class(a)), g.find(b));
+    }
+
+    #[test]
+    #[should_panic(expected = "a stale class handle")]
+    fn a_stale_class_handle_stops_the_solve() {
+        let (mut g, scope) = graph();
+        let [a, b] = ["a", "b"].map(|name| vertex(&mut g, scope, name));
+        let of_a = g.class(a);
+        g.merge(a, b);
+        g.vertex_of(of_a);
+    }
+
 }
