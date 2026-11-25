@@ -138,18 +138,20 @@ pub enum DepKind {
 }
 
 /// What a pending rule can still record on a vertex, itself or — by S8 —
-/// through a parent of the vertex.
+/// through a parent of the vertex: the three things S5 asks of it.
 pub mod can {
-    /// A lower bound of the vertex.
+    /// S5-1 (a), (c): something stage 1 reads of the vertex — a lower
+    /// bound, a written head, or a vertex equivalence, which brings both.
     pub const LOWER: u8 = 1;
-    /// An upper bound of the vertex: a parameter upper bound, or a general
-    /// lower-bound relation in which the vertex is the lower side.
+    /// S5-1 (a): an upper bound of the vertex — a parameter upper bound,
+    /// or a general lower-bound relation in which the vertex is the lower
+    /// side.
     pub const UPPER: u8 = 2;
-    /// A vertex equivalence, which shares written heads and domains.
-    pub const MERGE: u8 = 4;
-    /// S3-3, S5-3: a general lower bound or a vertex equivalence.
-    pub const CLASS: u8 = 8;
-    pub const ANY: u8 = LOWER | UPPER | MERGE | CLASS;
+    /// S3-3, S5-3: a general lower bound or a vertex equivalence on the
+    /// vertex, or a written head: what makes its lower-bound class larger
+    /// or gives the class a source of constructor.
+    pub const CLASS: u8 = 4;
+    pub const ANY: u8 = LOWER | UPPER | CLASS;
 }
 
 pub type Effects = HashMap<Class, Vec<(usize, u8)>>;
@@ -390,7 +392,7 @@ impl<'a> Solver<'a> {
         let bottom = |a: V| {
             self.g.find(a) == v || self.g.decision(a).and_then(Decision::head) == Some(&Head::Bottom)
         };
-        self.recorders(effects, v, can::LOWER | can::MERGE).next().is_none()
+        self.recorders(effects, v, can::LOWER).next().is_none()
             && data.lowers.iter().all(|e| bottom(e.other))
             && data.as_operands.iter().all(|i| bottom(*i))
     }
@@ -446,7 +448,7 @@ impl<'a> Solver<'a> {
             (other != v && self.g.decision(other).is_none()).then_some(Node::Dec(self.g.class(other)))
         };
         let reads_uppers = data.written.is_empty() && self.lowers_are_bottom(effects, v);
-        let relations = if reads_uppers { can::LOWER | can::MERGE | can::UPPER } else { can::LOWER | can::MERGE };
+        let relations = if reads_uppers { can::LOWER | can::UPPER } else { can::LOWER };
         // S8 has nothing of its own to settle: it waits for two decisions
         // and then records. A vertex it can record on waits for what it
         // waits for.

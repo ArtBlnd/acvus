@@ -80,7 +80,7 @@ impl Marks<'_, '_> {
         // there as an upper bound, or as an equivalence with a vertex of
         // the conversion's own that brings one (`conversions`).
         let flags = match self.converting {
-            true if flags & (can::LOWER | can::MERGE | can::UPPER) != 0 => can::UPPER | (flags & can::CLASS),
+            true if flags & (can::LOWER | can::UPPER) != 0 => can::UPPER | (flags & can::CLASS),
             _ => flags,
         };
         *self.marks.entry(self.solver.g.find(v)).or_default() |= flags;
@@ -100,6 +100,55 @@ impl Marks<'_, '_> {
             self.mark(below, can::ANY);
             work.extend(g.vertex(below).children.values().map(|c| g.find(*c)));
         }
+    }
+
+    // ---- what a rule can record, as the relations of §1.2 and §4.1 ------
+
+    /// `a` is put under a vertex as its general lower bound (S2): that
+    /// vertex is an upper bound of `a`, and the two share their class.
+    fn lower_side(&mut self, a: V) {
+        self.reach(a, can::UPPER | can::CLASS);
+    }
+
+    /// `p` gets a general lower bound (S2), and shares its class with it.
+    fn upper_side(&mut self, p: V) {
+        self.reach(p, can::LOWER | can::CLASS);
+    }
+
+    /// `a` gets a parameter upper bound (§1.2), which shares no class. What
+    /// S8 does below it follows the shape of the bound (`boundary`).
+    fn parameter_upper(&mut self, a: V) {
+        self.mark(a, can::UPPER);
+    }
+
+    /// `v` is made one vertex with another (S1), and so is what is below
+    /// it with what is below that one.
+    fn equivalence(&mut self, v: V) {
+        self.reach(v, can::ANY);
+    }
+
+    /// A relation on `v` of a kind not known here: P4's "a relation", or
+    /// what S8 records where the variance is not known yet.
+    fn any_relation(&mut self, v: V) {
+        self.reach(v, can::ANY);
+    }
+
+    /// A relation of a kind not known here on each vertex below `v`, and
+    /// none on `v`.
+    fn any_relation_below(&mut self, v: V) {
+        self.reach(v, 0);
+    }
+
+    /// P1-1: the head `Fn` is written on the type vertex `v` — a head
+    /// stage 1 reads, and a source of constructor of its class (S3).
+    fn head_written(&mut self, v: V) {
+        self.mark(v, can::LOWER | can::CLASS);
+    }
+
+    /// P1-1: a head is written on a vertex of the class of `v`, not on
+    /// `v`: a source of constructor of the class (S3).
+    fn class_source(&mut self, v: V) {
+        self.mark(v, can::CLASS);
     }
 
     /// The head the shape writes.
@@ -159,21 +208,20 @@ impl Marks<'_, '_> {
                 Shape::Ty(..) | Shape::Open => true,
             };
             if let Some(a) = a {
-                self.reach(a, can::UPPER | can::CLASS);
+                self.lower_side(a);
                 if asks {
                     self.passed(a);
                 }
             }
             if let Shape::Vertex(p) | Shape::Bare(p) = p {
-                // P1-1 writes the head itself.
-                let writes = a.is_some_and(|a| self.solver.may_monomorphize(a, p));
-                self.reach(p, can::LOWER | can::CLASS | if writes { can::MERGE } else { 0 });
+                // The head P1-1 writes on `p` is among what this marks.
+                self.upper_side(p);
             }
             return;
         };
         // `p` is a parameter upper bound of `a`.
         if let Some(a) = a {
-            self.mark(a, can::UPPER);
+            self.parameter_upper(a);
         }
         if matches!(head.ctor(), Some(Ctor::Fn(_))) {
             self.captured(a);
@@ -195,7 +243,7 @@ impl Marks<'_, '_> {
                 _ => None,
             };
             for merged in ak.into_iter().chain(pk) {
-                self.reach(merged, can::ANY);
+                self.equivalence(merged);
             }
         }
         if came_through.is_some() {
@@ -230,15 +278,15 @@ impl Marks<'_, '_> {
                     // with `T`.
                     let shared = g.written_head(arg) == Some(&Head::reference(RefKind::Shared));
                     if *kind == RefKind::Shared && !shared {
-                        self.mark(below, can::MERGE);
+                        self.mark(below, can::LOWER);
                     }
                     // `(&[T; n]) -> &[T]` and its `&mut` form: the array
                     // goes under `[T; n]`, or is made one with it.
                     if matches!(**target, Ty::Slice(_)) {
                         match kind {
-                            RefKind::Mut => self.reach(below, can::ANY),
+                            RefKind::Mut => self.equivalence(below),
                             RefKind::Shared => {
-                                self.mark(below, can::UPPER);
+                                self.parameter_upper(below);
                                 self.lowered(g.existing_child(below, &Position::Elem));
                             }
                         }
@@ -262,7 +310,7 @@ impl Marks<'_, '_> {
     /// `a` becomes a general lower bound of a new type vertex.
     fn lowered(&mut self, a: Option<V>) {
         if let Some(a) = a {
-            self.reach(a, can::UPPER | can::CLASS);
+            self.lower_side(a);
             self.passed(a);
         }
     }
@@ -320,9 +368,9 @@ impl Marks<'_, '_> {
         self.loose |= !group.is_empty();
         for instance in solver.instances.iter().filter(|i| group.contains(&i.closure)) {
             for param in &instance.params {
-                self.reach(*param, can::LOWER | can::CLASS | can::MERGE);
+                self.upper_side(*param);
             }
-            self.reach(instance.result, can::UPPER | can::CLASS | can::MERGE);
+            self.any_relation(instance.result);
         }
     }
 
@@ -376,31 +424,34 @@ impl Marks<'_, '_> {
                 for sig in solver.candidates(name) {
                     if let Some((params, result)) = solver.shared_signature(&sig) {
                         for vertex in params.into_iter().chain([result]) {
-                            self.reach(vertex, can::ANY);
+                            self.any_relation(vertex);
                         }
                     }
                 }
             }
             for captured in body.linked_captures.iter().filter_map(|tv| closure.env.get(tv)) {
-                self.reach(*captured, can::ANY);
+                self.any_relation(*captured);
             }
             // P3: the instance's result vertex is connected to the call. A
             // result that is not generalized is one vertex for every
             // instance (P2-2), and each call records on it.
             if let Some(result) = closure.env.get(&body.result) {
-                self.reach(*result, can::UPPER | can::CLASS);
+                self.lower_side(*result);
             }
             for called in body.called_captures.iter().filter_map(|tv| closure.env.get(tv)) {
                 // P1-3: a call records on the parameters and result of an
                 // `Fn` callee; P3: on nothing of a scheme callee.
                 if solver.g.ctor(*called) != Some(&ClassCtor::Has(Ctor::Scheme)) {
-                    self.reach(*called, 0);
+                    self.any_relation_below(*called);
                 }
                 // P1-1: the call in the instance writes the head `Fn` on a
                 // callee that is, or is made one with, a type vertex.
                 if solver.may_be_written_as_callee(*called) {
                     let writes = solver.g.kind(*called) == Kind::Type && !solver.g.is_written(*called);
-                    self.mark(*called, if writes { can::CLASS | can::MERGE } else { can::CLASS });
+                    match writes {
+                        true => self.head_written(*called),
+                        false => self.class_source(*called),
+                    }
                 }
             }
         }
@@ -475,7 +526,7 @@ impl Marks<'_, '_> {
                         .flat_map(|v| g.vertex(*v).children.values().copied())
                         .collect();
                     for child in children {
-                        self.reach(child, can::ANY);
+                        self.any_relation(child);
                     }
                     // P1-2: a scheme is instantiated where it comes under
                     // a type vertex, and nowhere else.
@@ -495,7 +546,7 @@ impl Marks<'_, '_> {
                         continue;
                     }
                     for merged in ak.into_iter().chain(bk) {
-                        self.reach(merged, can::ANY);
+                        self.equivalence(merged);
                     }
                 }
             }
@@ -506,9 +557,8 @@ impl Marks<'_, '_> {
                 if *conversions {
                     self.conversions(*arg);
                 }
-                let writes = if solver.may_monomorphize(*arg, *param) { can::MERGE } else { 0 };
-                self.reach(*arg, can::UPPER | can::CLASS);
-                self.reach(*param, can::LOWER | can::CLASS | writes);
+                self.lower_side(*arg);
+                self.upper_side(*param);
                 if self.instantiates_at(*param) {
                     self.passed(*arg);
                 }
@@ -531,7 +581,7 @@ impl Marks<'_, '_> {
                 for arg in args {
                     self.conversions(*arg);
                 }
-                self.reach(*result, can::LOWER | can::CLASS);
+                self.upper_side(*result);
             }
             Rule::Receiver { name, receiver, value, args, result, .. } => {
                 for sig in solver.candidates(name).iter().filter(|s| s.params.len() == args.len() + 1) {
@@ -548,12 +598,12 @@ impl Marks<'_, '_> {
                     self.boundary(Some(*value), first);
                     // The receiver below an added reference.
                     match self.head(first) {
-                        Some(head) if head == Head::reference(RefKind::Mut) => self.reach(*receiver, can::ANY),
+                        Some(head) if head == Head::reference(RefKind::Mut) => self.equivalence(*receiver),
                         Some(head) if head == Head::reference(RefKind::Shared) => {
                             let target = self.child(first, &Position::Target);
                             self.boundary(Some(*receiver), target);
                             // The receiver becomes a type vertex.
-                            self.mark(*receiver, can::MERGE);
+                            self.mark(*receiver, can::LOWER);
                         }
                         _ => {}
                     }
@@ -564,7 +614,7 @@ impl Marks<'_, '_> {
                 for arg in args.iter().chain([receiver, value]) {
                     self.conversions(*arg);
                 }
-                self.reach(*result, can::LOWER | can::CLASS);
+                self.upper_side(*result);
             }
             Rule::Field { object, field, place, assigns, .. } => {
                 // B6 is a rule of each layer: the vertex where the field
@@ -577,7 +627,7 @@ impl Marks<'_, '_> {
                 let mut at = Some(g.find(*object));
                 let mut seen = HashSet::new();
                 while let Some(v) = at.filter(|v| seen.insert(*v)) {
-                    self.mark(v, can::UPPER);
+                    self.parameter_upper(v);
                     let below: Vec<V> = g
                         .vertex(v)
                         .children
@@ -586,36 +636,39 @@ impl Marks<'_, '_> {
                         .map(|(_, child)| *child)
                         .collect();
                     for child in below {
-                        self.reach(child, can::ANY);
+                        self.any_relation(child);
                     }
                     at = g.existing_child(v, &Position::Target);
                 }
-                self.reach(*place, can::ANY);
+                self.any_relation(*place);
                 for (value, _) in assigns {
-                    self.reach(*value, can::UPPER | can::CLASS);
+                    self.lower_side(*value);
                     self.conversions(*value);
                     self.passed(*value);
                 }
             }
             Rule::Apply { callee, args, result, .. } | Rule::Instantiate { callee, args, result, .. } => {
                 for arg in args {
-                    self.reach(*arg, can::UPPER | can::CLASS);
+                    self.lower_side(*arg);
                     self.conversions(*arg);
                     // P3, P1-3: each is connected to a parameter type vertex.
                     self.passed(*arg);
                 }
-                self.reach(*result, can::LOWER | can::CLASS);
+                self.upper_side(*result);
                 if matches!(rule, Rule::Apply { .. }) && solver.may_be_written_as_callee(*callee) {
                     // P1-1: the call writes the head `Fn` on a callee
                     // that is a type vertex without one.
                     let writes = g.kind(*callee) == Kind::Type && !g.is_written(*callee);
-                    self.mark(*callee, if writes { can::CLASS | can::MERGE } else { can::CLASS });
+                    match writes {
+                        true => self.head_written(*callee),
+                        false => self.class_source(*callee),
+                    }
                 }
                 if matches!(rule, Rule::Apply { .. }) {
                     // P1-3: the parameters and result of an `Fn` callee.
                     let children: Vec<V> = g.vertex(*callee).children.values().copied().collect();
                     for child in children {
-                        self.reach(child, can::ANY);
+                        self.any_relation(child);
                     }
                 }
                 self.captured(Some(*callee));
@@ -625,7 +678,13 @@ impl Marks<'_, '_> {
                 // as the error itself or below a new error head.
                 let err_written = g.own_head(*ret).and_then(Head::ctor) == Some(&Ctor::Result)
                     && g.own_child(*ret, &Position::Payload("Err".into())).is_some_and(|e| g.own_head(e).is_some());
-                self.reach(*error, if err_written { can::UPPER } else { can::UPPER | can::CLASS });
+                match err_written {
+                    true => {
+                        self.parameter_upper(*error);
+                        self.any_relation_below(*error);
+                    }
+                    false => self.lower_side(*error),
+                }
                 self.boundary(None, Shape::Vertex(*ret));
             }
             // P10: a requirement reads decided types and records nothing

@@ -208,7 +208,7 @@ impl Solver<'_> {
             };
             let from_uppers = data.written.is_empty()
                 && data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).all(bottom)
-                && self.recorders(effects, v, can::LOWER | can::MERGE).all(within);
+                && self.recorders(effects, v, can::LOWER).all(within);
             if from_uppers {
                 new |= self.establish_uppers(v);
             }
