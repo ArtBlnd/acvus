@@ -322,7 +322,7 @@ const STATEMENT_DECLS: &str = "\
     extern fn chk(u8) -> Result<u8, u16>; \
     extern type Handle<; B>; \
     extern fn open<; B>(u8) -> Handle<; B>; \
-    extern fn close<; B>(Handle<; B>); \
+    extern fn close<B>(Handle<; B>); \
     extern fn map<T, U>(Option<T>, Fn(T) -> U) -> Option<U>; \
     extern fn each<T>(&Vec<T>, Fn(&T)); \
     struct P { x: u8, y: u8 } \

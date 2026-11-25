@@ -142,7 +142,7 @@ fn t6_a_brand_is_declared_and_belongs_to_the_scope_of_its_call() {
         &[(Cause::Declaration, "struct S")],
     );
     let conversion = "extern type Handle<; B>; extern conv fn lock<; B>(u8) -> Handle<; B>;
-         extern fn keep<; B>(Handle<; B>) -> Handle<; B>;";
+         extern fn keep<B>(Handle<; B>) -> Handle<; B>;";
     rejected(&format!("{conversion} let x = 1u8; let y; {{ y = keep(x); }};"), &[(Cause::Domain, "keep(x)")]);
     passes(&format!("{conversion} let x = 1u8; {{ let y = keep(x); }};"));
 }

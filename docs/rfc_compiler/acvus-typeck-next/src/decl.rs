@@ -202,8 +202,10 @@ fn written_in_full(decls: &Decls, ty: &Ty, generics: &[String], brands: &[String
             if let Some(declared) = declared {
                 full &= declared == (args.len(), written.len());
             }
-            // A brand is a parameter the declaration names, as a type is.
-            full &= written.iter().all(|brand| brand == "_" || brands.contains(brand));
+            // What stands at a brand position is a parameter the
+            // declaration names: a brand it declares, or a type parameter.
+            let named = |brand: &String| brands.contains(brand) || generics.contains(brand);
+            full &= written.iter().all(|brand| brand == "_" || named(brand));
         }
         _ => {}
     });

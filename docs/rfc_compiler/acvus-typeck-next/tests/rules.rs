@@ -451,10 +451,10 @@ fn s9_a_candidate_strictly_above_the_others_on_what_is_settled_is_chosen() {
 fn p7_a_declared_brand_parameter_stays_in_the_substituted_signature() {
     let report = passes(
         "extern type Handle<; B>; extern fn open<; B>(u8) -> Handle<; B>;
-         fn same<; B>(h: Handle<; B>) -> _ { h }
+         fn same<B>(h: Handle<; B>) -> _ { h }
          let a = open(1); let b = same(a);",
     );
-    assert_eq!(report.signatures["same"], "same<; B>(Handle<; B>) -> Handle<; B>");
+    assert_eq!(report.signatures["same"], "same<B>(Handle<; B>) -> Handle<; B>");
     // T6: a brand a call makes inside the body does not reach the result.
     let leak = "extern type Handle<; B>; extern fn open<; B>(u8) -> Handle<; B>; fn leak() -> _ { open(1) }";
     assert_eq!(rejections(leak).first().map(|r| r.0), Some(Cause::Domain));
@@ -463,15 +463,15 @@ fn p7_a_declared_brand_parameter_stays_in_the_substituted_signature() {
 #[test]
 fn p7_an_underscore_at_a_brand_position_is_decided_by_the_body_alone() {
     let decls = "extern type Handle<; B>; extern fn open<; B>(u8) -> Handle<; B>;
-         extern fn same_brand<; C>(Handle<; C>, Handle<; C>);";
+         extern fn same_brand<C>(Handle<; C>, Handle<; C>);";
     // S8 merges the brand vertex with the declared brand parameter.
     let report = passes(&format!(
-        "{decls} fn same<; B>(h: Handle<; B>) -> Handle<; _> {{ h }}
-         fn both<; B>(h: Handle<; _>, k: Handle<; B>) {{ same_brand(h, k); }}
+        "{decls} fn same<B>(h: Handle<; B>) -> Handle<; _> {{ h }}
+         fn both<B>(h: Handle<; _>, k: Handle<; B>) {{ same_brand(h, k); }}
          let a = open(1); let b = same(a); both(a, b);"
     ));
-    assert_eq!(report.signatures["same"], "same<; B>(Handle<; B>) -> Handle<; B>");
-    assert_eq!(report.signatures["both"], "both<; B>(Handle<; B>, Handle<; B>) -> ()");
+    assert_eq!(report.signatures["same"], "same<B>(Handle<; B>) -> Handle<; B>");
+    assert_eq!(report.signatures["both"], "both<B>(Handle<; B>, Handle<; B>) -> ()");
     // P7-3: a vertex with a domain takes the default of the domain, and
     // the domain of a brand vertex has none (T5).
     let open_brand = format!("{decls} fn pass(h: Handle<; _>) -> Handle<; _> {{ h }}");
@@ -945,6 +945,24 @@ fn t5_a_vertex_without_a_domain_defaults_to_bottom() {
 // ---- T6: brands -----------------------------------------------------------------
 
 #[test]
+fn t6_1_a_declared_brand_is_new_at_every_call_and_a_type_parameter_at_its_place_is_not() {
+    let decls = "extern type Handle<; B>; extern fn open<; B>(u8) -> Handle<; B>;";
+    // `read<B>`: `B` is a type parameter that stands at the brand position
+    // — a vertex without a head, which the brand of `h` comes to (S8, the
+    // position is invariant).
+    let report = passes(&format!("{decls} extern fn read<B>(&Handle<; B>) -> u8; let h = open(1u8); let n = read(&h);"));
+    assert_eq!(report.types["n"], "u8");
+    // `bad<; B>`: `B` is a brand the declaration makes, new at this call
+    // as at any (T6-1). The handle passed has another: not assignable.
+    rejected(
+        &format!("{decls} extern fn bad<; B>(&Handle<; B>) -> u8; let h = open(1u8); let n = bad(&h);"),
+        Cause::NotAssignable,
+        &["bad(&h)"],
+        &[],
+    );
+}
+
+#[test]
 fn t6_1_a_brand_belongs_to_the_scope_of_the_call_that_makes_it() {
     // It is admitted in the scopes inside its own.
     let report = passes(&format!("{HANDLE} let h = open(1); {{ let a = h; }}; {{ let b = h; }};"));
@@ -953,7 +971,7 @@ fn t6_1_a_brand_belongs_to_the_scope_of_the_call_that_makes_it() {
     // The scope of a call in a block is the block.
     rejected(&format!("{HANDLE} let x; {{ x = open(1); }};"), Cause::Domain, &["x.BrandParam(0)"], &["x.BrandParam(0)"]);
     // The scope of a call in a lambda body is the lambda's.
-    passes(&format!("{HANDLE} extern fn close<; B>(Handle<; B>); let f = |u| {{ let h = open(1); close(h); }}; f(());"));
+    passes(&format!("{HANDLE} extern fn close<B>(Handle<; B>); let f = |u| {{ let h = open(1); close(h); }}; f(());"));
     rejected(&format!("{HANDLE} let f = |u| open(1); let h = f(());"), Cause::Domain, &["h.BrandParam(0)"], &[]);
 }
 
@@ -962,8 +980,8 @@ fn t6_1_a_brand_stands_at_a_brand_position_of_an_external_type_alone() {
     // A brand parameter is declared by a `fn`, or by the `impl` block for
     // each of its functions, as a type parameter is.
     for decl in [
-        "fn same<; B>(h: Handle<; B>) -> Handle<; B> { h }",
-        "impl<; B> Handle<; B> { fn same(self: Handle<; B>) -> Handle<; B> { self } }",
+        "fn same<B>(h: Handle<; B>) -> Handle<; B> { h }",
+        "impl<B> Handle<; B> { fn same(self: Handle<; B>) -> Handle<; B> { self } }",
     ] {
         let report = passes(&format!("{HANDLE} {decl} let h = open(1); let k = h.same();"));
         assert_eq!(report.types["k"], report.types["h"], "{decl}");

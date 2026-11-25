@@ -20,25 +20,14 @@ use crate::trace::Event;
 pub struct TyEnv {
     vars: HashMap<String, V>,
     generics: Vec<String>,
-    /// T6-1: brand parameters that no parameter type mentions; a call
-    /// creates a new brand for each.
-    fresh_brands: Vec<String>,
-}
-
-fn brands_in(ty: &Ty, out: &mut Vec<String>) {
-    crate::decl::walk(ty, &mut |t| {
-        if let Ty::Named { brands, .. } = t {
-            out.extend(brands.iter().cloned());
-        }
-    });
+    /// T6-1: the brands the signature declares (after the `;`); a call
+    /// creates a new one for each.
+    brands: Vec<String>,
 }
 
 impl TyEnv {
     fn of(sig: &Sig) -> TyEnv {
-        let mut in_params = Vec::new();
-        sig.params.iter().for_each(|p| brands_in(p, &mut in_params));
-        let fresh_brands = sig.brands.iter().filter(|b| !in_params.contains(b)).cloned().collect();
-        TyEnv { vars: HashMap::new(), generics: sig.generics.clone(), fresh_brands }
+        TyEnv { vars: HashMap::new(), generics: sig.generics.clone(), brands: sig.brands.clone() }
     }
 }
 
@@ -201,9 +190,14 @@ impl Solver<'_> {
                     built.push((Position::BrandParam(i), self.g.new_vertex(Kind::Type, scope, at)));
                     continue;
                 }
+                // T6-1: a brand the signature declares is, at each call, a
+                // new singleton constructor of the call's scope. A type
+                // parameter written at the brand position is a vertex
+                // without a head, as a type parameter is anywhere: it is
+                // not a brand that is made, but a place a brand comes to.
                 let v = match env.vars.get(brand) {
                     Some(v) => *v,
-                    None if env.fresh_brands.contains(brand) => {
+                    None if env.brands.contains(brand) => {
                         let id = self.g.scopes.new_brand(scope);
                         self.written_vertex(Head::of(Ctor::Brand(id)), Vec::new(), scope, &at)
                     }
