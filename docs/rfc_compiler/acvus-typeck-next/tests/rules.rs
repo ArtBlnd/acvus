@@ -1706,6 +1706,25 @@ fn b8_3_the_result_of_the_signature_is_connected_to_the_call_expression() {
 // ---- P1: type vertices hold no scheme --------------------------------------------------------
 
 #[test]
+fn p1_1_says_what_the_vertex_is_for_every_connection_to_it() {
+    // `d` is the target of `&d`, a child vertex and so a type vertex; no
+    // text wrote its head. A lambda is passed to it: it is a vertex with
+    // the head `Fn` (P1-1) — for `d = a` too, wherever that is written:
+    // `d` is a parameter upper bound of `a` (§1.2), which is decided by it
+    // (S6 stage 2).
+    for src in [
+        "let a; let d; let r = &d; d = a; d = |y| y; let n = d(1u8);",
+        "let a; let d; let r = &d; d = |y| y; d = a; let n = d(1u8);",
+    ] {
+        for order in (1..=12).map(Some).chain([None]) {
+            let report = check_with(src, order).unwrap_or_else(|error| panic!("{error}"));
+            assert!(report.passes(), "under order {order:?}:\n{src}\n{:#?}", report.rejections);
+            assert_eq!(types(&report, &["a", "d", "n"]), ["Fn(u8) -> u8", "Fn(u8) -> u8", "u8"], "{src}");
+        }
+    }
+}
+
+#[test]
 fn p1_1_a_type_vertex_without_a_head_that_is_called_or_passed_a_scheme_has_the_head_fn() {
     // Called: the parameter `f` is one `Fn`, whatever is passed.
     let report = passes("let ap = |f, x| f(x); let a = ap(|n| n, 1u8); let b = ap(|t| t, true);");

@@ -80,9 +80,22 @@ impl Solver<'_> {
     /// constructor the sources of its class give. `conversions` is true at
     /// the root of a call argument (B8-2).
     pub fn connect(&mut self, a: V, p: V, site: &Site, conversions: bool, context: Context) {
-        let asks = self.asks(a, p);
-        let arity = match self.g.written_head(a).cloned() {
-            _ if !asks => None,
+        for n in self.asked_arities(a, p) {
+            self.g.write_head(p, Head::of(Ctor::Fn(n)), site.clone());
+        }
+        self.connect_now(a, p, site, conversions, context);
+    }
+
+    /// P1-1: the heads `Fn` that passing `a` to `p` writes on `p` — one
+    /// for each number of parameters of the closures `a` holds, where `p`
+    /// is a type vertex whose head no text wrote and `a` holds a scheme.
+    /// Schemes of two arities leave two written heads, which S6 rejects at
+    /// the vertex.
+    fn asked_arities(&self, a: V, p: V) -> BTreeSet<usize> {
+        if !self.asks(a, p) {
+            return BTreeSet::new();
+        }
+        let first = match self.g.written_head(a) {
             Some(head) => head.closures().and_then(|set| self.arity(set)),
             None => {
                 let scheme = crate::graph::ClassCtor::Has(Ctor::Scheme);
@@ -90,7 +103,10 @@ impl Solver<'_> {
                 self.scheme_arities(a).into_iter().next().filter(|_| is_scheme)
             }
         };
-        self.connect_now(a, p, site, conversions, arity, context);
+        match first {
+            Some(n) => self.scheme_arities(a).into_iter().chain([n]).collect(),
+            None => BTreeSet::new(),
+        }
     }
 
     /// Whether a connection reads P1-1: its target is a type vertex whose
@@ -99,18 +115,8 @@ impl Solver<'_> {
         self.g.kind(p) == Kind::Type && self.g.own_head(p).is_none() && self.g.kind(a) != Kind::Type
     }
 
-    /// The two cases of §1.2, read now. `arity`: P1-1 makes the target a
-    /// vertex with the head `Fn` first.
-    fn connect_now(&mut self, a: V, p: V, site: &Site, conversions: bool, arity: Option<usize>, context: Context) {
-        // Each scheme writes the head it asks for: schemes of two
-        // arities leave two written heads, which S6 rejects at the vertex
-        // whichever came first.
-        if let Some(n) = arity {
-            let arities = self.scheme_arities(a);
-            for n in arities.into_iter().chain([n]) {
-                self.g.write_head(p, Head::of(Ctor::Fn(n)), site.clone());
-            }
-        }
+    /// The two cases of §1.2, read now.
+    fn connect_now(&mut self, a: V, p: V, site: &Site, conversions: bool, context: Context) {
         // §1.2: a target whose head the text or a declaration wrote is a
         // parameter upper bound; any other takes a general lower bound.
         if self.g.own_head(p).is_none() {
@@ -263,8 +269,19 @@ impl Solver<'_> {
             return;
         }
         self.g.settle_sourced();
-        for (arg, target, site, conversions, chain) in std::mem::take(&mut self.asking) {
-            self.connect(arg, target, &site, conversions, (&chain, &None));
+        // P1-1 says what a vertex is, not what it becomes at one of the
+        // connections: the heads all of them write are written before any
+        // of them reads whether its target has a written head (§1.2).
+        let asking = std::mem::take(&mut self.asking);
+        let written: Vec<BTreeSet<usize>> =
+            asking.iter().map(|(arg, target, ..)| self.asked_arities(*arg, *target)).collect();
+        for ((_, target, site, ..), arities) in asking.iter().zip(written) {
+            for n in arities {
+                self.g.write_head(*target, Head::of(Ctor::Fn(n)), site.clone());
+            }
+        }
+        for (arg, target, site, conversions, chain) in asking {
+            self.connect_now(arg, target, &site, conversions, (&chain, &None));
         }
     }
 
