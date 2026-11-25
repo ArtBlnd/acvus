@@ -201,6 +201,16 @@ pub fn direct(a: &Term, p: &Term, exact: bool) -> Option<Grade> {
                         direct(a_elem, p_elem, below)?;
                         Grade::Coercion
                     }
+                    // B1-1 `(&&T) -> &T`: what the reference below holds,
+                    // against the parameter again.
+                    _ if !exact && *c1 == Ctor::Ref && is_ref(ak) && is_node(pk) && !is_ref(pk) => {
+                        let kind = match i2 {
+                            Some(Index::Ref(kind)) => Some(*kind),
+                            _ => None,
+                        };
+                        direct(&dereferenced(ak, kind)?, p, false)?;
+                        Grade::Coercion
+                    }
                     _ => direct(ak, pk, below)?,
                 };
                 grade = grade.min(at_child);
@@ -208,6 +218,28 @@ pub fn direct(a: &Term, p: &Term, exact: bool) -> Option<Grade> {
             Some(grade)
         }
     }
+}
+
+fn is_node(term: &Term) -> bool {
+    matches!(term, Term::Node { .. })
+}
+
+fn is_ref(term: &Term) -> bool {
+    matches!(term, Term::Node { ctor: Ctor::Ref, .. })
+}
+
+/// B1-1 `(&&T) -> &T`: the reference of `kind` to what the reference
+/// `inner` refers to. To `&mut` the inner reference is `&mut` (or not
+/// settled yet); to `&`, or where the kind is open, it is of either kind.
+fn dereferenced(inner: &Term, kind: Option<RefKind>) -> Option<Term> {
+    let Term::Node { ctor: Ctor::Ref, index, children } = inner else {
+        return None;
+    };
+    let shared_inner = *index == Some(Index::Ref(RefKind::Shared));
+    if kind == Some(RefKind::Mut) && shared_inner {
+        return None;
+    }
+    Some(Term::Node { ctor: Ctor::Ref, index: kind.map(Index::Ref), children: children.clone() })
 }
 
 /// The element terms when `a` is an array and `p` a slice directly below
@@ -254,6 +286,8 @@ pub enum Coercion {
     Index(Ctor, Index),
     /// B1-3: a scheme to `Fn` of this many parameters.
     Fn(usize),
+    /// B1-1 `(&&T) -> &T`, to this kind of reference.
+    Deref(RefKind),
 }
 
 /// B1 at the root, as the one coercion that may precede a conversion.
@@ -289,6 +323,19 @@ fn root_coercions(a: &Term, conversions: &[Conversion], scheme_arity: Option<usi
                 _ => None,
             };
             out.push((Coercion::Slice(*n, kind), Term::Node { ctor: Ctor::Ref, index: index.clone(), children }));
+        }
+        // `(&&T) -> &T` and `(&&mut T) -> &T` from a shared reference,
+        // `(&mut &mut T) -> &mut T` from `&mut`: one coercion each. A
+        // `&mut` to a shared reference of the target would be two.
+        if let Some(inner) = children.get(&Position::Target).filter(|inner| is_ref(inner)) {
+            let outer_mut = *index == Some(Index::Ref(RefKind::Mut));
+            let both_mut = outer_mut && matches!(inner, Term::Node { index: Some(Index::Ref(RefKind::Mut)), .. });
+            let kinds = [(!outer_mut).then_some(RefKind::Shared), both_mut.then_some(RefKind::Mut)];
+            for kind in kinds.into_iter().flatten() {
+                if let Some(term) = dereferenced(inner, Some(kind)) {
+                    out.push((Coercion::Deref(kind), term));
+                }
+            }
         }
     }
     for conversion in conversions {

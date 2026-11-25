@@ -16,7 +16,11 @@ use crate::solve::{Reader, Solver};
 #[derive(Debug)]
 pub enum Rule {
     /// B8-2: the grade of an argument at a parameter with a written head.
-    Grade { arg: V, param: V, site: Site },
+    /// `root`: the argument is the root of a call's argument, where a
+    /// declared conversion may apply (B2-1); otherwise it is the result of a
+    /// builtin signature below one, and what no coercion makes fit is not
+    /// assignable.
+    Grade { arg: V, param: V, site: Site, root: bool },
     /// B2: the declared conversion of an argument — the last of the
     /// ordered alternatives of B8, itself settled when the conversion
     /// paths are exactly one. It waits for the argument to be fully
@@ -91,10 +95,11 @@ impl Rule {
 
 #[derive(Debug)]
 pub enum GradeAlt {
-    /// Exact match or coercion can hold; with the references below the
-    /// boundary that go through the slice signature (B1-1): argument,
-    /// parameter, and the length of the array.
-    Direct(Vec<(V, V, u64)>),
+    /// Exact match or coercion can hold; with the references at and below
+    /// the boundary that go through a builtin signature (B1-1), argument
+    /// and parameter: `slices`, through the slice signature, with the
+    /// length of the array; `derefs`, through `(&&T) -> &T`.
+    Direct { slices: Vec<(V, V, u64)>, derefs: Vec<(V, V)> },
     Conversion,
 }
 
@@ -436,6 +441,7 @@ impl Solver<'_> {
         below_ref: bool,
         absorbed: &mut bool,
         slices: &mut Vec<(V, V, u64)>,
+        derefs: &mut Vec<(V, V)>,
         above: &mut Vec<V>,
     ) -> Truth {
         // A parameter met again below itself writes no finite type to
@@ -487,8 +493,18 @@ impl Solver<'_> {
                     if let (true, true, Some(ClassCtor::Has(Ctor::Array(n)))) = (ctor == Ctor::Ref, slice, reader.ctor(ak)) {
                         slices.push((self.g.find(a), self.g.find(p), n));
                     }
+                    // B1-1 `(&&T) -> &T`: a reference below this reference,
+                    // against a written constructor that is none — the
+                    // reference goes through the signature, and what its
+                    // result holds is graded at the boundary that makes.
+                    let written_ref = self.g.own_head(pk).and_then(Head::ctor) == Some(&Ctor::Ref);
+                    if ctor == Ctor::Ref && !written_ref && reader.ctor(ak) == Some(ClassCtor::Has(Ctor::Ref)) {
+                        derefs.push((self.g.find(a), self.g.find(p)));
+                        continue;
+                    }
                     above.push(p);
-                    let truth = self.direct_can_hold(reader, ak, pk, ctor == Ctor::Ref, absorbed, slices, above);
+                    let truth =
+                        self.direct_can_hold(reader, ak, pk, ctor == Ctor::Ref, absorbed, slices, derefs, above);
                     above.pop();
                     truth
                 }
@@ -639,11 +655,19 @@ impl Solver<'_> {
         let pending = self.rules[id].as_ref().expect("only pending rules are evaluated");
         let unsettled = || if reader.strict { Eval::Blocked } else { Eval::Open };
         match &pending.rule {
-            Rule::Grade { arg, param, .. } => {
+            Rule::Grade { arg, param, root, .. } => {
                 let mut absorbed = false;
-                let mut slices = Vec::new();
-                let direct =
-                    self.direct_can_hold(reader, *arg, *param, false, &mut absorbed, &mut slices, &mut Vec::new());
+                let (mut slices, mut derefs) = (Vec::new(), Vec::new());
+                let direct = self.direct_can_hold(
+                    reader,
+                    *arg,
+                    *param,
+                    false,
+                    &mut absorbed,
+                    &mut slices,
+                    &mut derefs,
+                    &mut Vec::new(),
+                );
                 if absorbed {
                     return Eval::Absorb;
                 }
@@ -656,7 +680,13 @@ impl Solver<'_> {
                     Truth::False => (Truth::False, Truth::True),
                     _ => (Truth::True, Truth::False),
                 };
-                match choice::ordered([(GradeAlt::Direct(slices), direct), (GradeAlt::Conversion, conversion)]) {
+                let alternatives = [(GradeAlt::Direct { slices, derefs }, direct), (GradeAlt::Conversion, conversion)];
+                match choice::ordered(alternatives) {
+                    // B2-1: a declared conversion applies at the root of a
+                    // call's argument and nowhere below.
+                    Choice::Chosen(chosen) if !root && matches!(chosen.get(), GradeAlt::Conversion) => {
+                        Eval::Reject(Cause::NotAssignable, vec![self.g.site(*arg), self.g.site(*param)])
+                    }
                     Choice::Chosen(chosen) => Eval::Grade(chosen),
                     _ => unsettled(),
                 }

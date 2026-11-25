@@ -227,6 +227,10 @@ pub struct Solver<'a> {
     /// B1-1, B8-2: the references a grade settled to go through the slice
     /// signature — argument and parameter — with the array's length.
     pub slices: HashMap<(V, V), u64>,
+    /// B1-1, B8-2: the references a grade settled to go through
+    /// `(&&T) -> &T` — argument and parameter — and whether the argument is
+    /// the root of a call's argument (`Rule::Grade`).
+    pub derefs: HashMap<(V, V), bool>,
     /// P3: every instance made.
     pub instances: Vec<Instance>,
     /// What an instance of each lambda body may instantiate in turn.
@@ -314,6 +318,7 @@ impl<'a> Solver<'a> {
             schedule,
             env: HashMap::new(),
             slices: HashMap::new(),
+            derefs: HashMap::new(),
             instances: Vec::new(),
             placed: {
                 let kinds = lowered.kinds();

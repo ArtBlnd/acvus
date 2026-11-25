@@ -236,8 +236,10 @@ impl Marks<'_, '_> {
             let pk = self.child(p, &position);
             if head.variance() == Variance::Covariant {
                 self.boundary(ak, pk);
+                self.dereferenced(&head, ak, pk);
                 continue;
             }
+            self.dereferenced(&head, ak, pk);
             let pk = match pk {
                 Shape::Vertex(v) | Shape::Bare(v) => Some(v),
                 _ => None,
@@ -249,6 +251,24 @@ impl Marks<'_, '_> {
         if came_through.is_some() {
             self.above.pop();
         }
+    }
+
+    /// B1-1 `(&&T) -> &T`: where the parameter is a reference to a written
+    /// constructor that is no reference, what a reference below the
+    /// argument refers to may stand in that reference's place, under the
+    /// parameter's target.
+    fn dereferenced(&mut self, head: &Head, ak: Option<V>, pk: Shape) {
+        let to_ref = self.head(pk).is_some_and(|below| below.ctor() == Some(&Ctor::Ref));
+        if head.ctor() != Some(&Ctor::Ref) || to_ref || self.head(pk).is_none() {
+            return;
+        }
+        let Some(inner) = ak.and_then(|ak| self.solver.g.existing_child(ak, &Position::Target)) else {
+            return;
+        };
+        // S8 relates it to the signature's `T` by the kind of the reference
+        // it stands below, which is not known here: a general lower bound
+        // below `&`, one vertex below `&mut`.
+        self.any_relation(inner);
     }
 
     /// B2: a conversion places the argument under the parameter of a
@@ -540,8 +560,11 @@ impl Marks<'_, '_> {
                 }
                 for position in head.positions() {
                     let (ak, bk) = (g.existing_child(*lower, &position), g.existing_child(*upper, &position));
+                    let target = self.below(*upper, &position);
+                    if *param {
+                        self.dereferenced(&head, ak, target);
+                    }
                     if head.variance() == Variance::Covariant {
-                        let target = self.below(*upper, &position);
                         self.boundary(ak, target);
                         continue;
                     }

@@ -1466,6 +1466,45 @@ fn one_pattern_in_parentheses_is_that_pattern() {
 }
 
 #[test]
+fn b1_1_a_reference_to_a_reference_goes_under_a_reference_to_what_it_refers_to() {
+    // `(&&T) -> &T`, settled by constructors (B8-2): the argument's target
+    // is a reference, and the parameter's target is written with a
+    // constructor that is none. Its result meets the parameter again, so
+    // as many references are taken off as there are too many; what is left
+    // meets the parameter as any argument does — here B1-2 below `&`.
+    let report = passes("extern fn f(&{a: u8}) -> u8; let x = {a: 1u8, b: true}; let n = f(&&&&&&&x);");
+    assert_eq!(types(&report, &["n", "x"]), ["u8", "{a: u8, b: bool}"]);
+    let vec = "extern type Vec<T>; extern conv fn as_slice<T>(&Vec<T>) -> &[T]; extern fn Vec::new<T>() -> Vec<T>;
+               extern fn call(&Vec<u8>) -> u8; extern fn put(&mut Vec<u8>) -> u8; extern fn sum(&[u8]) -> u8;";
+    for (body, name, ty) in [
+        // Each step reads the constructor of one vertex more: `y` has none,
+        // and is decided from the parameter (stage 2).
+        ("let y; let x = &y; let n = call(&&x);", "y", "Vec<u8>"),
+        // To `&` from either kind of inner reference.
+        ("let mut v = Vec::new(); let n = call(&&mut &v);", "v", "Vec<u8>"),
+        // To `&mut` where every reference is `&mut`.
+        ("let mut v = Vec::new(); let n = put(&mut &mut &mut v);", "v", "Vec<u8>"),
+        // A declared conversion is tried once no coercion holds (B8-2):
+        // after the references are off.
+        ("let v = Vec::new(); let n = sum(&&&v);", "v", "Vec<u8>"),
+    ] {
+        let src = format!("{vec} {body}");
+        for order in (1..=16).map(Some).chain([None]) {
+            let report = check_with(&src, order).unwrap_or_else(|error| panic!("{error}"));
+            assert!(report.passes(), "under order {order:?}:\n{src}\n{:#?}", report.rejections);
+            assert_eq!(report.types[name], ty, "{src}");
+        }
+    }
+    // The parameter's target has no written constructor: the argument is an
+    // exact match as it stands, and exact match comes first (B8).
+    let report = passes("extern fn g<U>(&U) -> U; let y = 1u8; let n = g(&&y);");
+    assert_eq!(report.types["n"], "&u8");
+    // No `&mut` comes out of a shared reference.
+    let report = check(&format!("{vec} let v = Vec::new(); let n = put(&mut &v);")).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!report.passes());
+}
+
+#[test]
 fn b2_2_one_coercion_may_come_first_and_the_simple_path_is_the_only_one() {
     let conv = "extern type A; extern type B; extern type C; extern conv fn ab(&A) -> B; extern fn want(B);";
     passes(&format!("{conv} context a: &mut A; want(@a);"));
@@ -1607,13 +1646,10 @@ fn b6_the_receiver_stands_as_it_is_where_its_constructor_is_the_first_parameters
          let a = @v.take(); let b = @r.len(); let d = @m.len();"
     ));
     assert_eq!(types(&report, &["a", "b", "d"]), ["u8", "u32", "u32"]);
-    // As it is, and so with no dereference and no second reference.
-    rejected(
-        &format!("{LEN} context v: &&Vec<u8>; let a = @v.len();"),
-        Cause::NotAssignable,
-        &["@v.len()"],
-        &["context v: &&Vec<u8>;", "parameter 0 of len"],
-    );
+    // As it is, with no second reference: the one too many is taken off
+    // at the boundary (B1-1 `(&&T) -> &T`).
+    let report = passes(&format!("{LEN} context v: &&Vec<u8>; let a = @v.len();"));
+    assert_eq!(report.types["a"], "u32");
     rejected(
         "extern type Vec<T>; extern fn clear<T>(&mut Vec<T>); context v: &Vec<u8>; @v.clear();",
         Cause::NotAssignable,

@@ -121,7 +121,7 @@ impl Solver<'_> {
             return self.lower(a, p, site, context);
         }
         if conversions {
-            self.spawn(Rule::Grade { arg: a, param: p, site: site.clone() }, context);
+            self.spawn(Rule::Grade { arg: a, param: p, site: site.clone(), root: true }, context);
         } else {
             self.param_upper(a, p, site, context);
         }
@@ -659,6 +659,11 @@ impl Solver<'_> {
             if let (Some(n), Index::Ref(kind)) = (array, i2) {
                 return self.through_slice_signature(lower, upper, n, *kind, site, context);
             }
+            let (l, u) = (self.g.find(lower), self.g.find(upper));
+            let deref = self.derefs.iter().find(|((a, p), _)| self.g.find(*a) == l && self.g.find(*p) == u);
+            if let (Some((_, root)), Index::Ref(kind)) = (deref, i2) {
+                return self.through_deref_signature(lower, upper, *kind, *root, site, context);
+            }
         }
         // S8: at each position the two heads have in common, by the
         // variance the position has in the upper head (T4) — a target
@@ -684,6 +689,41 @@ impl Solver<'_> {
         let (param, result) = self.slice_signature(n, kind, scope, site);
         self.param_upper(arg, param, site, context);
         self.param_upper(result, upper, site, context);
+    }
+
+    /// B1-1: `(&&T) -> &T`, instantiated for the kind of reference the
+    /// parameter writes; the argument goes to its parameter, and its result
+    /// is graded against the original upper bound (B8-2) — where it may go
+    /// through the signature again.
+    fn through_deref_signature(&mut self, arg: V, upper: V, kind: RefKind, root: bool, site: &Site, context: Context) {
+        let scope = self.g.vertex(arg).scope;
+        let (param, result) = self.deref_signature(kind, scope, site);
+        self.param_upper(arg, param, site, context);
+        self.spawn(Rule::Grade { arg: result, param: upper, site: site.clone(), root }, context);
+    }
+
+    /// An instance of `(&&T) -> &T`: its parameter and its result. To a
+    /// shared reference the inner reference is of either kind — the
+    /// parameter is `&U` and the result `&` of the target of `U`, which S8
+    /// relates to the argument's by the kind `U` is decided to. To `&mut`
+    /// both are `&mut`.
+    fn deref_signature(&mut self, kind: RefKind, scope: ScopeId, site: &Site) -> (V, V) {
+        let reference = |this: &mut Self, target: V| {
+            this.written_vertex(Head::reference(kind), vec![(Position::Target, target)], scope, site)
+        };
+        match kind {
+            RefKind::Shared => {
+                let inner = self.g.new_vertex(Kind::Type, scope, site.clone());
+                let param = reference(self, inner);
+                let t = self.g.child(inner, Position::Target);
+                (param, reference(self, t))
+            }
+            RefKind::Mut => {
+                let t = self.g.new_vertex(Kind::Type, scope, site.clone());
+                let inner = reference(self, t);
+                (reference(self, inner), reference(self, t))
+            }
+        }
     }
 
     /// An instance of `(&[T; n]) -> &[T]` or of its `&mut` form: its
@@ -726,6 +766,7 @@ impl Solver<'_> {
                 let kind = kind.expect("the rule settles only with the kind of reference settled");
                 self.slice_signature(n, kind, scope, site)
             }
+            crate::assign::Coercion::Deref(kind) => self.deref_signature(kind, scope, site),
         }
     }
 
@@ -805,10 +846,14 @@ impl Solver<'_> {
             // can hold — the argument goes under the parameter, through the
             // slice signature where B1-1 is that one, and S8 follows — or it
             // cannot, and the conversion of B2 is looked for.
-            (Rule::Grade { arg, param, site }, Eval::Grade(chosen)) => match chosen.into_inner() {
-                GradeAlt::Direct(slices) => {
+            (Rule::Grade { arg, param, site, root }, Eval::Grade(chosen)) => match chosen.into_inner() {
+                GradeAlt::Direct { slices, derefs } => {
                     for (a, p, n) in slices {
                         self.slices.insert((self.g.find(a), self.g.find(p)), n);
+                    }
+                    for (a, p) in derefs {
+                        let at_root = root && self.g.find(a) == self.g.find(arg) && self.g.find(p) == self.g.find(param);
+                        self.derefs.insert((self.g.find(a), self.g.find(p)), at_root);
                     }
                     self.param_upper(arg, param, &site, context)
                 }
