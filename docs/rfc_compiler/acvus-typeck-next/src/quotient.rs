@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::graph::{Decision, Flow, Site, V};
+use crate::graph::{Decision, Site, V};
 use crate::reject::Cause;
 use crate::rules::Eval;
-use crate::solve::{Blocked, DepKind, Node, Prop, Reader, Solver};
+use crate::solve::{Blocked, DepKind, Effects, Node, Prop, Reader, Solver, can};
 use crate::trace::Event;
 
 /// Tarjan's algorithm: the strongly connected components of a graph given
@@ -76,39 +76,14 @@ impl Solver<'_> {
     /// of each, what its edges came from, and the vertices that are a
     /// child, within the component, of a vertex of it.
     pub fn cycles(&self) -> Vec<(Vec<V>, Vec<Site>, Vec<V>)> {
-        // The components of the edges that are there for good are kept by
-        // the graph (`Graph::flow`). The edge of a parameter upper bound is
-        // there only for a vertex whose lower bounds give no head, so it is
-        // laid over them here.
         let flow = &self.g.flow;
-        let reps: Vec<u32> = flow.representatives().collect();
-        let index: HashMap<u32, usize> = reps.iter().enumerate().map(|(i, r)| (*r, i)).collect();
-        let at = |v: V| index[&flow.find(v.0)];
-        let mut uppers: Vec<(usize, usize, Flow)> = Vec::new();
-        for v in self.g.vertices().filter(|v| self.takes_from_uppers(*v)) {
-            let edges = self.g.vertex(v).param_uppers.iter();
-            uppers.extend(edges.map(|e| (at(e.other), at(v), Flow { from: e.other, child: false, site: e.site.clone() })));
-        }
-        let mut successors: Vec<Vec<usize>> =
-            reps.iter().map(|r| flow.successors(*r).map(|s| index[&s]).collect()).collect();
-        for (from, to, _) in &uppers {
-            successors[*from].push(*to);
-        }
         let mut cycles = Vec::new();
-        for component in components(&successors) {
-            let within: BTreeSet<usize> = component.iter().copied().collect();
-            let mut inside: Vec<Flow> = Vec::new();
-            for i in &component {
-                inside.extend(flow.inside(reps[*i]).iter().cloned());
-                let leaving = flow.leaving(reps[*i]).iter();
-                inside.extend(leaving.filter(|(to, _)| within.contains(&index[&flow.find(*to)])).map(|(_, e)| e.clone()));
-            }
-            inside.extend(uppers.iter().filter(|(f, t, _)| within.contains(f) && within.contains(t)).map(|(_, _, e)| e.clone()));
+        for rep in flow.representatives() {
+            let inside = flow.inside(rep);
             if !inside.iter().any(|edge| edge.child) {
                 continue;
             }
-            let members: BTreeSet<V> =
-                component.iter().flat_map(|i| flow.members(reps[*i])).map(|n| self.g.find(V(*n))).collect();
+            let members: BTreeSet<V> = flow.members(rep).iter().map(|n| self.g.find(V(*n))).collect();
             let below: BTreeSet<V> = inside.iter().filter(|edge| edge.child).map(|edge| self.g.find(edge.from)).collect();
             let because = inside.iter().map(|edge| edge.site.clone()).collect();
             cycles.push((members.into_iter().collect(), because, below.into_iter().collect()));
@@ -190,6 +165,7 @@ impl Solver<'_> {
         nodes: &[Node],
         deps: &[Vec<(Node, DepKind)>],
         blocked: &HashMap<usize, Blocked>,
+        effects: &Effects,
     ) -> bool {
         let mut judged = false;
         for (component, closed) in self.cyclic(nodes, deps) {
@@ -197,6 +173,9 @@ impl Solver<'_> {
                 continue;
             }
             judged = true;
+            if self.holds_itself_within(&component, nodes, blocked, effects) {
+                continue;
+            }
             if !self.eliminate_alternatives(&component, nodes) {
                 self.reject_component(&component, nodes, blocked);
             }
@@ -208,6 +187,53 @@ impl Solver<'_> {
     /// lower bound, or runs between a vertex whose lower bounds join to
     /// `!` and a vertex without a written head that has it as a lower
     /// bound. Then the component is one vertex.
+    /// S7 within a component that depends on nothing outside itself: a
+    /// vertex of it whose lower bounds give no head, and which only the
+    /// rules of the component could still give a lower bound, takes its
+    /// head from its parameter upper bounds. With their edges it may hold
+    /// itself: it has no finite type, and its decision is the rejection.
+    fn holds_itself_within(
+        &mut self,
+        component: &[usize],
+        nodes: &[Node],
+        blocked: &HashMap<usize, Blocked>,
+        effects: &Effects,
+    ) -> bool {
+        let members: Vec<Node> = component.iter().map(|i| nodes[*i]).collect();
+        // A rule of the component: one of its nodes, or an S8 that waits
+        // only for decisions of the component (its dependents wait for
+        // those in its place, `Solver::decision_deps`).
+        let within = |rule: usize| {
+            members.contains(&Node::Rule(rule))
+                || blocked.get(&rule).is_some_and(|waits| waits.on.iter().all(|node| members.contains(node)))
+        };
+        let mut found = false;
+        for i in component {
+            let Node::Dec(v) = nodes[*i] else {
+                continue;
+            };
+            let v = self.g.find(v);
+            let data = self.g.vertex(v);
+            let bottom = |a: V| {
+                self.g.find(a) == v || self.g.decision(a).and_then(Decision::head) == Some(&crate::order::Head::Bottom)
+            };
+            let from_uppers = data.written.is_empty()
+                && data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).all(bottom)
+                && self.recorders(effects, v, can::LOWER | can::MERGE).all(within);
+            if !from_uppers || self.g.decision(v).is_some() {
+                continue;
+            }
+            self.establish_uppers(v);
+            if self.g.holds_itself(v) {
+                self.g.log(|| Event::Judged { by: "S7", members: vec![format!("{v:?}")] });
+                self.g.decide(v, Decision::Rejected);
+                self.occurs.extend([v]);
+                found = true;
+            }
+        }
+        found
+    }
+
     fn merge_component(
         &mut self,
         component: &[usize],

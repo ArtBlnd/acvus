@@ -495,18 +495,11 @@ impl<'a> Solver<'a> {
         data.lowers.iter().map(|e| e.site.clone()).chain(operands).collect()
     }
 
-    /// S7: the lower bounds of `v` join to `!`, or it has none, and it has
-    /// no written head.
-    pub fn takes_from_uppers(&self, v: V) -> bool {
-        let v = self.g.find(v);
-        // A vertex found on a cycle stays on it: the edge that put it
-        // there was read, and nothing read is taken back (G2).
-        if self.on_cycle(v) {
-            return true;
+    /// S7: the edges from the parameter upper bounds of `v` to `v`.
+    pub fn establish_uppers(&mut self, v: V) {
+        for edge in self.g.vertex(v).param_uppers.clone() {
+            self.g.record_upper_flow(edge.other, v, edge.site);
         }
-        let data = self.g.vertex(v);
-        let bottom = |a: V| self.g.find(a) == v || self.g.decision(a).and_then(Decision::head) == Some(&Head::Bottom);
-        data.written.is_empty() && data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).all(bottom)
     }
 
     /// S6. Every dependency of `v` is settled.
@@ -528,8 +521,18 @@ impl<'a> Solver<'a> {
         let written_sites = || data.written.iter().map(|(_, s)| s.clone());
         let domain_sites = || data.domains.iter().map(|(_, s)| s.clone());
         let lower_sites = self.lower_sites(&data);
+        // S7: the lower bounds give no head, so the head would come from
+        // the parameter upper bounds: their edges are there from here on.
+        let from_uppers = !absorbed && data.written.is_empty() && lower_heads.iter().all(|h| *h == Head::Bottom);
+        if from_uppers {
+            self.establish_uppers(v);
+        }
         let decision = if absorbed {
             // S4: a failed input is absorbed without a new rejection.
+            Decision::Rejected
+        } else if from_uppers && self.g.holds_itself(v) {
+            // S7: with those edges the vertex would hold itself.
+            self.occurs.extend([v]);
             Decision::Rejected
         } else if let Some((head, _)) = data.written.first() {
             let unique = data.written.iter().all(|(h, _)| h == head);
@@ -819,7 +822,7 @@ impl<'a> Solver<'a> {
                 }
                 continue;
             }
-            if self.judge_components(&nodes, &deps, &blocked) {
+            if self.judge_components(&nodes, &deps, &blocked, &effects) {
                 continue;
             }
             assert!(nodes.is_empty(), "S5: what is not settled has a dependency, and those end in a component");

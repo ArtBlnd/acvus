@@ -114,6 +114,8 @@ pub struct Graph {
     /// as the relations are recorded. Relations are only added and
     /// vertices only made one (G2), so a component only grows.
     pub flow: Components<Flow>,
+    /// The parameter upper bounds whose edge is in `flow`.
+    upper_flow: BTreeSet<(u32, u32)>,
     same: Vec<u32>,
     class: Vec<u32>,
     data: Vec<Option<Vertex>>,
@@ -464,6 +466,22 @@ impl Graph {
         }
         self.assert_undecided(v, "a demand for a type");
         self.vertex_mut(v).kind = Kind::Type;
+    }
+
+    /// S7: the edge from a parameter upper bound `p` to `a`, a vertex whose
+    /// lower bounds give no head — one that takes its head from `p`. It is
+    /// recorded where that is established of `a`, and is there from then on.
+    pub fn record_upper_flow(&mut self, p: V, a: V, site: Site) {
+        if self.upper_flow.insert((p.0, a.0)) {
+            self.flow.edge(p.0, a.0, Flow { from: p, child: false, site });
+        }
+    }
+
+    /// S7: whether `v` is, within its component of `flow`, a child of a
+    /// vertex of the component — it would hold itself.
+    pub fn holds_itself(&self, v: V) -> bool {
+        let v = self.find(v);
+        self.flow.inside(v.0).iter().any(|edge| edge.child && self.find(edge.from) == v)
     }
 
     /// S2: `a` is a general lower bound of `b`. The two are of one
