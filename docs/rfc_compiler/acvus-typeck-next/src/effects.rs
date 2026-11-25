@@ -232,25 +232,35 @@ impl Marks<'_, '_> {
             Shape::Bare(_) | Shape::Ty(..) | Shape::Open => None,
         };
         self.above.extend(came_through);
+        self.below_bound(&head, a, p, true);
+        if came_through.is_some() {
+            self.above.pop();
+        }
+    }
+
+    /// S8 below a bound whose upper side `p` has the head `head`: at each
+    /// position of the head, a target connection of the children where the
+    /// position is covariant, one vertex of the two where it is invariant.
+    /// `param`: the bound is a parameter upper bound, where a builtin
+    /// signature may stand between the two (B1-1).
+    fn below_bound(&mut self, head: &Head, a: Option<V>, p: Shape, param: bool) {
         for position in head.positions() {
             let ak = a.and_then(|a| self.solver.g.existing_child(a, &position));
             let pk = self.child(p, &position);
+            if param {
+                self.dereferenced(head, ak, pk);
+            }
             if head.variance() == Variance::Covariant {
                 self.boundary(ak, pk);
-                self.dereferenced(&head, ak, pk);
                 continue;
             }
-            self.dereferenced(&head, ak, pk);
             let pk = match pk {
                 Shape::Vertex(v) | Shape::Bare(v) => Some(v),
-                _ => None,
+                Shape::Ty(..) | Shape::Open => None,
             };
             for merged in ak.into_iter().chain(pk) {
                 self.equivalence(merged);
             }
-        }
-        if came_through.is_some() {
-            self.above.pop();
         }
     }
 
@@ -554,20 +564,7 @@ impl Marks<'_, '_> {
                 if *param && matches!(head.ctor(), Some(Ctor::Fn(_))) {
                     self.captured(Some(*lower));
                 }
-                for position in head.positions() {
-                    let (ak, bk) = (g.existing_child(*lower, &position), g.existing_child(*upper, &position));
-                    let target = self.below(*upper, &position);
-                    if *param {
-                        self.dereferenced(&head, ak, target);
-                    }
-                    if head.variance() == Variance::Covariant {
-                        self.boundary(ak, target);
-                        continue;
-                    }
-                    for merged in ak.into_iter().chain(bk) {
-                        self.equivalence(merged);
-                    }
-                }
+                self.below_bound(&head, Some(*lower), Shape::Vertex(*upper), *param);
             }
             // Either case of the connection is possible: a general lower
             // bound, or the head `Fn` on the target and a parameter upper
