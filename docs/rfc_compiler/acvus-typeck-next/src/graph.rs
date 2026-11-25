@@ -270,10 +270,12 @@ impl Graph {
     pub fn add_ctor_source(&mut self, v: V, ctor: Ctor) {
         let class = self.class_of(v).0 as usize;
         let next = match self.class_ctor[class].take() {
-            None | Some(ClassCtor::Absent) => ClassCtor::Has(ctor),
+            None | Some(ClassCtor::Absent) => ClassCtor::Has(ctor.clone()),
             Some(ClassCtor::Has(old)) if old == ctor => ClassCtor::Has(old),
             Some(_) => ClassCtor::Conflict,
         };
+        let settled = self.vertex(v).ctor.get().cloned();
+        self.log(|| Event::Source { v, ctor, class: next.clone(), settled });
         self.class_ctor[class] = Some(next);
     }
 
@@ -343,15 +345,33 @@ impl Graph {
     /// been recorded (S5-1). A lower bound, a written head, a domain or an
     /// `as _` operand that comes to a decided vertex is one the
     /// dependencies did not hold.
-    fn assert_undecided(&self, v: V, what: &str) {
-        let decided = matches!(self.vertex(v).decision.get(), Some(Decision::Head(..)));
-        assert!(!decided, "G2: {what} recorded on the decided vertex {}", self.site(v));
+    fn assert_undecided(&mut self, v: V, what: &'static str) {
+        let Some(decision) = self.vertex(v).decision.get().cloned() else {
+            return;
+        };
+        let read = matches!(decision, Decision::Head(..));
+        self.late(what, v, decision, read);
+    }
+
+    /// A relation a decision is read from comes to a vertex that has its
+    /// decision. Of a vertex decided to a head that breaks G2: the trace,
+    /// where one is kept, shows it as it happened; otherwise the solve
+    /// stops. Of a rejected vertex it changes nothing, and is only noted.
+    fn late(&mut self, what: &'static str, v: V, decision: Decision, breaks: bool) {
+        if self.trace.is_some() {
+            self.log(|| Event::Late { what, on: v, decision, breaks });
+            return;
+        }
+        assert!(!breaks, "G2: {what} recorded on the decided vertex {}", self.site(v));
     }
 
     /// G2: an upper bound is read by stages 2 and 3 only (S6).
-    fn assert_reads_no_upper(&self, v: V, what: &str) {
-        let read = matches!(self.vertex(v).decision.get(), Some(Decision::Head(_, Stage::Upper | Stage::Default)));
-        assert!(!read, "G2: {what} recorded on {}, decided from its upper bounds", self.site(v));
+    fn assert_reads_no_upper(&mut self, v: V, what: &'static str) {
+        match self.vertex(v).decision.get().cloned() {
+            Some(decision @ Decision::Head(_, Stage::Upper | Stage::Default)) => self.late(what, v, decision, true),
+            Some(Decision::Rejected) => self.late(what, v, Decision::Rejected, false),
+            _ => {}
+        }
     }
 
     /// §1.2: the head is written on `v`. The child vertices at its
@@ -593,7 +613,10 @@ impl Graph {
                     }
                 }
             }
-            assert!(!disagree, "G2: a decided vertex is merged with {}", self.site(a));
+            if disagree {
+                let decision = self.vertex(a).decision.get().cloned().unwrap_or(Decision::Rejected);
+                self.late("a vertex made one with it, which brings relations,", a, decision, true);
+            }
             self.check_domain(a);
             self.pair_as(a);
         }

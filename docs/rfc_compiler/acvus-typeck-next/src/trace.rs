@@ -34,8 +34,26 @@ pub enum Event {
     Same { a: V, b: V },
     /// S3: the constructor of the vertex's class, as the vertex has it.
     Ctor { v: V, value: ClassCtor },
+    /// S3: a source of constructor comes to the class of the vertex:
+    /// what the sources of the class give with it, and what the vertex had
+    /// its constructor settled as before, if it had.
+    Source { v: V, ctor: crate::order::Ctor, class: ClassCtor, settled: Option<ClassCtor> },
+    /// S6: everything the decision of the vertex is taken from, at once —
+    /// the heads written on it, its lower bounds and `as _` operands with
+    /// their decisions, its upper bounds with theirs where the lower
+    /// bounds give no head, and its domains.
+    Inputs {
+        v: V,
+        written: Vec<Head>,
+        lowers: Vec<(V, Option<Decision>)>,
+        uppers: Option<Vec<(V, Option<Decision>)>>,
+        domains: Vec<Domain>,
+    },
     /// S6: the decision of the vertex.
     Decided { v: V, decision: Decision },
+    /// A relation a decision is read from came to a vertex after its
+    /// decision. `breaks`: the vertex was decided to a head (G2).
+    Late { what: &'static str, on: V, decision: Decision, breaks: bool },
     /// S4-3: the full decision of the vertex.
     Full { v: V, ok: bool },
     /// A rule begins to be pending.
@@ -90,7 +108,32 @@ pub fn render(g: &Graph, events: &[Event]) -> Vec<String> {
         Event::As { operand, result } => format!("as       {} \u{2192} {}", v(operand), v(result)),
         Event::Same { a, b } => format!("same     {} = {}", v(a), v(b)),
         Event::Ctor { v: of, value } => format!("ctor     {} = {value:?}", v(of)),
+        Event::Source { v: of, ctor, class, settled } => {
+            let late = match settled {
+                Some(settled) if settled != class => format!("  LATE: the vertex has its constructor as {settled:?}"),
+                _ => String::new(),
+            };
+            format!("source   {} brings {ctor:?} to its class: the sources give {class:?}{late}", v(of))
+        }
+        Event::Inputs { v: of, written, lowers, uppers, domains } => {
+            let decided = |d: &Option<Decision>| match d {
+                Some(decision) => format!("{decision:?}"),
+                None => "UNDECIDED".to_string(),
+            };
+            let pairs = |pairs: &[(V, Option<Decision>)]| {
+                pairs.iter().map(|(of, d)| format!("{} = {}", v(of), decided(d))).collect::<Vec<_>>().join(", ")
+            };
+            let uppers = match uppers {
+                Some(uppers) => format!(" upper [{}]", pairs(uppers)),
+                None => String::new(),
+            };
+            format!("inputs   {} written {written:?} lower [{}]{uppers} domain {domains:?}", v(of), pairs(lowers))
+        }
         Event::Decided { v: of, decision } => format!("decide   {} = {decision:?}", v(of)),
+        Event::Late { what, on, decision, breaks } => {
+            let mark = if *breaks { "LATE    " } else { "late    " };
+            format!("{mark} {what} comes to {}, which already has the decision {decision:?}", v(on))
+        }
         Event::Full { v: of, ok } => format!("full     {} = {ok}", v(of)),
         Event::Pending { id, rule } => format!("pending  #{id} {}", with_labels(g, rule)),
         Event::Applied { id, outcome } => format!("apply    #{id} => {}", with_labels(g, outcome)),

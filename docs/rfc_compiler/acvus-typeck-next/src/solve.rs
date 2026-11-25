@@ -527,6 +527,20 @@ impl<'a> Solver<'a> {
         if from_uppers {
             self.establish_uppers(v);
         }
+        if self.g.trace.is_some() {
+            let decided = |other: V| (other, self.g.decision(other).cloned());
+            let lowers = data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).map(decided).collect();
+            let uppers = from_uppers
+                .then(|| data.uppers.iter().chain(&data.param_uppers).map(|e| decided(e.other)).collect());
+            let event = Event::Inputs {
+                v,
+                written: data.written.iter().map(|(head, _)| head.clone()).collect(),
+                lowers,
+                uppers,
+                domains: data.domains.iter().map(|(domain, _)| domain.clone()).collect(),
+            };
+            self.g.log(|| event);
+        }
         let decision = if absorbed {
             // S4: a failed input is absorbed without a new rejection.
             Decision::Rejected
