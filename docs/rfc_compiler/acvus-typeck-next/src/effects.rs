@@ -86,12 +86,13 @@ impl Marks<'_, '_> {
         *self.marks.entry(self.solver.g.find(v)).or_default() |= flags;
     }
 
-    /// `at` on the vertex; anything on the vertices below it, where S8
-    /// runs with a variance not known yet.
-    fn reach(&mut self, v: V, at: u8) {
+    /// S3-3, "a rule that records on a child vertex through its parent": a
+    /// relation on `v` brings, by S8 or S1, a relation on each vertex below
+    /// `v` — of a kind not known here, since the variance of the position
+    /// is the decided head's. `v` is one of them where it is below itself.
+    fn any_relation_below(&mut self, v: V) {
         let g = &self.solver.g;
-        self.mark(v, at);
-        let mut seen = HashSet::from([g.find(v)]);
+        let mut seen = HashSet::new();
         let mut work: Vec<V> = g.vertex(v).children.values().map(|c| g.find(*c)).collect();
         while let Some(below) = work.pop() {
             if !seen.insert(below) {
@@ -100,6 +101,12 @@ impl Marks<'_, '_> {
             self.mark(below, can::ANY);
             work.extend(g.vertex(below).children.values().map(|c| g.find(*c)));
         }
+    }
+
+    /// `at` on the vertex, and what that brings below it.
+    fn reach(&mut self, v: V, at: u8) {
+        self.mark(v, at);
+        self.any_relation_below(v);
     }
 
     // ---- what a rule can record, as the relations of §1.2 and §4.1 ------
@@ -131,12 +138,6 @@ impl Marks<'_, '_> {
     /// what S8 records where the variance is not known yet.
     fn any_relation(&mut self, v: V) {
         self.reach(v, can::ANY);
-    }
-
-    /// A relation of a kind not known here on each vertex below `v`, and
-    /// none on `v`.
-    fn any_relation_below(&mut self, v: V) {
-        self.reach(v, 0);
     }
 
     /// P1-1: the head `Fn` is written on the type vertex `v` — a head
@@ -541,13 +542,8 @@ impl Marks<'_, '_> {
                 let head =
                     g.written_head(*upper).or_else(|| g.decision(*upper).and_then(Decision::head)).cloned();
                 let Some(head) = head else {
-                    let children: Vec<V> = [lower, upper]
-                        .into_iter()
-                        .flat_map(|v| g.vertex(*v).children.values().copied())
-                        .collect();
-                    for child in children {
-                        self.any_relation(child);
-                    }
+                    self.any_relation_below(*lower);
+                    self.any_relation_below(*upper);
                     // P1-2: a scheme is instantiated where it comes under
                     // a type vertex, and nowhere else.
                     if *param || self.instantiates_at(*upper) {
@@ -687,10 +683,7 @@ impl Marks<'_, '_> {
                 }
                 if matches!(rule, Rule::Apply { .. }) {
                     // P1-3: the parameters and result of an `Fn` callee.
-                    let children: Vec<V> = g.vertex(*callee).children.values().copied().collect();
-                    for child in children {
-                        self.any_relation(child);
-                    }
+                    self.any_relation_below(*callee);
                 }
                 self.captured(Some(*callee));
             }
