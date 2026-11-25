@@ -42,7 +42,7 @@ impl Term {
         }
     }
 
-    fn head(&self) -> Option<Head> {
+    pub fn head(&self) -> Option<Head> {
         match self {
             Term::Bottom => Some(Head::Bottom),
             Term::Node { ctor, index, .. } => Some(Head::Of {

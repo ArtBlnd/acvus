@@ -403,6 +403,7 @@ impl Solver<'_> {
                         result: env[result],
                         site: site.clone(),
                         scope: *scope,
+                        offered: false,
                     };
                     self.spawn(rule, context);
                 }
@@ -980,6 +981,16 @@ impl Solver<'_> {
             (Rule::Propagate { lower, upper, site, param, .. }, Eval::Propagate { lower: a, upper: b, array }) => {
                 self.propagate((lower, upper, param), (a, b), array, &site, context);
             }
+            // B7: the upper bounds the candidates offer are recorded on
+            // the arguments together, and the call goes on to read their
+            // decisions.
+            (Rule::Select { name, args, result, site, scope, .. }, Eval::Offer(offers)) => {
+                let token = self.rules.len();
+                for (v, heads) in offers {
+                    self.g.record_offer(v, token, heads);
+                }
+                self.spawn(Rule::Select { name, args, result, site, scope, offered: true }, context);
+            }
             (Rule::Select { args, result, site, scope, .. }, Eval::Select(chosen)) => {
                 let sig = chosen.into_inner();
                 match self.shared_signature(&sig) {
@@ -1011,7 +1022,7 @@ impl Solver<'_> {
                 };
                 // B6: from here the method call is the function call.
                 let args = std::iter::once(adjusted).chain(args).collect();
-                self.spawn(Rule::Select { name, args, result, site, scope }, context);
+                self.spawn(Rule::Select { name, args, result, site, scope, offered: false }, context);
             }
             (Rule::Field { object, field, place, assigns, site, inside }, Eval::Field(chosen)) => {
                 let at = match chosen.into_inner() {
@@ -1132,7 +1143,7 @@ impl Solver<'_> {
                 if checked.stands.len() == 1 {
                     let args = key.1.iter().map(|term| self.vertex_of(term, scope, &text)).collect();
                     let result = self.g.new_vertex(Kind::Scheme, scope, text.clone());
-                    let rule = Rule::Select { name, args, result, site: text, scope };
+                    let rule = Rule::Select { name, args, result, site: text, scope, offered: false };
                     self.spawn(rule, (&chain, &Some(key)));
                 }
             }

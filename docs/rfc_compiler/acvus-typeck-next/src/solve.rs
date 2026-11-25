@@ -464,8 +464,13 @@ impl<'a> Solver<'a> {
             let pending = self.rules[rule].as_ref()?;
             matches!(pending.rule, Rule::Propagate { .. }).then(|| blocked.get(&rule)).flatten()
         };
+        // B7: a call that offered `v` its upper bounds has given `v` what
+        // it gives before the decision of `v`, which it now reads; what
+        // it records after is checked against that decision (B8-2) and is
+        // nothing the decision waits for.
+        let offered = |rule: usize| data.offered.iter().any(|(token, _)| *token == rule);
         let mut deps: Vec<(Node, DepKind)> = Vec::new();
-        for rule in self.recorders(effects, v, relations) {
+        for rule in self.recorders(effects, v, relations).filter(|rule| !offered(*rule)) {
             match structural(rule) {
                 Some(waits) => deps.extend(waits.on.iter().map(|n| (*n, DepKind::Structure))),
                 None => deps.push((Node::Rule(rule), DepKind::CanRecord)),
@@ -817,6 +822,32 @@ impl<'a> Solver<'a> {
             }
             let upper_sites = self.sites(uppers.iter().copied());
             self.reject(Cause::UpperNotUnique, at, upper_sites);
+            return Decision::Rejected;
+        }
+        // Stage 2 with the upper bounds calls offered (B7): of each call
+        // the vertex will have one. The heads every call has among its
+        // own are what it can be; where that is not one head, the domain
+        // says which — its default type, if that is among them (T5).
+        if !data.offered.is_empty() {
+            let mut common: Option<BTreeSet<Head>> = None;
+            for (_, heads) in &data.offered {
+                let admitted: BTreeSet<Head> =
+                    heads.iter().map(|(head, _)| head).filter(|h| self.g.admits(v, h)).cloned().collect();
+                common = Some(match common {
+                    None => admitted,
+                    Some(so_far) => so_far.intersection(&admitted).cloned().collect(),
+                });
+            }
+            let common = common.unwrap_or_default();
+            let default = self.g.default_head(v).filter(|d| common.contains(d));
+            let one = (common.len() == 1).then(|| common.iter().next().cloned()).flatten();
+            if let Some(head) = one.or(default) {
+                return Decision::Head(head, Stage::Upper);
+            }
+            // R1: every upper bound the vertex has — the candidates that
+            // offered one.
+            let sites = data.offered.iter().flat_map(|(_, heads)| heads.iter().map(|(_, site)| site.clone()));
+            self.reject(Cause::UpperNotUnique, at, sites);
             return Decision::Rejected;
         }
         // Stage 3.

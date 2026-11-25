@@ -36,8 +36,11 @@ pub enum Rule {
     /// bound (§1.2) — is read of the constructor of what is passed (S5-5),
     /// once that is settled.
     Pass { arg: V, param: V, site: Site, conversions: bool },
-    /// B7.
-    Select { name: String, args: Vec<V>, result: V, site: Site, scope: ScopeId },
+    /// B7. `offered`: the candidates left by constructors and domains have
+    /// had what they write at the arguments without a constructor recorded
+    /// there as upper bounds (`Eval::Offer`), and the call now reads the
+    /// decisions of those arguments.
+    Select { name: String, args: Vec<V>, result: V, site: Site, scope: ScopeId, offered: bool },
     /// B6, method call. `value`: the receiver as it is; `receiver`: the
     /// place a reference to it has as its target (`ir::Op::Method`).
     Receiver { name: String, receiver: V, value: V, args: Vec<V>, result: V, site: Site, scope: ScopeId },
@@ -164,6 +167,10 @@ pub enum Eval {
     Convert(Path),
     Propagate { lower: Head, upper: Head, array: Option<u64> },
     Select(Chosen<Rc<Sig>>),
+    /// B7: the candidates are not told apart by constructors and domains,
+    /// and some arguments have no constructor: for each such vertex, the
+    /// heads the candidates left write there.
+    Offer(Vec<(V, Vec<(Head, Site)>)>),
     Receiver(Chosen<Option<RefKind>>),
     Field(Chosen<FieldAlt>),
     Apply(Chosen<CalleeAlt>),
@@ -417,7 +424,21 @@ impl Solver<'_> {
         };
         let domains = || self.g.vertex(a).domains.iter().map(|(d, _)| d.clone()).collect();
         let ctor = match reader.ctor(a) {
-            None | Some(ClassCtor::Absent) => return Term::Any(domains()),
+            None => return Term::Any(domains()),
+            // B7-3: the decision of an argument without a constructor —
+            // what it came to with the upper bounds the candidates
+            // offered it.
+            Some(ClassCtor::Absent) if with_index => {
+                return match reader.decision(a) {
+                    Some(Decision::Head(head, _)) => Term::node(&head, BTreeMap::new()),
+                    Some(Decision::Rejected) => {
+                        *absorbed = true;
+                        Term::Any(Vec::new())
+                    }
+                    None => Term::Any(domains()),
+                };
+            }
+            Some(ClassCtor::Absent) => return Term::Any(domains()),
             Some(ClassCtor::Conflict) => {
                 *absorbed = true;
                 return Term::Any(Vec::new());
@@ -464,6 +485,42 @@ impl Solver<'_> {
             }
         }
         Term::Node { ctor, index, children }
+    }
+
+    /// B7: the heads a candidate's parameter writes where the argument has
+    /// no constructor — at the root, or at a position below a constructor
+    /// the two share.
+    fn offers_at(&self, reader: &Reader, a: V, p: &Term, candidate: &Site, offers: &mut Vec<(V, Vec<(Head, Site)>)>) {
+        let (Term::Node { ctor: param_ctor, children, .. }, Some(head)) = (p, p.head()) else {
+            return;
+        };
+        match reader.ctor(a) {
+            // A vertex that has its decision takes nothing more (G2): the
+            // call reads the decision as it is.
+            Some(ClassCtor::Absent) if self.g.decision(a).is_some() => {}
+            Some(ClassCtor::Absent) => {
+                let v = self.g.find(a);
+                let at = match offers.iter().position(|(on, _)| *on == v) {
+                    Some(at) => at,
+                    None => {
+                        offers.push((v, Vec::new()));
+                        offers.len() - 1
+                    }
+                };
+                let offer = (head, candidate.clone());
+                if !offers[at].1.contains(&offer) {
+                    offers[at].1.push(offer);
+                }
+            }
+            Some(ClassCtor::Has(ctor)) if ctor == *param_ctor => {
+                for (position, pk) in children {
+                    if let Some(ak) = self.g.existing_child(a, position) {
+                        self.offers_at(reader, ak, pk, candidate, offers);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// B8-2: whether exact match or coercion can hold, from the
@@ -552,20 +609,20 @@ impl Solver<'_> {
         truth
     }
 
-    fn select(&self, reader: &Reader, name: &str, args: &[V]) -> Eval {
+    fn select(&self, reader: &Reader, name: &str, args: &[V], offered: bool) -> Eval {
         let (candidates, on_rigid) = self.candidates_for(reader, name, args);
         if reader.strict && reader.is_blocked() {
             return Eval::Blocked;
         }
         // R1: a call on a rigid type parameter that no candidate takes
         // fails for want of a `where` signature (P7-1).
-        match self.select_among(reader, candidates, args) {
+        match self.select_among(reader, candidates, args, offered) {
             Eval::Reject(Cause::NoAlternative, because) if on_rigid => Eval::Reject(Cause::Requirement, because),
             eval => eval,
         }
     }
 
-    fn select_among(&self, reader: &Reader, candidates: Vec<Rc<Sig>>, args: &[V]) -> Eval {
+    fn select_among(&self, reader: &Reader, candidates: Vec<Rc<Sig>>, args: &[V], offered: bool) -> Eval {
         let texts = |sigs: &[Rc<Sig>]| sigs.iter().map(|s| s.text.clone()).collect::<Vec<Site>>();
         if let [only] = &candidates[..] {
             // B8: a single candidate is the one, with no condition to read.
@@ -664,6 +721,23 @@ impl Solver<'_> {
             Ok(chosen) => return Eval::Select(chosen),
             Err(live) => live,
         };
+        // The candidates left are told apart by nothing settled. An
+        // argument without a constructor takes what they write at its
+        // place as upper bounds, all at once, and is decided with them;
+        // the call then reads that decision.
+        if !offered {
+            let mut offers: Vec<(V, Vec<(Head, Site)>)> = Vec::new();
+            for sig in live.iter().filter(|sig| sig.params.len() == args.len()) {
+                let mut vars = HashMap::new();
+                for (ty, a) in sig.params.iter().zip(args) {
+                    let p = assign::term_of(self.decls, ty, &sig.generics, &mut vars);
+                    self.offers_at(reader, *a, &p, &sig.text, &mut offers);
+                }
+            }
+            if !offers.is_empty() {
+                return Eval::Offer(offers);
+            }
+        }
         let by_decision = graded(true, &mut absorbed);
         if absorbed {
             return Eval::Absorb;
@@ -786,7 +860,7 @@ impl Solver<'_> {
                 Some(ClassCtor::Conflict) => Eval::Absorb,
                 Some(ctor) => Eval::Pass(ctor == ClassCtor::Has(Ctor::Scheme)),
             },
-            Rule::Select { name, args, .. } => self.select(reader, name, args),
+            Rule::Select { name, args, offered, .. } => self.select(reader, name, args, *offered),
             // B6, the column of the receiver: the heads of the first
             // parameters of the candidates.
             Rule::Receiver { name, receiver, .. } => {

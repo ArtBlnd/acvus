@@ -180,13 +180,18 @@ fn b7_the_candidate_some_extension_of_the_argument_fits_is_chosen() {
 
 #[test]
 fn b7_several_candidates_of_one_grade_are_rejected_with_all_of_them() {
+    // Neither literal has a constructor: each takes what the two
+    // candidates write at its place as upper bounds, and is decided with
+    // them. `u8` and `u16` are two, and the default type of the literal is
+    // neither: each literal is rejected, for both candidates.
     let src = "extern fn add(u8, u8) -> u8; extern fn add(u16, u16) -> u16; let y = add(1, 2);";
     let report = run(src);
-    let [rejection] = &report.rejections[..] else {
-        panic!("{:#?}", report.rejections);
-    };
-    assert_eq!(rejection.cause, Cause::NoAlternative);
-    assert_eq!(rejection.because.len(), 2);
+    let at: Vec<&str> = report.rejections.iter().flat_map(|r| r.at.iter().map(|s| &**s)).collect();
+    assert_eq!(at, ["1", "2"]);
+    for rejection in &report.rejections {
+        assert_eq!(rejection.cause, Cause::UpperNotUnique);
+        assert_eq!(rejection.because.len(), 2);
+    }
 }
 
 #[test]
@@ -677,8 +682,10 @@ fn def_1_3_an_operator_application_is_a_call_of_the_operators_name() {
     let report = passes(&format!("{add} let z = 1u8 + 2; let w = 3 + 4u16; let v = add(5u8, 6);"));
     assert_eq!(types(&report, &["z", "w", "v"]), ["u8", "u16", "u8"]);
     for call in ["1 + 2", "add(1, 2)"] {
-        let src = format!("{add} let z = {call};");
-        rejected(&src, Cause::NoAlternative, &[call], &["extern fn add(u8, u8) -> u8", "extern fn add(u16, u16) -> u16"]);
+        let report = run(&format!("{add} let z = {call};"));
+        let found: Vec<(Cause, &str)> =
+            report.rejections.iter().flat_map(|r| r.at.iter().map(|s| (r.cause, &**s))).collect();
+        assert_eq!(found, [(Cause::UpperNotUnique, "1"), (Cause::UpperNotUnique, "2")], "{call}");
     }
 }
 
@@ -704,10 +711,11 @@ fn e1_a_reference_type_says_exclusive_or_shared_and_nothing_else() {
 #[test]
 fn e2_a_program_the_rules_do_not_determine_is_rejected_though_it_has_one_solution() {
     // Only `f(u8)` gives a `u8`, but B7-1 does not read the upper bound of
-    // the result: the literal fits both candidates.
-    for call in ["f(1)", "1.f()"] {
+    // the result: the literal fits both candidates, takes `u8` and `u16`
+    // as the upper bounds they offer, and its default type is neither.
+    for (call, at) in [("f(1)", "1"), ("1.f()", "1 ≡ the place of 1")] {
         let src = format!("{TWO} let x: u8 = {call};");
-        rejected(&src, Cause::NoAlternative, &[call], &["extern fn f(u8) -> u8", "extern fn f(u16) -> u16"]);
+        rejected(&src, Cause::UpperNotUnique, &[at], &["extern fn f(u8) -> u8", "extern fn f(u16) -> u16"]);
     }
 }
 
@@ -1035,12 +1043,19 @@ fn s2_a_general_lower_bound_shares_the_constructor_and_orders_the_decisions() {
 
 #[test]
 fn s2_a_parameter_upper_bound_and_an_as_edge_share_no_constructor() {
-    // `want(a)` decides `a` (stage 2) and gives its class no constructor.
-    let src = format!("{TWO} extern fn want(u8); let a; want(a); let r = f(a);");
-    let report = rejected(&src, Cause::NoAlternative, &["f(a)"], &["extern fn f(u8) -> u8", "extern fn f(u16) -> u16"]);
-    assert_eq!(report.types["a"], "u8");
-    // B4: the class of the result gives the operand's nothing —
-    rejected(&format!("{TWO} let a; let b = a as _; b = 1u8; let r = f(a);"), Cause::NoAlternative, &["f(a)"], &[]);
+    // `want(a)` decides `a` (stage 2) and gives its class no constructor:
+    // the two candidates of `f` are not told apart by constructors. They
+    // are by the decision of `a`, which the call then reads (B7-3).
+    let report = passes(&format!("{TWO} extern fn want(u8); let a; want(a); let r = f(a);"));
+    assert_eq!(types(&report, &["a", "r"]), ["u8", "u8"]);
+    // B4: the class of the result gives the operand's nothing — `a` has
+    // the upper bounds the candidates offer and no more.
+    rejected(
+        &format!("{TWO} let a; let b = a as _; b = 1u8; let r = f(a);"),
+        Cause::UpperNotUnique,
+        &["a"],
+        &["extern fn f(u8) -> u8", "extern fn f(u16) -> u16"],
+    );
     // — and the operand's decision is a source for the result's.
     let report = passes(&format!("{TWO} let a = 1u16; let b = a as _; let r = f(b);"));
     assert_eq!(report.types["r"], "u16");
@@ -1783,6 +1798,34 @@ fn b7_2_a_candidate_no_extension_of_the_argument_is_assignable_to_is_false() {
 }
 
 #[test]
+fn b7_an_argument_without_a_constructor_is_decided_with_what_the_candidates_offer() {
+    // Where constructors and domains leave more than one candidate, an
+    // argument without a constructor takes what they write at its place as
+    // upper bounds, all at once, and is decided with them: where they are
+    // not one head, the domain says which — its default type, if that is
+    // among them (T5). The call reads that decision and selects.
+    let add = "extern fn add(u8, u8) -> u8; extern fn add(i32, i32) -> i32;";
+    for (body, name, ty) in [
+        ("let z = 1 + 2;", "z", "i32"),
+        ("let a = 1; let z = a + 2;", "a", "i32"),
+        ("let z = 1 + 2 + 3;", "z", "i32"),
+        ("let f = |a, b| a + b; let r = f(1, 2);", "r", "i32"),
+        // A constructor at one argument tells the candidates apart.
+        ("let z = 1 + 2u8;", "z", "u8"),
+    ] {
+        let src = format!("{add} {body}");
+        for order in (1..=16).map(Some).chain([None]) {
+            let report = check_with(&src, order).unwrap_or_else(|error| panic!("{error}"));
+            assert!(report.passes(), "under order {order:?}:\n{src}\n{:#?}", report.rejections);
+            assert_eq!(report.types[name], ty, "{src}");
+        }
+    }
+    // B7-1: the upper bound of the result is not read. The literals are
+    // `i32`, and the result does not go into `u8`.
+    assert_eq!(rejections(&format!("{add} let x: u8 = 1 + 2;")), one(Cause::NotAssignable, "let x: u8 = 1 + 2;"));
+}
+
+#[test]
 fn b7_3_the_candidate_highest_at_every_argument_is_chosen_or_none_is() {
     let two = "extern fn two(&mut u8, &u8) -> u8; extern fn two(&u8, &mut u8) -> u16; context x: u8; context y: u8;";
     assert_eq!(passes(&format!("{two} let a = two(&mut @x, &@y);")).types["a"], "u8");
@@ -1793,12 +1836,14 @@ fn b7_3_the_candidate_highest_at_every_argument_is_chosen_or_none_is() {
         &["two(&mut @x, &mut @y)"],
         &["extern fn two(&mut u8, &u8) -> u8", "extern fn two(&u8, &mut u8) -> u16"],
     );
-    // The cause is the candidates that are not false, and no other.
+    // The cause is the candidates that are not false, and no other: the
+    // upper bounds they offer the literal are what it cannot be decided
+    // from.
     let report = run("extern fn f(u8); extern fn f(u16); extern fn f(bool); f(1);");
     let [rejection] = &report.rejections[..] else {
         panic!("{:#?}", report.rejections);
     };
-    assert_eq!(rejection.cause, Cause::NoAlternative);
+    assert_eq!(rejection.cause, Cause::UpperNotUnique);
     let because: Vec<&str> = rejection.because.iter().map(|s| &**s).collect();
     assert_eq!(because, ["extern fn f(u16)", "extern fn f(u8)"]);
 }

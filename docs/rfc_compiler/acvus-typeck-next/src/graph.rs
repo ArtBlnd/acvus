@@ -114,6 +114,10 @@ pub struct Vertex {
     /// the two are not made one record; the decision of this vertex is the
     /// head of theirs, or a rejection (`Solver::decide`).
     pub same_as: Vec<Edge>,
+    /// B7: the heads the candidates of a call not selected yet write
+    /// where this vertex stands as an argument, one set for each such
+    /// call — the upper bounds the vertex will have one of from each.
+    pub offered: Vec<(usize, Vec<(Head, Site)>)>,
     pub decision: Once<Decision>,
     pub full: Once<bool>,
     /// S3: the constructor of the vertex's class, as it was when settled.
@@ -337,6 +341,7 @@ impl Graph {
             param_uppers: Vec::new(),
             as_operands: Vec::new(),
             same_as: Vec::new(),
+            offered: Vec::new(),
             decision: Once::new(),
             full: Once::new(),
             ctor: Once::new(),
@@ -631,8 +636,15 @@ impl Graph {
     /// two lower-bound classes.
     pub fn record_param_upper(&mut self, a: V, p: V, site: Site) {
         self.log(|| Event::ParamUpper { arg: a, upper: p });
+        // An upper bound whose head a call offered `a` before its decision
+        // is one the decision read (`record_offer`).
+        let offered = self
+            .own_head(p)
+            .is_some_and(|h| self.vertex(a).offered.iter().any(|(_, heads)| heads.iter().any(|(head, _)| head == h)));
         let p = self.find(p);
-        self.assert_reads_no_upper(a, "a parameter upper bound");
+        if !offered {
+            self.assert_reads_no_upper(a, "a parameter upper bound");
+        }
         // G2: what is decided does not change. A decided `a` collects no
         // upper bound: the boundary is checked against its decision (B8-2)
         // by the S8 rule of the relation, and nothing is recorded on `a`.
@@ -652,6 +664,16 @@ impl Graph {
         let decided = self.find(decided);
         self.vertex_mut(open).same_as.push(Edge { other: decided, site });
         self.union_classes(open, decided);
+    }
+
+    /// B7: the call `token`, not selected yet, has candidates that write
+    /// `heads` where `v` stands as an argument — each head with the
+    /// candidate that writes it. They are upper bounds of `v` of which the
+    /// selected candidate's will be the one: `v` reads them where it is
+    /// decided from its upper bounds (S6).
+    pub fn record_offer(&mut self, v: V, token: usize, heads: Vec<(Head, Site)>) {
+        self.assert_undecided(v, "an offered upper bound");
+        self.vertex_mut(v).offered.push((token, heads));
     }
 
     /// B4: `result` takes the decision of `operand` as a lower head and as
@@ -704,6 +726,7 @@ impl Graph {
                     && v.param_uppers.is_empty()
                     && v.as_operands.is_empty()
                     && v.same_as.is_empty()
+                    && v.offered.is_empty()
                     && v.children.is_empty()
                     && v.parents.is_empty()
             };
@@ -731,6 +754,7 @@ impl Graph {
             into.param_uppers.extend(from.param_uppers);
             into.as_operands.extend(from.as_operands);
             into.same_as.extend(from.same_as);
+            into.offered.extend(from.offered);
             // G2: a merge gives each vertex the relations of the other.
             if let Some(decision) = from.decision.get().cloned() {
                 let _ = into.decision.set(decision);

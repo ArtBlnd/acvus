@@ -85,7 +85,7 @@ fn p4_a_closure_that_calls_a_function_of_the_group_records_on_its_shared_vertice
 fn p4_a_closure_no_call_can_instantiate_records_on_nothing() {
     rejected(
         "extern fn f(u8) -> u8; extern fn f(u16) -> u16; let b; let d; d = f(b); d = |n| b = n;",
-        &[(Cause::NoAlternative, "f(b)")],
+        &[(Cause::UpperNotUnique, "b")],
     );
 }
 
