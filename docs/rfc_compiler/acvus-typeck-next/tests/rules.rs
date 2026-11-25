@@ -1234,6 +1234,24 @@ fn s6_stage_3_the_default_of_the_domain_is_the_decision() {
 // ---- S7–S9 --------------------------------------------------------------------------
 
 #[test]
+fn s7_a_vertex_of_a_cycle_is_still_judged_by_its_own_bounds() {
+    // `d` has the lower bounds `&mut a` and `1u8`, which are all there
+    // from the text: they do not come to one head (S6, T2-2). The call
+    // `b(d)` then closes `a -> &mut a -> d -> x -> a`, a cycle with a
+    // child edge (S7). Two rejections, whichever of the two the solve
+    // comes to first: the cycle does not stand in for the judgment of `d`.
+    let src = "let a; let b; let d; b = |x| a = x; d = &mut a; d = 1u8; a = b(d);";
+    for order in (1..=16).map(Some).chain([None]) {
+        let report = check_with(src, order).unwrap_or_else(|error| panic!("{error}"));
+        let mut causes: Vec<Cause> = report.rejections.iter().map(|r| r.cause).collect();
+        causes.sort();
+        let mut expected = vec![Cause::HeadConflict, Cause::Occurs];
+        expected.sort();
+        assert_eq!(causes, expected, "under order {order:?}:\n{:#?}", report.rejections);
+    }
+}
+
+#[test]
 fn s7_a_cycle_with_a_child_edge_is_rejected_at_its_vertices() {
     rejected("let x; x = (x, 1u8);", Cause::Occurs, &["(x, 1u8).Item(0)"], &["x = (x, 1u8);"]);
     rejected("let x; x = [x; 2];", Cause::Occurs, &["[x; 2].Elem"], &["x = [x; 2];"]);

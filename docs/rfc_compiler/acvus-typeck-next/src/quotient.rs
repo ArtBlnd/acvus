@@ -73,8 +73,9 @@ pub fn components(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
 impl Solver<'_> {
     /// S7: in the graph of height-preserving edges and child edges, the
     /// strongly connected components that hold a child edge — the vertices
-    /// of each, and what its edges came from.
-    pub fn cycles(&self) -> Vec<(Vec<V>, Vec<Site>)> {
+    /// of each, what its edges came from, and the vertices that are a
+    /// child, within the component, of a vertex of it.
+    pub fn cycles(&self) -> Vec<(Vec<V>, Vec<Site>, Vec<V>)> {
         let vertices: Vec<V> = self.g.vertices().collect();
         let index: HashMap<V, usize> = vertices.iter().enumerate().map(|(i, v)| (*v, i)).collect();
         let at = |v: V| index[&self.g.find(v)];
@@ -100,23 +101,28 @@ impl Solver<'_> {
             let inside = || edges.iter().filter(|(f, t, _, _)| members.contains(f) && members.contains(t));
             if inside().any(|(_, _, child, _)| *child) {
                 let because = inside().map(|(_, _, _, site)| site.clone()).collect();
-                cycles.push((component.iter().map(|i| vertices[*i]).collect(), because));
+                let below = inside().filter(|(_, _, child, _)| *child).map(|(from, _, _, _)| vertices[*from]).collect();
+                cycles.push((component.iter().map(|i| vertices[*i]).collect(), because, below));
             }
         }
         cycles
     }
 
     /// S7: a cycle that holds a child edge is rejected as soon as the
-    /// graph has it. Its vertices have no finite type: their decisions
-    /// are the rejection, and what depends on them is absorbed (S4).
+    /// graph has it. A vertex that is, within the cycle, a child of a
+    /// vertex of the cycle would hold itself: it has no finite type, and
+    /// its decision is the rejection; what depends on it is absorbed (S4).
+    /// Every other vertex of the cycle is decided from its own bounds as
+    /// any vertex is (S6) — rejected on its own account where those do not
+    /// come to one head, whether the cycle was there yet or not.
     pub fn reject_cycles(&mut self) {
-        for (members, _) in self.cycles() {
-            if members.iter().any(|member| self.g.decision(*member).is_none()) {
+        for (members, _, below) in self.cycles() {
+            if below.iter().any(|child| self.g.decision(*child).is_none()) {
                 self.g.log(|| Event::Judged { by: "S7", members: members.iter().map(|v| format!("{v:?}")).collect() });
             }
-            for member in &members {
-                if self.g.decision(*member).is_none() {
-                    self.g.decide(*member, Decision::Rejected);
+            for child in &below {
+                if self.g.decision(*child).is_none() {
+                    self.g.decide(*child, Decision::Rejected);
                 }
             }
             self.occurs.extend(members.into_iter().map(|v| self.g.find(v)));
@@ -127,7 +133,7 @@ impl Solver<'_> {
     /// relations that make it — all of them, which is what the cycle has
     /// when nothing more is recorded.
     pub fn report_cycles(&mut self) {
-        for (members, because) in self.cycles() {
+        for (members, because, _) in self.cycles() {
             let at: Vec<Site> = members.iter().map(|v| self.g.site(*v)).collect();
             self.reject(Cause::Occurs, at, because);
         }
