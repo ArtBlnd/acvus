@@ -40,6 +40,23 @@
 //!   here.** One definition: `effects::Marks::captured`, over what the
 //!   body shows (`Lowered::placed`), asked wherever a scheme can come to
 //!   a type vertex (`instantiates_at`).
+//! - **No pending rule can record this on a vertex.** Every wait above
+//!   ends on it. `effects` bounds what the rules can record from the
+//!   graph as it stands, and between two stalls the bound of a vertex
+//!   only narrows (`Left`), so that a step that is offered stays offered,
+//!   with the same outcome, whatever other step is taken first: then the
+//!   steps commute and every order comes to the same stall (G3). This
+//!   holds as far as the bound holds what the rules do record; a rule
+//!   that records past it meets the assertions of `graph`. Round: S9
+//!   judges on the stalled graph, and the bounds start anew from what it
+//!   records.
+//! - **A vertex is on no cycle of S7.** Changed by any relation that
+//!   closes one. Not read while it can change: the decision of a vertex
+//!   reads only the cycle its own settled dependencies make
+//!   (`contains_itself`); S9-3 reads the cycles of the stalled graph; the
+//!   cycles are rejected of the graph as it ends (`reject_cycles`). S6
+//!   decides a vertex on a cycle that closes later as it decides any
+//!   other, and rejects it as any other.
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -89,8 +106,8 @@ pub struct Instance {
 pub struct Pending {
     pub rule: Rule,
     pub chain: Chain,
-    /// P10: the call and the requirement this rule checks for it.
-    pub requirement: Option<(Site, Site)>,
+    /// P10: the requirement this rule checks.
+    pub requirement: Option<Rc<Requirement>>,
     /// Whether the rule belongs to the call of a declared name (B7, B8),
     /// as against an assignment, a join or a return (B3).
     pub named_call: bool,
@@ -157,6 +174,24 @@ pub mod can {
 }
 
 pub type Effects = HashMap<V, Vec<(usize, u8)>>;
+
+/// G2 for what `effects` reads: what can still be recorded on a vertex,
+/// and whether it can still be made one with a type vertex, only narrow.
+/// Once no pending rule is left that can record a relation on a vertex,
+/// none is — the reading S3-3 makes of "no constructor". `effects` gives
+/// an upper bound of what the rules can record, from the graph as it
+/// stands; a bound that widens again says nothing of the rules, and what
+/// was read under the narrower one stays read.
+#[derive(Default)]
+pub struct Left {
+    /// For each vertex there was at the last turn, what could still be
+    /// recorded on it (`can`).
+    marks: HashMap<V, u8>,
+    /// The vertices that could still be made one with a type vertex.
+    becoming: HashSet<V>,
+    /// How many vertices had been made by the last turn.
+    made: u32,
+}
 
 /// Reads settled properties. In strict mode an unsettled one blocks the
 /// reader (S5); in partial mode it reads as unknown (S9-2).
@@ -270,14 +305,6 @@ pub struct Solver<'a> {
     /// S4: the vertices a failed rule would have recorded a lower bound
     /// on.
     pub failed: Vec<V>,
-    /// S7: for each pending rule, the edges between vertices there are
-    /// that it may record, and whether it may record others (`effects`).
-    pub potential: RefCell<HashMap<usize, Potential>>,
-    /// S7: for each undecided vertex, the pending rules that may close a
-    /// cycle of the propagation graph through it.
-    pub closing: HashMap<V, Vec<usize>>,
-    /// S4: a decision is being taken whose failure is another's.
-    pub absorbing: bool,
     /// P3: every instance made.
     pub instances: Vec<Instance>,
     /// What an instance of each lambda body may instantiate in turn.
@@ -290,11 +317,12 @@ pub struct Solver<'a> {
     pub placings: Vec<ClosureId>,
     /// P1-2: a closure is instantiated once for one `Fn` upper bound.
     pub instantiated: HashSet<(ClosureId, V)>,
-    /// P10: a requirement — a name and argument types — is checked once.
-    /// P10: each requirement checked, with the call it was checked for
-    /// first and every call that has it.
-    pub requirements: HashMap<(String, Vec<Term>), Checked>,
-    /// The vertices on a cycle S7 rejected.
+    /// P10: each requirement checked — once — with the places it stands.
+    pub requirements: HashMap<Rc<Requirement>, Checked>,
+    /// P10: the requirements whose check failed.
+    pub unmet: HashSet<Rc<Requirement>>,
+    /// S7: the vertices on the cycles of the graph as it stands when
+    /// nothing is left to settle.
     pub occurs: HashSet<V>,
     /// Whether the rule being applied belongs to the call of a declared
     /// name; the rules it spawns inherit it.
@@ -305,21 +333,20 @@ pub struct Solver<'a> {
     /// How many times each decision and full decision was settled and
     /// each rule chose (G2).
     pub settled: HashMap<Node, u32>,
+    pub left: Left,
 }
 
-/// P10: a requirement checked — for which call first, as which written
-/// requirement, and every call that has it.
+/// §1.3: a requirement — a function name and argument types.
+pub type Requirement = (String, Vec<Term>);
+
+/// P10: the places a requirement stands.
+#[derive(Default)]
 pub struct Checked {
-    pub first: Site,
-    pub req: Site,
-    /// The requirement whose candidate has this one.
-    pub under: Option<Site>,
-    pub calls: Vec<Site>,
+    /// The call that has it and the text it is written as there — and,
+    /// where it is a requirement of the candidate chosen for another
+    /// requirement, that one.
+    pub stands: Vec<(Option<Rc<Requirement>>, Site, Site)>,
 }
-
-/// The edges between vertices there are that a pending rule may record,
-/// and whether it may record others this does not see.
-pub type Potential = (Vec<(V, V)>, bool);
 
 /// Why a pending rule cannot settle yet.
 pub struct Blocked {
@@ -358,9 +385,6 @@ impl<'a> Solver<'a> {
             schedule,
             env: HashMap::new(),
             slices: HashMap::new(),
-            absorbing: false,
-            closing: HashMap::new(),
-            potential: RefCell::default(),
             failed: Vec::new(),
             instances: Vec::new(),
             placed: {
@@ -371,11 +395,40 @@ impl<'a> Solver<'a> {
             placings: Vec::new(),
             instantiated: HashSet::new(),
             requirements: HashMap::new(),
+            unmet: HashSet::new(),
             occurs: HashSet::new(),
             in_named_call: false,
             boundary: None,
             settled: HashMap::new(),
+            left: Left::default(),
         }
+    }
+
+    /// `effects` and the vertices that may become type vertices, narrowed
+    /// to what was left at the last turn (`Left`). A vertex made since is
+    /// bounded by nothing yet, and neither is one it was merged with: a
+    /// merged vertex takes what could be recorded on either.
+    fn narrowed(&mut self, mut effects: Effects, becoming: HashSet<V>) -> (Effects, HashSet<V>) {
+        let made_since = (self.left.made..self.g.made()).map(V);
+        let left = self.left.marks.iter().map(|(v, flags)| (*v, *flags));
+        let mut bound: HashMap<V, u8> = HashMap::new();
+        for (v, flags) in left.chain(made_since.clone().map(|v| (v, can::ANY))) {
+            *bound.entry(self.g.find(v)).or_default() |= flags;
+        }
+        let may_become: HashSet<V> =
+            self.left.becoming.iter().copied().chain(made_since).map(|v| self.g.find(v)).collect();
+        for (v, hits) in &mut effects {
+            let bound = bound[v];
+            for (_, flags) in hits.iter_mut() {
+                *flags &= bound;
+            }
+            hits.retain(|(_, flags)| *flags != 0);
+        }
+        let marks = |v: &V| effects.get(v).into_iter().flatten().fold(0, |all, (_, flags)| all | flags);
+        let becoming: HashSet<V> = becoming.into_iter().filter(|v| may_become.contains(v)).collect();
+        let marks = bound.keys().map(|v| (*v, marks(v))).collect();
+        self.left = Left { marks, becoming: becoming.clone(), made: self.g.made() };
+        (effects, becoming)
     }
 
     pub fn reject<A, B>(&mut self, cause: Cause, at: A, because: B)
@@ -383,14 +436,11 @@ impl<'a> Solver<'a> {
         A: IntoIterator<Item = Site>,
         B: IntoIterator<Item = Site>,
     {
-        if !self.absorbing {
-            self.rejections.insert(Rejection::new(cause, at, because));
-        }
+        self.rejections.insert(Rejection::new(cause, at, because));
     }
 
-    /// S7: whether `v` is on a rejected cycle. Such a vertex has no finite
-    /// type; whatever walks down child vertices stops there, and every
-    /// cycle of child vertices holds one (the check runs before each step).
+    /// S7: whether `v` is on a cycle of the final graph, and so has no
+    /// finite type.
     pub fn on_cycle(&self, v: V) -> bool {
         let v = self.g.find(v);
         self.occurs.iter().any(|o| self.g.find(*o) == v)
@@ -414,11 +464,14 @@ impl<'a> Solver<'a> {
     /// vertex below it that is undecided. These are the vertices that has
     /// been, or by a pending connection can be, recorded for: the type
     /// vertices without head or decision, and what they are, or are
-    /// being, connected into.
-    pub fn may_become_types(&self) -> HashSet<V> {
+    /// being, connected into — and every vertex a pending rule can give a
+    /// lower bound or merge otherwise (`effects`): what that brings is not
+    /// known before the rule records.
+    pub fn may_become_types(&self, effects: &Effects) -> HashSet<V> {
         let open = |v: V| !self.g.is_written(v) && self.g.decision(v).is_none();
         let mut tainted: HashSet<V> =
             self.g.vertices().filter(|v| self.g.kind(*v) == Kind::Type && open(*v)).collect();
+        tainted.extend(effects.keys().copied().filter(|v| open(*v) && self.other_recorders(effects, *v).next().is_some()));
         let connections: Vec<(V, V)> = self
             .pending()
             .filter_map(|(_, pending)| match &pending.rule {
@@ -467,11 +520,25 @@ impl<'a> Solver<'a> {
         }
     }
 
+    /// The pending rules that can give `v` a lower bound or merge it, other
+    /// than as `may_become_types` follows them itself: a target connection
+    /// to `v`, which brings its argument, and the call `v` is the result
+    /// of.
+    fn other_recorders<'s>(&'s self, effects: &'s Effects, v: V) -> impl Iterator<Item = usize> + 's {
+        let v = self.g.find(v);
+        let followed = move |rule: usize| match self.rules[rule].as_ref().map(|p| &p.rule) {
+            Some(Rule::Connect { param, .. }) => self.g.find(*param) == v,
+            Some(other) => other.result().is_some_and(|result| self.g.find(result) == v),
+            None => true,
+        };
+        self.recorders(effects, v, can::LOWER | can::MERGE).filter(move |rule| !followed(*rule))
+    }
+
     /// P1-1 reads whether the target of a connection is a type vertex. A
     /// scheme is connected to a scheme vertex once that can no longer
     /// change (G2): once the type vertices S9-1 may make it one with are
-    /// decided, and the connections that bring one below it are made.
-    fn kind_waits(&self, id: usize, tainted: &HashSet<V>) -> Vec<Node> {
+    /// decided, and the rules that can bring one below it have recorded.
+    fn kind_waits(&self, id: usize, effects: &Effects, tainted: &HashSet<V>) -> Vec<Node> {
         let Some(Rule::Connect { arg, param, .. }) = self.rules[id].as_ref().map(|p| &p.rule) else {
             return Vec::new();
         };
@@ -479,7 +546,10 @@ impl<'a> Solver<'a> {
         let scheme_to_scheme = self.g.kind(param) == Kind::Scheme
             && !self.g.is_written(param)
             && self.g.kind(arg) == Kind::Scheme
-            && self.may_be_scheme(arg);
+            && match self.g.written_head(arg) {
+                Some(head) => head.closures().is_some(),
+                None => self.ctor_may_be_scheme(arg),
+            };
         if !scheme_to_scheme {
             return Vec::new();
         }
@@ -511,80 +581,8 @@ impl<'a> Solver<'a> {
             let result = pending.rule.result()?;
             below.contains(&self.g.find(result)).then_some(Node::Rule(other))
         });
-        types.chain(coming).chain(calls).collect()
-    }
-
-    /// See `closing`. The graph is S7's: general lower bounds, `as _`
-    /// edges, parameter upper bounds, child to parent — and, as edges to
-    /// come, the target connections not made yet. A pending rule closes a
-    /// cycle through `v` where it can give a lower bound to a vertex that
-    /// reaches `v` and an upper bound to a vertex `v` reaches: the new
-    /// edge runs from the second to the first.
-    fn closing_rules(&self) -> HashMap<V, Vec<usize>> {
-        let mut forward: HashMap<V, Vec<V>> = HashMap::new();
-        let mut backward: HashMap<V, Vec<V>> = HashMap::new();
-        let mut edge = |from: V, to: V| {
-            if from != to {
-                forward.entry(from).or_default().push(to);
-                backward.entry(to).or_default().push(from);
-            }
-        };
-        for v in self.g.vertices() {
-            let data = self.g.vertex(v);
-            let into = data.lowers.iter().chain(&data.param_uppers).map(|edge| edge.other);
-            let into = into.chain(data.as_operands.iter().copied()).chain(data.children.values().copied());
-            for from in into {
-                edge(self.g.find(from), v);
-            }
-        }
-        for (_, pending) in self.pending() {
-            if let Rule::Connect { arg, param, .. } = &pending.rule {
-                edge(self.g.find(*arg), self.g.find(*param));
-            }
-        }
-        let reach = |edges: &HashMap<V, Vec<V>>, from: V| {
-            let mut seen = HashSet::from([from]);
-            let mut work = vec![from];
-            while let Some(at) = work.pop() {
-                for next in edges.get(&at).into_iter().flatten() {
-                    if seen.insert(*next) {
-                        work.push(*next);
-                    }
-                }
-            }
-            seen
-        };
-        let potential = self.potential.borrow();
-        let mut closing: HashMap<V, Vec<usize>> = HashMap::new();
-        // Each edge a target connection may record, from `s` to `t`,
-        // closes the paths from `t` back to `s`. The cycles another kind
-        // of rule closes — a call through a shared type parameter, the
-        // instance of a closure — are not waited for here, though
-        // `effects` says which edges such a rule may record: waiting for
-        // them as well made rules wait for one another that S9 does not
-        // resolve. A vertex on such a cycle may be decided before the
-        // cycle closes.
-        let connects = |rule: &usize| matches!(self.rules[*rule].as_ref().map(|p| &p.rule), Some(Rule::Connect { .. }));
-        for (rule, (edges, _)) in potential.iter().filter(|(rule, _)| connects(rule)) {
-            let Some(Rule::Connect { arg, param, .. }) = self.rules[*rule].as_ref().map(|p| &p.rule) else {
-                continue;
-            };
-            let own = (self.g.find(*arg), self.g.find(*param));
-            for (s, t) in edges.iter().filter(|edge| **edge == own && edge.0 != edge.1) {
-                let after = reach(&forward, *t);
-                if !after.contains(s) {
-                    continue;
-                }
-                let before = reach(&backward, *s);
-                for v in after.intersection(&before).filter(|v| self.g.decision(**v).is_none()) {
-                    let rules = closing.entry(*v).or_default();
-                    if !rules.contains(rule) {
-                        rules.push(*rule);
-                    }
-                }
-            }
-        }
-        closing
+        let others = below.iter().flat_map(|v| self.other_recorders(effects, *v)).filter(|other| *other != id);
+        types.chain(coming).chain(calls).chain(others.map(Node::Rule)).collect()
     }
 
     fn connection_target(&self, id: usize) -> Option<V> {
@@ -643,10 +641,6 @@ impl<'a> Solver<'a> {
             matches!(pending.rule, Rule::Propagate { .. }).then(|| blocked.get(&rule)).flatten()
         };
         let mut deps: Vec<(Node, DepKind)> = Vec::new();
-        // S7: that the vertex is on no cycle is read with its decision,
-        // and a rule that may close one through it is waited for.
-        let closing = self.closing.get(&v).into_iter().flatten();
-        deps.extend(closing.map(|rule| (Node::Rule(*rule), DepKind::CanRecord)));
         for rule in self.recorders(effects, v, relations) {
             match structural(rule) {
                 Some(waits) => deps.extend(waits.on.iter().map(|n| (*n, DepKind::Structure))),
@@ -685,10 +679,23 @@ impl<'a> Solver<'a> {
                     deps.push((Node::Ctor(self.g.class_of(*arg)), DepKind::CanRecord));
                 }
             }
+            // T3: the decision of an enum writes the declared type on the
+            // payload of each variant — an equivalence recorded on the
+            // member through the vertex above it (S5-3).
+            let data = self.g.vertex(member);
+            let an_enum = |p: &V| {
+                let ctor = self.g.ctor(*p).or_else(|| self.g.ctor_so_far(*p));
+                matches!(ctor, Some(ClassCtor::Has(Ctor::Enum(_))))
+            };
+            let payload_of = |p: &V| {
+                let below = self.g.vertex(*p).children.iter();
+                below.filter(|(k, _)| matches!(k, Position::Payload(_))).any(|(_, child)| self.g.find(*child) == member)
+            };
+            let above = data.parents.iter().map(|p| self.g.find(*p)).filter(|p| self.g.decision(*p).is_none());
+            deps.extend(above.filter(|p| an_enum(p) && payload_of(p)).map(|p| (Node::Dec(p), DepKind::Parent)));
             // S3: an undecided `as _` operand — the member's own, or the
             // one that will feed it once its parent's operand is decided
             // (B4, every depth).
-            let data = self.g.vertex(member);
             let above = data.parents.iter().flat_map(|p| self.g.vertex(*p).as_operands.iter());
             deps.extend(
                 data.as_operands
@@ -726,19 +733,66 @@ impl<'a> Solver<'a> {
         edges.into_iter().map(|e| e.site.clone()).collect()
     }
 
+    /// S7: the vertices `v` takes its head from, by one height-preserving
+    /// edge — its general lower bounds, its `as _` operands and, where its
+    /// lower bounds join to `!` or it has none, its parameter upper bounds.
+    pub fn propagates_into(&self, v: V) -> Vec<V> {
+        let data = self.g.vertex(v);
+        let lowers = data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied());
+        let uppers = data.param_uppers.iter().filter(|_| self.takes_from_uppers(v)).map(|e| e.other);
+        lowers.chain(uppers).map(|a| self.g.find(a)).collect()
+    }
+
+    /// S7: the lower bounds of `v` join to `!`, or it has none, and it has
+    /// no written head.
+    pub fn takes_from_uppers(&self, v: V) -> bool {
+        let v = self.g.find(v);
+        let data = self.g.vertex(v);
+        let bottom = |a: V| self.g.find(a) == v || self.g.decision(a).and_then(Decision::head) == Some(&Head::Bottom);
+        data.written.is_empty() && data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).all(bottom)
+    }
+
+    /// S7, for a vertex whose dependencies are settled: whether a vertex
+    /// it is a child of, at any depth, is among those its head comes from,
+    /// through any number of height-preserving edges. Then the vertex is
+    /// on a cycle with a child edge, and has no finite type.
+    ///
+    /// Both sets are what they will stay (G2). No lower bound comes to a
+    /// vertex once it is decided (S5-1), and the vertices its head comes
+    /// from were decided before it, so the edges that lead to it are all
+    /// there. A vertex gets a parent that was there before only by a
+    /// merge — its own or that of a vertex above it — and a rule that
+    /// can still merge one of them is waited for (S5-1(a), S5-2).
+    fn contains_itself(&self, v: V) -> bool {
+        let v = self.g.find(v);
+        let mut above = HashSet::new();
+        let mut work: Vec<V> = self.g.vertex(v).parents.iter().map(|p| self.g.find(*p)).collect();
+        while let Some(at) = work.pop() {
+            if above.insert(at) {
+                work.extend(self.g.vertex(at).parents.iter().map(|p| self.g.find(*p)));
+            }
+        }
+        let mut seen = HashSet::from([v]);
+        let mut work = vec![v];
+        while let Some(at) = work.pop() {
+            if above.contains(&at) {
+                return true;
+            }
+            work.extend(self.propagates_into(at).into_iter().filter(|from| seen.insert(*from)));
+        }
+        false
+    }
+
     /// S6. Every dependency of `v` is settled.
     fn decide(&mut self, v: V) {
         let v = self.g.find(v);
-        // S7, S4: a vertex on a rejected cycle has no finite type. What
-        // its decision would be rejected for is the cycle's failure and
-        // no rejection of its own; its head, where S6 gives one, is
-        // what S8 goes on from, as it does where the cycle closes later.
-        self.absorbing = self.on_cycle(v);
-        self.decide_as_s6(v);
-        self.absorbing = false;
-    }
-
-    fn decide_as_s6(&mut self, v: V) {
+        // S7: the cycle is rejected where the solve ends, with everything
+        // on it; a vertex that contains itself has no head to take (S4).
+        if self.contains_itself(v) {
+            self.g.decide(v, Decision::Rejected);
+            self.count(Node::Dec(v));
+            return;
+        }
         let data = self.g.vertex(v).clone();
         let at = [self.g.site(v)];
         let mut lower_heads = Vec::new();
@@ -779,23 +833,7 @@ impl<'a> Solver<'a> {
         for position in head.positions() {
             self.g.child(v, position);
         }
-        // T3: the payload of a variant of a declared enum has the type the
-        // declaration writes, of whatever the vertex is — a value, a
-        // pattern, a written type.
-        if let Head::Of { ctor: Ctor::Enum(name), .. } = &head {
-            let variants = self.decls.enums.get(name).cloned().unwrap_or_default();
-            let (scope, site) = (self.g.vertex(v).scope, self.g.site(v));
-            for (variant, payload) in variants {
-                let position = Position::Payload(variant);
-                let (Some(ty), Some(child)) = (payload, self.g.existing_child(v, &position)) else {
-                    continue;
-                };
-                if !self.g.is_written(child) {
-                    let declared = self.build_ty(&ty, &mut crate::apply::TyEnv::default(), scope, &site);
-                    self.g.merge(child, declared);
-                }
-            }
-        }
+        self.declared_payloads(v, &head);
         // S3: the decision of an operand is a source of constructor for
         // the class of its `as _` result.
         let Some(ctor) = head.ctor().cloned() else {
@@ -810,6 +848,28 @@ impl<'a> Solver<'a> {
             self.g.add_ctor_source(result, ctor.clone());
             // B4: its children now have the operand's children to pair with.
             self.g.pair_as(result);
+        }
+    }
+
+    /// T3: the payload of a variant of a declared enum has the type the
+    /// declaration writes, of whatever the vertex is — a value, a pattern,
+    /// a written type. It is written where the vertex comes to have the
+    /// enum's head: where that is written, and where it is decided.
+    pub fn declared_payloads(&mut self, v: V, head: &Head) {
+        let Head::Of { ctor: Ctor::Enum(name), .. } = head else {
+            return;
+        };
+        let variants = self.decls.enums.get(name).cloned().unwrap_or_default();
+        let (scope, site) = (self.g.vertex(v).scope, self.g.site(v));
+        for (variant, payload) in variants {
+            let position = Position::Payload(variant);
+            let (Some(ty), Some(child)) = (payload, self.g.existing_child(v, &position)) else {
+                continue;
+            };
+            if !self.g.is_written(child) {
+                let declared = self.build_ty(&ty, &mut crate::apply::TyEnv::default(), scope, &site);
+                self.g.merge(child, declared);
+            }
         }
     }
 
@@ -886,32 +946,37 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// P10, R1: a requirement is checked once and rejected at each call
-    /// that has it — also where what failed is a requirement of the
-    /// candidate chosen for it (P10, "transitively").
-    fn reject_at_each_call(&mut self) {
-        let failed: Vec<Rejection> =
-            self.rejections.iter().filter(|r| r.cause == Cause::Requirement).cloned().collect();
-        // What a check failed for: its own requirement, or one below it.
-        fn failing<'r>(checked: &Checked, all: &[&Checked], failed: &'r [Rejection]) -> Option<&'r Rejection> {
-            let own = failed.iter().find(|r| r.at.contains(&checked.first) && r.because.contains(&checked.req));
-            own.or_else(|| {
-                let below = all.iter().filter(|c| c.first == checked.first && c.under.as_ref() == Some(&checked.req));
-                below.filter(|c| c.req != checked.req).find_map(|c| failing(c, all, failed))
-            })
+    /// P10, R1: a requirement is checked once, and where it is not met it
+    /// is rejected at each call that has it, as written for that call —
+    /// its own requirement, or the requirement of the candidate chosen for
+    /// one of its requirements that was not met (P10, "transitively").
+    fn reject_unmet(&mut self) {
+        // The texts of the unmet requirements at and below `key`.
+        fn unmet(solver: &Solver, key: &Rc<Requirement>, text: &Site, above: &mut Vec<Rc<Requirement>>) -> Vec<Site> {
+            if solver.unmet.contains(key) {
+                return vec![text.clone()];
+            }
+            if above.contains(key) {
+                return Vec::new();
+            }
+            above.push(key.clone());
+            let mut texts = Vec::new();
+            for (below, checked) in &solver.requirements {
+                for (_, _, text) in checked.stands.iter().filter(|(under, _, _)| under.as_ref() == Some(key)) {
+                    texts.extend(unmet(solver, below, text, above));
+                }
+            }
+            above.pop();
+            texts
         }
-        let all: Vec<&Checked> = self.requirements.values().collect();
-        let mut again = Vec::new();
-        for checked in &all {
-            let Some(rejection) = failing(checked, &all, &failed) else {
-                continue;
-            };
-            for call in &checked.calls {
-                let at = rejection.at.iter().map(|site| if *site == checked.first { call.clone() } else { site.clone() });
-                again.push(Rejection::new(Cause::Requirement, at.collect::<Vec<_>>(), rejection.because.clone()));
+        let mut rejections = Vec::new();
+        for (key, checked) in &self.requirements {
+            for (_, call, text) in checked.stands.iter().filter(|(under, _, _)| under.is_none()) {
+                let texts = unmet(self, key, text, &mut Vec::new());
+                rejections.extend(texts.into_iter().map(|text| Rejection::new(Cause::Requirement, [call.clone()], [text])));
             }
         }
-        self.rejections.extend(again);
+        self.rejections.extend(rejections);
     }
 
     /// Writes the names of the vertices into the rejections, now that no
@@ -933,23 +998,20 @@ impl<'a> Solver<'a> {
     /// G1: every turn uses up something that is used once — a `Once` of a
     /// vertex is filled, a pending rule stops being pending, or vertices
     /// become one. What a turn adds is bounded by what it used: S8 adds
-    /// relations between children of two decided vertices and stops along
-    /// a cycle (S7); an instantiation adds one copy of a body and is not
+    /// relations between children of two vertices decided to heads, and
+    /// along a cycle comes to a vertex that contains itself, which is
+    /// decided to none (S7, `contains_itself`); an instantiation adds one copy of a body and is not
     /// repeated for a closure already being placed (P5) or for the same
     /// `Fn` upper bound (P1-2); a requirement is checked once (P10).
     pub fn run(&mut self) {
         loop {
             self.absorb_faults();
-            // S7 first: what follows walks down child vertices, and stops
-            // at the vertices of a cycle.
-            self.occurs_check(false);
-            let effects = self.effects();
-            self.closing = self.closing_rules();
+            let (effects, tainted) = self.effects();
+            let (effects, tainted) = self.narrowed(effects, tainted);
             let mut steps = Vec::new();
             let mut blocked: HashMap<usize, Blocked> = HashMap::new();
             let mut missing = Vec::new();
             let ids: Vec<usize> = self.pending().map(|(i, _)| i).collect();
-            let tainted = self.may_become_types();
 
             for id in ids {
                 if let Some(target) = self.connection_target(id) {
@@ -974,7 +1036,7 @@ impl<'a> Solver<'a> {
                         blocked.insert(id, Blocked { on: waits, read, for_kind: false });
                         continue;
                     }
-                    let waits = self.kind_waits(id, &tainted);
+                    let waits = self.kind_waits(id, &effects, &tainted);
                     if !waits.is_empty() {
                         blocked.insert(id, Blocked { on: waits, read: Vec::new(), for_kind: true });
                         continue;
@@ -1044,12 +1106,16 @@ impl<'a> Solver<'a> {
                 self.g.decision(*v).is_none() || self.g.ctor(*v).is_none() || self.g.vertex(*v).full.get().is_none()
             });
             if !unsettled && blocked.is_empty() {
-                self.occurs_check(true);
-                self.reject_at_each_call();
+                self.reject_cycles();
+                self.reject_unmet();
                 self.name_rejections();
                 return;
             }
             self.judge_components(&effects, &blocked);
+            // S9 judges on the graph as the stall left it, and what it
+            // records there — a merge, a head — is what the rules go on
+            // from: what they can record is bounded anew.
+            self.left = Left::default();
         }
     }
 }

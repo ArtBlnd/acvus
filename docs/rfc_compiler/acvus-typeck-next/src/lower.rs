@@ -558,6 +558,7 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Method {
                     name: name.clone(),
                     receiver,
+                    value,
                     args,
                     result,
                     site: site.clone(),

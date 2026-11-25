@@ -4,7 +4,7 @@
 //! (S8), a covariant position with a written head adds a parameter upper
 //! bound, a position without a written head adds a general lower bound.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ast::{Sig, Ty};
 use crate::graph::{ClassCtor, Decision, Kind, V};
@@ -25,6 +25,25 @@ enum Shape<'t> {
 /// least class of its group.
 type Groups = HashMap<V, V>;
 
+/// A vertex, or the child vertex at a path of positions below one, which
+/// is not there yet.
+type Place = (V, Vec<Position>);
+
+/// What a class-sharing relation not recorded yet would put in one class.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Part {
+    Class(V),
+    Below(V, Vec<Position>),
+}
+
+/// What one pending rule can still record.
+struct Reach {
+    rule: usize,
+    marks: HashMap<V, u8>,
+    links: Vec<(Place, Place)>,
+    loose: bool,
+}
+
 struct Marks<'s, 'a> {
     solver: &'s Solver<'a>,
     marks: HashMap<V, u8>,
@@ -32,24 +51,18 @@ struct Marks<'s, 'a> {
     /// The vertices that may still be made one with a type vertex
     /// (`Solver::may_become_types`).
     becoming: &'s HashSet<V>,
-    /// S7: the edges between vertices there are that the rule may record
-    /// — a general lower bound, a parameter upper bound, a merge (both
-    /// ways).
-    edges: Vec<(V, V)>,
-    /// What the rule relates through one type parameter of a signature:
-    /// what flows into it, what is made one with it, what it flows to.
-    flows: BTreeMap<String, Flow>,
-    /// The rule may instantiate a closure, whose body relates vertices
-    /// this walk does not see: any vertex it marks may get an edge to any
-    /// other.
+    /// The parameter vertices the walk came down through: one met again
+    /// below itself writes no finite type (S7), and the walk ends there.
+    above: Vec<V>,
+    /// S2-1: the pairs of places the rule may put in one class — two
+    /// vertices it relates and, by S8, their children position by
+    /// position.
+    links: Vec<(Place, Place)>,
+    /// The rule may relate the vertices it marks otherwise than `links`
+    /// says: it selects among signatures, or places the body of a closure.
     loose: bool,
-}
-
-#[derive(Default)]
-struct Flow {
-    into: Vec<V>,
-    same: Vec<V>,
-    out: Vec<V>,
+    /// The closures whose bodies the rule may place (`captured`).
+    places: HashSet<ClosureId>,
 }
 
 impl Marks<'_, '_> {
@@ -81,11 +94,10 @@ impl Marks<'_, '_> {
         }
     }
 
-    /// The head the shape writes. A vertex on a cycle S7 rejected is read
-    /// as writing none: the walk down a parameter ends there.
+    /// The head the shape writes.
     fn head(&self, shape: Shape) -> Option<Head> {
         match shape {
-            Shape::Vertex(v) if self.solver.on_cycle(v) => None,
+            Shape::Vertex(v) if self.above.contains(&self.solver.g.find(v)) => None,
             Shape::Vertex(v) => self.solver.g.written_head(v).cloned(),
             Shape::Ty(ty, sig) => self.solver.sig_head(sig, ty),
             Shape::Open => None,
@@ -120,23 +132,8 @@ impl Marks<'_, '_> {
 
     /// §1.2 target connection of `a` to a target of shape `p`, and S8
     /// below it.
-    /// The type parameter a shape is, of the signature it is read in.
-    fn parameter(&self, p: Shape) -> Option<String> {
-        match p {
-            Shape::Ty(Ty::Named { name, args, .. }, sig) if args.is_empty() && sig.generics.contains(name) => {
-                Some(format!("{} of {}", name, sig.text))
-            }
-            _ => None,
-        }
-    }
-
     fn boundary(&mut self, a: Option<V>, p: Shape) {
         let Some(head) = self.head(p) else {
-            match (a, p, self.parameter(p)) {
-                (Some(a), Shape::Vertex(p), _) => self.edges.push((a, p)),
-                (Some(a), _, Some(parameter)) => self.flows.entry(parameter).or_default().into.push(a),
-                _ => {}
-            }
             // A general lower bound `a <= p`; a type vertex may get the
             // head `Fn` from it (P1-1).
             let asks = match p {
@@ -150,20 +147,24 @@ impl Marks<'_, '_> {
                 }
             }
             if let Shape::Vertex(p) = p {
-                self.reach(p, can::LOWER | can::CLASS);
+                // P1-1 writes the head itself.
+                let writes = a.is_some_and(|a| self.solver.may_monomorphize(a, p));
+                self.reach(p, can::LOWER | can::CLASS | if writes { can::MERGE } else { 0 });
             }
             return;
         };
         // `p` is a parameter upper bound of `a`.
         if let Some(a) = a {
             self.mark(a, can::UPPER);
-            if let Shape::Vertex(p) = p {
-                self.edges.push((p, a));
-            }
         }
         if matches!(head.ctor(), Some(Ctor::Fn(_))) {
             self.captured(a);
         }
+        let came_through = match p {
+            Shape::Vertex(p) => Some(self.solver.g.find(p)),
+            Shape::Ty(..) | Shape::Open => None,
+        };
+        self.above.extend(came_through);
         for position in head.positions() {
             let ak = a.and_then(|a| self.solver.g.existing_child(a, &position));
             let pk = self.child(p, &position);
@@ -171,28 +172,74 @@ impl Marks<'_, '_> {
                 self.boundary(ak, pk);
                 continue;
             }
-            if let (Some(ak), Some(parameter)) = (ak, self.parameter(pk)) {
-                self.flows.entry(parameter).or_default().same.push(ak);
-            }
             let pk = match pk {
                 Shape::Vertex(v) => Some(v),
                 _ => None,
             };
-            if let (Some(ak), Some(pk)) = (ak, pk) {
-                self.edges.extend([(ak, pk), (pk, ak)]);
-            }
             for merged in ak.into_iter().chain(pk) {
                 self.reach(merged, can::ANY);
             }
         }
+        if came_through.is_some() {
+            self.above.pop();
+        }
     }
 
     /// B2: a conversion places the argument under the parameter of a
-    /// declared conversion.
+    /// declared conversion — itself, or what one coercion makes of it
+    /// (B2-2): an instance of a signature of B1-1, or a vertex with the
+    /// coerced head and new children (B1-2), which S8 relates to the
+    /// argument. Each rule that may come to a conversion marks this, the
+    /// conversion itself as the grade and the call before it.
     fn conversions(&mut self, arg: V) {
         let solver = self.solver;
+        let g = &solver.g;
         for conversion in &solver.conversions {
-            self.boundary(Some(arg), Shape::Ty(&conversion.sig.params[0], &conversion.sig));
+            let (param, sig) = (&conversion.sig.params[0], &conversion.sig);
+            self.boundary(Some(arg), Shape::Ty(param, sig));
+            match param {
+                Ty::Ref(kind, target) => {
+                    let Some(below) = g.existing_child(arg, &Position::Target) else {
+                        continue;
+                    };
+                    // `(&mut T) -> &T`: the argument's target is made one
+                    // with `T`.
+                    let shared = g.written_head(arg) == Some(&Head::reference(RefKind::Shared));
+                    if *kind == RefKind::Shared && !shared {
+                        self.mark(below, can::MERGE);
+                    }
+                    // `(&[T; n]) -> &[T]` and its `&mut` form: the array
+                    // goes under `[T; n]`, or is made one with it.
+                    if matches!(**target, Ty::Slice(_)) {
+                        match kind {
+                            RefKind::Mut => self.reach(below, can::ANY),
+                            RefKind::Shared => {
+                                self.mark(below, can::UPPER);
+                                self.lowered(g.existing_child(below, &Position::Elem));
+                            }
+                        }
+                    }
+                }
+                // B1-2: each child goes below a new child of the coerced
+                // head.
+                Ty::Record(_) | Ty::VariantError(_) | Ty::EnumOf { .. } | Ty::Named { .. } => {
+                    let positions = solver.sig_head(sig, param).filter(|head| {
+                        matches!(head.ctor(), Some(Ctor::Record | Ctor::VariantError | Ctor::Enum(_)))
+                    });
+                    for position in positions.iter().flat_map(Head::positions) {
+                        self.lowered(g.existing_child(arg, &position));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `a` becomes a general lower bound of a new type vertex.
+    fn lowered(&mut self, a: Option<V>) {
+        if let Some(a) = a {
+            self.reach(a, can::UPPER | can::CLASS);
+            self.passed(a);
         }
     }
 
@@ -249,6 +296,7 @@ impl Marks<'_, '_> {
     /// closures of the groups the rule's calls may lie in.
     fn instances(&mut self, group: &HashSet<ClosureId>) {
         let solver = self.solver;
+        self.loose |= !group.is_empty();
         for instance in solver.instances.iter().filter(|i| group.contains(&i.closure)) {
             for param in &instance.params {
                 self.reach(*param, can::LOWER | can::CLASS | can::MERGE);
@@ -264,10 +312,7 @@ impl Marks<'_, '_> {
     fn closures_at(&self, callee: Option<V>) -> Vec<ClosureId> {
         let solver = self.solver;
         let decided = callee.and_then(|c| solver.g.decision(c)).and_then(Decision::head);
-        let never_a_scheme = callee.and_then(|c| solver.g.ctor(c)).is_some_and(|ctor| {
-            matches!(ctor, ClassCtor::Has(c) if *c != Ctor::Scheme) || *ctor == ClassCtor::Absent
-        });
-        if never_a_scheme {
+        if callee.is_some_and(|c| !solver.may_be_scheme(c)) {
             return Vec::new();
         }
         let group = |v: V| {
@@ -300,6 +345,7 @@ impl Marks<'_, '_> {
             }
         }
         self.loose |= !closures.is_empty();
+        self.places.extend(closures.iter().copied());
         for closure in closures {
             let closure = &solver.closures[closure.0 as usize];
             let body = &solver.lowered.bodies[closure.body.0 as usize];
@@ -357,63 +403,39 @@ impl Marks<'_, '_> {
         }
     }
 
-    /// The edges into the result of a call, and the rules whose edges
-    /// this walk does not follow.
-    fn results(&mut self, rule: &Rule) {
+    /// B2: through a conversion, what the argument holds at a type
+    /// parameter of the conversion's parameter type comes to where its
+    /// result type has that parameter, under the call's parameter.
+    fn link_conversions(&mut self, arg: V, param: V) {
         let solver = self.solver;
-        let g = &solver.g;
-        match rule {
-            Rule::Select { name, args, result, .. } | Rule::Receiver { name, args, result, .. } => {
-                let arity = args.len() + usize::from(matches!(rule, Rule::Receiver { .. }));
-                for sig in solver.candidates(name).iter().filter(|s| s.params.len() == arity) {
-                    let mut mentioned = Vec::new();
-                    crate::decl::walk(&sig.ret, &mut |t| mentioned.extend(self.parameter(Shape::Ty(t, sig))));
-                    for parameter in mentioned {
-                        self.flows.entry(parameter).or_default().out.push(*result);
-                    }
-                }
+        for conversion in &solver.conversions {
+            let sig = &conversion.sig;
+            let mut held: HashMap<String, Vec<Place>> = HashMap::new();
+            solver.along((solver.g.find(arg), Vec::new()), &sig.params[0], sig, &mut held);
+            solver.along((solver.g.find(param), Vec::new()), &sig.ret, sig, &mut held);
+            for places in held.into_values() {
+                self.links.extend(places.windows(2).map(|pair| (pair[0].clone(), pair[1].clone())));
             }
-            // P1-3: the arguments under the parameters of an `Fn` callee,
-            // its result under the call.
-            Rule::Apply { callee, args, result, .. } => {
-                for (i, arg) in args.iter().enumerate() {
-                    if let Some(param) = g.existing_child(*callee, &Position::Param(i)) {
-                        self.edges.extend([(*arg, param), (param, *arg)]);
-                    }
-                }
-                if let Some(ret) = g.existing_child(*callee, &Position::Ret) {
-                    self.edges.push((ret, *result));
-                }
-            }
-            // §1.2: as a general lower bound, an edge from the argument
-            // to the target.
-            Rule::Connect { arg, param, .. } => self.edges.push((*arg, *param)),
-            // S8 below two vertices one of which has no head yet: which
-            // children it relates is not known.
-            Rule::Propagate { upper, .. } => {
-                let known = g.written_head(*upper).is_some() || g.decision(*upper).is_some();
-                self.loose |= !known;
-            }
-            // B2: the result of a conversion goes under the parameter; a
-            // type parameter its result type mentions flows there.
-            Rule::Convert { param, .. } | Rule::Grade { param, .. } => {
-                for conversion in &solver.conversions {
-                    let sig = &conversion.sig;
-                    let mut mentioned = Vec::new();
-                    crate::decl::walk(&sig.ret, &mut |t| mentioned.extend(self.parameter(Shape::Ty(t, sig))));
-                    for parameter in mentioned {
-                        self.flows.entry(parameter).or_default().out.push(*param);
-                    }
-                }
-            }
-            Rule::Field { .. } | Rule::Try { .. } | Rule::Requirement { .. } => self.loose = true,
-            _ => {}
         }
     }
 
     fn rule(&mut self, rule: &Rule) {
         let solver = self.solver;
         let g = &solver.g;
+        match rule {
+            Rule::Grade { arg, param, .. } | Rule::Convert { arg, param, .. } => {
+                solver.link_trees(*arg, *param, &mut self.links);
+                self.link_conversions(*arg, *param);
+            }
+            Rule::Connect { arg, param, conversions, .. } => {
+                solver.link_trees(*arg, *param, &mut self.links);
+                if *conversions {
+                    self.link_conversions(*arg, *param);
+                }
+            }
+            Rule::Propagate { lower, upper, .. } => solver.link_trees(*lower, *upper, &mut self.links),
+            _ => self.loose = true,
+        }
         match rule {
             Rule::Grade { arg, param, .. } => {
                 self.boundary(Some(*arg), Shape::Vertex(*param));
@@ -422,15 +444,6 @@ impl Marks<'_, '_> {
             Rule::Convert { arg, param, .. } => {
                 self.boundary(None, Shape::Vertex(*param));
                 self.conversions(*arg);
-                // B1-1 before the conversions: `(&mut T) -> &T` and the
-                // slice signatures take the argument's target at an
-                // invariant position, as the grade before this rule
-                // could (S8 merges there).
-                if g.written_head(*arg) == Some(&Head::reference(RefKind::Mut))
-                    && let Some(target) = g.existing_child(*arg, &Position::Target)
-                {
-                    self.reach(target, can::ANY);
-                }
             }
             Rule::Propagate { lower, upper, param, .. } => {
                 let head =
@@ -505,7 +518,7 @@ impl Marks<'_, '_> {
                 }
                 self.reach(*result, can::LOWER | can::CLASS);
             }
-            Rule::Receiver { name, receiver, args, result, .. } => {
+            Rule::Receiver { name, receiver, value, args, result, .. } => {
                 for sig in solver.candidates(name).iter().filter(|s| s.params.len() == args.len() + 1) {
                     let shared = solver.shared_signature(sig);
                     let shape = |i: usize| match &shared {
@@ -517,6 +530,7 @@ impl Marks<'_, '_> {
                     }
                     let first = shape(0);
                     self.boundary(Some(*receiver), first);
+                    self.boundary(Some(*value), first);
                     // The receiver below an added reference.
                     match self.head(first) {
                         Some(head) if head == Head::reference(RefKind::Mut) => self.reach(*receiver, can::ANY),
@@ -532,7 +546,7 @@ impl Marks<'_, '_> {
                         self.boundary(Some(*arg), shape(i + 1));
                     }
                 }
-                for arg in args.iter().chain([receiver]) {
+                for arg in args.iter().chain([receiver, value]) {
                     self.conversions(*arg);
                 }
                 self.reach(*result, can::LOWER | can::CLASS);
@@ -613,13 +627,40 @@ impl Solver<'_> {
     /// which classes can still be united, and that on what the rules can
     /// record: the two are computed together, from no possible union
     /// upward until nothing is added.
-    pub fn effects(&self) -> Effects {
-        let mut groups = Groups::new();
-        let becoming = self.may_become_types();
+    ///
+    /// Which vertices may still be made one with a type vertex depends on
+    /// what the rules can record, and that on where a scheme may be
+    /// instantiated — at such a vertex: these two as well, from the
+    /// vertices no rule is needed for upward.
+    pub fn effects(&self) -> (Effects, HashSet<V>) {
+        let mut becoming = self.may_become_types(&Effects::new());
         loop {
-            let mut out = Effects::new();
-            let mut potential = HashMap::new();
-            let reader = Marks { solver: self, marks: HashMap::new(), groups: &groups, becoming: &becoming, edges: Vec::new(), flows: BTreeMap::new(), loose: false };
+            let effects = self.effects_where(&becoming);
+            let next = self.may_become_types(&effects);
+            if next == becoming {
+                return (effects, becoming);
+            }
+            becoming = next;
+        }
+    }
+
+    fn marks<'s>(&'s self, groups: &'s Groups, becoming: &'s HashSet<V>) -> Marks<'s, 's> {
+        Marks {
+            solver: self,
+            marks: HashMap::new(),
+            groups,
+            becoming,
+            above: Vec::new(),
+            links: Vec::new(),
+            loose: false,
+            places: HashSet::new(),
+        }
+    }
+
+    fn effects_where(&self, becoming: &HashSet<V>) -> Effects {
+        let mut groups = Groups::new();
+        loop {
+            let reader = self.marks(&groups, becoming);
             let may_call: Vec<(usize, Vec<(ClosureId, ClosureId)>)> =
                 self.pending().map(|(id, pending)| (id, reader.may_call(&pending.rule, &pending.chain))).collect();
             // §1.3: the groups there would be, were every call placed that
@@ -638,74 +679,153 @@ impl Solver<'_> {
                 .flat_map(|(at, members)| members.into_iter().map(move |m| (m, at)))
                 .collect();
             let of = |c: &ClosureId| component[&(c.0 as usize)];
+            let mut reaches = Vec::new();
             for ((id, pending), (_, calls)) in self.pending().zip(&may_call) {
-                let mut marks = Marks { solver: self, marks: HashMap::new(), groups: &groups, becoming: &becoming, edges: Vec::new(), flows: BTreeMap::new(), loose: false };
+                let mut marks = self.marks(&groups, becoming);
                 marks.rule(&pending.rule);
                 // A call that lies on a cycle of calls is one within a
                 // group, shown already or shown by placing it.
+                // So is a call the body of a closure it may place makes:
+                // the rule that places the body is what the call's rule
+                // comes from, and records what that one can (P5).
+                let mut placed: Vec<(ClosureId, ClosureId)> = Vec::new();
+                for from in &marks.places {
+                    let called = reader.body_calls(&self.closures[from.0 as usize]);
+                    placed.extend(called.into_iter().map(|to| (*from, to)));
+                }
                 let closing: HashSet<usize> =
-                    calls.iter().filter(|call| of(&call.0) == of(&call.1)).map(|call| of(&call.0)).collect();
+                    calls.iter().chain(&placed).filter(|call| of(&call.0) == of(&call.1)).map(|call| of(&call.0)).collect();
                 let group: HashSet<ClosureId> =
                     (0..self.closures.len() as u32).map(ClosureId).filter(|c| closing.contains(&of(c))).collect();
-                marks.loose |= !group.is_empty();
                 marks.instances(&group);
-                // What the rule's result gets: a type parameter the
-                // result type mentions flows to it.
-                marks.results(&pending.rule);
-                let mut edges = std::mem::take(&mut marks.edges);
-                for flow in marks.flows.values() {
-                    let from = flow.into.iter().chain(&flow.same);
-                    edges.extend(from.flat_map(|a| flow.same.iter().chain(&flow.out).map(move |b| (*a, *b))));
-                }
-                let edges: Vec<(V, V)> = edges.into_iter().map(|(a, b)| (self.g.find(a), self.g.find(b))).collect();
-                potential.insert(id, (edges, marks.loose));
-                for (v, flags) in marks.marks.into_iter().filter(|(_, flags)| *flags != 0) {
-                    out.entry(v).or_default().push((id, flags));
-                }
+                reaches.push(Reach { rule: id, marks: marks.marks, links: marks.links, loose: marks.loose });
             }
-            let next = self.unitable(&out);
+            let next = self.unitable(&reaches);
             if next == groups {
-                *self.potential.borrow_mut() = potential;
+                let mut out = Effects::new();
+                for reach in reaches {
+                    for (v, flags) in reach.marks.into_iter().filter(|(_, flags)| *flags != 0) {
+                        out.entry(v).or_default().push((reach.rule, flags));
+                    }
+                }
                 return out;
             }
             groups = next;
         }
     }
 
-    /// The classes a pending rule can record a general lower bound or an
-    /// equivalence on may become one class; so may a class and the class
-    /// of an `as _` operand that feeds it (S3).
-    fn unitable(&self, effects: &Effects) -> Groups {
-        fn find(parent: &mut HashMap<V, V>, v: V) -> V {
-            let up = *parent.entry(v).or_insert(v);
-            if up == v {
-                return v;
+    fn place_below(&self, place: &Place, position: &Position) -> Place {
+        let (v, path) = place;
+        let there = path.is_empty().then(|| self.g.existing_child(*v, position)).flatten();
+        match there {
+            Some(child) => (child, Vec::new()),
+            None => (*v, path.iter().cloned().chain([position.clone()]).collect()),
+        }
+    }
+
+    /// The places a relation between `a` and `b` may come to put in one
+    /// class: the two and, position by position, what is below them — by
+    /// S8 where the relation is a bound, by B4 where it is an `as _` edge,
+    /// by S1 where it is a merge. A child that is not there yet is named
+    /// by its path, so that two rules that meet in it are seen to meet.
+    fn link_trees(&self, a: V, b: V, links: &mut Vec<(Place, Place)>) {
+        fn below(solver: &Solver, a: Place, b: Place, above: &mut Vec<(V, V)>, links: &mut Vec<(Place, Place)>) {
+            // S7: a vertex met again below itself ends the walk.
+            if above.contains(&(a.0, b.0)) {
+                return;
             }
-            let root = find(parent, up);
-            parent.insert(v, root);
+            let positions: BTreeSet<Position> = [&a, &b]
+                .into_iter()
+                .filter(|(_, path)| path.is_empty())
+                .flat_map(|(v, _)| solver.g.vertex(*v).children.keys().cloned())
+                .collect();
+            above.push((a.0, b.0));
+            for position in &positions {
+                below(solver, solver.place_below(&a, position), solver.place_below(&b, position), above, links);
+            }
+            above.pop();
+            links.push((a, b));
+        }
+        below(self, (self.g.find(a), Vec::new()), (self.g.find(b), Vec::new()), &mut Vec::new(), links);
+    }
+
+    /// The places below `at` where a written type has each of the type
+    /// and brand parameters of its signature.
+    fn along(&self, at: Place, ty: &Ty, sig: &Sig, held: &mut HashMap<String, Vec<Place>>) {
+        if let Ty::Named { name, args, .. } = ty
+            && args.is_empty()
+            && sig.generics.contains(name)
+        {
+            held.entry(name.clone()).or_default().push(at);
+            return;
+        }
+        let Some((_, children)) = self.decls.head_of(ty) else {
+            return;
+        };
+        for (position, child) in &children {
+            self.along(self.place_below(&at, position), child, sig, held);
+        }
+        if let Ty::Named { brands, .. } = ty {
+            for (i, brand) in brands.iter().enumerate() {
+                held.entry(format!("; {brand}")).or_default().push(self.place_below(&at, &Position::BrandParam(i)));
+            }
+        }
+    }
+
+    /// The classes a pending rule can record a general lower bound or an
+    /// equivalence between may become one class (`Reach::links`, or every
+    /// class the rule can record on where it is `loose`); so may a class
+    /// and the class of an `as _` operand that feeds it (S3).
+    fn unitable(&self, reaches: &[Reach]) -> Groups {
+        fn find(parent: &mut HashMap<Part, Part>, part: &Part) -> Part {
+            let up = parent.entry(part.clone()).or_insert_with(|| part.clone()).clone();
+            if up == *part {
+                return up;
+            }
+            let root = find(parent, &up);
+            parent.insert(part.clone(), root.clone());
             root
         }
-        let union = |parent: &mut HashMap<V, V>, a: V, b: V| {
-            let (a, b) = (find(parent, a), find(parent, b));
-            parent.insert(a.max(b), a.min(b));
+        let part = |(v, path): &Place| match path.is_empty() {
+            true => Part::Class(self.g.class_of(*v)),
+            false => Part::Below(self.g.find(*v), path.clone()),
         };
-        let mut parent: HashMap<V, V> = HashMap::new();
-        let mut by_rule: HashMap<usize, V> = HashMap::new();
-        let mut vertices: Vec<&V> = effects.keys().collect();
-        vertices.sort();
-        for v in vertices {
-            let class = self.g.class_of(*v);
-            for (rule, _) in effects[v].iter().filter(|(_, flags)| flags & can::CLASS != 0) {
-                let first = *by_rule.entry(*rule).or_insert(class);
-                union(&mut parent, first, class);
-            }
-        }
+        let mut parent: HashMap<Part, Part> = HashMap::new();
+        let mut union = |a: Part, b: Part| {
+            let (a, b) = (find(&mut parent, &a), find(&mut parent, &b));
+            parent.insert(a, b);
+        };
+        let mut fed = Vec::new();
         for v in self.g.vertices() {
             for operand in &self.g.vertex(v).as_operands {
-                union(&mut parent, self.g.class_of(v), self.g.class_of(*operand));
+                self.link_trees(*operand, v, &mut fed);
             }
         }
-        let classes: Vec<V> = parent.keys().copied().collect();
-        classes.into_iter().map(|class| (class, find(&mut parent, class))).filter(|(c, root)| c != root).collect()
+        for (a, b) in reaches.iter().flat_map(|reach| &reach.links).chain(&fed) {
+            union(part(a), part(b));
+        }
+        for reach in reaches.iter().filter(|reach| reach.loose) {
+            let mut classes = reach.marks.iter().filter(|(_, flags)| *flags & can::CLASS != 0).map(|(v, _)| self.g.class_of(*v));
+            let Some(first) = classes.next() else {
+                continue;
+            };
+            for class in classes {
+                union(Part::Class(first), Part::Class(class));
+            }
+        }
+        // Each class with the least class of its group.
+        let parts: Vec<Part> = parent.keys().cloned().collect();
+        let mut least: HashMap<Part, V> = HashMap::new();
+        let mut classes = Vec::new();
+        for part in parts {
+            let Part::Class(class) = part else {
+                continue;
+            };
+            let root = find(&mut parent, &Part::Class(class));
+            let least = least.entry(root.clone()).or_insert(class);
+            *least = (*least).min(class);
+            classes.push((class, root));
+        }
+        classes.into_iter().map(|(class, root)| (class, least[&root])).filter(|(class, least)| class != least).collect()
     }
 }

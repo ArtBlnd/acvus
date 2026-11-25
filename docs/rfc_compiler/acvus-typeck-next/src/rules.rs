@@ -24,8 +24,7 @@ pub enum Rule {
     /// settled of the argument.
     Convert { arg: V, param: V, site: Site },
     /// S8, with the check of B8-2 where `param` (a parameter upper bound).
-    /// `unfolded`: the relation was itself recorded by S8.
-    Propagate { lower: V, upper: V, site: Site, param: bool, unfolded: bool },
+    Propagate { lower: V, upper: V, site: Site, param: bool },
     /// §1.2 target connection, in every place the definition connects
     /// (B3, B8-1, B8-3, P3, S8). It reads no property of the argument
     /// (B8-1); which relation it records depends on whether the target has
@@ -33,13 +32,13 @@ pub enum Rule {
     /// once recorded is not taken back (G2), so the connection is made
     /// when no pending rule can merge the target any more — the reason
     /// S3-3 gives for reading "no constructor".
-    /// `conversions`: the root of a call argument (B8-2). `unfolded`: S8
-    /// is what connects.
-    Connect { arg: V, param: V, site: Site, conversions: bool, unfolded: bool },
+    /// `conversions`: the root of a call argument (B8-2).
+    Connect { arg: V, param: V, site: Site, conversions: bool },
     /// B7.
     Select { name: String, args: Vec<V>, result: V, site: Site, scope: ScopeId },
-    /// B6, method call.
-    Receiver { name: String, receiver: V, args: Vec<V>, result: V, site: Site, scope: ScopeId },
+    /// B6, method call. `value`: the receiver as it is; `receiver`: the
+    /// place a reference to it has as its target (`ir::Op::Method`).
+    Receiver { name: String, receiver: V, value: V, args: Vec<V>, result: V, site: Site, scope: ScopeId },
     /// B6, field access.
     Field { object: V, field: String, place: V, assigns: Vec<(V, Site)>, site: Site, inside: Option<String> },
     /// P1-3 against P3: what kind of callee a value is.
@@ -222,15 +221,56 @@ impl Solver<'_> {
         self.g.class_members(v).into_iter().any(open_type)
     }
 
+    /// Whether the class of `v` can still come to have the scheme as its
+    /// constructor: a class with a source of another constructor has that
+    /// one or is in conflict, whatever is added to it (S3-1, S3-2).
+    pub fn ctor_may_be_scheme(&self, v: V) -> bool {
+        let scheme = ClassCtor::Has(Ctor::Scheme);
+        match self.g.ctor(v) {
+            Some(settled) => *settled == scheme,
+            None => self.g.ctor_so_far(v).is_none_or(|so_far| *so_far == scheme),
+        }
+    }
+
     /// Whether the decision of `v` can still be a set of closures: its
-    /// written head is one, or it has none and its class has not been
-    /// settled to another constructor or to none.
+    /// written head is one, or it has none, it is no type vertex (§1.2:
+    /// one holds types alone, and stays one), its class has not been
+    /// settled to another constructor or to none, and no type comes to it
+    /// (`takes_a_type`).
     pub fn may_be_scheme(&self, v: V) -> bool {
         match self.g.written_head(v) {
             Some(head) => head.closures().is_some(),
-            None => !matches!(self.g.ctor(v), Some(ClassCtor::Has(c)) if *c != Ctor::Scheme)
-                && self.g.ctor(v) != Some(&ClassCtor::Absent),
+            None => {
+                self.g.kind(v) == Kind::Scheme
+                    && !matches!(self.g.ctor(v), Some(ClassCtor::Has(c)) if *c != Ctor::Scheme)
+                    && self.g.ctor(v) != Some(&ClassCtor::Absent)
+                    && !self.takes_a_type(v, &mut Vec::new())
+            }
         }
+    }
+
+    /// Whether the decision of `v` is settled to be no set of closures by
+    /// what there is: its own written head or decision is a type or a
+    /// rejection, or that of a vertex it has as a general lower bound or
+    /// as an `as _` operand, at any remove — the join of a type with
+    /// anything is that type's or none (T2), and a failed input is
+    /// absorbed (S4). Relations and heads are only added (G2), so this
+    /// stays true once it is.
+    fn takes_a_type(&self, v: V, seen: &mut Vec<V>) -> bool {
+        let v = self.g.find(v);
+        if seen.contains(&v) {
+            return false;
+        }
+        seen.push(v);
+        let data = self.g.vertex(v);
+        let a_type = |head: &Head| head.ctor().is_some_and(Ctor::is_type);
+        let own = match (data.written.first(), data.decision.get()) {
+            (Some((head, _)), _) | (None, Some(Decision::Head(head, _))) => a_type(head),
+            (None, Some(Decision::Rejected)) => true,
+            (None, None) => false,
+        };
+        let mut from = data.lowers.iter().map(|edge| edge.other).chain(data.as_operands.iter().copied());
+        own || from.any(|from| self.takes_a_type(from, seen))
     }
 
     /// P5: the parameter and result vertices of a function of the
@@ -273,6 +313,32 @@ impl Solver<'_> {
         (self.candidates(name), on_rigid)
     }
 
+    /// B1-1, B8-2: the length of the array the grade settled to go through
+    /// the slice signature under the parameter reference `upper` — for the
+    /// argument reference itself, or for a vertex that has it as a general
+    /// lower bound: the type parameter of the slice signature one position
+    /// above stands for the elements there (S8), at any depth.
+    fn settled_slice(&self, lower: V, upper: V) -> Option<u64> {
+        let (lower, upper) = (self.g.find(lower), self.g.find(upper));
+        let mut below = vec![lower];
+        let mut next = 0;
+        while let Some(at) = below.get(next).copied() {
+            next += 1;
+            for edge in &self.g.vertex(at).lowers {
+                let from = self.g.find(edge.other);
+                if !below.contains(&from) {
+                    below.push(from);
+                }
+            }
+        }
+        let settled = |((a, p), n): (&(V, V), &u64)| {
+            (self.g.find(*p) == upper && below.contains(&self.g.find(*a))).then_some(*n)
+        };
+        // Arrays of two lengths under one parameter are no one array.
+        let lengths: BTreeSet<u64> = self.slices.iter().filter_map(settled).collect();
+        lengths.first().copied().filter(|_| lengths.len() == 1)
+    }
+
     /// The head a signature writes at the root of a type, `None` for a
     /// type parameter and for `_`.
     pub fn sig_head(&self, sig: &Sig, ty: &Ty) -> Option<Head> {
@@ -301,19 +367,27 @@ impl Solver<'_> {
     /// same reading every conditional rule has under S9-2 — and `Any`
     /// elsewhere.
     ///
-    /// The walk ends because types are finite trees: a vertex on a cycle
-    /// S7 rejected is `Any` — nothing is settled of a type that is not
-    /// finite — and every other chain of child vertices ends.
+    /// The walk ends because types are finite trees: a vertex met again
+    /// below itself is `Any` — nothing is settled of a type that is not
+    /// finite (S7) — and every other chain of child vertices ends.
     fn settled_term(&self, reader: &Reader, v: V) -> Term {
-        if self.on_cycle(v) {
+        self.settled_term_below(reader, v, &mut Vec::new())
+    }
+
+    fn settled_term_below(&self, reader: &Reader, v: V, above: &mut Vec<V>) -> Term {
+        let v = self.g.find(v);
+        if above.contains(&v) {
             return Term::Any(Vec::new());
         }
         let domains = || self.g.vertex(v).domains.iter().map(|(d, _)| d.clone()).collect();
-        let below = |positions: Vec<Position>| -> BTreeMap<Position, Term> {
-            positions
+        let mut below = |positions: Vec<Position>| -> BTreeMap<Position, Term> {
+            above.push(v);
+            let terms = positions
                 .into_iter()
-                .filter_map(|k| self.g.existing_child(v, &k).map(|c| (k, self.settled_term(reader, c))))
-                .collect()
+                .filter_map(|k| self.g.existing_child(v, &k).map(|c| (k, self.settled_term_below(reader, c, above))))
+                .collect();
+            above.pop();
+            terms
         };
         if let Some(Decision::Head(head, _)) = self.g.decision(v) {
             return Term::node(head, below(head.positions()));
@@ -332,16 +406,24 @@ impl Solver<'_> {
         }
     }
 
-    /// The written heads below a parameter vertex.
+    /// The written heads below a parameter vertex; one met again below
+    /// itself writes no finite type (S7).
     fn written_term(&self, reader: &Reader, p: V) -> Term {
-        let Some(head) = reader.written_head(p).filter(|_| !self.on_cycle(p)) else {
+        self.written_term_below(reader, p, &mut Vec::new())
+    }
+
+    fn written_term_below(&self, reader: &Reader, p: V, above: &mut Vec<V>) -> Term {
+        let p = self.g.find(p);
+        let Some(head) = reader.written_head(p).filter(|_| !above.contains(&p)) else {
             return Term::Any(Vec::new());
         };
+        above.push(p);
         let children = head
             .positions()
             .into_iter()
-            .filter_map(|k| self.g.existing_child(p, &k).map(|c| (k, self.written_term(reader, c))))
+            .filter_map(|k| self.g.existing_child(p, &k).map(|c| (k, self.written_term_below(reader, c, above))))
             .collect();
+        above.pop();
         Term::node(head, children)
     }
 
@@ -406,6 +488,8 @@ impl Solver<'_> {
 
     /// B8-2: whether exact match or coercion can hold, from the
     /// constructors of the argument at the parameter's written positions.
+    /// `above`: the parameter vertices the walk came down through.
+    #[allow(clippy::too_many_arguments)]
     fn direct_can_hold(
         &self,
         reader: &Reader,
@@ -414,10 +498,12 @@ impl Solver<'_> {
         below_ref: bool,
         absorbed: &mut bool,
         slices: &mut Vec<(V, V, u64)>,
+        above: &mut Vec<V>,
     ) -> Truth {
-        // A parameter on a cycle S7 rejected writes no finite type to
-        // compare with.
-        let Some(head) = reader.written_head(p).filter(|_| !self.on_cycle(p)).cloned() else {
+        let p = self.g.find(p);
+        // A parameter met again below itself writes no finite type to
+        // compare with (S7).
+        let Some(head) = reader.written_head(p).filter(|_| !above.contains(&p)).cloned() else {
             return Truth::True;
         };
         let ctor = match reader.ctor(a) {
@@ -456,7 +542,10 @@ impl Solver<'_> {
                     if let (true, true, Some(ClassCtor::Has(Ctor::Array(n)))) = (ctor == Ctor::Ref, slice, reader.ctor(ak)) {
                         slices.push((self.g.find(a), self.g.find(p), n));
                     }
-                    self.direct_can_hold(reader, ak, pk, ctor == Ctor::Ref, absorbed, slices)
+                    above.push(p);
+                    let truth = self.direct_can_hold(reader, ak, pk, ctor == Ctor::Ref, absorbed, slices, above);
+                    above.pop();
+                    truth
                 }
                 None => Truth::Unknown,
             };
@@ -604,7 +693,8 @@ impl Solver<'_> {
             Rule::Grade { arg, param, .. } => {
                 let mut absorbed = false;
                 let mut slices = Vec::new();
-                let direct = self.direct_can_hold(reader, *arg, *param, false, &mut absorbed, &mut slices);
+                let direct =
+                    self.direct_can_hold(reader, *arg, *param, false, &mut absorbed, &mut slices, &mut Vec::new());
                 if absorbed {
                     return Eval::Absorb;
                 }
@@ -657,15 +747,7 @@ impl Solver<'_> {
                     }
                 }
             }
-            Rule::Propagate { lower, upper, param, unfolded, .. } => {
-                // S7: a cycle has no finite type. S8 does not go on
-                // unfolding along one: not a relation it recorded itself
-                // from a child it made itself. A vertex the program gave is
-                // propagated from whether or not its cycle is closed yet.
-                let on_cycle = |v: &V| self.occurs.iter().any(|o| self.g.find(*o) == self.g.find(*v));
-                if *unfolded && self.g.vertex(*lower).derived && (on_cycle(lower) || on_cycle(upper)) {
-                    return Eval::Absorb;
-                }
+            Rule::Propagate { lower, upper, param, .. } => {
                 let (a, b) = (reader.decision(*lower), reader.decision(*upper));
                 let (Some(a), Some(b)) = (a, b) else {
                     return Eval::Blocked;
@@ -676,7 +758,7 @@ impl Solver<'_> {
                 // B1-1: whether the reference goes through the slice
                 // signature was settled with the grade of the boundary
                 // (B8-2). S8 reads the two decisions and nothing else.
-                let array = self.slices.get(&(self.g.find(*lower), self.g.find(*upper))).copied().filter(|_| *param);
+                let array = param.then(|| self.settled_slice(*lower, *upper)).flatten();
                 Eval::Propagate { lower: a, upper: b, array }
             }
             // P1-1: "a polymorphic function scheme is passed to a type
@@ -693,6 +775,9 @@ impl Solver<'_> {
                 if let Some(head) = self.g.written_head(*arg) {
                     return Eval::Connect(head.closures().and_then(|set| self.arity(set)));
                 }
+                if !self.ctor_may_be_scheme(*arg) {
+                    return Eval::Connect(None);
+                }
                 match reader.ctor(*arg) {
                     None => unsettled(),
                     // B8-1: the connection itself depends on nothing. A
@@ -702,6 +787,9 @@ impl Solver<'_> {
                     Some(ClassCtor::Conflict) => Eval::Connect(None),
                     Some(ClassCtor::Has(Ctor::Scheme)) => match self.scheme_arity(reader, *arg) {
                         Some(arity) => Eval::Connect(Some(arity)),
+                        // S4: the argument's decision failed, and with it
+                        // the head P1-1 would have written.
+                        None if self.g.decision(*arg).is_some() => Eval::Absorb,
                         None => unsettled(),
                     },
                     Some(_) => Eval::Connect(None),

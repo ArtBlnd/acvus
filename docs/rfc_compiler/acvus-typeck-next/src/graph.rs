@@ -86,9 +86,6 @@ pub struct Vertex {
     pub full: Once<bool>,
     /// S3: the constructor of the vertex's class, as it was when settled.
     pub ctor: Once<ClassCtor>,
-    /// Created only as the child of a vertex that came to have a head, and
-    /// merged with nothing else since.
-    pub derived: bool,
 }
 
 /// What a recording operation found broken in the vertex it touched (R1:
@@ -101,7 +98,6 @@ pub enum Fault {
 #[derive(Debug, Default)]
 pub struct Graph {
     pub scopes: Scopes,
-    cut: Vec<V>,
     same: Vec<u32>,
     class: Vec<u32>,
     data: Vec<Option<Vertex>>,
@@ -140,6 +136,11 @@ impl Graph {
         self.data[root.0 as usize].as_mut().expect("a representative holds its data")
     }
 
+    /// How many vertices were ever made; the next one is `V` of this.
+    pub fn made(&self) -> u32 {
+        self.data.len() as u32
+    }
+
     pub fn vertices(&self) -> impl Iterator<Item = V> + '_ {
         (0..self.data.len() as u32).filter(|i| self.data[*i as usize].is_some()).map(V)
     }
@@ -173,7 +174,6 @@ impl Graph {
             decision: Once::new(),
             full: Once::new(),
             ctor: Once::new(),
-            derived: false,
         }));
         V(id)
     }
@@ -263,10 +263,17 @@ impl Graph {
         assert!(!read, "G2: {what} recorded on {}, decided from its upper bounds", self.site(v));
     }
 
+    /// §1.2: the head is written on `v`. The child vertices at its
+    /// positions are there from now on (§1.1) — the ones placed before, or
+    /// new ones — so that what is written below `v` can be read, and
+    /// recorded on, before `v` is decided.
     pub fn write_head(&mut self, v: V, head: Head, site: Site) {
         self.assert_undecided(v, "a written head");
         if let Some(ctor) = head.ctor() {
             self.add_ctor_source(v, ctor.clone());
+        }
+        for position in head.positions() {
+            self.child(v, position);
         }
         // Kept in one order whatever the order of writing: which of two
         // heads that differ is met first is not for the order to say (G3).
@@ -292,7 +299,6 @@ impl Graph {
         let scope = self.vertex(parent).scope;
         let site = Site::from(format!("{}.{position:?}", self.site(parent)));
         let child = self.new_vertex(Kind::Type, scope, site.clone());
-        self.vertex_mut(child).derived = true;
         self.attach(parent, position.clone(), child, site);
         child
     }
@@ -324,23 +330,14 @@ impl Graph {
     /// child the result has, however it came to have it — made for it,
     /// placed there, or shared by a merge — once the operand is decided to
     /// a head with that position.
-    ///
-    /// A vertex on a cycle S7 rejected has no finite depth to pair to:
-    /// the pairing stops there, as S8 does (G1).
     pub fn pair_as(&mut self, result: V) {
         let result = self.find(result);
-        if self.on_cycle(result) {
-            return;
-        }
         let data = self.vertex(result);
         let (operands, children) = (data.as_operands.clone(), data.children.clone());
         for operand in operands {
             let Some(Decision::Head(head, _)) = self.decision(operand).cloned() else {
                 continue;
             };
-            if self.on_cycle(operand) {
-                continue;
-            }
             for (position, child) in children.iter().filter(|(k, _)| head.positions().contains(k)) {
                 let from = self.child(operand, position.clone());
                 let paired = self.vertex(*child).as_operands.iter().any(|i| self.find(*i) == self.find(from));
@@ -361,16 +358,6 @@ impl Graph {
         }
         self.assert_undecided(v, "a demand for a type");
         self.vertex_mut(v).kind = Kind::Type;
-    }
-
-    /// S7: the vertices on the cycles rejected so far.
-    pub fn cut(&mut self, vertices: impl IntoIterator<Item = V>) {
-        self.cut.extend(vertices);
-    }
-
-    fn on_cycle(&self, v: V) -> bool {
-        let v = self.find(v);
-        self.cut.iter().any(|c| self.find(*c) == v)
     }
 
     /// S2: `a` is a general lower bound of `b`.
@@ -442,9 +429,11 @@ impl Graph {
             if let Some(scope) = self.scopes.join(into.scope, from.scope) {
                 into.scope = scope;
             }
-            into.derived &= from.derived;
             into.sites.extend(from.sites);
             into.written.extend(from.written);
+            // One order whatever the order of merging, as in `write_head`.
+            into.written.sort();
+            into.written.dedup();
             into.domains.extend(from.domains);
             into.parents.extend(from.parents);
             into.lowers.extend(from.lowers);

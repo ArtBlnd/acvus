@@ -235,7 +235,7 @@ fn the_programs_of_the_table_do_not_depend_on_the_order() {
 }
 
 /// Programs the wider search once found to depend on the order.
-const FOUND: [&str; 21] = [
+const FOUND: [&str; 27] = [
     // The conversion of `{f: a, g: b}` was judged under S9-2 over the
     // settled constructors only, so `a` read as open or as `Option`
     // according to whether its class had been settled yet.
@@ -328,6 +328,53 @@ const FOUND: [&str; 21] = [
     "let a; let b; let d; let e;
      b = if @c { &mut a } else { &d }; d = match b { f => f(a) }; d = |y| { b(y); b((y, y)); y };
      e = a(1u8)(2u8); d = |f, y| f(y); d = a as _;",
+    // A vertex on a cycle that closed later: decided before the cycle
+    // closed it was rejected for its lower bounds, decided after it was
+    // not. S6 now decides it the same either way.
+    "let a; let b; let d; let e;
+     b = |x| a = x; d = &mut a; d = |f, y| f(y); a = b(d); *b = a;",
+    // The same of the types: what S8 had unfolded along the cycle by the
+    // time it closed.
+    "let a; let b; let d; let e;
+     b = &a; want({f: a, g: b}); d = Some(b); d(b, a); b = if @c { &mut a } else { &d }; a = 1u8;",
+    // `e` merged with a `Vec` and with a slice: of its two written heads
+    // the one merged first was read as its head.
+    "let a; let b; let d; let e;
+     e = a(1u8)(2u8); push(&mut e, a); fill(&mut e);",
+    // The grade of `&mut a` did not say it could merge `a`, which the
+    // conversion after it does: `a` was decided before or after.
+    "let a; let b; let d; let e;
+     d = &mut a; e = a(1u8)(2u8); b = a; a = same(&e, &d); d = |f, y| f(y); a = b(d);",
+    // Every class a rule could record on was read as one it could unite
+    // with every other, so which closure could come to `a` followed
+    // which children there were by then.
+    "let a; let b; let d; let e;
+     want({f: a, g: b}); a = if @c { b } else { d }; d = b(a); b = e.first(); b = |x| a = x; d = pick(&mut a);",
+    // `y`, a parameter and so a type vertex, was read as able to hold a
+    // closure once its target had a head `Fn`: the rule that passes it
+    // on came to be one that could record on `b`'s result, late.
+    "let a; let b; let d; let e;
+     *b = a; a = b(d); d = |f, y| f(y); d(b, a); want({f: a, g: b});",
+];
+
+/// The same over the declarations of the third audit.
+const FOUND_STATEMENTS: [&str; 6] = [
+    // A connection of what is no scheme waited to learn whether its
+    // target stays a scheme vertex, or did not, by whether the closure
+    // that writes `a` had been instantiated.
+    "each(&e, |m6| a = *m6); b = match @o { Some(n7) => n7, None => a }; b = E::A(a);",
+    // The result of `(a, d) as _` was read as able to hold the closure
+    // that captures `a`.
+    "d = open(1); b = (|n6| n6) as _; d = |n4| |n5| (n4, n5, a); b = (*e.peek())(a); b = a; b = (a, d) as _;",
+    // One requirement that two calls have, each as its own declaration
+    // writes it: both were rejected for the text of the call checked first.
+    "d = show(&b); set(&mut d, E::B); d = open(1); b = Some(a); pr(a);",
+    // A scheme by its class whose decision failed: the connection that
+    // asks for its arity waited for nothing and was never made.
+    "d = b; b = (|n6| n6) as _; b = d.peek(); b.f = 1u8;",
+    "b(d); d = b as _; d = rd(&a); b = mkc(1);",
+    // The same as the last of `FOUND`, with `n3` for `y`.
+    "a = d; b = (*e.peek())(a); b(d); d = |n3| b(n3); pr(a);",
 ];
 
 /// One more of them, with the same cause as the two before it in `FOUND`.
@@ -344,6 +391,9 @@ fn the_programs_once_found_to_depend_on_the_order_do_not() {
         assert_order_independent(&format!("{DECLS}{program}"), 64);
     }
     assert_order_independent(&format!("{DECLS}{FOUND_LONG}"), 4);
+    for program in FOUND_STATEMENTS {
+        assert_order_independent(&format!("{STATEMENT_DECLS}let a; let b; let d; let e;\n{program}"), 64);
+    }
 }
 
 /// G1: a type that returns itself through `as _` — `T = Fn(a) -> T'`

@@ -70,13 +70,10 @@ pub fn components(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
 }
 
 impl Solver<'_> {
-    /// S7: in the graph of height-preserving edges and child edges, no
-    /// strongly connected component holds a child edge. A cycle is found
-    /// as soon as it exists, and S8 stops unfolding along it at once; with
-    /// `report`, at the end of the solve, each cycle is rejected under the
-    /// names its vertices have then (merging renames them, and G3 asks
-    /// for one name).
-    pub fn occurs_check(&mut self, report: bool) {
+    /// S7: in the graph of height-preserving edges and child edges, the
+    /// strongly connected components that hold a child edge — the vertices
+    /// of each, and what its edges came from.
+    pub fn cycles(&self) -> Vec<(Vec<V>, Vec<Site>)> {
         let vertices: Vec<V> = self.g.vertices().collect();
         let index: HashMap<V, usize> = vertices.iter().enumerate().map(|(i, v)| (*v, i)).collect();
         let at = |v: V| index[&self.g.find(v)];
@@ -88,13 +85,7 @@ impl Solver<'_> {
             edges.extend(data.lowers.iter().map(|e| (at(e.other), to, false, e.site.clone())));
             edges.extend(data.as_operands.iter().map(|i| (at(*i), to, false, self.g.site(*v))));
             edges.extend(data.children.values().map(|c| (at(*c), to, true, self.g.site(*c))));
-            // A vertex whose lower bounds join to `!`, or that has none,
-            // takes its head from its parameter upper bounds.
-            let bottom = |a: V| {
-                self.g.find(a) == *v || self.g.decision(a).and_then(Decision::head) == Some(&crate::order::Head::Bottom)
-            };
-            let no_lower = data.lowers.iter().all(|e| bottom(e.other)) && data.as_operands.iter().all(|i| bottom(*i));
-            if data.written.is_empty() && no_lower {
+            if self.takes_from_uppers(*v) {
                 edges.extend(data.param_uppers.iter().map(|e| (at(e.other), to, false, e.site.clone())));
             }
         }
@@ -102,30 +93,25 @@ impl Solver<'_> {
         for (from, to, _, _) in &edges {
             successors[*from].push(*to);
         }
+        let mut cycles = Vec::new();
         for component in components(&successors) {
             let members: BTreeSet<usize> = component.iter().copied().collect();
-            let inside: Vec<&(usize, usize, bool, Site)> =
-                edges.iter().filter(|(f, t, _, _)| members.contains(f) && members.contains(t)).collect();
-            if !inside.iter().any(|(_, _, child, _)| *child) {
-                continue;
+            let inside = || edges.iter().filter(|(f, t, _, _)| members.contains(f) && members.contains(t));
+            if inside().any(|(_, _, child, _)| *child) {
+                let because = inside().map(|(_, _, _, site)| site.clone()).collect();
+                cycles.push((component.iter().map(|i| vertices[*i]).collect(), because));
             }
-            // The cycle is named by the vertices the program gave; the
-            // children S8 had unfolded along it by now are left out, since
-            // how far S8 got is a matter of order (G3).
-            let given = |i: &usize| !self.g.vertex(vertices[*i]).derived;
-            if report {
-                let at: Vec<Site> = component.iter().filter(|i| given(i)).map(|i| self.g.site(vertices[*i])).collect();
-                let because: Vec<Site> = inside
-                    .iter()
-                    .filter(|(from, to, _, _)| given(from) && given(to))
-                    .map(|(_, _, _, site)| site.clone())
-                    .collect();
-                self.reject(Cause::Occurs, at, because);
-            }
-            // S8 does not unfold along the cycle (see `evaluate`), which is
-            // what keeps the graph finite (G1).
-            self.occurs.extend(component.iter().map(|i| vertices[*i]));
-            self.g.cut(component.iter().map(|i| vertices[*i]));
+        }
+        cycles
+    }
+
+    /// S7, R1: each cycle of the graph as it stands at the end is rejected
+    /// at its vertices, for the relations that make it.
+    pub fn reject_cycles(&mut self) {
+        for (members, because) in self.cycles() {
+            let at: Vec<Site> = members.iter().map(|v| self.g.site(*v)).collect();
+            self.reject(Cause::Occurs, at, because);
+            self.occurs.extend(members);
         }
     }
 
@@ -165,6 +151,9 @@ impl Solver<'_> {
             .iter()
             .map(|ds| ds.iter().filter_map(|(n, _)| index.get(n).copied()).collect())
             .collect();
+        // S7 is read of the graph the stall left, the same for every
+        // component judged at it.
+        let endless: BTreeSet<V> = self.cycles().into_iter().flat_map(|(members, _)| members).collect();
         let mut judged = false;
         for component in components(&successors) {
             let members: BTreeSet<usize> = component.iter().copied().collect();
@@ -174,8 +163,6 @@ impl Solver<'_> {
                 continue;
             }
             judged = true;
-            // A component judged before this one may have recorded a cycle.
-            self.occurs_check(false);
             let inside = |i: usize| {
                 deps[i].iter().filter_map(|(n, kind)| {
                     index.get(n).filter(|j| members.contains(j)).map(|j| (*j, *kind))
@@ -192,10 +179,10 @@ impl Solver<'_> {
             }
             // After S9-2: a conditional rule that settles may be the one
             // that merges a connection's target.
-            if self.connect_within(&component, &nodes) {
+            if self.connect_within(&component, &nodes, blocked) {
                 continue;
             }
-            self.reject_component(&component, &nodes, blocked);
+            self.reject_component(&component, &nodes, blocked, &endless);
         }
         assert!(judged, "S5: a state with no step has a closed cycle of dependencies");
     }
@@ -204,8 +191,15 @@ impl Solver<'_> {
     /// target. Where each of those in turn waits on the connection, the
     /// target cannot be merged before the connection is made: whether it
     /// has a written head is what it is now.
-    fn connect_within(&mut self, component: &[usize], nodes: &[Node]) -> bool {
-        let connections: Vec<usize> = component
+    ///
+    /// A connection of a scheme that waits to learn whether its target is
+    /// a type vertex (`Solver::kind_waits`) goes on waiting where another
+    /// of the component does not: that one is what may bring a type
+    /// vertex below the target, and made first it leaves the target to
+    /// become one (S9-1) before the scheme is passed (P1-1). Made
+    /// together, the scheme would be a lower bound of a type vertex.
+    fn connect_within(&mut self, component: &[usize], nodes: &[Node], blocked: &HashMap<usize, Blocked>) -> bool {
+        let all: Vec<usize> = component
             .iter()
             .filter_map(|i| match nodes[*i] {
                 Node::Rule(id) if matches!(self.rules[id].as_ref()?.rule, crate::rules::Rule::Connect { .. }) => {
@@ -214,6 +208,11 @@ impl Solver<'_> {
                 _ => None,
             })
             .collect();
+        let settled_kind = |id: &usize| !blocked.get(id).is_some_and(|b| b.for_kind);
+        let connections: Vec<usize> = match all.iter().any(settled_kind) {
+            true => all.into_iter().filter(settled_kind).collect(),
+            false => all,
+        };
         // Each is read first — over what is settled, as under S9-2 — and
         // the heads P1-1 writes are written before any is applied, so that
         // every connection of the component sees the same heads (G3).
@@ -459,12 +458,12 @@ impl Solver<'_> {
         any
     }
 
-    /// Whether `v` is on a cycle S7 rejected, or below a vertex that is.
-    fn below_a_cycle(&self, v: V) -> bool {
+    /// Whether `v` is on a cycle of S7, or below a vertex that is.
+    fn below_a_cycle(&self, v: V, cyclic: &BTreeSet<V>) -> bool {
         let mut seen = BTreeSet::new();
         let mut work = vec![self.g.find(v)];
         while let Some(at) = work.pop() {
-            if self.occurs.iter().any(|o| self.g.find(*o) == at) {
+            if cyclic.contains(&at) {
                 return true;
             }
             if seen.insert(at) {
@@ -475,14 +474,20 @@ impl Solver<'_> {
     }
 
     /// S9-3: the component is rejected, and each of its members fails.
-    /// S4: a component that waits on a vertex S7 already rejected fails
-    /// without a rejection of its own.
-    fn reject_component(&mut self, component: &[usize], nodes: &[Node], blocked: &HashMap<usize, Blocked>) {
+    /// S4: a component that waits on a vertex with no finite type (S7,
+    /// `cyclic`) fails without a rejection of its own.
+    fn reject_component(
+        &mut self,
+        component: &[usize],
+        nodes: &[Node],
+        blocked: &HashMap<usize, Blocked>,
+        cyclic: &BTreeSet<V>,
+    ) {
         let absorbed = component.iter().any(|i| match nodes[*i] {
-            Node::Dec(v) | Node::Full(v) => self.below_a_cycle(v),
+            Node::Dec(v) | Node::Full(v) => self.below_a_cycle(v, cyclic),
             Node::Ctor(_) => false,
             Node::Rule(id) => blocked[&id].read.iter().any(|p| match p {
-                Prop::Ctor(v) | Prop::Dec(v) | Prop::Full(v) => self.below_a_cycle(*v),
+                Prop::Ctor(v) | Prop::Dec(v) | Prop::Full(v) => self.below_a_cycle(*v, cyclic),
             }),
         });
         let mut sites: Vec<Site> = Vec::new();

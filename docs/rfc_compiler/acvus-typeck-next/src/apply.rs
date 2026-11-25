@@ -11,7 +11,7 @@ use crate::ir::{BodyId, Op, Shape, Spec, Tv};
 use crate::order::{ClosureId, Ctor, Head, Index, Position, RefKind, ScopeId, Variance};
 use crate::reject::Cause;
 use crate::rules::{CalleeAlt, Eval, FieldAlt, GradeAlt, Rule, TryAlt};
-use crate::solve::{Active, Chain, Closure, Instance, Node, Pending, Solver};
+use crate::solve::{Active, Chain, Closure, Instance, Node, Pending, Requirement, Solver};
 
 /// The vertices a signature's type parameters stand for in one
 /// instantiation (§1.3).
@@ -41,7 +41,7 @@ impl TyEnv {
     }
 }
 
-type Context<'c> = (&'c Chain, &'c Option<(Site, Site)>);
+type Context<'c> = (&'c Chain, &'c Option<Rc<Requirement>>);
 
 impl Solver<'_> {
     // ---- recording relations -------------------------------------------
@@ -54,15 +54,15 @@ impl Solver<'_> {
     }
 
     /// S2, and the S8 rule that belongs to the relation.
-    fn lower(&mut self, a: V, b: V, site: &Site, unfolded: bool, context: Context) {
+    fn lower(&mut self, a: V, b: V, site: &Site, context: Context) {
         self.g.record_lower(a, b, site.clone());
-        let rule = Rule::Propagate { lower: a, upper: b, site: site.clone(), param: false, unfolded };
+        let rule = Rule::Propagate { lower: a, upper: b, site: site.clone(), param: false };
         self.spawn(rule, context);
     }
 
-    pub fn param_upper(&mut self, a: V, p: V, site: &Site, unfolded: bool, context: Context) {
+    pub fn param_upper(&mut self, a: V, p: V, site: &Site, context: Context) {
         self.g.record_param_upper(a, p, site.clone());
-        let rule = Rule::Propagate { lower: a, upper: p, site: site.clone(), param: true, unfolded };
+        let rule = Rule::Propagate { lower: a, upper: p, site: site.clone(), param: true };
         // R1: where no boundary is being worked below, this is one.
         let outer = self.boundary;
         self.boundary = outer.or(Some((a, p)));
@@ -74,23 +74,13 @@ impl Solver<'_> {
     /// `conversions` is true at the root of a call argument (B8-2), false
     /// where B5 connects.
     pub fn connect(&mut self, a: V, p: V, site: &Site, conversions: bool, context: Context) {
-        let rule = Rule::Connect { arg: a, param: p, site: site.clone(), conversions, unfolded: false };
+        let rule = Rule::Connect { arg: a, param: p, site: site.clone(), conversions };
         self.spawn(rule, context);
     }
 
     /// The two cases of §1.2, read now. `arity`: P1-1 makes the target a
     /// vertex with the head `Fn` first.
-    #[allow(clippy::too_many_arguments)]
-    fn connect_now(
-        &mut self,
-        a: V,
-        p: V,
-        site: &Site,
-        conversions: bool,
-        unfolded: bool,
-        arity: Option<usize>,
-        context: Context,
-    ) {
+    fn connect_now(&mut self, a: V, p: V, site: &Site, conversions: bool, arity: Option<usize>, context: Context) {
         // Each scheme writes the head it asks for: schemes of two
         // arities leave two written heads, which S6 rejects at the vertex
         // whichever came first.
@@ -101,12 +91,12 @@ impl Solver<'_> {
             }
         }
         if !self.g.is_written(p) {
-            return self.lower(a, p, site, unfolded, context);
+            return self.lower(a, p, site, context);
         }
         if conversions {
             self.spawn(Rule::Grade { arg: a, param: p, site: site.clone() }, context);
         } else {
-            self.param_upper(a, p, site, unfolded, context);
+            self.param_upper(a, p, site, context);
         }
     }
 
@@ -114,10 +104,11 @@ impl Solver<'_> {
 
     fn written_vertex(&mut self, head: Head, children: Vec<(Position, V)>, scope: ScopeId, site: &Site) -> V {
         let v = self.g.new_vertex(Kind::Type, scope, site.clone());
-        self.g.write_head(v, head, site.clone());
         for (position, child) in children {
             self.g.set_child(v, position, child);
         }
+        self.g.write_head(v, head.clone(), site.clone());
+        self.declared_payloads(v, &head);
         v
     }
 
@@ -206,10 +197,11 @@ impl Solver<'_> {
             Shape::Plain => self.g.new_vertex(spec.kind, spec.scope, spec.site.clone()),
             Shape::Head(head, children) => {
                 let v = self.g.new_vertex(spec.kind, spec.scope, spec.site.clone());
-                self.g.write_head(v, head.clone(), spec.site.clone());
                 for (position, child) in children {
                     self.g.set_child(v, position.clone(), env[child]);
                 }
+                self.g.write_head(v, head.clone(), spec.site.clone());
+                self.declared_payloads(v, head);
                 v
             }
             Shape::Ty(ty) => self.build_ty(ty, &mut TyEnv::default(), spec.scope, &spec.site),
@@ -252,10 +244,10 @@ impl Solver<'_> {
             if this.g.kind(env[tv]) != Kind::Type {
                 return;
             }
-            this.g.write_head(env[tv], Head::of(Ctor::Fn(*arity)), site.clone());
             for (position, child) in children {
                 this.g.set_child(env[tv], position.clone(), env[child]);
             }
+            this.g.write_head(env[tv], Head::of(Ctor::Fn(*arity)), site.clone());
         };
         // First the vertices that stand alone and the heads P1-1 writes on
         // them, so that no order of statements meets one without its head.
@@ -292,10 +284,11 @@ impl Solver<'_> {
                     };
                     self.spawn(rule, context);
                 }
-                Op::Method { name, receiver, args, result, site, scope } => {
+                Op::Method { name, receiver, value, args, result, site, scope } => {
                     let rule = Rule::Receiver {
                         name: name.clone(),
                         receiver: env[receiver],
+                        value: env[value],
                         args: args.iter().map(|a| env[a]).collect(),
                         result: env[result],
                         site: site.clone(),
@@ -460,7 +453,9 @@ impl Solver<'_> {
         let (argument, parameter) = self.boundary.unwrap_or((lower, upper));
         let types = [self.g.site(argument), self.g.site(parameter)];
         match context.1 {
-            Some((call, req)) => self.reject(Cause::Requirement, [call.clone()], [req.clone()]),
+            Some(requirement) => {
+                self.unmet.insert(requirement.clone());
+            }
             None if self.in_named_call && self.on_rigid(lower) => {
                 self.reject(Cause::Requirement, [site.clone()], types)
             }
@@ -523,9 +518,7 @@ impl Solver<'_> {
             let (ak, bk) = (self.g.child(lower, position.clone()), self.g.child(upper, position));
             match b.variance() {
                 Variance::Covariant => {
-                    let rule =
-                        Rule::Connect { arg: ak, param: bk, site: site.clone(), conversions: false, unfolded: true };
-                    self.spawn(rule, context)
+                    self.spawn(Rule::Connect { arg: ak, param: bk, site: site.clone(), conversions: false }, context)
                 }
                 Variance::Invariant => self.g.merge(ak, bk),
             }
@@ -538,8 +531,8 @@ impl Solver<'_> {
     fn through_slice_signature(&mut self, arg: V, upper: V, n: u64, kind: RefKind, site: &Site, context: Context) {
         let scope = self.g.vertex(arg).scope;
         let (param, result) = self.slice_signature(n, kind, scope, site);
-        self.param_upper(arg, param, site, false, context);
-        self.param_upper(result, upper, site, false, context);
+        self.param_upper(arg, param, site, context);
+        self.param_upper(result, upper, site, context);
     }
 
     /// An instance of `(&[T; n]) -> &[T]` or of its `&mut` form: its
@@ -647,8 +640,11 @@ impl Solver<'_> {
                     _ => false,
                 };
                 match &requirement {
-                    // R1: an unmet requirement is rejected at the call.
-                    Some((call, req)) => self.reject(Cause::Requirement, [call.clone()], [req.clone()]),
+                    // R1: an unmet requirement is rejected at each call
+                    // that has it (`reject_unmet`).
+                    Some(requirement) => {
+                        self.unmet.insert(requirement.clone());
+                    }
                     None if on_rigid && matches!(cause, Cause::NoAlternative | Cause::NotAssignable) => {
                         self.reject(Cause::Requirement, [site], because)
                     }
@@ -660,12 +656,12 @@ impl Solver<'_> {
                     for (a, p, n) in slices {
                         self.slices.insert((self.g.find(a), self.g.find(p)), n);
                     }
-                    self.param_upper(arg, param, &site, false, context)
+                    self.param_upper(arg, param, &site, context)
                 }
                 GradeAlt::Conversion => self.spawn(Rule::Convert { arg, param, site }, context),
             },
-            (Rule::Connect { arg, param, site, conversions, unfolded }, Eval::Connect(arity)) => {
-                self.connect_now(arg, param, &site, conversions, unfolded, arity, context);
+            (Rule::Connect { arg, param, site, conversions }, Eval::Connect(arity)) => {
+                self.connect_now(arg, param, &site, conversions, arity, context);
             }
             (Rule::Convert { arg, param, site }, Eval::Convert(path)) => {
                 // B2: the instances of the signatures on the path, composed:
@@ -677,17 +673,17 @@ impl Solver<'_> {
                 let mut at = arg;
                 if let Some(coercion) = path.coercion {
                     let (from, to) = self.coercion_signature(arg, coercion, &site);
-                    self.param_upper(at, from, &site, false, context);
+                    self.param_upper(at, from, &site, context);
                     at = to;
                 }
                 for sig in &path.steps {
                     let mut env = TyEnv::of(sig);
                     let from = self.build_ty(&sig.params[0], &mut env, scope, &sig.text);
                     let to = self.build_ty(&sig.ret, &mut env, scope, &sig.text);
-                    self.param_upper(at, from, &site, false, context);
+                    self.param_upper(at, from, &site, context);
                     at = to;
                 }
-                self.param_upper(at, param, &site, false, context);
+                self.param_upper(at, param, &site, context);
             }
             (Rule::Propagate { lower, upper, site, param, .. }, Eval::Propagate { lower: a, upper: b, array }) => {
                 self.propagate((lower, upper, param), (a, b), array, &site, context);
@@ -709,18 +705,18 @@ impl Solver<'_> {
                     None => self.call_signature(&sig, &args, result, &site, scope, context),
                 }
             }
-            (Rule::Receiver { name, receiver, args, result, site, scope }, Eval::Receiver(chosen)) => {
+            (Rule::Receiver { name, receiver, value, args, result, site, scope }, Eval::Receiver(chosen)) => {
                 let adjusted = match chosen.into_inner() {
-                    None => receiver,
+                    None => value,
                     Some(kind) => {
                         let (at, text) = (self.g.vertex(receiver).scope, self.g.site(receiver));
                         let amp = if kind == RefKind::Mut { "&mut " } else { "&" };
                         let v = self.g.new_vertex(Kind::Scheme, at, format!("{amp}({text})").into());
-                        self.g.write_head(v, Head::reference(kind), site.clone());
                         // §1.2: the target of the reference is a child
                         // vertex, and so a type vertex.
                         self.g.demand_type(receiver);
                         self.g.set_child(v, Position::Target, receiver);
+                        self.g.write_head(v, Head::reference(kind), site.clone());
                         v
                     }
                 };
@@ -757,7 +753,7 @@ impl Solver<'_> {
                     let any = self.g.new_vertex(Kind::Type, scope, site.clone());
                     let record = Head::names(Ctor::Record, [field]);
                     let upper = self.written_vertex(record, vec![(position.clone(), any)], scope, &site);
-                    self.param_upper(at, upper, &site, false, context);
+                    self.param_upper(at, upper, &site, context);
                     let slot = self.g.child(at, position);
                     self.g.merge(slot, place);
                 }
@@ -817,31 +813,22 @@ impl Solver<'_> {
                 let arg = self.written_vertex(Head::of(Ctor::Result), children, scope, &site);
                 self.connect(arg, ret, &site, true, context);
             }
-            (Rule::Requirement { name, args, call, req, scope }, Eval::Requirement(terms)) => {
+            (Rule::Requirement { name, call, req, scope, .. }, Eval::Requirement(terms)) => {
                 // P10: a requirement is a name and argument types (§1.3);
                 // it is checked as one call with arguments of those types,
-                // and the same requirement once.
-                // The arguments of that call are the decided types, written
-                // out: what decided them — a default, an upper bound — is
-                // no part of the requirement.
-                let _ = args;
-                let args = terms.iter().map(|term| self.vertex_of(term, scope, &req)).collect();
-                // R1: where it fails, it is rejected at each call that has it.
-                let checked = self
-                    .requirements
-                    .entry((name.clone(), terms))
-                    .or_insert_with(|| crate::solve::Checked {
-                        first: call.clone(),
-                        req: req.clone(),
-                        under: requirement.as_ref().map(|(_, under)| under.clone()),
-                        calls: Vec::new(),
-                    });
-                checked.calls.push(call.clone());
-                if checked.calls.len() == 1 {
-                    let result = self.g.new_vertex(Kind::Scheme, scope, req.clone());
-                    let requirement = Some((call.clone(), req));
-                    let rule = Rule::Select { name, args, result, site: call, scope };
-                    self.spawn(rule, (&chain, &requirement));
+                // and the same requirement once. The arguments of that call
+                // are the decided types, written out: what decided them — a
+                // default, an upper bound — is no part of the requirement,
+                // and neither is which call has it.
+                let text: Site = crate::check::show_requirement(&name, &terms).into();
+                let key = Rc::new((name.clone(), terms));
+                let checked = self.requirements.entry(key.clone()).or_default();
+                checked.stands.push((requirement.clone(), call, req));
+                if checked.stands.len() == 1 {
+                    let args = key.1.iter().map(|term| self.vertex_of(term, scope, &text)).collect();
+                    let result = self.g.new_vertex(Kind::Scheme, scope, text.clone());
+                    let rule = Rule::Select { name, args, result, site: text, scope };
+                    self.spawn(rule, (&chain, &Some(key)));
                 }
             }
             (rule, eval) => unreachable!("{rule:?} does not settle on {eval:?}"),

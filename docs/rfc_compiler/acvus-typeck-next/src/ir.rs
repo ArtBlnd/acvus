@@ -55,8 +55,12 @@ pub enum Op {
     As { operand: Tv, result: Tv },
     /// B7/B8: a call of a declared name.
     Call { name: String, args: Vec<Tv>, result: Tv, site: Site, scope: ScopeId },
-    /// B6 receiver adjustment, then the call.
-    Method { name: String, receiver: Tv, args: Vec<Tv>, result: Tv, site: Site, scope: ScopeId },
+    /// B6 receiver adjustment, then the call. `value` is the vertex of the
+    /// receiver expression — the first argument where it is taken as it
+    /// is — and `receiver` the place it stands in, the target of the
+    /// reference where one is added; they are one where the expression
+    /// names a place.
+    Method { name: String, receiver: Tv, value: Tv, args: Vec<Tv>, result: Tv, site: Site, scope: ScopeId },
     /// B6 automatic dereference; `assigns` are the values assigned to the
     /// field once its place is known.
     /// `inside`: the struct whose `impl` block the access is written in.
@@ -86,8 +90,8 @@ impl Op {
             Op::Connect { arg, target, .. } => vec![*arg, *target],
             Op::As { operand, result } => vec![*operand, *result],
             Op::Call { args, result, .. } => args.iter().copied().chain([*result]).collect(),
-            Op::Method { receiver, args, result, .. } => {
-                args.iter().copied().chain([*receiver, *result]).collect()
+            Op::Method { receiver, value, args, result, .. } => {
+                args.iter().copied().chain([*receiver, *value, *result]).collect()
             }
             Op::Field { object, place, assigns, .. } => {
                 assigns.iter().map(|(a, _)| *a).chain([*object, *place]).collect()
@@ -291,7 +295,7 @@ impl Lowered {
                     Op::Apply { callee, args, .. } => args.iter().copied().chain([*callee]).collect(),
                     Op::Connect { arg, target, .. } if !scheme(target) => vec![*arg],
                     Op::Call { args, .. } => args.clone(),
-                    Op::Method { receiver, args, .. } => args.iter().copied().chain([*receiver]).collect(),
+                    Op::Method { receiver, value, args, .. } => args.iter().copied().chain([*receiver, *value]).collect(),
                     Op::Field { assigns, .. } => assigns.iter().map(|(value, _)| *value).collect(),
                     Op::Vertex(Spec { shape: Shape::Head(_, children), .. }) => children.iter().map(|(_, c)| *c).collect(),
                     _ => Vec::new(),

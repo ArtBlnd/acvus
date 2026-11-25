@@ -314,6 +314,55 @@ fn show(ty: &Ty) -> String {
     }
 }
 
+/// P10: a requirement as the call that checks it — the name over the
+/// argument types.
+pub fn show_requirement(name: &str, args: &[crate::assign::Term]) -> String {
+    use crate::assign::Term;
+    fn show(term: &Term) -> String {
+        let Term::Node { ctor, index, children } = term else {
+            return if *term == Term::Bottom { "!".into() } else { "_".into() };
+        };
+        let child = |k: Position| children.get(&k).map_or_else(|| "_".into(), show);
+        let all = || children.values().map(show).collect::<Vec<_>>().join(", ");
+        let names = || match index {
+            Some(Index::Names(names)) => names.iter().cloned().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        match ctor {
+            Ctor::Scalar(scalar) => scalar.name().into(),
+            Ctor::Ref if *index == Some(Index::Ref(RefKind::Mut)) => format!("&mut {}", child(Position::Target)),
+            Ctor::Ref => format!("&{}", child(Position::Target)),
+            Ctor::Tuple(_) => format!("({})", all()),
+            Ctor::Array(n) => format!("[{}; {n}]", child(Position::Elem)),
+            Ctor::Slice => format!("[{}]", child(Position::Elem)),
+            Ctor::AnonError => format!("Error<{}>", child(Position::Elem)),
+            Ctor::Option => format!("Option<{}>", all()),
+            Ctor::Result => {
+                format!("Result<{}, {}>", child(Position::Payload("Ok".into())), child(Position::Payload("Err".into())))
+            }
+            Ctor::Fn(n) => {
+                let params = (0..*n).map(|i| child(Position::Param(i))).collect::<Vec<_>>();
+                format!("Fn({}) -> {}", params.join(", "), child(Position::Ret))
+            }
+            Ctor::Record => {
+                let fields = names().into_iter().map(|n| format!("{n}: {}", child(Position::Field(n.clone()))));
+                format!("{{{}}}", fields.collect::<Vec<_>>().join(", "))
+            }
+            Ctor::VariantError => {
+                let variants = names().into_iter().map(|n| format!("{n}({})", child(Position::Payload(n.clone()))));
+                format!("Error{{{}}}", variants.collect::<Vec<_>>().join(", "))
+            }
+            Ctor::Enum(name) => format!("{name}{{{}}}", names().join(", ")),
+            Ctor::Struct { name, .. } | Ctor::Extern { name, .. } if children.is_empty() => name.clone(),
+            Ctor::Struct { name, .. } | Ctor::Extern { name, .. } => format!("{name}<{}>", all()),
+            Ctor::Brand(id) => format!("brand#{}", id.0),
+            Ctor::Rigid(name) => name.rsplit("::").next().unwrap_or(name).to_string(),
+            Ctor::Scheme => "closure".into(),
+        }
+    }
+    format!("{name}({})", args.iter().map(show).collect::<Vec<_>>().join(", "))
+}
+
 pub fn show_sig(sig: &Sig) -> String {
     let params = sig.params.iter().map(show).collect::<Vec<_>>().join(", ");
     let generics = match (sig.generics.is_empty(), sig.brands.is_empty()) {
