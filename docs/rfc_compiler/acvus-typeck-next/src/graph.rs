@@ -36,6 +36,15 @@ pub struct Class {
     generation: u32,
 }
 
+/// A lower-bound class (S2-1, S3) as it was when the handle was taken
+/// (`Graph::family`): good while no other lower-bound class has been made
+/// one with it, and stopping the solve when used after (`Graph::family_vertex`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Family {
+    rep: V,
+    generation: u32,
+}
+
 /// The piece of program text a vertex or relation came from.
 pub type Site = Rc<str>;
 
@@ -136,8 +145,12 @@ pub struct Graph {
     /// Per vertex: how many times the class it represents has changed —
     /// taken in another, or taken another in.
     generation: Vec<u32>,
-    /// How many times two vertices were made one.
+    /// How many times two vertices, or two lower-bound classes, were made
+    /// one.
     unions: u64,
+    /// Per vertex: how many times the lower-bound class it represents has
+    /// changed.
+    family_generation: Vec<u32>,
     class: Vec<u32>,
     data: Vec<Option<Vertex>>,
     /// What the sources of each class give so far (S3-1, S3-2).
@@ -243,6 +256,21 @@ impl Graph {
         V(at)
     }
 
+    /// The lower-bound class `v` is in, as it is now.
+    pub fn family(&self, v: V) -> Family {
+        let rep = self.class_of(v);
+        Family { rep, generation: self.family_generation[rep.0 as usize] }
+    }
+
+    /// A vertex that stands for the lower-bound class. A stale handle
+    /// stops the solve.
+    pub fn family_vertex(&self, family: Family) -> V {
+        let current = self.class_of(family.rep) == family.rep
+            && self.family_generation[family.rep.0 as usize] == family.generation;
+        assert!(current, "a stale lower-bound class handle: of {}", self.own_name(family.rep));
+        family.rep
+    }
+
     pub fn class_of(&self, v: V) -> V {
         let mut at = self.find(v).0;
         while self.class[at as usize] != at {
@@ -282,6 +310,7 @@ impl Graph {
         let id = self.data.len() as u32;
         self.same.push(id);
         self.generation.push(0);
+        self.family_generation.push(0);
         self.class.push(id);
         self.class_ctor.push(None);
         let node = self.flow.node();
@@ -383,6 +412,9 @@ impl Graph {
         if a == b {
             return;
         }
+        self.family_generation[a.0 as usize] += 1;
+        self.family_generation[b.0 as usize] += 1;
+        self.unions += 1;
         let (left, right) = (self.class_ctor[a.0 as usize].clone(), self.class_ctor[b.0 as usize].clone());
         if left.is_some() || right.is_some() {
             let settled = [a, b].map(|class| self.vertex(class).ctor.get().cloned());

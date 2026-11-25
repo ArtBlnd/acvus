@@ -665,7 +665,7 @@ impl Solver<'_> {
                 let mut out = Effects::new();
                 for reach in reaches {
                     for (v, flags) in reach.marks.into_iter().filter(|(_, flags)| *flags != 0) {
-                        out.entry(v).or_default().push((reach.rule, flags));
+                        out.entry(self.g.class(v)).or_default().push((reach.rule, flags));
                     }
                 }
                 return out;

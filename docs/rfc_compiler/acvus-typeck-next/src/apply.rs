@@ -11,7 +11,7 @@ use crate::ir::{BodyId, Op, Shape, Spec, Tv};
 use crate::order::{ClosureId, Ctor, Head, Index, Position, RefKind, ScopeId, Variance};
 use crate::reject::Cause;
 use crate::rules::{CalleeAlt, Eval, FieldAlt, GradeAlt, Rule, TryAlt};
-use crate::solve::{Active, Chain, Closure, Instance, Node, Pending, Requirement, Solver};
+use crate::solve::{Active, Chain, Closure, Instance, Pending, Requirement, Solver};
 use crate::trace::Event;
 
 /// The vertices a signature's type parameters stand for in one
@@ -760,7 +760,7 @@ impl Solver<'_> {
         self.g.log(|| Event::Applied { id, outcome: format!("{eval:?}") });
         let Pending { rule, chain, requirement, named_call, boundary } =
             self.rules[id].take().expect("only pending rules are applied");
-        *self.settled.entry(Node::Rule(id)).or_default() += 1;
+        *self.settled.entry(crate::solve::Settled::Rule(id)).or_default() += 1;
         // B8: a grade and its conversion are judged at a boundary of their
         // own, the argument against the parameter.
         self.boundary = match &rule {

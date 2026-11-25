@@ -33,7 +33,7 @@ use std::rc::Rc;
 
 use crate::assign::{Conversion, Term};
 use crate::decl::Decls;
-use crate::graph::{ClassCtor, Decision, Fault, Graph, Site, Stage, V};
+use crate::graph::{Class, ClassCtor, Decision, Family, Fault, Graph, Site, Stage, V};
 use crate::ir::{BodyId, Lowered, Tv};
 use crate::order::{ClosureId, Ctor, Head, Position, Scopes};
 use crate::reject::{Cause, Rejection};
@@ -99,7 +99,15 @@ pub enum Prop {
 /// A node of the dependency graph (S5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Node {
-    Ctor(V),
+    Ctor(Family),
+    Dec(Class),
+    Full(Class),
+    Rule(usize),
+}
+
+/// What is counted as settled (G2), by the vertex that stood for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Settled {
     Dec(V),
     Full(V),
     Rule(usize),
@@ -144,7 +152,7 @@ pub mod can {
     pub const ANY: u8 = LOWER | UPPER | MERGE | CLASS;
 }
 
-pub type Effects = HashMap<V, Vec<(usize, u8)>>;
+pub type Effects = HashMap<Class, Vec<(usize, u8)>>;
 
 /// Reads settled properties. In strict mode an unsettled one blocks the
 /// reader (S5); in partial mode it reads as unknown (S9-2).
@@ -255,7 +263,7 @@ pub struct Solver<'a> {
     pub boundary: Option<(V, V)>,
     /// How many times each decision and full decision was settled and
     /// each rule chose (G2).
-    pub settled: HashMap<Node, u32>,
+    pub settled: HashMap<Settled, u32>,
 }
 
 /// §1.3: a requirement — a function name and argument types.
@@ -350,13 +358,13 @@ impl<'a> Solver<'a> {
 
     pub fn node_of(&self, prop: &Prop) -> Node {
         match prop {
-            Prop::Ctor(v) => Node::Ctor(self.g.class_of(*v)),
-            Prop::Dec(v) => Node::Dec(self.g.find(*v)),
-            Prop::Full(v) => Node::Full(self.g.find(*v)),
+            Prop::Ctor(v) => Node::Ctor(self.g.family(*v)),
+            Prop::Dec(v) => Node::Dec(self.g.class(*v)),
+            Prop::Full(v) => Node::Full(self.g.class(*v)),
         }
     }
 
-    fn count(&mut self, node: Node) {
+    fn count(&mut self, node: Settled) {
         *self.settled.entry(node).or_default() += 1;
     }
 
@@ -370,7 +378,7 @@ impl<'a> Solver<'a> {
             self.g.generation(),
             "what a turn read of the classes is stale: vertices were made one since"
         );
-        let hits = effects.get(&self.g.find(v)).cloned().unwrap_or_default();
+        let hits = effects.get(&self.g.class(v)).cloned().unwrap_or_default();
         hits.into_iter().filter(move |(_, flags)| flags & flag != 0).map(|(rule, _)| rule)
     }
 
@@ -400,7 +408,7 @@ impl<'a> Solver<'a> {
         let data = self.g.vertex(v);
         let undecided = |other: V| {
             let other = self.g.find(other);
-            (other != v && self.g.decision(other).is_none()).then_some(Node::Dec(other))
+            (other != v && self.g.decision(other).is_none()).then_some(Node::Dec(self.g.class(other)))
         };
         let reads_uppers = data.written.is_empty() && self.lowers_are_bottom(effects, v);
         let relations = if reads_uppers { can::LOWER | can::MERGE | can::UPPER } else { can::LOWER | can::MERGE };
@@ -457,7 +465,7 @@ impl<'a> Solver<'a> {
                 below.filter(|(k, _)| matches!(k, Position::Payload(_))).any(|(_, child)| self.g.find(*child) == member)
             };
             let above = data.parents.iter().map(|p| self.g.find(*p)).filter(|p| self.g.decision(*p).is_none());
-            deps.extend(above.filter(|p| an_enum(p) && payload_of(p)).map(|p| (Node::Dec(p), DepKind::Parent)));
+            deps.extend(above.filter(|p| an_enum(p) && payload_of(p)).map(|p| (Node::Dec(self.g.class(p)), DepKind::Parent)));
             // S3: an undecided `as _` operand — the member's own, or the
             // one that will feed it once its parent's operand is decided
             // (B4, every depth).
@@ -467,7 +475,7 @@ impl<'a> Solver<'a> {
                     .iter()
                     .chain(above)
                     .filter(|i| self.g.decision(**i).is_none())
-                    .map(|i| (Node::Dec(self.g.find(*i)), DepKind::AsOperand)),
+                    .map(|i| (Node::Dec(self.g.class(*i)), DepKind::AsOperand)),
             );
         }
         deps
@@ -476,7 +484,7 @@ impl<'a> Solver<'a> {
     /// S5-4.
     pub fn full_deps(&self, v: V) -> Vec<(Node, DepKind)> {
         let Some(decision) = self.g.decision(v) else {
-            return vec![(Node::Dec(self.g.find(v)), DepKind::Child)];
+            return vec![(Node::Dec(self.g.class(v)), DepKind::Child)];
         };
         let Some(head) = decision.head() else {
             return Vec::new();
@@ -485,7 +493,7 @@ impl<'a> Solver<'a> {
             .iter()
             .filter_map(|k| self.g.existing_child(v, k))
             .filter(|c| self.g.vertex(*c).full.get().is_none())
-            .map(|c| (Node::Full(c), DepKind::Child))
+            .map(|c| (Node::Full(self.g.class(c)), DepKind::Child))
             .collect()
     }
 
@@ -575,7 +583,7 @@ impl<'a> Solver<'a> {
         // bounds come to. The rejection is the component's (`report_cycles`).
         let decision = if self.g.holds_itself(v) { Decision::Rejected } else { decision };
         self.g.decide(v, decision.clone());
-        self.count(Node::Dec(v));
+        self.count(Settled::Dec(v));
         let Decision::Head(head, _) = decision else {
             return;
         };
@@ -681,7 +689,7 @@ impl<'a> Solver<'a> {
             })
         });
         self.g.settle_full(v, ok);
-        self.count(Node::Full(self.g.find(v)));
+        self.count(Settled::Full(self.g.find(v)));
     }
 
     // ---- the loop ------------------------------------------------------
@@ -755,15 +763,15 @@ impl<'a> Solver<'a> {
         for v in self.g.vertices() {
             let class = self.g.class_of(v);
             if self.g.ctor(v).is_none() && classes.insert(class) {
-                nodes.push(Node::Ctor(class));
+                nodes.push(Node::Ctor(self.g.family(class)));
                 deps.push(self.ctor_deps(effects, class));
             }
             if self.g.decision(v).is_none() {
-                nodes.push(Node::Dec(v));
+                nodes.push(Node::Dec(self.g.class(v)));
                 deps.push(self.decision_deps(effects, blocked, v));
             }
             if self.g.vertex(v).full.get().is_none() {
-                nodes.push(Node::Full(v));
+                nodes.push(Node::Full(self.g.class(v)));
                 deps.push(self.full_deps(v));
             }
         }
@@ -831,9 +839,9 @@ impl<'a> Solver<'a> {
             for (node, deps) in nodes.iter().zip(&deps).filter(|_| !rules_ready) {
                 match node {
                     _ if !deps.is_empty() => {}
-                    Node::Ctor(class) => steps.push(Step::NoCtor(*class)),
-                    Node::Dec(v) => steps.push(Step::Decide(*v)),
-                    Node::Full(v) => steps.push(Step::Full(*v)),
+                    Node::Ctor(family) => steps.push(Step::NoCtor(self.g.family_vertex(*family))),
+                    Node::Dec(class) => steps.push(Step::Decide(self.g.vertex_of(*class))),
+                    Node::Full(class) => steps.push(Step::Full(self.g.vertex_of(*class))),
                     Node::Rule(_) => {}
                 }
             }

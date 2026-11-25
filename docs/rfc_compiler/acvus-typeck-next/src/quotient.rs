@@ -204,7 +204,7 @@ impl Solver<'_> {
             let Node::Dec(v) = nodes[*i] else {
                 continue;
             };
-            let v = self.g.find(v);
+            let v = self.g.vertex_of(v);
             let data = self.g.vertex(v);
             let bottom = |a: V| {
                 self.g.find(a) == v || self.g.decision(a).and_then(Decision::head) == Some(&crate::order::Head::Bottom)
@@ -234,7 +234,7 @@ impl Solver<'_> {
         inside: &dyn Fn(usize) -> Vec<(usize, DepKind)>,
     ) -> bool {
         let vertex = |i: usize| match nodes[i] {
-            Node::Dec(v) => Some(v),
+            Node::Dec(class) => Some(self.g.vertex_of(class)),
             _ => None,
         };
         let has = |from: usize, to: usize, kind: DepKind| inside(from).into_iter().any(|(j, k)| j == to && k == kind);
@@ -302,7 +302,7 @@ impl Solver<'_> {
         let mut sites: Vec<Site> = Vec::new();
         for i in component {
             match nodes[*i] {
-                Node::Dec(v) | Node::Full(v) => sites.push(self.g.site(v)),
+                Node::Dec(class) | Node::Full(class) => sites.push(self.g.site(self.g.vertex_of(class))),
                 Node::Rule(id) => {
                     let pending = self.rules[id].as_ref().expect("a blocked rule is pending");
                     sites.push(pending.rule.site().clone());
@@ -317,9 +317,9 @@ impl Solver<'_> {
             }
         }
         let members = component.iter().map(|i| match nodes[*i] {
-            Node::Dec(v) => format!("decision of {v:?}"),
-            Node::Full(v) => format!("full decision of {v:?}"),
-            Node::Ctor(class) => format!("constructor of {class:?}"),
+            Node::Dec(class) => format!("decision of {:?}", self.g.vertex_of(class)),
+            Node::Full(class) => format!("full decision of {:?}", self.g.vertex_of(class)),
+            Node::Ctor(family) => format!("constructor of {:?}", self.g.family_vertex(family)),
             Node::Rule(id) => format!("#{id}"),
         });
         let members: Vec<String> = members.collect();
@@ -327,9 +327,18 @@ impl Solver<'_> {
         self.reject(Cause::Deadlock, sites.clone(), sites);
         for i in component {
             match nodes[*i] {
-                Node::Dec(v) => self.g.decide(v, Decision::Rejected),
-                Node::Full(v) => self.g.settle_full(v, false),
-                Node::Ctor(class) => self.g.fail_ctor(class),
+                Node::Dec(class) => {
+                    let v = self.g.vertex_of(class);
+                    self.g.decide(v, Decision::Rejected)
+                }
+                Node::Full(class) => {
+                    let v = self.g.vertex_of(class);
+                    self.g.settle_full(v, false)
+                }
+                Node::Ctor(family) => {
+                    let v = self.g.family_vertex(family);
+                    self.g.fail_ctor(v)
+                }
                 Node::Rule(id) => self.rules[id] = None,
             }
         }
