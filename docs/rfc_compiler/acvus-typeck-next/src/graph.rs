@@ -109,6 +109,11 @@ pub struct Vertex {
     pub uppers: Vec<Edge>,
     pub param_uppers: Vec<Edge>,
     pub as_operands: Vec<V>,
+    /// S1 with a vertex that had its decision already: this vertex is the
+    /// same as each of these. A decided vertex does not change (G2), so
+    /// the two are not made one record; the decision of this vertex is the
+    /// head of theirs, or a rejection (`Solver::decide`).
+    pub same_as: Vec<Edge>,
     pub decision: Once<Decision>,
     pub full: Once<bool>,
     /// S3: the constructor of the vertex's class, as it was when settled.
@@ -331,6 +336,7 @@ impl Graph {
             uppers: Vec::new(),
             param_uppers: Vec::new(),
             as_operands: Vec::new(),
+            same_as: Vec::new(),
             decision: Once::new(),
             full: Once::new(),
             ctor: Once::new(),
@@ -457,19 +463,6 @@ impl Graph {
         assert!(!breaks, "G2: {what} recorded on the decided vertex {}", self.site(v));
     }
 
-    /// G2 read strictly: what is decided does not change. Where a trace is
-    /// kept, everything recorded on a vertex that has its decision is
-    /// noted, whatever the decision was read from. The solve is not
-    /// stopped here: this is to find every such place.
-    pub fn strict(&mut self, what: &'static str, v: V) {
-        if self.trace.is_none() {
-            return;
-        }
-        if let Some(decision) = self.vertex(v).decision.get().cloned() {
-            self.log(|| Event::Late { what, on: v, decision, breaks: false });
-        }
-    }
-
     /// G2: an upper bound is read by stages 2 and 3 only (S6).
     fn assert_reads_no_upper(&mut self, v: V, what: &'static str) {
         match self.vertex(v).decision.get().cloned() {
@@ -484,7 +477,6 @@ impl Graph {
     /// new ones — so that what is written below `v` can be read, and
     /// recorded on, before `v` is decided.
     pub fn write_head(&mut self, v: V, head: Head, site: Site) {
-        self.strict("STRICT a written head", v);
         self.assert_undecided(v, "a written head");
         self.log(|| Event::Head { v, head: head.clone() });
         let own = self.own[v.0 as usize].0.get_or_insert_with(|| head.clone());
@@ -507,7 +499,6 @@ impl Graph {
     }
 
     pub fn register_domain(&mut self, v: V, domain: Domain, site: Site) {
-        self.strict("STRICT a domain", v);
         self.assert_undecided(v, "a domain");
         self.log(|| Event::Domain { v, domain: domain.clone() });
         self.vertex_mut(v).domains.push((domain, site));
@@ -644,13 +635,25 @@ impl Graph {
         }
     }
 
+    /// S1 where `decided` has its decision and `open` has not: `open` is
+    /// the same vertex as `decided`. Nothing is recorded on `decided` (G2);
+    /// `open` reads it where it is decided, and the two are of one
+    /// lower-bound class and one component of the propagation graph.
+    pub fn record_same_as(&mut self, open: V, decided: V, site: Site) {
+        self.log(|| Event::Same { a: open, b: decided });
+        self.assert_undecided(open, "an equivalence with a decided vertex");
+        self.flow.unite(self.find(open).0, self.find(decided).0);
+        let decided = self.find(decided);
+        self.vertex_mut(open).same_as.push(Edge { other: decided, site });
+        self.union_classes(open, decided);
+    }
+
     /// B4: `result` takes the decision of `operand` as a lower head and as
     /// a source of constructor, and gives nothing back.
     pub fn record_as(&mut self, operand: V, result: V) {
         self.log(|| Event::As { operand, result });
         self.flow.edge(operand.0, result.0, Flow { from: operand, child: false, site: self.site(result) });
         let operand = self.find(operand);
-        self.strict("STRICT an `as _` operand", result);
         self.assert_undecided(result, "an `as _` operand");
         self.vertex_mut(result).as_operands.push(operand);
         // S3: an operand decided already is a source at once.
@@ -672,8 +675,6 @@ impl Graph {
                 continue;
             }
             self.log(|| Event::Same { a: given_a, b: given_b });
-            self.strict("STRICT another vertex made one with it", a);
-            self.strict("STRICT another vertex made one with it", b);
             // Neither class is what it was: the handles of both are stale.
             self.generation[a.0 as usize] += 1;
             self.generation[b.0 as usize] += 1;
@@ -683,22 +684,28 @@ impl Graph {
             let from = self.data[b.0 as usize].take().expect("a representative holds its data");
             self.same[b.0 as usize] = a.0;
             let into = self.data[a.0 as usize].as_mut().expect("a representative holds its data");
-            // What a vertex without a decision would bring to one that
-            // has it: a relation the decision is read from (S6).
-            let brings = |open: &Vertex, decided: &Decision| {
-                let upper = matches!(decided, Decision::Head(_, Stage::Upper | Stage::Default));
-                let read = !(open.lowers.is_empty()
-                    && open.written.is_empty()
-                    && open.domains.is_empty()
-                    && open.as_operands.is_empty());
-                matches!(decided, Decision::Head(..))
-                    && (read || upper && !(open.uppers.is_empty() && open.param_uppers.is_empty()))
+            // G2: what is decided does not change. Only vertices without a
+            // decision are made one; one that has its decision is left as
+            // it is, and the other is the same as it (`record_same_as`).
+            // A vertex nothing was recorded on is another name of the
+            // one it is made one with (`child`), and changes nothing of it.
+            let name_only = |v: &Vertex| {
+                v.decision.get().is_none()
+                    && v.written.is_empty()
+                    && v.domains.is_empty()
+                    && v.lowers.is_empty()
+                    && v.uppers.is_empty()
+                    && v.param_uppers.is_empty()
+                    && v.as_operands.is_empty()
+                    && v.same_as.is_empty()
+                    && v.children.is_empty()
+                    && v.parents.is_empty()
             };
-            let disagree = match (into.decision.get(), from.decision.get()) {
-                (None, None) => false,
-                (Some(x), Some(y)) => x.head() != y.head(),
-                (Some(decided), None) => brings(&from, decided),
-                (None, Some(decided)) => brings(into, decided),
+            let decided = match (into.decision.get(), from.decision.get()) {
+                (None, None) => None,
+                (Some(decision), None) => (!name_only(&from)).then(|| decision.clone()),
+                (None, Some(decision)) => (!name_only(into)).then(|| decision.clone()),
+                (Some(decision), Some(_)) => Some(decision.clone()),
             };
             if from.kind == Kind::Type {
                 into.kind = Kind::Type;
@@ -717,6 +724,7 @@ impl Graph {
             into.uppers.extend(from.uppers);
             into.param_uppers.extend(from.param_uppers);
             into.as_operands.extend(from.as_operands);
+            into.same_as.extend(from.same_as);
             // G2: a merge gives each vertex the relations of the other.
             if let Some(decision) = from.decision.get().cloned() {
                 let _ = into.decision.set(decision);
@@ -735,9 +743,8 @@ impl Graph {
                     }
                 }
             }
-            if disagree {
-                let decision = self.vertex(a).decision.get().cloned().unwrap_or(Decision::Rejected);
-                self.late("a vertex made one with it, which brings relations,", a, decision, true);
+            if let Some(decision) = decided {
+                self.late("another vertex made one with it,", a, decision, true);
             }
             self.check_domain(a);
             self.pair_as(a);

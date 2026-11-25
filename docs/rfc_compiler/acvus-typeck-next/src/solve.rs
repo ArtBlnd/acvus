@@ -455,7 +455,7 @@ impl<'a> Solver<'a> {
             let other = self.g.find(other);
             (other != v && self.g.decision(other).is_none()).then_some(Node::Dec(self.g.class(other)))
         };
-        let reads_uppers = data.written.is_empty() && self.lowers_are_bottom(effects, v);
+        let reads_uppers = data.written.is_empty() && data.same_as.is_empty() && self.lowers_are_bottom(effects, v);
         let relations = if reads_uppers { can::LOWER | can::UPPER } else { can::LOWER };
         // S8 has nothing of its own to settle: it waits for two decisions
         // and then records. A vertex it can record on waits for what it
@@ -663,12 +663,24 @@ impl<'a> Solver<'a> {
                 _ => absorbed = true,
             }
         }
+        // S1 with decided vertices: this vertex is the same as each, so
+        // their heads stand to it as heads written on it do.
+        let mut data = data;
+        for same in data.same_as.clone() {
+            match self.g.decision(same.other) {
+                Some(Decision::Head(head, _)) => data.written.push((head.clone(), same.site)),
+                _ => absorbed = true,
+            }
+        }
         let written_sites = || data.written.iter().map(|(_, s)| s.clone());
         let domain_sites = || data.domains.iter().map(|(_, s)| s.clone());
         let lower_sites = self.lower_sites(&data);
         // S7: the lower bounds give no head, so the head would come from
         // the parameter upper bounds: their edges are there from here on.
-        let from_uppers = !absorbed && data.written.is_empty() && lower_heads.iter().all(|h| *h == Head::Bottom);
+        let from_uppers = !absorbed
+            && data.written.is_empty()
+            && data.same_as.is_empty()
+            && lower_heads.iter().all(|h| *h == Head::Bottom);
         if from_uppers {
             self.establish_uppers(v);
             // With those edges the vertex may be in a knot. A knot is

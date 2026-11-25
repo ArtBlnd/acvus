@@ -207,6 +207,7 @@ impl Solver<'_> {
                 self.g.find(a) == v || self.g.decision(a).and_then(Decision::head) == Some(&crate::order::Head::Bottom)
             };
             let from_uppers = data.written.is_empty()
+                && data.same_as.is_empty()
                 && data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).all(bottom)
                 && self.recorders(effects, v, can::LOWER).all(within);
             if from_uppers {

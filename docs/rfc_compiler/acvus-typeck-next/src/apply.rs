@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::ast::{Sig, Ty};
-use crate::graph::{Kind, Site, V};
+use crate::graph::{Decision, Kind, Site, V};
 use crate::ir::{BodyId, Op, Shape, Spec, Tv};
 use crate::order::{ClosureId, Ctor, Head, Index, Position, RefKind, ScopeId, Variance};
 use crate::reject::Cause;
@@ -676,8 +676,42 @@ impl Solver<'_> {
                 Variance::Covariant => {
                     self.connect(ak, bk, site, false, context)
                 }
-                Variance::Invariant => self.g.merge(ak, bk),
+                Variance::Invariant => self.same_vertex(ak, bk, site),
             }
+        }
+    }
+
+    /// S8 at an invariant position, S1: the two are the same vertex. Where
+    /// neither has its decision they are made one. A vertex that has its
+    /// decision does not change (G2): the other is the same as it — its
+    /// decision will be that head or a rejection — and so are the child
+    /// vertices of the two, position by position.
+    fn same_vertex(&mut self, a: V, b: V, site: &Site) {
+        if self.g.find(a) == self.g.find(b) {
+            return;
+        }
+        let (open, decided, head) = match (self.g.decision(a).cloned(), self.g.decision(b).cloned()) {
+            (None, None) => return self.g.merge(a, b),
+            (Some(Decision::Head(x, _)), Some(Decision::Head(y, _))) if x == y => {
+                for position in x.positions() {
+                    let (ak, bk) = (self.g.child(a, position.clone()), self.g.child(b, position));
+                    self.same_vertex(ak, bk, site);
+                }
+                return;
+            }
+            // Two decisions that differ: the one vertex they would be has
+            // two heads. `merge` stops the solve on it (G2).
+            (Some(_), Some(_)) => return self.g.merge(a, b),
+            (None, Some(decision)) => (a, b, decision),
+            (Some(decision), None) => (b, a, decision),
+        };
+        self.g.record_same_as(open, decided, site.clone());
+        let Decision::Head(head, _) = head else {
+            return;
+        };
+        for position in head.positions() {
+            let (ok, dk) = (self.g.child(open, position.clone()), self.g.child(decided, position));
+            self.same_vertex(ok, dk, site);
         }
     }
 
