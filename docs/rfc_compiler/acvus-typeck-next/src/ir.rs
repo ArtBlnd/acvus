@@ -27,6 +27,10 @@ pub enum Shape {
     Lambda(BodyId),
     /// The child vertex of another vertex.
     ChildOf(Tv, Position),
+    /// P1-1: a parameter or the result of a vertex used as a callee. It is
+    /// a vertex only where the callee is a type vertex, which then has the
+    /// head `Fn` and this child; a scheme vertex that is called has none.
+    OfCallee,
 }
 
 #[derive(Clone, Debug)]
@@ -79,7 +83,7 @@ impl Op {
                 match &spec.shape {
                     Shape::Head(_, children) => out.extend(children.iter().map(|(_, c)| *c)),
                     Shape::ChildOf(parent, _) => out.push(*parent),
-                    Shape::Plain | Shape::Ty(_) | Shape::Lambda(_) => {}
+                    Shape::Plain | Shape::Ty(_) | Shape::Lambda(_) | Shape::OfCallee => {}
                 }
                 out
             }

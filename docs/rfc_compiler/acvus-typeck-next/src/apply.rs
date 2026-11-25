@@ -220,6 +220,8 @@ impl Solver<'_> {
             return;
         }
         let v = match &spec.shape {
+            // Made with the callee's head, where it is a type vertex (`replay`).
+            Shape::OfCallee => return,
             Shape::Plain => self.g.new_vertex(spec.kind, spec.scope, spec.site.clone()),
             Shape::Head(head, children) => {
                 let v = self.g.new_vertex(spec.kind, spec.scope, spec.site.clone());
@@ -302,7 +304,7 @@ impl Solver<'_> {
         // call of P1-3, or of nothing callable. Which of the two a vertex
         // is must not turn on which call of it is placed first (G3), so a
         // vertex P1-1 wrote on stays one P1-1 writes on (`fn_by_use`).
-        let callee = |this: &mut Self, env: &HashMap<Tv, V>, op: &Op| {
+        let callee = |this: &mut Self, env: &mut HashMap<Tv, V>, op: &Op| {
             let Op::Callee { tv, arity, children, site } = op else {
                 return;
             };
@@ -318,7 +320,20 @@ impl Solver<'_> {
                 this.fn_by_use.push(v);
             }
             for (position, child) in children {
-                this.g.set_child(v, position.clone(), env[child]);
+                let made = match env.get(child) {
+                    Some(made) => *made,
+                    None => {
+                        let spec = body.ops.iter().find_map(|op| match op {
+                            Op::Vertex(spec) if spec.tv == *child => Some(spec),
+                            _ => None,
+                        });
+                        let spec = spec.expect("the child of a callee is a vertex of the body");
+                        let made = this.g.new_vertex(spec.kind, spec.scope, spec.site.clone());
+                        env.insert(*child, made);
+                        made
+                    }
+                };
+                this.g.set_child(v, position.clone(), made);
             }
             this.g.write_head(v, Head::of(Ctor::Fn(*arity)), site.clone());
         };
@@ -329,6 +344,7 @@ impl Solver<'_> {
         // head before the text has written it (G3).
         let placeable = |env: &HashMap<Tv, V>, spec: &Spec| match &spec.shape {
             Shape::Plain | Shape::Ty(_) => true,
+            Shape::OfCallee => false,
             Shape::Head(_, children) => children.iter().all(|(_, child)| env.contains_key(child)),
             Shape::ChildOf(parent, _) => env.contains_key(parent),
             Shape::Lambda(_) => false,

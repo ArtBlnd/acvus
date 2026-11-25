@@ -681,7 +681,7 @@ impl<'a> Lowerer<'a> {
                 .into();
                 let tv = self.fresh();
                 self.out.bodies[body].owned.insert(tv);
-                let spec = Spec { tv, kind: Kind::Type, scope, site, shape: Shape::Plain, domain: None };
+                let spec = Spec { tv, kind: Kind::Type, scope, site, shape: Shape::OfCallee, domain: None };
                 self.spec_at.insert(tv, (body, self.out.bodies[body].ops.len()));
                 self.out.bodies[body].ops.push(Op::Vertex(spec));
                 children.push((position, tv));
