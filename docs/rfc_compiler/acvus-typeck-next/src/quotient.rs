@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::graph::{Decision, Site, V};
+use crate::graph::{Decision, Flow, Site, V};
 use crate::reject::Cause;
 use crate::rules::Eval;
 use crate::solve::{Blocked, DepKind, Node, Prop, Reader, Solver};
@@ -76,34 +76,42 @@ impl Solver<'_> {
     /// of each, what its edges came from, and the vertices that are a
     /// child, within the component, of a vertex of it.
     pub fn cycles(&self) -> Vec<(Vec<V>, Vec<Site>, Vec<V>)> {
-        let vertices: Vec<V> = self.g.vertices().collect();
-        let index: HashMap<V, usize> = vertices.iter().enumerate().map(|(i, v)| (*v, i)).collect();
-        let at = |v: V| index[&self.g.find(v)];
-        // (from, to, is a child edge, what the edge came from)
-        let mut edges: Vec<(usize, usize, bool, Site)> = Vec::new();
-        for v in &vertices {
-            let data = self.g.vertex(*v);
-            let to = at(*v);
-            edges.extend(data.lowers.iter().map(|e| (at(e.other), to, false, e.site.clone())));
-            edges.extend(data.as_operands.iter().map(|i| (at(*i), to, false, self.g.site(*v))));
-            edges.extend(data.children.values().map(|c| (at(*c), to, true, self.g.site(*c))));
-            if self.takes_from_uppers(*v) {
-                edges.extend(data.param_uppers.iter().map(|e| (at(e.other), to, false, e.site.clone())));
-            }
+        // The components of the edges that are there for good are kept by
+        // the graph (`Graph::flow`). The edge of a parameter upper bound is
+        // there only for a vertex whose lower bounds give no head, so it is
+        // laid over them here.
+        let flow = &self.g.flow;
+        let reps: Vec<u32> = flow.representatives().collect();
+        let index: HashMap<u32, usize> = reps.iter().enumerate().map(|(i, r)| (*r, i)).collect();
+        let at = |v: V| index[&flow.find(v.0)];
+        let mut uppers: Vec<(usize, usize, Flow)> = Vec::new();
+        for v in self.g.vertices().filter(|v| self.takes_from_uppers(*v)) {
+            let edges = self.g.vertex(v).param_uppers.iter();
+            uppers.extend(edges.map(|e| (at(e.other), at(v), Flow { from: e.other, child: false, site: e.site.clone() })));
         }
-        let mut successors = vec![Vec::new(); vertices.len()];
-        for (from, to, _, _) in &edges {
+        let mut successors: Vec<Vec<usize>> =
+            reps.iter().map(|r| flow.successors(*r).map(|s| index[&s]).collect()).collect();
+        for (from, to, _) in &uppers {
             successors[*from].push(*to);
         }
         let mut cycles = Vec::new();
         for component in components(&successors) {
-            let members: BTreeSet<usize> = component.iter().copied().collect();
-            let inside = || edges.iter().filter(|(f, t, _, _)| members.contains(f) && members.contains(t));
-            if inside().any(|(_, _, child, _)| *child) {
-                let because = inside().map(|(_, _, _, site)| site.clone()).collect();
-                let below = inside().filter(|(_, _, child, _)| *child).map(|(from, _, _, _)| vertices[*from]).collect();
-                cycles.push((component.iter().map(|i| vertices[*i]).collect(), because, below));
+            let within: BTreeSet<usize> = component.iter().copied().collect();
+            let mut inside: Vec<Flow> = Vec::new();
+            for i in &component {
+                inside.extend(flow.inside(reps[*i]).iter().cloned());
+                let leaving = flow.leaving(reps[*i]).iter();
+                inside.extend(leaving.filter(|(to, _)| within.contains(&index[&flow.find(*to)])).map(|(_, e)| e.clone()));
             }
+            inside.extend(uppers.iter().filter(|(f, t, _)| within.contains(f) && within.contains(t)).map(|(_, _, e)| e.clone()));
+            if !inside.iter().any(|edge| edge.child) {
+                continue;
+            }
+            let members: BTreeSet<V> =
+                component.iter().flat_map(|i| flow.members(reps[*i])).map(|n| self.g.find(V(*n))).collect();
+            let below: BTreeSet<V> = inside.iter().filter(|edge| edge.child).map(|edge| self.g.find(edge.from)).collect();
+            let because = inside.iter().map(|edge| edge.site.clone()).collect();
+            cycles.push((members.into_iter().collect(), because, below.into_iter().collect()));
         }
         cycles
     }

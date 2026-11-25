@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use crate::cycle::Components;
 use crate::once::Once;
 use crate::order::{Ctor, Domain, Head, Position, ScopeId, Scopes};
 use crate::trace::Event;
@@ -96,9 +97,23 @@ pub enum Fault {
     EmptyDomain(V),
 }
 
+/// S7: an edge along which a head goes on at the same height — a general
+/// lower bound, an `as _` edge — or the edge from a child vertex to the
+/// vertex it is a child of.
+#[derive(Clone, Debug)]
+pub struct Flow {
+    pub from: V,
+    pub child: bool,
+    pub site: Site,
+}
+
 #[derive(Debug, Default)]
 pub struct Graph {
     pub scopes: Scopes,
+    /// S7: the strongly connected components of the edges of `Flow`, kept
+    /// as the relations are recorded. Relations are only added and
+    /// vertices only made one (G2), so a component only grows.
+    pub flow: Components<Flow>,
     same: Vec<u32>,
     class: Vec<u32>,
     data: Vec<Option<Vertex>>,
@@ -212,6 +227,8 @@ impl Graph {
         self.same.push(id);
         self.class.push(id);
         self.class_ctor.push(None);
+        let node = self.flow.node();
+        debug_assert_eq!(node, id);
         self.own.push((None, BTreeMap::new()));
         self.own_clash.push(false);
         self.origin.push(site.clone());
@@ -403,6 +420,7 @@ impl Graph {
 
     fn attach(&mut self, parent: V, position: Position, child: V, site: Site) {
         self.log(|| Event::Child { parent, position: position.clone(), child });
+        self.flow.edge(child.0, parent.0, Flow { from: child, child: true, site: self.site(child) });
         self.own[parent.0 as usize].1.entry(position.clone()).or_insert(child);
         let (parent, child) = (self.find(parent), self.find(child));
         let scope = self.vertex(parent).scope;
@@ -453,6 +471,7 @@ impl Graph {
     /// (S2-2) is read where `b` is decided (S6).
     pub fn record_lower(&mut self, a: V, b: V, site: Site) {
         self.log(|| Event::Lower { lower: a, upper: b });
+        self.flow.edge(a.0, b.0, Flow { from: a, child: false, site: site.clone() });
         let (a, b) = (self.find(a), self.find(b));
         if a != b {
             self.assert_undecided(b, "a lower bound");
@@ -476,6 +495,7 @@ impl Graph {
     /// a source of constructor, and gives nothing back.
     pub fn record_as(&mut self, operand: V, result: V) {
         self.log(|| Event::As { operand, result });
+        self.flow.edge(operand.0, result.0, Flow { from: operand, child: false, site: self.site(result) });
         let operand = self.find(operand);
         self.assert_undecided(result, "an `as _` operand");
         self.vertex_mut(result).as_operands.push(operand);
@@ -498,6 +518,7 @@ impl Graph {
                 continue;
             }
             self.log(|| Event::Same { a: given_a, b: given_b });
+            self.flow.unite(a.0, b.0);
             self.union_classes(a, b);
             let from = self.data[b.0 as usize].take().expect("a representative holds its data");
             self.same[b.0 as usize] = a.0;

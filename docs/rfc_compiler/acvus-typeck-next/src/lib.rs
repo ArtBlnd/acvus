@@ -11,6 +11,8 @@
 //! - `graph`: vertices, relations that are only added, and the two
 //!   quotients (§4.1, S1–S3).
 //! - `choice`: an alternative that was settled on (G4).
+//! - `cycle`: the strongly connected components of a graph whose edges
+//!   only arrive, kept as they arrive (S7).
 //!
 //! Structure, defined over the primitives:
 //! - `assign`: assignability over terms — exact, coercion, conversion
@@ -39,6 +41,7 @@ pub mod assign;
 pub mod ast;
 pub mod check;
 pub mod choice;
+pub mod cycle;
 pub mod decl;
 pub mod effects;
 pub mod graph;
