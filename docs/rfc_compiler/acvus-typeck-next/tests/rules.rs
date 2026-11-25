@@ -1064,18 +1064,34 @@ fn s3_3_no_constructor_is_read_once_nothing_is_left_that_may_give_one() {
 
 #[test]
 fn s4_a_failed_input_is_absorbed_without_a_rejection_of_its_own() {
+    // What reads a property that failed — the decision of `a`, or of a
+    // vertex below one that read it — is absorbed.
     for uses in [
         "let b = a; extern fn want(u16); want(b); let c = (b, 1u8);",
         "extern fn f(u8) -> u8; extern fn f(u16) -> u16; let r = f(a);",
         "let s = a.f;",
-        "let t = a?;",
         "extern fn len(&u8) -> u8; let n = a.len();",
         "let d = a(1u8);",
-        "let (p, q) = a; let z = p?;",
-        "let f = |u| { let v = a?; Ok(v) }; let r = f(()); let s = r?;",
     ] {
         let report = rejected(&format!("{BAD} {uses}"), Cause::HeadConflict, &["if true { 1u8 } else { true }"], &[]);
         assert_eq!(report.types["a"], "?", "{uses}");
+    }
+}
+
+#[test]
+fn s4_what_an_absorbed_rule_would_have_recorded_on_is_not_absorbed_with_it() {
+    // S4 absorbs a property or rule one of whose input properties failed.
+    // The S8 of `a` under `Result<V, x>` reads the decision of `a` and is
+    // absorbed; `x` reads no failed property. With nothing recorded on it,
+    // its constructor and the `?` rule depend on each other, as in the
+    // fourteenth row of the table: a second rejection (B5, S9-3).
+    for (uses, error) in [("let t = a?;", "error of a?"), ("let (p, q) = a; let z = p?;", "error of p?")] {
+        let report = run(&format!("{BAD} {uses}"));
+        let causes: Vec<Cause> = report.rejections.iter().map(|r| r.cause).collect();
+        assert_eq!(causes.len(), 2, "{uses}\n{:#?}", report.rejections);
+        assert!(causes.contains(&Cause::HeadConflict) && causes.contains(&Cause::Deadlock), "{uses}");
+        let deadlock = report.rejections.iter().find(|r| r.cause == Cause::Deadlock).expect("checked");
+        assert!(deadlock.at.iter().any(|site| site.contains(error)), "{uses}\n{deadlock}");
     }
 }
 
@@ -1104,12 +1120,15 @@ fn s5_1_a_decision_waits_for_its_lower_bounds_and_reads_upper_bounds_only_withou
 }
 
 #[test]
-fn s5_2_a_child_vertex_is_decided_after_the_vertex_above_it_and_fails_with_it() {
+fn s5_2_a_child_vertex_is_decided_after_the_vertex_above_it() {
     let report = passes("context p: (u8, (u16, bool)); let (a, (b, d)) = @p;");
     assert_eq!(types(&report, &["a", "b", "d"]), ["u8", "u16", "bool"]);
-    let src = "let p = if true { (1u8, 2u8) } else { 3u8 }; let (a, b) = p; let t = a?;";
+    // The S8 of the rejected `p` under the pattern is absorbed (S4). The
+    // pattern's own vertex is decided, so `a` and `b` below it are decided
+    // too — with nothing recorded on them, to `!` (S6 stage 3).
+    let src = "let p = if true { (1u8, 2u8) } else { 3u8 }; let (a, b) = p;";
     let report = rejected(src, Cause::HeadConflict, &["if true { (1u8, 2u8) } else { 3u8 }"], &[]);
-    assert_eq!(types(&report, &["p", "a", "b"]), ["?", "?", "?"]);
+    assert_eq!(types(&report, &["p", "a", "b"]), ["?", "!", "!"]);
 }
 
 #[test]

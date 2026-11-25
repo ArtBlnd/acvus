@@ -699,39 +699,8 @@ impl Solver<'_> {
         }
     }
 
-    /// S4: a rule one of whose inputs failed is absorbed, and so is what
-    /// depended on the rule in turn — the decision of a vertex it could
-    /// still record on (S5-1), the constructor of a class without a source
-    /// it could still record on (S5-3): each fails with no rejection of
-    /// its own.
-    fn fail_outputs(&mut self, id: usize) {
-        use crate::solve::can;
-        let effects = self.effects();
-        let mut hit: Vec<(V, u8)> = Vec::new();
-        for (v, marks) in &effects {
-            let flags = marks.iter().filter(|(rule, _)| *rule == id).fold(0, |all, (_, flags)| all | flags);
-            if flags != 0 {
-                hit.push((*v, flags));
-            }
-        }
-        hit.sort();
-        for (v, flags) in hit {
-            let reads_uppers = !self.g.is_written(v) && self.lowers_are_bottom(&effects, v);
-            let read = flags & (can::LOWER | can::MERGE) != 0 || flags & can::UPPER != 0 && reads_uppers;
-            if read && self.g.decision(v).is_none() {
-                self.g.decide(v, crate::graph::Decision::Rejected);
-            }
-            if flags & can::CLASS != 0 && self.g.ctor(v).is_none() && !self.g.has_ctor_source(v) {
-                self.g.fail_ctor(v);
-            }
-        }
-    }
-
     /// Records what rule `id` settled on. The rule stops being pending.
     pub fn apply(&mut self, id: usize, eval: Eval) {
-        if matches!(eval, Eval::Absorb) {
-            self.fail_outputs(id);
-        }
         let Pending { rule, chain, requirement, named_call, boundary } =
             self.rules[id].take().expect("only pending rules are applied");
         *self.settled.entry(Node::Rule(id)).or_default() += 1;
