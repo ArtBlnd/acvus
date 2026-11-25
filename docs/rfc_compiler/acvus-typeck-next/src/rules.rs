@@ -199,10 +199,9 @@ impl Solver<'_> {
     }
 
     /// Whether the decision of `v` can still be a set of closures: its
-    /// written head is one, or it has none, it is no type vertex (§1.2:
-    /// one holds types alone, and stays one), its class has not been
-    /// settled to another constructor or to none, and no type comes to it
-    /// (`takes_a_type`).
+    /// written head is one; or it has none, it is no type vertex (§1.2:
+    /// one holds types alone, and stays one), and the constructor of its
+    /// class is not settled to another or to none (S2-1).
     pub fn may_be_scheme(&self, v: V) -> bool {
         match self.g.written_head(v) {
             Some(head) => head.closures().is_some(),
@@ -210,33 +209,8 @@ impl Solver<'_> {
                 self.g.kind(v) == Kind::Scheme
                     && !matches!(self.g.ctor(v), Some(ClassCtor::Has(c)) if *c != Ctor::Scheme)
                     && self.g.ctor(v) != Some(&ClassCtor::Absent)
-                    && !self.takes_a_type(v, &mut Vec::new())
             }
         }
-    }
-
-    /// Whether the decision of `v` is settled to be no set of closures by
-    /// what there is: its own written head or decision is a type or a
-    /// rejection, or that of a vertex it has as a general lower bound or
-    /// as an `as _` operand, at any remove — the join of a type with
-    /// anything is that type's or none (T2), and a failed input is
-    /// absorbed (S4). Relations and heads are only added (G2), so this
-    /// stays true once it is.
-    fn takes_a_type(&self, v: V, seen: &mut Vec<V>) -> bool {
-        let v = self.g.find(v);
-        if seen.contains(&v) {
-            return false;
-        }
-        seen.push(v);
-        let data = self.g.vertex(v);
-        let a_type = |head: &Head| head.ctor().is_some_and(Ctor::is_type);
-        let own = match (data.written.first(), data.decision.get()) {
-            (Some((head, _)), _) | (None, Some(Decision::Head(head, _))) => a_type(head),
-            (None, Some(Decision::Rejected)) => true,
-            (None, None) => false,
-        };
-        let mut from = data.lowers.iter().map(|edge| edge.other).chain(data.as_operands.iter().copied());
-        own || from.any(|from| self.takes_a_type(from, seen))
     }
 
     /// P5: the parameter and result vertices of a function of the
