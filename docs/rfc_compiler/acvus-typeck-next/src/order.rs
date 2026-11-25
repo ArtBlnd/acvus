@@ -276,6 +276,19 @@ impl Head {
         }
     }
 
+    /// The positions whose child vertex is there as soon as the head is:
+    /// all but the payloads of a declared `enum`. The payload of a variant
+    /// has the declared type (T3), and a declared `enum` may hold itself
+    /// there, so its written type is no finite tree of written vertices.
+    /// The child vertex of a payload is made where something comes to it,
+    /// and has the declared type written on it then (`Solver::child`).
+    pub fn eager_positions(&self) -> Vec<Position> {
+        match self {
+            Head::Of { ctor: Ctor::Enum(..), .. } => Vec::new(),
+            _ => self.positions(),
+        }
+    }
+
     /// §1.1: the child positions the head determines.
     pub fn positions(&self) -> Vec<Position> {
         let Head::Of { ctor, index } = self else {

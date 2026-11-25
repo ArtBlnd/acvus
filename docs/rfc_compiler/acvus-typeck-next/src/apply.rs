@@ -184,8 +184,11 @@ impl Solver<'_> {
             }
             return fresh(self);
         };
+        // T3: the payload of a variant is not built with the type; it is
+        // made where something comes to it (`child`).
+        let lazy = matches!(head.ctor(), Some(Ctor::Enum(..)));
         let mut built = Vec::new();
-        for (position, child) in &children {
+        for (position, child) in children.iter().filter(|_| !lazy) {
             let child_site: Site = format!("{site}.{position:?}").into();
             built.push((position.clone(), self.build_ty(child, env, scope, &child_site)));
         }
@@ -257,7 +260,7 @@ impl Solver<'_> {
                 self.g.write_head(v, Head::scheme(id), spec.site.clone());
                 v
             }
-            Shape::ChildOf(parent, position) => self.g.child(env[parent], position.clone()),
+            Shape::ChildOf(parent, position) => self.child(env[parent], position.clone()),
         };
         if let Some(domain) = &spec.domain {
             self.g.register_domain(v, domain.clone(), spec.site.clone());
@@ -670,8 +673,15 @@ impl Solver<'_> {
         // connection of the children, or one vertex of the two.
         let shared: Vec<Position> =
             a.positions().into_iter().filter(|k| b.positions().contains(k)).collect();
+        let eager = b.eager_positions();
         for position in shared {
-            let (ak, bk) = (self.g.child(lower, position.clone()), self.g.child(upper, position));
+            // T3: a payload nothing has come to on either side is the
+            // declared type on both; there is nothing to relate.
+            let there = |this: &Self, v: V| this.g.existing_child(v, &position).is_some();
+            if !eager.contains(&position) && !there(self, lower) && !there(self, upper) {
+                continue;
+            }
+            let (ak, bk) = (self.child(lower, position.clone()), self.child(upper, position));
             match b.variance() {
                 Variance::Covariant => {
                     self.connect(ak, bk, site, false, context)
@@ -679,6 +689,23 @@ impl Solver<'_> {
                 Variance::Invariant => self.same_vertex(ak, bk, site),
             }
         }
+    }
+
+    /// §1.2, T3: the child vertex of `parent` at a position. The payload
+    /// of a variant of a declared `enum` is made here, where something
+    /// comes to it, and has the declared type written on it from the
+    /// start.
+    pub fn child(&mut self, parent: V, position: Position) -> V {
+        let there = self.g.existing_child(parent, &position).is_some();
+        let child = self.g.child(parent, position);
+        if !there {
+            let written = self.g.written_head(parent).cloned();
+            let head = written.or_else(|| self.g.decision(parent).and_then(Decision::head).cloned());
+            if let Some(head) = head {
+                self.declared_payloads(parent, &head);
+            }
+        }
+        child
     }
 
     /// S8 at an invariant position, S1: the two are the same vertex. Where
@@ -693,8 +720,13 @@ impl Solver<'_> {
         let (open, decided, head) = match (self.g.decision(a).cloned(), self.g.decision(b).cloned()) {
             (None, None) => return self.g.merge(a, b),
             (Some(Decision::Head(x, _)), Some(Decision::Head(y, _))) if x == y => {
+                let eager = x.eager_positions();
                 for position in x.positions() {
-                    let (ak, bk) = (self.g.child(a, position.clone()), self.g.child(b, position));
+                    let there = |this: &Self, v: V| this.g.existing_child(v, &position).is_some();
+                    if !eager.contains(&position) && !there(self, a) && !there(self, b) {
+                        continue;
+                    }
+                    let (ak, bk) = (self.child(a, position.clone()), self.child(b, position));
                     self.same_vertex(ak, bk, site);
                 }
                 return;
@@ -709,8 +741,13 @@ impl Solver<'_> {
         let Decision::Head(head, _) = head else {
             return;
         };
+        let eager = head.eager_positions();
         for position in head.positions() {
-            let (ok, dk) = (self.g.child(open, position.clone()), self.g.child(decided, position));
+            let there = |this: &Self, v: V| this.g.existing_child(v, &position).is_some();
+            if !eager.contains(&position) && !there(self, open) && !there(self, decided) {
+                continue;
+            }
+            let (ok, dk) = (self.child(open, position.clone()), self.child(decided, position));
             self.same_vertex(ok, dk, site);
         }
     }

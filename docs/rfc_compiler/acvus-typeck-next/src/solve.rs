@@ -736,7 +736,7 @@ impl<'a> Solver<'a> {
             return;
         };
         // §1.2: the head's positions have child vertices.
-        for position in head.positions() {
+        for position in head.eager_positions() {
             self.g.child(v, position);
         }
         self.declared_payloads(v, &head);
@@ -832,8 +832,12 @@ impl<'a> Solver<'a> {
     /// S4-3.
     fn settle_full(&mut self, v: V) {
         let ok = self.g.decision(v).and_then(Decision::head).is_some_and(|head| {
-            head.positions().iter().all(|k| {
-                self.g.existing_child(v, k).is_some_and(|c| self.g.vertex(c).full.get() == Some(&true))
+            // A payload nothing came to is the declared type (T3), which
+            // is written in full (P6-1).
+            let eager = head.eager_positions();
+            head.positions().iter().all(|k| match self.g.existing_child(v, k) {
+                Some(c) => self.g.vertex(c).full.get() == Some(&true),
+                None => !eager.contains(k),
             })
         });
         self.g.settle_full(v, ok);
@@ -979,7 +983,7 @@ impl<'a> Solver<'a> {
             }
             if !missing.is_empty() {
                 for (parent, position) in missing {
-                    self.g.child(parent, position);
+                    self.child(parent, position);
                 }
                 continue;
             }

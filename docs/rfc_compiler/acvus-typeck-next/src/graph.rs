@@ -486,7 +486,7 @@ impl Graph {
         if let Some(ctor) = head.ctor() {
             self.add_ctor_source(v, ctor.clone());
         }
-        for position in head.positions() {
+        for position in head.eager_positions() {
             self.child(v, position);
         }
         // Kept in one order whatever the order of writing: which of two
@@ -565,7 +565,13 @@ impl Graph {
             };
             // "At every depth": the result has a vertex at each position
             // the operand's head has, whatever the result itself comes to.
+            let eager = head.eager_positions();
             for position in head.positions() {
+                // A payload nothing has come to is the declared type on
+                // both sides (T3): there is nothing to pair.
+                if !eager.contains(&position) && self.existing_child(operand, &position).is_none() {
+                    continue;
+                }
                 let from = self.child(operand, position.clone());
                 let child = self.child(result, position);
                 let paired = self.vertex(child).as_operands.iter().any(|i| self.find(*i) == self.find(from));

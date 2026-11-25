@@ -1512,6 +1512,33 @@ fn b1_1_a_reference_to_a_reference_goes_under_a_reference_to_what_it_refers_to()
 }
 
 #[test]
+fn t3_an_enum_may_hold_itself_in_a_payload() {
+    // The type of a value is finite: the head of `L::Cons(L::Nil)` has the
+    // variant `Cons` alone, and its payload the variant `Nil` alone. The
+    // payload of a variant has the declared type (T3) where something
+    // comes to it — a pattern, an argument — and no deeper than that.
+    let list = "enum L { Nil, Cons(L) }";
+    for order in (1..=8).map(Some).chain([None]) {
+        let src = format!(
+            "{list} extern fn f(L); let l = L::Cons(L::Cons(L::Nil)); f(l);
+             let x = match l {{ L::Nil => 0u8, L::Cons(t) => match t {{ L::Nil => 1u8, L::Cons(u) => 2u8 }} }};"
+        );
+        let report = check_with(&src, order).unwrap_or_else(|error| panic!("{error}"));
+        assert!(report.passes(), "under order {order:?}: {:#?}", report.rejections);
+        assert_eq!(types(&report, &["l", "t", "u", "x"]), ["L{Cons}", "L{Cons, Nil}", "L{Cons, Nil}", "u8"]);
+    }
+    let report = passes(&format!(
+        "{list} fn len(l: L) -> u8 {{ match l {{ L::Nil => 0u8, L::Cons(t) => len(t) }} }} let r = len(L::Cons(L::Nil));"
+    ));
+    assert_eq!(report.types["r"], "u8");
+    // Through another type as well.
+    passes("extern type Vec<T>; extern fn Vec::new<T>() -> Vec<T>; enum Tree { Leaf(u8), Node(Vec<Tree>) }
+            let t = Tree::Node(Vec::new()); let u = Tree::Leaf(1);");
+    // The payload is still held to the declared type.
+    assert_eq!(rejections(&format!("{list} let l = L::Cons(1u8);")), one(Cause::NotAssignable, "L::Cons(1u8)"));
+}
+
+#[test]
 fn b2_2_one_coercion_may_come_first_and_the_simple_path_is_the_only_one() {
     let conv = "extern type A; extern type B; extern type C; extern conv fn ab(&A) -> B; extern fn want(B);";
     passes(&format!("{conv} context a: &mut A; want(@a);"));
