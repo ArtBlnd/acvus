@@ -565,7 +565,7 @@ impl<'a> Solver<'a> {
     /// vertex of the knot whose own bounds are all known and do not come
     /// to one head is rejected for that too (S6): the one decision gives
     /// every refusal there is in the knot.
-    pub fn decide_knot(&mut self, members: &[V]) {
+    fn decide_knot(&mut self, members: &[V]) {
         let open: Vec<V> = members.iter().copied().filter(|m| self.g.decision(*m).is_none()).collect();
         self.g.log(|| Event::Judged {
             by: "S7, the knot decided as one",

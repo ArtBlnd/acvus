@@ -63,12 +63,6 @@ impl<E> Components<E> {
         (0..self.parent.len() as u32).filter(|n| self.parent[*n as usize] == *n)
     }
 
-    /// The edges that leave the component of `node`, each with the node it
-    /// goes to.
-    pub fn leaving(&self, node: u32) -> &[(u32, E)] {
-        &self.across[self.find(node) as usize]
-    }
-
     /// The components the component of `node` has an edge to.
     pub fn successors(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
         self.across[self.find(node) as usize].iter().map(|(to, _)| self.find(*to))

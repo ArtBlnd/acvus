@@ -201,13 +201,6 @@ impl Solver<'_> {
         self.g.ctor(v).is_none() && !self.g.has_ctor_source(v) && !self.g.is_written(v)
     }
 
-    /// Whether S9-1 may make `v` one vertex with a type vertex of its
-    /// lower-bound class that has no written head.
-    fn may_be_made_a_type(&self, v: V) -> bool {
-        let open_type = |v: V| self.g.kind(v) == Kind::Type && !self.g.is_written(v);
-        self.g.class_members(v).into_iter().any(open_type)
-    }
-
     /// Whether the decision of `v` can still be a set of closures: its
     /// written head is one; or it has none, it is no type vertex (§1.2:
     /// one holds types alone, and stays one), and the constructor of its
@@ -794,15 +787,7 @@ impl Solver<'_> {
                     // S3-3, under S9: no rule but the calls themselves can
                     // still give the class a constructor.
                     None if !reader.strict && open_type(*callee) => ClassCtor::Absent,
-                    None => {
-                        // The callee is no type vertex, but a vertex of its
-                        // class is one: whether they are one vertex (S9-1)
-                        // is settled with its decision.
-                        if !open_type(*callee) && self.may_be_made_a_type(*callee) {
-                            let _ = reader.decision(*callee);
-                        }
-                        return unsettled();
-                    }
+                    None => return unsettled(),
                     Some(ClassCtor::Conflict) => return Eval::Absorb,
                     Some(ctor) => ctor,
                 };

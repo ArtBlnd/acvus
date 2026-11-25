@@ -160,7 +160,7 @@ impl Solver<'_> {
                 break;
             }
             judged = true;
-            if self.holds_itself_within(&component, nodes, blocked, effects) {
+            if self.upper_edges_within(&component, nodes, blocked, effects) {
                 continue;
             }
             if !self.eliminate_alternatives(&component, nodes) {
@@ -174,14 +174,14 @@ impl Solver<'_> {
     /// lower bound, or runs between a vertex whose lower bounds join to
     /// `!` and a vertex without a written head that has it as a lower
     /// bound. Then the component is one vertex.
-    /// S7 within a component that depends on nothing outside itself. A
-    /// vertex of it that would hold itself has no finite type: its
-    /// decision is the rejection, which is the cycle's and not a deadlock
-    /// of the component. For this a vertex whose lower bounds give no head,
-    /// and which only the rules of the component could still give a lower
-    /// bound, takes its head from its parameter upper bounds: their edges
-    /// are established first.
-    fn holds_itself_within(
+    /// S7 within a component that depends on nothing outside itself: a
+    /// vertex of it whose lower bounds give no head, and which only the
+    /// rules of the component could still give a lower bound, takes its
+    /// head from its parameter upper bounds — their edges are in the kept
+    /// graph from here on (`Graph::record_upper_flow`). Whether any edge
+    /// is new: with one, the vertex may be in a knot, and what waits for
+    /// what is read anew.
+    fn upper_edges_within(
         &mut self,
         component: &[usize],
         nodes: &[Node],
@@ -196,12 +196,12 @@ impl Solver<'_> {
             members.contains(&Node::Rule(rule))
                 || blocked.get(&rule).is_some_and(|waits| waits.on.iter().all(|node| members.contains(node)))
         };
-        let mut found = false;
-        for i in component {
-            let Node::Dec(v) = nodes[*i] else {
+        let mut new = false;
+        for node in &members {
+            let Node::Dec(class) = node else {
                 continue;
             };
-            let v = self.g.vertex_of(v);
+            let v = self.g.vertex_of(*class);
             let data = self.g.vertex(v);
             let bottom = |a: V| {
                 self.g.find(a) == v || self.g.decision(a).and_then(Decision::head) == Some(&crate::order::Head::Bottom)
@@ -209,21 +209,11 @@ impl Solver<'_> {
             let from_uppers = data.written.is_empty()
                 && data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).all(bottom)
                 && self.recorders(effects, v, can::LOWER | can::MERGE).all(within);
-            if self.g.decision(v).is_some() {
-                continue;
-            }
-            // New edges change what the vertex is part of: the component
-            // is read anew with them.
-            if from_uppers && self.establish_uppers(v) {
-                found = true;
-                continue;
-            }
-            if let Some(knot) = self.g.knot(v) {
-                self.decide_knot(&knot);
-                found = true;
+            if from_uppers {
+                new |= self.establish_uppers(v);
             }
         }
-        found
+        new
     }
 
     fn merge_component(
