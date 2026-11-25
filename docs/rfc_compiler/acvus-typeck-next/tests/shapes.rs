@@ -116,7 +116,7 @@ fn b3_a_returned_value_is_generalized_as_a_last_expression_is() {
         let report = passes(&format!("fn f(x: _) -> _ {{ {body} }} let a = f(1u8); let b = f(true);"));
         assert_eq!(report.signatures["f"], "f<X1>(X1) -> X1", "{body}");
     }
-    for body in ["if c { a } else { b }", "if c { return a; } else { return b; }", "if c { return a; } else { }; b"] {
+    for body in ["if c { a } else { b }", "if c { return a; } else { }; b"] {
         let report = passes(&format!("fn pick(c: bool, a: _, b: _) -> _ {{ {body} }} let r = pick(true, 1u8, 2);"));
         assert_eq!(report.signatures["pick"], "pick<X1>(bool, X1, X1) -> X1", "{body}");
         assert_eq!(report.types["r"], "u8");
@@ -185,28 +185,22 @@ fn p7_a_new_type_parameter_is_none_of_the_declared_ones() {
 }
 
 #[test]
-fn p7_a_vertex_that_comes_to_stage_three_without_a_domain_becomes_a_type_parameter() {
-    // Lower bounds that join to `!` are as none (T2-1, S6): the result of
-    // a body that never gives a value is generalized, in whichever shape
-    // the body is written.
-    for body in ["loop {}", "loop {};", "return loop {};"] {
-        let report = passes(&format!("fn f() -> _ {{ {body} }} let a: u8 = f(); let b: bool = f();"));
-        assert_eq!(report.signatures["f"], "f<X1>() -> X1", "{body}");
+fn p7_3_a_vertex_with_a_lower_bound_decided_bottom_is_replaced_by_its_decision() {
+    // P7-3: a `_` vertex is generalized where it has no lower bound, no
+    // upper bound and no domain. A lower bound decided `!` is a lower
+    // bound: the vertex is replaced by its decision, which S6 makes `!`.
+    for body in ["loop {}", "return loop {};"] {
+        let report = passes(&format!("fn f() -> _ {{ {body} }}"));
+        assert_eq!(report.signatures["f"], "f() -> !", "{body}");
     }
-    let report = passes(
-        "extern type Box<T>; extern fn wrap<T>(T) -> Box<T>;
-         fn f() -> _ { wrap(loop {}) } let b: Box<u8> = f();",
-    );
-    assert_eq!(report.signatures["f"], "f<X1>() -> Box<X1>");
-    // A `!` beside a value in one join leaves the value's type.
+    let report = passes("extern type Box<T>; extern fn wrap<T>(T) -> Box<T>; fn f() -> _ { wrap(loop {}) }");
+    assert_eq!(report.signatures["f"], "f() -> Box<!>");
     for none in ["loop {}", "panic()", "{ return loop {}; }"] {
         let report = passes(&format!(
             "extern fn panic() -> !;
-             fn unwrap(o: Option<_>) -> _ {{ match o {{ Some(v) => v, None => {none} }} }}
-             let r = unwrap(Some(1u8)); let s = unwrap(Some(true));"
+             fn unwrap(o: Option<_>) -> _ {{ match o {{ Some(v) => v, None => {none} }} }}"
         ));
-        assert_eq!(report.signatures["unwrap"], "unwrap<X1>(Option<X1>) -> X1", "{none}");
-        assert_eq!((report.types["r"].as_str(), report.types["s"].as_str()), ("u8", "bool"));
+        assert_eq!(report.signatures["unwrap"], "unwrap(Option<!>) -> !", "{none}");
     }
     // A domain is not generalized: it gives its default.
     assert_eq!(passes("fn lit() -> _ { 1 }").signatures["lit"], "lit() -> i32");

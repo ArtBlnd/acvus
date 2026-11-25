@@ -209,10 +209,19 @@ fn p8_an_impl_repeats_a_requirement_by_name_and_argument_types() {
 }
 
 #[test]
-fn p7_a_where_signature_does_not_stand_beside_the_declared_functions() {
+fn p7_1_a_where_signature_is_a_candidate_among_the_visible_signatures_of_its_name() {
+    // P7-1: no signature but the `where` signatures writes the type
+    // parameter of the declaration. A declared function that takes any
+    // type is a candidate of its name as everywhere (§1.3), and two
+    // candidates of the highest grade at every argument are none (B7-3).
     let decl = "extern fn show<U>(&U) -> String;";
-    passes(&format!("{decl} fn f<T>(x: T) -> String where show(&T) -> String {{ show(&x) }}"));
-    passes(&format!("{decl} fn f<T>(x: T) -> String where show(&T) -> String {{ x.show() }}"));
+    rejected(
+        &format!("{decl} fn f<T>(x: T) -> String where show(&T) -> String {{ show(&x) }}"),
+        Cause::Requirement,
+        &["show(&x)"],
+    );
+    passes("extern fn show(&u8) -> String; fn f<T>(x: T) -> String where show(&T) -> String { show(&x) }");
+    passes("fn wrap<T>(x: T) -> Option<T> { Some(x) }");
 }
 
 // ---- B6 --------------------------------------------------------------------------------

@@ -289,20 +289,16 @@ impl Solver<'_> {
         self.decls.candidates(name).into_iter().chain(local).collect()
     }
 
-    /// P7-1: "the candidates for that type are the `where` signatures of
-    /// the declaration alone". Read against the programs that must pass:
-    /// for a call on a rigid type parameter — as P9-1 lets a requirement
-    /// name it: `T`, `&T`, `&mut T` — the `where` signatures of the name
-    /// are the candidates, and the declared functions of that name do not
-    /// stand beside them (`show<U>(&U)` beside `where show(&T)` would tie,
-    /// B7-3); a name the `where` clause does not have keeps its declared
-    /// candidates (`Some(x)`, a struct value of `x`), or no body could
-    /// pass a value of the type on.
+    /// §1.3: the candidates of a call are the signatures visible for its
+    /// name — in a body, the `where` signatures of the declaration among
+    /// them. P7-1: a declared type parameter is a type constructor of its
+    /// own there, which no signature but those writes; B7 does the rest.
+    /// With the candidates, whether an argument is of such a type — `T`,
+    /// `&T` or `&mut T`, as P9-1 lets a requirement name it: a call that
+    /// fails on one is an unmet requirement at that call (R1).
     fn candidates_for(&self, reader: &Reader, name: &str, args: &[V]) -> (Vec<Rc<Sig>>, bool) {
         let declares_rigid =
             self.lowered.signatures.iter().any(|(sig, _, _)| !(sig.generics.is_empty() && sig.brands.is_empty()));
-        // §1.3: a rigid type parameter is a type constructor; that an
-        // argument names one is read off its constructor.
         let rigid = |v: V| matches!(reader.ctor(v), Some(ClassCtor::Has(Ctor::Rigid(_))));
         let names_rigid = |a: &V| {
             rigid(*a)
@@ -310,10 +306,6 @@ impl Solver<'_> {
                     && reader.child(*a, &Position::Target).is_some_and(rigid)
         };
         let on_rigid = declares_rigid && args.iter().any(names_rigid);
-        let required: Vec<Rc<Sig>> = self.lowered.local_sigs.iter().filter(|s| s.name == name).cloned().collect();
-        if on_rigid && !required.is_empty() {
-            return (required, true);
-        }
         (self.candidates(name), on_rigid)
     }
 

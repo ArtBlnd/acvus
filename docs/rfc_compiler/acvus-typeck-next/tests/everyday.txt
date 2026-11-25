@@ -320,7 +320,6 @@ let r = {n: 1u8}; let m = &r; *m = {n: 3};
 let r = {n: 1u8}; let m = &r; m.n = 3;
 let r = {n: 1u8}; let m = &r; (*m).n = 3;
 extern fn show(&u8) -> String; struct S<T> { x: T } where show(&T) -> String; impl<T> S<T> where show(&T) { fn get(self: &S<T>) -> u8 { 1u8 } }
-extern fn show<U>(&U) -> String; fn f<T>(x: T) -> String where show(&T) -> String { show(&x) }
 extern fn f(Option<&u8>) -> u8; extern fn f(Option<&mut u8>) -> bool; let mut x = 1u8; let a = f(Some(&mut x));
 extern fn f(&u8) -> u8; extern fn f(&mut u8) -> bool; let mut x = 1u8; let a = f(&mut x);
 extern fn swap<T>(&mut T, &mut T); let mut a = 1u8; let mut b = 2u8; swap(&mut a, &mut b);
