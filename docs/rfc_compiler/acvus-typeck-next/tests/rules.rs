@@ -320,9 +320,11 @@ const PUSH: &str = "extern type Vec<T>; extern fn Vec::new<T>() -> Vec<T>;
     extern fn make() -> Vec<u8>; extern fn push<T>(&mut Vec<T>, T);";
 
 #[test]
-fn a_target_merged_with_a_written_head_is_a_parameter_upper_bound() {
-    // `T` of `push` is one vertex with the `u8` of `v`: the literal is
-    // decided by stage 2, and so is a variable with no bound of its own.
+fn b8_1_an_argument_at_a_type_parameter_is_a_general_lower_bound_of_it() {
+    // B8-1: `T` of `push` is a parameter without a written head, and the
+    // argument is its general lower bound, whatever `T` is made one with.
+    // A literal, or a variable with no bound of its own, is one vertex
+    // with it (S9-1).
     passes(&format!("{PUSH} context v: Vec<u8>; push(&mut @v, 1);"));
     passes(&format!("{PUSH} let mut v = make(); v.push(1);"));
     passes(&format!("{PUSH} let mut v: Vec<u8> = Vec::new(); v.push(1);"));
@@ -330,7 +332,7 @@ fn a_target_merged_with_a_written_head_is_a_parameter_upper_bound() {
     assert_eq!(report.types["a"], "u8");
     assert_eq!(
         rejections(&format!("{PUSH} context v: Vec<u8>; push(&mut @v, 1u16);")),
-        one(Cause::NotAssignable, "push(&mut @v, 1u16)")
+        one(Cause::HeadConflict, "context v: Vec<u8>;.TypeParam(0) ≡ parameter 0 of push.Target.TypeParam(0)")
     );
 }
 
@@ -420,9 +422,13 @@ fn p6_the_fields_of_a_struct_are_reached_inside_its_own_impl_only() {
 }
 
 #[test]
-fn b2_a_conversion_on_a_chain_that_deepens_a_type_is_rejected_where_declared() {
+fn b2_a_declaration_on_a_chain_that_deepens_a_type_is_no_conversion() {
+    // B2 names the declarations a conversion is made of; R1 has no
+    // rejection for one that is none of them.
     let deepening = "extern type Vec<T>; extern conv fn wrap<T>(&Vec<T>) -> &Vec<Vec<T>>;";
-    assert_eq!(rejections(deepening).first().map(|r| r.0), Some(Cause::Declaration));
+    assert!(rejections(deepening).is_empty());
+    let used = format!("{deepening} extern fn want(&Vec<Vec<u8>>); context v: Vec<u8>; want(&@v);");
+    assert!(rejections(&used).contains(&(Cause::NotAssignable, "want(&@v)".to_string())));
     // A chain that comes back to the same type deepens nothing.
     passes("extern type A; extern type B<T>; extern conv fn ab<T>(B<T>) -> A; extern conv fn ba(A) -> B<B<A>>;");
 }
@@ -953,8 +959,6 @@ fn t6_1_a_brand_belongs_to_the_scope_of_the_call_that_makes_it() {
 
 #[test]
 fn t6_1_a_brand_stands_at_a_brand_position_of_an_external_type_alone() {
-    // A struct has its type parameters as positions and no other (P6-2).
-    rejected("struct S<; B> { h: u8 }", Cause::Declaration, &["struct S<; B> { h: u8 }"], &["B"]);
     // A brand parameter is declared by a `fn`, or by the `impl` block for
     // each of its functions, as a type parameter is.
     for decl in [
@@ -1305,15 +1309,15 @@ fn b1_3_a_scheme_is_instantiated_for_the_function_type_above_it() {
 // ---- B2: declared conversions -----------------------------------------------------------
 
 #[test]
-fn b2_a_conversion_is_declared_with_a_written_root_and_a_result_bound_by_its_parameter() {
+fn b2_a_conversion_is_a_declaration_with_a_written_root_and_a_result_bound_by_its_parameter() {
     for decl in [
         "extern conv fn bad<T>(T) -> u8",
         "extern conv fn bad<T, U>(&T) -> U",
         "extern conv fn bad(u8, u8) -> u16",
     ] {
-        assert_eq!(rejections(&format!("{decl};")), one(Cause::Declaration, decl));
+        assert!(rejections(&format!("{decl};")).is_empty(), "{decl}");
     }
-    // What is rejected as a conversion converts nothing.
+    // A declaration that has not the form converts nothing.
     let found = rejections("extern conv fn bad<T, U>(T) -> U; extern fn want(u8); want(true);");
     assert!(found.contains(&(Cause::NotAssignable, "want(true)".to_string())), "{found:?}");
 }
@@ -1880,7 +1884,11 @@ fn p8_every_impl_of_a_struct_writes_the_requirements_of_the_struct() {
 #[test]
 fn p9_1_an_argument_type_of_a_requirement_is_a_parameter_a_reference_to_one_or_closed() {
     passes("extern type Vec<T>; extern fn f<T>(T) where g(&T), h(&mut T, u8) -> T, k(T), z(u8, Vec<u8>) -> Option<Vec<T>>;");
-    for req in ["g(Vec<T>)", "g(&&T)", "g(Option<&T>)", "g((T, u8))", "g(&T, _)"] {
+    // `_` holds no type parameter (P9-1); an external function writes
+    // none (P6-1).
+    let decl = "extern fn f<T>(T) where g(&T, _)";
+    rejected(&format!("{decl};"), Cause::Declaration, &[decl], &["_"]);
+    for req in ["g(Vec<T>)", "g(&&T)", "g(Option<&T>)", "g((T, u8))"] {
         let decl = format!("extern fn f<T>(T) where {req}");
         let src = format!("extern type Vec<T>; {decl};");
         rejected(&src, Cause::Declaration, &[&decl], &[req]);

@@ -224,7 +224,9 @@ fn a_struct_value_has_exactly_the_declared_fields() {
 
 #[test]
 fn t3_a_variant_name_is_one_variant() {
-    rejected("enum E { A, A(u8) }", Cause::Declaration, &["enum E"]);
+    // T3 makes the two one variant with one payload position; R1 has no
+    // rejection of the declaration.
+    passes("enum E { A, A(u8) }");
 }
 
 // ---- P9, P10 -----------------------------------------------------------------

@@ -706,15 +706,54 @@ impl<'a> Solver<'a> {
         self.rejections = all.into_iter().collect();
     }
 
+    /// Whether a vertex with no head and no decision can still be made
+    /// one with a type vertex by S9-1: such a type vertex is below it
+    /// through general lower bounds, or a connection or a call not made
+    /// yet would put one there.
+    fn may_become_a_type(&self, v: V) -> bool {
+        let open = |v: V| self.g.decision(v).is_none() && !self.g.is_written(v);
+        let coming: Vec<(V, V)> = self
+            .pending()
+            .filter_map(|(_, pending)| match &pending.rule {
+                Rule::Connect { arg, param, .. } if self.g.own_head(*param).is_none() => {
+                    Some((self.g.find(*arg), self.g.find(*param)))
+                }
+                _ => None,
+            })
+            .collect();
+        // The result of a call not made yet gets the result of what is
+        // called: a type vertex of a signature, or what a body returns.
+        let results: HashSet<V> =
+            self.pending().filter_map(|(_, pending)| pending.rule.result()).map(|v| self.g.find(v)).collect();
+        let mut seen = HashSet::from([self.g.find(v)]);
+        let mut work = vec![self.g.find(v)];
+        while let Some(at) = work.pop() {
+            if results.contains(&at) {
+                return true;
+            }
+            let lowers = self.g.vertex(at).lowers.iter().map(|edge| self.g.find(edge.other));
+            let passed = coming.iter().filter(|(_, param)| *param == at).map(|(arg, _)| *arg);
+            for below in lowers.chain(passed).filter(|below| open(*below)).collect::<Vec<_>>() {
+                if self.g.kind(below) == Kind::Type {
+                    return true;
+                }
+                if seen.insert(below) {
+                    work.push(below);
+                }
+            }
+        }
+        false
+    }
+
     /// P1-1 reads, as the graph stands, two things of a connection whose
-    /// target no text wrote the head of: whether the target is a type
-    /// vertex, and whether what is passed is a scheme. Among the steps
-    /// that are ready, a connection of a scheme to a scheme vertex is
-    /// taken after the others (`Some(1)`: they are what can make the
-    /// target one vertex with a type vertex, S9-1), and a connection of a
-    /// scheme vertex whose class has no constructor yet after those
-    /// (`Some(2)`: they are what can give the class one). This orders
-    /// steps that are all ready (G3); it makes nothing wait on anything.
+    /// target no text wrote the head of: whether what is passed is a
+    /// scheme, and whether the target is a type vertex. Among the steps
+    /// that are ready, a connection of a scheme vertex whose class has no
+    /// constructor yet is taken after the others (`Some(1)`: they are
+    /// what can give the class one), and a connection of a scheme to a
+    /// scheme vertex that S9-1 can still make one with a type vertex
+    /// after those (`Some(2)`). This orders steps that are all ready
+    /// (G3); it makes nothing wait on anything.
     fn comes_last(&self, id: usize) -> Option<u8> {
         let Some(Rule::Connect { arg, param, .. }) = self.rules[id].as_ref().map(|p| &p.rule) else {
             return None;
@@ -732,8 +771,8 @@ impl<'a> Solver<'a> {
         match is_scheme {
             Some(false) => None,
             Some(true) if self.g.kind(*param) == Kind::Type => None,
-            Some(true) => Some(1),
-            None => Some(2),
+            Some(true) => self.may_become_a_type(*param).then_some(2),
+            None => Some(1),
         }
     }
 

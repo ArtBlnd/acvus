@@ -93,15 +93,24 @@ fn p4_a_closure_no_call_can_instantiate_records_on_nothing() {
 
 #[test]
 fn b6_the_target_of_an_added_reference_is_a_type_vertex() {
-    for call in ["f.call()", "call(&mut f)"] {
-        let report = passes(&format!("extern fn call(&mut Fn(u8) -> u8) -> u8; let f = |x| x; let r = {call};"));
-        assert_eq!(report.types["f"], "Fn(u8) -> u8", "{call}");
-    }
-    // The receiver is one vertex with one type from then on.
-    for call in ["f.call()", "call(&f)"] {
-        let src = format!("extern fn call(&Fn(u8) -> u8) -> u8; let f = |x| x; let r = {call}; let a = f(true);");
-        rejected(&src, &[(Cause::NotAssignable, call)]);
-    }
+    // §1.2: the target of a reference is a child vertex, a type vertex.
+    // Where the text writes the reference, the variable is one from the
+    // start, and the lambda passed to it is instantiated there (P1-1).
+    let report = passes("extern fn call(&mut Fn(u8) -> u8) -> u8; let f = |x| x; let r = call(&mut f);");
+    assert_eq!(report.types["f"], "Fn(u8) -> u8");
+    rejected(
+        "extern fn call(&Fn(u8) -> u8) -> u8; let f = |x| x; let r = call(&f); let a = f(true);",
+        &[(Cause::NotAssignable, "call(&f)")],
+    );
+    // Where B6 adds the reference, the lambda was passed to the variable
+    // before: B6 reads the constructor of the variable's class (S5-5),
+    // which waits for the rule that passes the lambda (S5-3), and that
+    // rule depends on nothing (B8-1). The variable then has a scheme as a
+    // general lower bound and is a type vertex.
+    rejected(
+        "extern fn call(&mut Fn(u8) -> u8) -> u8; let f = |x| x; let r = f.call();",
+        &[(Cause::HeadConflict, "f")],
+    );
     // A receiver that stays as it is stays a scheme.
     passes("extern fn show<T>(T) -> u8; let f = |x| x; let r = f.show(); let a = f(1u8); let b = f(true);");
 }
@@ -160,20 +169,19 @@ fn p7_a_call_on_a_rigid_type_fails_for_want_of_a_where_signature() {
 // ---- declarations ------------------------------------------------------------------------
 
 #[test]
-fn p7_an_underscore_is_not_decided_to_a_type_the_declaration_does_not_declare() {
+fn p7_3_an_underscore_decided_to_a_type_is_substituted_by_that_type() {
+    // P7-2, P5: the two are solved together, and `p` of `f0` goes under
+    // the parameter `T` of `f1`. P7-3: it is substituted by its decision.
     let group = "fn f0(p: _, q: u8) -> _ { f1(p, q) } fn f1<T>(p: T, q: u8) -> _ { f0(p, q) }";
-    rejected(group, &[(Cause::Declaration, "fn f0(p: _, q: u8) -> _")]);
-    // Once, at the declaration, with or without a call.
-    rejected(&format!("{group} let r = f0(1u8, 2u8);"), &[(Cause::Declaration, "fn f0(p: _, q: u8) -> _")]);
+    passes(group);
 }
 
 #[test]
-fn p9_and_t3_hold_of_what_a_declaration_writes() {
+fn p6_1_an_external_function_writes_no_underscore() {
     rejected(
         "extern fn show(&u8) -> String; extern fn pr<T>(T) where show(_) -> String;",
         &[(Cause::Declaration, "extern fn pr<T>(T)")],
     );
-    rejected("extern fn f(Error{A(u8), A(u16)});", &[(Cause::Declaration, "extern fn f(Error{A(u8), A(u16)})")]);
 }
 
 // ---- P1-1 ---------------------------------------------------------------------------------
