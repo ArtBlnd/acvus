@@ -26,12 +26,10 @@ pub enum Rule {
     /// S8, with the check of B8-2 where `param` (a parameter upper bound).
     Propagate { lower: V, upper: V, site: Site, param: bool },
     /// §1.2 target connection, in every place the definition connects
-    /// (B3, B8-1, B8-3, P3, S8). It reads no property of the argument
-    /// (B8-1); which relation it records depends on whether the target has
-    /// a written head, and a merge can still give it one (S1). A relation
-    /// once recorded is not taken back (G2), so the connection is made
-    /// when no pending rule can merge the target any more — the reason
-    /// S3-3 gives for reading "no constructor".
+    /// (B3, B8-1, B8-3, P3, S8). It depends on nothing (B8-1): it records
+    /// a general lower bound where the target is a vertex no text wrote
+    /// the head of, and a parameter upper bound where one did — after
+    /// P1-1, which reads the graph as it stands.
     /// `conversions`: the root of a call argument (B8-2).
     Connect { arg: V, param: V, site: Site, conversions: bool },
     /// B7.
@@ -185,15 +183,6 @@ impl Solver<'_> {
         }
         let closures = self.g.decision(v).and_then(Decision::head).and_then(Head::closures);
         closures.into_iter().flatten().map(|c| self.params_of(*c)).collect()
-    }
-
-    /// One of them, for the rules that only ask whether there is one.
-    fn scheme_arity(&self, reader: &Reader, v: V) -> Option<usize> {
-        let arities = self.scheme_arities(v);
-        if arities.is_empty() {
-            let _ = reader.decision(v);
-        }
-        arities.into_iter().next()
     }
 
     fn params_of(&self, closure: ClosureId) -> usize {

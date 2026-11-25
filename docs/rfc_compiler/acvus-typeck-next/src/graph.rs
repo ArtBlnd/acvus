@@ -366,9 +366,7 @@ impl Graph {
     }
 
     /// §1.2: the vertex stands at a child position from now on — the
-    /// target of a reference B6 adds — and so is a type vertex. G2: this
-    /// is settled before the vertex is decided and before a scheme is
-    /// connected to it (see `Solver::kind_waits`).
+    /// target of a reference B6 adds — and so is a type vertex.
     pub fn demand_type(&mut self, v: V) {
         if self.vertex(v).kind == Kind::Type {
             return;

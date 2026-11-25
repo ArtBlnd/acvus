@@ -70,9 +70,9 @@ impl Solver<'_> {
         self.boundary = outer;
     }
 
-    /// §1.2 target connection: a pending rule (see `Rule::Connect`).
-    /// `conversions` is true at the root of a call argument (B8-2), false
-    /// where B5 connects.
+    /// §1.2 target connection, as a rule that depends on nothing (see
+    /// `Rule::Connect`). `conversions` is true at the root of a call
+    /// argument (B8-2).
     pub fn connect(&mut self, a: V, p: V, site: &Site, conversions: bool, context: Context) {
         let rule = Rule::Connect { arg: a, param: p, site: site.clone(), conversions };
         self.spawn(rule, context);
