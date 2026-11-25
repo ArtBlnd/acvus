@@ -161,7 +161,12 @@ Pattern: Pat = {
         false => Pat::Name(path),
     },
     <path:Path> "(" <payload:Pattern> ")" => Pat::Variant(path, Some(Box::new(payload))),
-    "(" <Comma<Pattern>> ")" => Pat::Tuple(<>),
+    // As in a type and in an expression, one item in parentheses is that
+    // item.
+    "(" <mut items:Comma<Pattern>> ")" => match items.len() {
+        1 => items.remove(0),
+        _ => Pat::Tuple(items),
+    },
 };
 
 Arm: (Pat, Expr) = <pat:Pattern> "=>" <body:Expr> => (pat, body.1);

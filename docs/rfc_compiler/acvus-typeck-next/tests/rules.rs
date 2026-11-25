@@ -1437,6 +1437,35 @@ fn b2_2_a_conversion_is_tried_on_the_full_decision_of_its_argument() {
 }
 
 #[test]
+fn s5_1_a_call_whose_candidate_is_not_selected_yet_can_record_what_its_conversion_would() {
+    // The element of `v` has no lower bound but the literal it is made one
+    // with (S9-1): it is decided from its upper bounds, and the one it gets
+    // is the `u8` that `as_slice` puts on it (B2-3) once `sum2` is selected
+    // (B7) and graded (B8-2). The selection waits for the constructor of
+    // `a`, which S8 brings through three patterns; all that while it is a
+    // pending rule that can record on the element (S5-1 (a)), and the
+    // element is not decided to its default type before.
+    let src = "extern type Vec<T>; extern conv fn as_slice<T>(&Vec<T>) -> &[T];
+               extern fn Vec::new<T>() -> Vec<T>; extern fn push<T>(&mut Vec<T>, T);
+               extern fn sum2(&[u8], u16) -> u8; extern fn sum2(&[u8], bool) -> u8;
+               let mut v = Vec::new(); v.push(1);
+               let t = (((2u16, 0u8), 0u8), 0u8); let (p, _) = t; let (q, _) = p; let (a, _) = q;
+               let s = sum2(&v, a);";
+    for order in (1..=16).map(Some).chain([None]) {
+        let report = check_with(src, order).unwrap_or_else(|error| panic!("{error}"));
+        assert!(report.passes(), "under order {order:?}:\n{:#?}", report.rejections);
+        assert_eq!(report.types["v"], "Vec<u8>");
+    }
+}
+
+#[test]
+fn one_pattern_in_parentheses_is_that_pattern() {
+    let report = check("let (b) = (1u8); let (c,) = (2u16,);").unwrap_or_else(|error| panic!("{error}"));
+    assert!(report.passes(), "{:#?}", report.rejections);
+    assert_eq!((report.types["b"].as_str(), report.types["c"].as_str()), ("u8", "u16"));
+}
+
+#[test]
 fn b2_2_one_coercion_may_come_first_and_the_simple_path_is_the_only_one() {
     let conv = "extern type A; extern type B; extern type C; extern conv fn ab(&A) -> B; extern fn want(B);";
     passes(&format!("{conv} context a: &mut A; want(@a);"));
