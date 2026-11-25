@@ -179,7 +179,6 @@ let apply = |f, x| f(x); let id = |y| y; let a = apply(id, 1u8); let b = apply(i
 extern fn add(u8, u8) -> u8; fn twice(f: Fn(u8) -> u8, x: u8) -> u8 { f(f(x)) } let inc = |n| n + 1; let r = twice(inc, 0);
 extern fn add(u8, u8) -> u8; fn twice(f: &Fn(u8) -> u8, x: u8) -> u8 { (*f)((*f)(x)) } let inc = |n| n + 1; let r = twice(&inc, 0);
 fn call(f: _, x: _) -> _ { f(x) } let a = call(|n| n, 1u8); let b = call(|t| (t, t), true);
-fn pick(c: bool, a: _, b: _) -> _ { if c { return a; } else { return b; } } let r = pick(true, 1u8, 2);
 fn first(p: (_, _)) -> _ { let (a, _) = p; return a; } let r = first((1u8, true));
 context c: bool; fn sign(n: u8) -> u8 { if @c { return 0; } else { }; n } let r = sign(3);
 context c: bool; fn early(n: u8) -> u8 { if @c { return n; } else { }; let m = n; m }
@@ -222,14 +221,9 @@ extern fn eq(u8, u8) -> bool; extern fn sub(u8, u8) -> u8; let fact = |n| if n =
 context c: bool; let f = |x| if @c { g(x) } else { x }; let g = |y| f(y); let r = f(1u8); let s = g(2u8);
 context c: bool; let f = |x| if @c { g(x) } else { x }; let g = |y| f(y); let r = f(1u8); let s = f(true);
 context c: bool; let f = |x| if @c { g(x) } else { x }; let g = |y| f(y); let r = f(1u8); let s = g(true);
-fn unwrap(o: Option<_>) -> _ { match o { Some(v) => v, None => loop {} } } let r = unwrap(Some(1u8));
-extern fn panic() -> !; fn unwrap(o: Option<_>) -> _ { match o { Some(v) => v, None => panic() } } let r = unwrap(Some(1u8)); let s = unwrap(Some(true));
 extern fn panic() -> !; context o: Option<u8>; let v = match @o { Some(v) => v, None => panic() }; let w: u8 = v;
 fn never() -> _ { loop {} } let a: u8 = never(); let b: bool = never();
 fn never() -> _ { loop {}; } let a: u8 = never(); let b: bool = never();
-extern type Box<T>; extern fn wrap<T>(T) -> Box<T>; fn f() -> _ { wrap(loop {}) } let b: Box<u8> = f();
-context c: bool; fn or_stop(x: _) -> _ { if @c { return x; } else { loop {} } } let r = or_stop(1u8); let s = or_stop(true);
-context c: bool; fn or_stop(x: _) -> _ { if @c { x } else { loop {} } } let r = or_stop(1u8); let s = or_stop(true);
 let k = |a| a; let r = k(1u8);
 let k = |a| |b| a; let r = k(1u8)(true);
 let k = |a| |b| |c| a; let r = k(1u8)(true)("s");

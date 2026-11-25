@@ -123,31 +123,12 @@ pub fn render(solver: &Solver, v: V) -> String {
     }
 }
 
-/// The rigid type parameters in the decided type below `v`.
-fn rigid_names(solver: &Solver, v: V, seen: &mut Vec<V>, out: &mut Vec<String>) {
-    let v = solver.g.find(v);
-    if seen.contains(&v) {
-        return;
-    }
-    seen.push(v);
-    let Some(Decision::Head(head, _)) = solver.g.decision(v) else {
-        return;
-    };
-    if let Some(Ctor::Rigid(name)) = head.ctor() {
-        out.push(name.clone());
-    }
-    for position in head.positions() {
-        if let Some(child) = solver.g.existing_child(v, &position) {
-            rigid_names(solver, child, seen, out);
-        }
-    }
-}
-
-/// P7-3: the type a `_` vertex is replaced by. A vertex without a domain
-/// that stage 3 decides becomes a new type parameter: it came to stage 3
-/// because its lower bounds join to `!` or it has none — which S6, S5-1
-/// and S7 read as one case, `!` being the identity of the join (T2-1) —
-/// and it has no upper bound.
+/// P7-3: the type a `_` vertex is replaced by. A vertex that has no
+/// lower bound, no upper bound and no domain — which is why stage 3
+/// decides it `!` — becomes a new type parameter; a vertex with a domain
+/// is decided to the default of the domain (S6), and every other vertex
+/// is replaced by its decision. A vertex whose lower bounds are decided
+/// `!` has lower bounds, and is replaced by its decision, `!`.
 ///
 /// `taken`: the type parameters the declaration writes; a new parameter
 /// is none of them.
@@ -167,7 +148,10 @@ fn ty_of(solver: &Solver, v: V, own: &str, taken: &[String], params: &mut HashMa
         _ => return fresh(params),
     };
     let Head::Of { ctor, index } = &head else {
-        return if stage == Stage::Default && data.domains.is_empty() { fresh(params) } else { Ty::Never };
+        // Stage 3 is reached with no upper bound (S6).
+        let bounded = data.lowers.iter().any(|edge| solver.g.find(edge.other) != v) || !data.as_operands.is_empty();
+        let nothing = stage == Stage::Default && data.domains.is_empty() && !bounded;
+        return if nothing { fresh(params) } else { Ty::Never };
     };
     let children = |params: &mut HashMap<V, String>| -> Vec<Ty> {
         head.positions().into_iter().map(|k| *child(k, params)).collect()

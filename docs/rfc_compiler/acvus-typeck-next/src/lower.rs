@@ -269,6 +269,17 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// B3-2: the last expression of a body. A body without one whose end
+    /// is not come to passes nothing but what its `return`s pass; one
+    /// whose end is come to has the value `()`.
+    fn last_expression(&mut self, block: &Block, site: &Site) -> LResult<Option<Tv>> {
+        Ok(match self.block(block)? {
+            Some(value) => Some(value),
+            None if leaves(block) => None,
+            None => Some(self.unit(site)),
+        })
+    }
+
     /// The head a variant pattern asks of what it matches, and the child
     /// position of the variant's payload: read off the signature of the
     /// variant's constructor. The variants are those of the declared
@@ -746,8 +757,13 @@ impl<'a> Lowerer<'a> {
         }
         // B3-2: the body's last expression goes to its result vertex — a
         // scheme vertex, the lambda having no signature (§1.2).
-        let value = self.expr(body)?;
-        self.connect(value, result, &body.text);
+        let value = match &body.kind {
+            ExprKind::Block(block) => self.last_expression(block, &body.text)?,
+            _ => Some(self.expr(body)?),
+        };
+        if let Some(value) = value {
+            self.connect(value, result, &body.text);
+        }
         self.frames.pop();
         // P2: the body's partition into what is generalized and what is not.
         let mut this = self.out.bodies[id].clone();
@@ -772,8 +788,9 @@ impl<'a> Lowerer<'a> {
         });
         // B3-2: the last expression goes to the result vertex — the type
         // vertex of the declared result (§1.2).
-        let value = self.block_value(&f.body, &f.sig.text)?;
-        self.connect(value, result, &f.sig.text);
+        if let Some(value) = self.last_expression(&f.body, &f.sig.text)? {
+            self.connect(value, result, &f.sig.text);
+        }
         self.frames.pop();
         Ok(())
     }

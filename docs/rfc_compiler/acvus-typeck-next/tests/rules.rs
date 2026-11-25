@@ -1851,11 +1851,33 @@ fn p7_3_each_underscore_becomes_a_new_parameter_a_default_or_the_decided_type() 
          fn k(x: _) { let n = 1; n = x; } fn dec(x: _) -> _ { let y: u8 = x; y }",
     );
     assert_eq!(report.signatures["opt"], "opt<X1>() -> Option<X1>");
-    assert_eq!(report.signatures["lp"], "lp<X1>() -> X1");
+    // A lower bound decided `!` is a lower bound: the decided type.
+    assert_eq!(report.signatures["lp"], "lp() -> !");
     assert_eq!(report.signatures["two"], "two<X1, X2>(X1, X2) -> (X2, X1)");
     // A vertex with a domain: the default of the domain.
     assert_eq!(report.signatures["k"], "k(i32) -> ()");
     assert_eq!(report.signatures["dec"], "dec(u8) -> u8");
+}
+
+#[test]
+fn p7_3_a_lower_bound_decided_bottom_is_a_lower_bound() {
+    // What a branch that does not come to its end passes is a lower
+    // bound decided `!`. The `_` it reaches has a lower bound: it is not
+    // generalized, and its decided type is `!` (S6, stages 1 to 3).
+    let report = passes(
+        "extern fn panic() -> !; extern type Box<T>; extern fn wrap<T>(T) -> Box<T>; context c: bool;
+         fn pick(c: bool, a: _, b: _) -> _ { if c { return a; } else { return b; } }
+         fn unwrap(o: Option<_>) -> _ { match o { Some(v) => v, None => panic() } }
+         fn boxed() -> _ { wrap(loop {}) }
+         fn or_stop(x: _) -> _ { if @c { x } else { loop {} } }
+         fn back(x: _) -> _ { return x; }",
+    );
+    assert_eq!(report.signatures["pick"], "pick(bool, !, !) -> !");
+    assert_eq!(report.signatures["unwrap"], "unwrap(Option<!>) -> !");
+    assert_eq!(report.signatures["boxed"], "boxed() -> Box<!>");
+    assert_eq!(report.signatures["or_stop"], "or_stop(!) -> !");
+    // A body with no last expression passes what its `return`s pass.
+    assert_eq!(report.signatures["back"], "back<X1>(X1) -> X1");
 }
 
 #[test]
