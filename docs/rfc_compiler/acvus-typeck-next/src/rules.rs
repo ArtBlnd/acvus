@@ -417,7 +417,6 @@ impl Solver<'_> {
     }
 
     fn written_term_below(&self, reader: &Reader, p: V, above: &mut Vec<V>) -> Term {
-        let p = self.g.find(p);
         let Some(head) = reader.written_head(p).filter(|_| !above.contains(&p)) else {
             return Term::Any(Vec::new());
         };
@@ -425,7 +424,7 @@ impl Solver<'_> {
         let children = head
             .positions()
             .into_iter()
-            .filter_map(|k| self.g.existing_child(p, &k).map(|c| (k, self.written_term_below(reader, c, above))))
+            .filter_map(|k| self.g.own_child(p, &k).map(|c| (k, self.written_term_below(reader, c, above))))
             .collect();
         above.pop();
         Term::node(head, children)
@@ -504,7 +503,6 @@ impl Solver<'_> {
         slices: &mut Vec<(V, V, u64)>,
         above: &mut Vec<V>,
     ) -> Truth {
-        let p = self.g.find(p);
         // A parameter met again below itself writes no finite type to
         // compare with (S7).
         let Some(head) = reader.written_head(p).filter(|_| !above.contains(&p)).cloned() else {
@@ -534,7 +532,7 @@ impl Solver<'_> {
         let mut truth = Truth::True;
         for position in head.positions() {
             let written = |pk: &V| reader.written_head(*pk).is_some();
-            let Some(pk) = self.g.existing_child(p, &position).filter(written) else {
+            let Some(pk) = self.g.own_child(p, &position).filter(written) else {
                 continue;
             };
             let at_child = match reader.child(a, &position) {
@@ -542,7 +540,7 @@ impl Solver<'_> {
                     // B1-1: an array below this reference, against a
                     // written slice — the reference goes through the
                     // slice signature.
-                    let slice = self.g.written_head(pk).and_then(Head::ctor) == Some(&Ctor::Slice);
+                    let slice = self.g.own_head(pk).and_then(Head::ctor) == Some(&Ctor::Slice);
                     if let (true, true, Some(ClassCtor::Has(Ctor::Array(n)))) = (ctor == Ctor::Ref, slice, reader.ctor(ak)) {
                         slices.push((self.g.find(a), self.g.find(p), n));
                     }
@@ -769,39 +767,22 @@ impl Solver<'_> {
                 let array = param.then(|| self.settled_slice(*lower, *upper)).flatten();
                 Eval::Propagate { lower: a, upper: b, array }
             }
-            // P1-1: "a polymorphic function scheme is passed to a type
-            // vertex without a written head". Whether what is passed is a
-            // scheme is the constructor of the argument, whatever text the
-            // argument is — a lambda, a variable, a join of branches.
+            // §1.2, P1-1: the connection depends on nothing (B8-1). It reads
+            // the graph as it stands: whether the target is a type vertex
+            // without a written head, and whether what is passed to it is
+            // a scheme — the argument's written head or, without one, the
+            // constructor the sources of its class give.
             Rule::Connect { arg, param, .. } => {
-                let asks = self.g.kind(*param) == Kind::Type && !self.g.is_written(*param);
-                // A type vertex holds no scheme, and a written head says
-                // what the argument is.
+                let asks = self.g.kind(*param) == Kind::Type && self.g.own_head(*param).is_none();
                 if !asks || self.g.kind(*arg) == Kind::Type {
                     return Eval::Connect(None);
                 }
                 if let Some(head) = self.g.written_head(*arg) {
                     return Eval::Connect(head.closures().and_then(|set| self.arity(set)));
                 }
-                if !self.ctor_may_be_scheme(*arg) {
-                    return Eval::Connect(None);
-                }
-                match reader.ctor(*arg) {
-                    None => unsettled(),
-                    // B8-1: the connection itself depends on nothing. A
-                    // class in conflict has no constructor to make its
-                    // argument a scheme (P1-1), and the connection is the
-                    // plain one — as it is when made before the conflict.
-                    Some(ClassCtor::Conflict) => Eval::Connect(None),
-                    Some(ClassCtor::Has(Ctor::Scheme)) => match self.scheme_arity(reader, *arg) {
-                        Some(arity) => Eval::Connect(Some(arity)),
-                        // S4: the argument's decision failed, and with it
-                        // the head P1-1 would have written.
-                        None if self.g.decision(*arg).is_some() => Eval::Absorb,
-                        None => unsettled(),
-                    },
-                    Some(_) => Eval::Connect(None),
-                }
+                let scheme = ClassCtor::Has(Ctor::Scheme);
+                let is_scheme = self.g.ctor(*arg).or_else(|| self.g.ctor_so_far(*arg)) == Some(&scheme);
+                Eval::Connect(self.scheme_arities(*arg).into_iter().next().filter(|_| is_scheme))
             }
             Rule::Select { name, args, .. } => self.select(reader, name, args),
             // B6, the column of the receiver: the heads of the first
@@ -904,14 +885,7 @@ impl Solver<'_> {
                     // with the head `Fn`, and a scheme. A value of another
                     // constructor, or of none where P1-1 gives it no head,
                     // is neither: rejected at the call (R1).
-                    _ => {
-                        // That the callee is no type vertex is read once no
-                        // pending rule can still make it one.
-                        if self.g.kind(*callee) == Kind::Scheme {
-                            reader.unwritten.borrow_mut().push(self.g.find(*callee));
-                        }
-                        Eval::Reject(Cause::NoAlternative, vec![self.g.site(*callee)])
-                    }
+                    _ => Eval::Reject(Cause::NoAlternative, vec![self.g.site(*callee)]),
                 }
             }
             Rule::Instantiate { callee, .. } => match reader.decision(*callee) {

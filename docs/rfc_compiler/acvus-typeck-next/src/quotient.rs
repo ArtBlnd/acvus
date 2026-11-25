@@ -2,12 +2,12 @@
 //! components — of the propagation graph (the occurs check) and of the
 //! dependency graph (merge, eliminate alternatives, or reject).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
-use crate::graph::{ClassCtor, Decision, Site, V};
+use crate::graph::{Decision, Site, V};
 use crate::reject::Cause;
 use crate::rules::Eval;
-use crate::solve::{Blocked, DepKind, Effects, Node, Prop, Reader, Solver};
+use crate::solve::{Blocked, DepKind, Node, Prop, Reader, Solver};
 
 /// Tarjan's algorithm: the strongly connected components of a graph given
 /// by successor lists.
@@ -105,268 +105,115 @@ impl Solver<'_> {
         cycles
     }
 
-    /// S7, R1: each cycle of the graph as it stands at the end is rejected
-    /// at its vertices, for the relations that make it.
+    /// S7: a cycle that holds a child edge is rejected as soon as the
+    /// graph has it. Its vertices have no finite type: their decisions
+    /// are the rejection, and what depends on them is absorbed (S4).
     pub fn reject_cycles(&mut self) {
+        for (members, _) in self.cycles() {
+            for member in &members {
+                if self.g.decision(*member).is_none() {
+                    self.g.decide(*member, Decision::Rejected);
+                }
+            }
+            self.occurs.extend(members.into_iter().map(|v| self.g.find(v)));
+        }
+    }
+
+    /// R1: each cycle rejected is reported at its vertices, for the
+    /// relations that make it — all of them, which is what the cycle has
+    /// when nothing more is recorded.
+    pub fn report_cycles(&mut self) {
         for (members, because) in self.cycles() {
             let at: Vec<Site> = members.iter().map(|v| self.g.site(*v)).collect();
             self.reject(Cause::Occurs, at, because);
-            self.occurs.extend(members);
         }
     }
 
-    /// S9: every strongly connected component of the dependency graph
-    /// that depends on nothing outside itself is judged at once.
-    ///
-    /// The caller has no step to take: every unsettled property and every
-    /// pending rule has a dependency (S5), which is again unsettled, so
-    /// the graph has a cycle and at least one such component exists.
-    pub fn judge_components(&mut self, effects: &Effects, blocked: &HashMap<usize, Blocked>) {
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut deps: Vec<Vec<(Node, DepKind)>> = Vec::new();
-        let mut classes = BTreeSet::new();
-        for v in self.g.vertices().collect::<Vec<_>>() {
-            let class = self.g.class_of(v);
-            if self.g.ctor(v).is_none() && classes.insert(class) {
-                nodes.push(Node::Ctor(class));
-                deps.push(self.ctor_deps(effects, class));
-            }
-            if self.g.decision(v).is_none() {
-                nodes.push(Node::Dec(v));
-                deps.push(self.decision_deps(effects, blocked, v));
-            }
-            if self.g.vertex(v).full.get().is_none() {
-                nodes.push(Node::Full(v));
-                deps.push(self.full_deps(v));
-            }
-        }
-        let mut rule_ids: Vec<&usize> = blocked.keys().collect();
-        rule_ids.sort();
-        for id in rule_ids {
-            nodes.push(Node::Rule(*id));
-            deps.push(blocked[id].on.iter().map(|n| (*n, DepKind::Reads)).collect());
-        }
+    /// The strongly connected components of the dependency graph that
+    /// have two nodes or more, or a node that depends on itself (S9), as
+    /// indices into `nodes`; with each, whether it depends on nothing
+    /// outside itself.
+    fn cyclic(&self, nodes: &[Node], deps: &[Vec<(Node, DepKind)>]) -> Vec<(Vec<usize>, bool)> {
         let index: HashMap<Node, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-        let successors: Vec<Vec<usize>> = deps
-            .iter()
-            .map(|ds| ds.iter().filter_map(|(n, _)| index.get(n).copied()).collect())
-            .collect();
-        // S7 is read of the graph the stall left, the same for every
-        // component judged at it.
-        let endless: BTreeSet<V> = self.cycles().into_iter().flat_map(|(members, _)| members).collect();
-        let mut judged = false;
+        let successors: Vec<Vec<usize>> =
+            deps.iter().map(|ds| ds.iter().filter_map(|(n, _)| index.get(n).copied()).collect()).collect();
+        let mut out = Vec::new();
         for component in components(&successors) {
             let members: BTreeSet<usize> = component.iter().copied().collect();
             let closed = component.iter().all(|i| successors[*i].iter().all(|s| members.contains(s)));
-            let cyclic = component.len() > 1 || successors[component[0]].contains(&component[0]);
-            if !closed || !cyclic {
+            if component.len() > 1 || successors[component[0]].contains(&component[0]) {
+                out.push((component, closed));
+            }
+        }
+        out
+    }
+
+    /// S9-1, wherever a component is one it describes: merging evaluates
+    /// no property and no rule, so nothing of S5 holds it back.
+    pub fn merge_components(&mut self, nodes: &[Node], deps: &[Vec<(Node, DepKind)>]) -> bool {
+        let index: HashMap<Node, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+        let mut merged = false;
+        for (component, _) in self.cyclic(nodes, deps) {
+            let members: BTreeSet<usize> = component.iter().copied().collect();
+            let inside = |i: usize| {
+                let within = deps[i].iter().filter_map(|(n, kind)| index.get(n).map(|j| (*j, *kind)));
+                within.filter(|(j, _)| members.contains(j)).collect::<Vec<_>>()
+            };
+            merged |= self.merge_component(&component, nodes, &inside);
+        }
+        merged
+    }
+
+    /// S9-2 and S9-3, of the components that depend on nothing outside
+    /// themselves: these evaluate, and S5 has what a component depends on
+    /// settled first. Whether any was judged.
+    pub fn judge_components(
+        &mut self,
+        nodes: &[Node],
+        deps: &[Vec<(Node, DepKind)>],
+        blocked: &HashMap<usize, Blocked>,
+    ) -> bool {
+        let mut judged = false;
+        for (component, closed) in self.cyclic(nodes, deps) {
+            if !closed {
                 continue;
             }
             judged = true;
-            let inside = |i: usize| {
-                deps[i].iter().filter_map(|(n, kind)| {
-                    index.get(n).filter(|j| members.contains(j)).map(|j| (*j, *kind))
-                })
-            };
-            if self.settle_sourced(&component, &nodes, effects) {
-                continue;
-            }
-            if self.merge_component(&component, &nodes, &inside, blocked) {
-                continue;
-            }
-            if self.eliminate_alternatives(&component, &nodes, effects) {
-                continue;
-            }
-            // After S9-2: a conditional rule that settles may be the one
-            // that merges a connection's target.
-            if self.connect_within(&component, &nodes, blocked) {
-                continue;
-            }
-            self.reject_component(&component, &nodes, blocked, &endless);
-        }
-        assert!(judged, "S5: a state with no step has a closed cycle of dependencies");
-    }
-
-    /// §1.2: a target connection waits for the rules that can merge its
-    /// target. Where each of those in turn waits on the connection, the
-    /// target cannot be merged before the connection is made: whether it
-    /// has a written head is what it is now.
-    ///
-    /// A connection of a scheme that waits to learn whether its target is
-    /// a type vertex (`Solver::kind_waits`) goes on waiting where another
-    /// of the component does not: that one is what may bring a type
-    /// vertex below the target, and made first it leaves the target to
-    /// become one (S9-1) before the scheme is passed (P1-1). Made
-    /// together, the scheme would be a lower bound of a type vertex.
-    fn connect_within(&mut self, component: &[usize], nodes: &[Node], blocked: &HashMap<usize, Blocked>) -> bool {
-        let all: Vec<usize> = component
-            .iter()
-            .filter_map(|i| match nodes[*i] {
-                Node::Rule(id) if matches!(self.rules[id].as_ref()?.rule, crate::rules::Rule::Connect { .. }) => {
-                    Some(id)
-                }
-                _ => None,
-            })
-            .collect();
-        let settled_kind = |id: &usize| !blocked.get(id).is_some_and(|b| b.for_kind);
-        let connections: Vec<usize> = match all.iter().any(settled_kind) {
-            true => all.into_iter().filter(settled_kind).collect(),
-            false => all,
-        };
-        // Each is read first — over what is settled, as under S9-2 — and
-        // the heads P1-1 writes are written before any is applied, so that
-        // every connection of the component sees the same heads (G3).
-        let mut read = Vec::new();
-        for id in &connections {
-            let arity = match self.evaluate(*id, &Reader::new(&self.g, false)) {
-                Eval::Connect(arity) => arity,
-                _ => None,
-            };
-            read.push((*id, arity));
-        }
-        for (id, arity) in &read {
-            let Some(crate::rules::Rule::Connect { arg, param, site, .. }) = self.rules[*id].as_ref().map(|p| &p.rule)
-            else {
-                continue;
-            };
-            let (arg, param, site) = (*arg, *param, site.clone());
-            let Some(n) = arity else {
-                continue;
-            };
-            for n in self.scheme_arities(arg).into_iter().chain([*n]) {
-                let head = crate::order::Head::of(crate::order::Ctor::Fn(n));
-                self.g.write_head(param, head, site.clone());
+            if !self.eliminate_alternatives(&component, nodes) {
+                self.reject_component(&component, nodes, blocked);
             }
         }
-        for (id, arity) in read {
-            self.apply(id, Eval::Connect(arity));
-        }
-        !connections.is_empty()
-    }
-
-    /// S5-3: a class that has a source of constructor depends on no rule.
-    /// Where the only rules that could still add a source are the ones
-    /// waiting to read it, the constructor is the one the sources give,
-    /// and every rule of the component reads it at once — so that none
-    /// reads what another has since recorded (G3).
-    ///
-    /// A class that a target connection of the component can still extend
-    /// is not read yet: the connection may bring another source.
-    fn settle_sourced(&mut self, component: &[usize], nodes: &[Node], effects: &Effects) -> bool {
-        let extended = self.extended_by_connections(component, nodes, effects);
-        let sourced: Vec<V> = component
-            .iter()
-            .filter_map(|i| match nodes[*i] {
-                Node::Ctor(class) if self.g.has_ctor_source(class) && !extended.contains(&class) => Some(class),
-                _ => None,
-            })
-            .collect();
-        if sourced.is_empty() {
-            return false;
-        }
-        for class in sourced {
-            self.g.settle_ctor(class);
-        }
-        let mut ready = Vec::new();
-        for i in component {
-            let Node::Rule(id) = nodes[*i] else {
-                continue;
-            };
-            // A target connection waits besides for the rules that can
-            // merge its target (§1.2), which reading it does not show: it
-            // is taken as a step of its own once they have settled.
-            if matches!(self.rules[id].as_ref().map(|p| &p.rule), Some(crate::rules::Rule::Connect { .. })) {
-                continue;
-            }
-            let reader = Reader::new(&self.g, true);
-            let eval = self.evaluate(id, &reader);
-            if !matches!(eval, Eval::Blocked) && !reader.is_blocked() {
-                ready.push((id, eval));
-            }
-        }
-        for (id, eval) in ready {
-            self.apply(id, eval);
-        }
-        true
-    }
-
-    /// The classes the target connections of the component can still
-    /// record a general lower bound on.
-    fn extended_by_connections(&self, component: &[usize], nodes: &[Node], effects: &Effects) -> BTreeSet<V> {
-        let connections: BTreeSet<usize> = component
-            .iter()
-            .filter_map(|i| match nodes[*i] {
-                Node::Rule(id) if matches!(self.rules[id].as_ref()?.rule, crate::rules::Rule::Connect { .. }) => {
-                    Some(id)
-                }
-                _ => None,
-            })
-            .collect();
-        let class_mark = |flags: u8| flags & crate::solve::can::CLASS != 0;
-        // The classes each connection can unite.
-        let mut touched: HashMap<usize, BTreeSet<V>> = HashMap::new();
-        for (v, marks) in effects {
-            for (rule, _) in marks.iter().filter(|(rule, flags)| class_mark(*flags) && connections.contains(rule)) {
-                touched.entry(*rule).or_default().insert(self.g.class_of(*v));
-            }
-        }
-        // A class brings a source if it has one, or if a rule other than
-        // the connection can still give it one.
-        let brings = |class: V, connection: usize| {
-            self.g.has_ctor_source(class)
-                || self.g.class_members(class).into_iter().any(|member| {
-                    self.recorders(effects, member, crate::solve::can::CLASS).any(|rule| rule != connection)
-                })
-        };
-        let mut extended = BTreeSet::new();
-        for (connection, classes) in &touched {
-            for class in classes {
-                if classes.iter().any(|other| other != class && brings(*other, *connection)) {
-                    extended.insert(*class);
-                }
-            }
-        }
-        extended
+        judged
     }
 
     /// S9-1: every dependency inside the component is a mutual general
     /// lower bound, or runs between a vertex whose lower bounds join to
     /// `!` and a vertex without a written head that has it as a lower
     /// bound. Then the component is one vertex.
-    ///
-    /// A target connection of a scheme that waits to learn whether its
-    /// target is a type vertex (`Solver::kind_waits`) waits for exactly
-    /// this merge: it is no dependency of the component of its own.
-    fn merge_component<I>(
+    fn merge_component(
         &mut self,
         component: &[usize],
         nodes: &[Node],
-        inside: &dyn Fn(usize) -> I,
-        blocked: &HashMap<usize, Blocked>,
-    ) -> bool
-    where
-        I: Iterator<Item = (usize, DepKind)>,
-    {
+        inside: &dyn Fn(usize) -> Vec<(usize, DepKind)>,
+    ) -> bool {
         let vertex = |i: usize| match nodes[i] {
             Node::Dec(v) => Some(v),
             _ => None,
         };
-        let waits_for_kind = |i: usize| matches!(nodes[i], Node::Rule(id) if blocked.get(&id).is_some_and(|b| b.for_kind));
-        let has = |from: usize, to: usize, kind: DepKind| inside(from).any(|(j, k)| j == to && k == kind);
+        let has = |from: usize, to: usize, kind: DepKind| inside(from).into_iter().any(|(j, k)| j == to && k == kind);
         let mergeable = component.iter().all(|i| {
-            if waits_for_kind(*i) {
-                return true;
-            }
             let Some(v) = vertex(*i) else {
                 return false;
             };
-            inside(*i).filter(|(j, _)| !waits_for_kind(*j)).all(|(j, kind)| match kind {
+            inside(*i).into_iter().all(|(j, kind)| match kind {
                 // (a): around a cycle of general lower bounds each vertex is
                 // a lower bound of every other.
                 DepKind::Lower => true,
                 // (b): a vertex whose lower bounds join to `!` waits for a
                 // vertex without a written head that has it as a lower bound.
-                DepKind::Upper => vertex(j).is_some_and(|b| !self.g.is_written(b)) && has(j, *i, DepKind::Lower),
+                // The other took it as a general lower bound, and so is a
+                // vertex no text wrote the head of (§1.2).
+                DepKind::Upper => vertex(j).is_some() && has(j, *i, DepKind::Lower),
                 // (b) again: the vertex waits for the other because S8, once
                 // the other is decided, records on it; the other has it as
                 // a lower bound around the component.
@@ -388,66 +235,17 @@ impl Solver<'_> {
     /// S9-2: each conditional rule of the component is evaluated over the
     /// properties settled outside it; the ones that settle on an
     /// alternative record it.
-    fn eliminate_alternatives(&mut self, component: &[usize], nodes: &[Node], effects: &Effects) -> bool {
-        let extended = self.extended_by_connections(component, nodes, effects);
+    fn eliminate_alternatives(&mut self, component: &[usize], nodes: &[Node]) -> bool {
         let rules = component.iter().filter_map(|i| match nodes[*i] {
             Node::Rule(id) => Some(id),
             _ => None,
         });
-        let conditional: Vec<usize> = rules
-            .filter(|id| self.rules[*id].as_ref().is_some_and(|p| p.rule.is_conditional()))
-            .collect();
-        // The constructor a class of the component can get from a
-        // connection of the component: the argument's — or, where the
-        // argument is a scheme and the target may be a type vertex, the
-        // `Fn` that P1-1 writes there. A rule that settles on one
-        // alternative whichever of them the class gets is settled.
-        let mut given: BTreeMap<V, Vec<ClassCtor>> = BTreeMap::new();
-        for i in component {
-            let Node::Rule(id) = nodes[*i] else {
-                continue;
-            };
-            let Some(crate::rules::Rule::Connect { arg, param, .. }) = self.rules[id].as_ref().map(|p| &p.rule) else {
-                continue;
-            };
-            let from = self.g.written_head(*arg).and_then(|h| h.ctor().cloned()).map(ClassCtor::Has);
-            let from = from.or_else(|| self.g.ctor(*arg).cloned()).or_else(|| self.g.ctor_so_far(*arg).cloned());
-            let gives = given.entry(self.g.class_of(*param)).or_default();
-            match from {
-                Some(ClassCtor::Has(crate::order::Ctor::Scheme)) => {
-                    gives.push(ClassCtor::Has(crate::order::Ctor::Scheme));
-                    gives.extend(self.scheme_arities(*arg).into_iter().map(|n| ClassCtor::Has(crate::order::Ctor::Fn(n))));
-                }
-                Some(ctor) => gives.push(ctor),
-                // Nothing is known of what the connection brings.
-                None => gives.push(ClassCtor::Conflict),
-            }
-        }
+        let conditional: Vec<usize> =
+            rules.filter(|id| self.rules[*id].as_ref().is_some_and(|p| p.rule.is_conditional())).collect();
         let mut settled = Vec::new();
         for id in conditional {
-            let reader = Reader { extended: extended.clone(), ..Reader::new(&self.g, false) };
-            let eval = self.evaluate(id, &reader);
-            let open = matches!(eval, Eval::Open | Eval::Blocked);
-            if !reader.held.get() {
-                if !open {
-                    settled.push((id, eval));
-                }
-                continue;
-            }
-            let unknown = given.values().any(|gives| gives.contains(&ClassCtor::Conflict));
-            let most = given.values().map(Vec::len).max().unwrap_or(0);
-            if unknown || most == 0 {
-                continue;
-            }
-            let under = |k: usize| {
-                let assumed = given.iter().map(|(class, gives)| (*class, gives[k.min(gives.len() - 1)].clone())).collect();
-                let reader = Reader { assumed, ..Reader::new(&self.g, false) };
-                self.evaluate(id, &reader)
-            };
-            let evals: Vec<Eval> = (0..most).map(under).collect();
-            let same = evals.iter().all(|e| format!("{e:?}") == format!("{:?}", evals[0]));
-            let decided = !matches!(evals[0], Eval::Open | Eval::Blocked);
-            if let (true, true, Some(eval)) = (same, decided, evals.into_iter().next()) {
+            let eval = self.evaluate(id, &Reader::new(&self.g, false));
+            if !matches!(eval, Eval::Open | Eval::Blocked) {
                 settled.push((id, eval));
             }
         }
@@ -474,15 +272,11 @@ impl Solver<'_> {
     }
 
     /// S9-3: the component is rejected, and each of its members fails.
-    /// S4: a component that waits on a vertex with no finite type (S7,
-    /// `cyclic`) fails without a rejection of its own.
-    fn reject_component(
-        &mut self,
-        component: &[usize],
-        nodes: &[Node],
-        blocked: &HashMap<usize, Blocked>,
-        cyclic: &BTreeSet<V>,
-    ) {
+    /// S4: a component that waits on a vertex with no finite type (S7)
+    /// fails without a rejection of its own.
+    fn reject_component(&mut self, component: &[usize], nodes: &[Node], blocked: &HashMap<usize, Blocked>) {
+        let cyclic: BTreeSet<V> = self.occurs.iter().map(|v| self.g.find(*v)).collect();
+        let cyclic = &cyclic;
         let absorbed = component.iter().any(|i| match nodes[*i] {
             Node::Dec(v) | Node::Full(v) => self.below_a_cycle(v, cyclic),
             Node::Ctor(_) => false,

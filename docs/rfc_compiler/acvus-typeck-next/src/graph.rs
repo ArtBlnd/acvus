@@ -103,6 +103,10 @@ pub struct Graph {
     data: Vec<Option<Vertex>>,
     /// What the sources of each class give so far (S3-1, S3-2).
     class_ctor: Vec<Option<ClassCtor>>,
+    /// §1.2, "the text or a declaration wrote the head of the vertex
+    /// itself": the head written on each vertex as it was made, whatever
+    /// it was merged with since, and the children placed below it.
+    own: Vec<(Option<Head>, BTreeMap<Position, V>)>,
     faults: Vec<Fault>,
 }
 
@@ -159,6 +163,7 @@ impl Graph {
         self.same.push(id);
         self.class.push(id);
         self.class_ctor.push(None);
+        self.own.push((None, BTreeMap::new()));
         self.data.push(Some(Vertex {
             kind,
             scope,
@@ -269,6 +274,7 @@ impl Graph {
     /// recorded on, before `v` is decided.
     pub fn write_head(&mut self, v: V, head: Head, site: Site) {
         self.assert_undecided(v, "a written head");
+        self.own[v.0 as usize].0.get_or_insert_with(|| head.clone());
         if let Some(ctor) = head.ctor() {
             self.add_ctor_source(v, ctor.clone());
         }
@@ -290,21 +296,31 @@ impl Graph {
         self.check_domain(v);
     }
 
-    /// §1.2: the child vertex at a position, created on first use. A child
-    /// at a brand position carries the domain of its scope (T5).
+    /// §1.2: the child vertex of `parent` at a position: the one the
+    /// vertex itself was given or, on first use, a new one — which is one
+    /// vertex with the child any vertex merged with `parent` has there
+    /// (S1), and has no head of its own. A child at a brand position
+    /// carries the domain of its scope (T5).
     pub fn child(&mut self, parent: V, position: Position) -> V {
-        if let Some(child) = self.vertex(parent).children.get(&position) {
-            return self.find(*child);
+        if let Some(own) = self.own_child(parent, &position) {
+            return own;
         }
         let scope = self.vertex(parent).scope;
         let site = Site::from(format!("{}.{position:?}", self.site(parent)));
         let child = self.new_vertex(Kind::Type, scope, site.clone());
-        self.attach(parent, position.clone(), child, site);
+        match self.vertex(parent).children.get(&position).copied() {
+            Some(there) => {
+                self.own[parent.0 as usize].1.insert(position, child);
+                self.merge(there, child);
+            }
+            None => self.attach(parent, position, child, site),
+        }
         child
     }
 
     /// Places an existing vertex at a child position (S1 if one is there).
     pub fn set_child(&mut self, parent: V, position: Position, child: V) {
+        self.own[parent.0 as usize].1.entry(position.clone()).or_insert(child);
         if let Some(old) = self.vertex(parent).children.get(&position).copied() {
             self.merge(old, child);
             return;
@@ -314,6 +330,7 @@ impl Graph {
     }
 
     fn attach(&mut self, parent: V, position: Position, child: V, site: Site) {
+        self.own[parent.0 as usize].1.entry(position.clone()).or_insert(child);
         let (parent, child) = (self.find(parent), self.find(child));
         let scope = self.vertex(parent).scope;
         let is_brand = matches!(position, Position::BrandParam(_));
@@ -512,6 +529,47 @@ impl Graph {
 
     pub fn written_head(&self, v: V) -> Option<&Head> {
         self.vertex(v).written.first().map(|(head, _)| head)
+    }
+
+    /// §1.2: the head the text or a declaration wrote on this vertex
+    /// itself. A vertex without one is a vertex without a written head for
+    /// a target connection and for the positions a parameter writes,
+    /// whatever it has been made one with: S1 shares written heads for
+    /// the decision (S6), and does not make text of what is not text.
+    pub fn own_head(&self, v: V) -> Option<&Head> {
+        self.own[v.0 as usize].0.as_ref()
+    }
+
+    /// S1 where the text itself makes two vertices one — a place and the
+    /// type written for it: the two are one vertex, and what the text
+    /// wrote on either it wrote on both.
+    pub fn same_text(&mut self, a: V, b: V) {
+        let mut pairs = vec![(a, b)];
+        while let Some((a, b)) = pairs.pop() {
+            let (mut x, mut y) = (self.own[a.0 as usize].clone(), self.own[b.0 as usize].clone());
+            x.0 = x.0.or(y.0.clone());
+            y.0 = y.0.or(x.0.clone());
+            for (position, child) in x.1.clone() {
+                match y.1.get(&position) {
+                    Some(other) if *other != child => pairs.push((child, *other)),
+                    Some(_) => {}
+                    None => {
+                        y.1.insert(position, child);
+                    }
+                }
+            }
+            for (position, child) in y.1.clone() {
+                x.1.entry(position).or_insert(child);
+            }
+            self.own[a.0 as usize] = x;
+            self.own[b.0 as usize] = y;
+        }
+        self.merge(a, b);
+    }
+
+    /// The child the vertex itself was given at a position.
+    pub fn own_child(&self, parent: V, position: &Position) -> Option<V> {
+        self.own[parent.0 as usize].1.get(position).copied()
     }
 
     pub fn existing_child(&self, parent: V, position: &Position) -> Option<V> {

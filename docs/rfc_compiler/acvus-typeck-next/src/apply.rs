@@ -90,7 +90,9 @@ impl Solver<'_> {
                 self.g.write_head(p, Head::of(Ctor::Fn(n)), site.clone());
             }
         }
-        if !self.g.is_written(p) {
+        // §1.2: a target whose head the text or a declaration wrote is a
+        // parameter upper bound; any other takes a general lower bound.
+        if self.g.own_head(p).is_none() {
             return self.lower(a, p, site, context);
         }
         if conversions {
@@ -249,12 +251,12 @@ impl Solver<'_> {
             let Op::Callee { tv, arity, children, site } = op else {
                 return;
             };
-            let v = this.g.find(env[tv]);
+            let v = env[tv];
             if this.g.kind(v) != Kind::Type {
                 return;
             }
-            let by_use = this.fn_by_use.iter().any(|u| this.g.find(*u) == v);
-            if this.g.is_written(v) && !by_use {
+            let by_use = this.fn_by_use.iter().any(|u| this.g.find(*u) == this.g.find(v));
+            if this.g.own_head(v).is_some() && !by_use {
                 return;
             }
             if !by_use {
@@ -289,7 +291,7 @@ impl Solver<'_> {
                 && env.contains_key(a)
                 && env.contains_key(b)
             {
-                self.g.merge(env[a], env[b]);
+                self.g.same_text(env[a], env[b]);
                 early.push(op as *const Op);
             }
         }
@@ -306,7 +308,7 @@ impl Solver<'_> {
                 Op::Vertex(spec) => self.place(spec, env, chain),
                 Op::Callee { .. } | Op::Same { .. } if early.contains(&(op as *const Op)) => {}
                 Op::Callee { .. } => callee(self, env, op),
-                Op::Same { a, b } => self.g.merge(env[a], env[b]),
+                Op::Same { a, b } => self.g.same_text(env[a], env[b]),
                 Op::Connect { arg, target, site, conversions } => {
                     self.connect(env[arg], env[target], site, *conversions, context);
                 }
@@ -664,8 +666,39 @@ impl Solver<'_> {
         }
     }
 
+    /// S4: a rule one of whose inputs failed is absorbed, and so is what
+    /// depended on the rule in turn — the decision of a vertex it could
+    /// still record on (S5-1), the constructor of a class without a source
+    /// it could still record on (S5-3): each fails with no rejection of
+    /// its own.
+    fn fail_outputs(&mut self, id: usize) {
+        use crate::solve::can;
+        let effects = self.effects();
+        let mut hit: Vec<(V, u8)> = Vec::new();
+        for (v, marks) in &effects {
+            let flags = marks.iter().filter(|(rule, _)| *rule == id).fold(0, |all, (_, flags)| all | flags);
+            if flags != 0 {
+                hit.push((*v, flags));
+            }
+        }
+        hit.sort();
+        for (v, flags) in hit {
+            let reads_uppers = !self.g.is_written(v) && self.lowers_are_bottom(&effects, v);
+            let read = flags & (can::LOWER | can::MERGE) != 0 || flags & can::UPPER != 0 && reads_uppers;
+            if read && self.g.decision(v).is_none() {
+                self.g.decide(v, crate::graph::Decision::Rejected);
+            }
+            if flags & can::CLASS != 0 && self.g.ctor(v).is_none() && !self.g.has_ctor_source(v) {
+                self.g.fail_ctor(v);
+            }
+        }
+    }
+
     /// Records what rule `id` settled on. The rule stops being pending.
     pub fn apply(&mut self, id: usize, eval: Eval) {
+        if matches!(eval, Eval::Absorb) {
+            self.fail_outputs(id);
+        }
         let Pending { rule, chain, requirement, named_call, boundary } =
             self.rules[id].take().expect("only pending rules are applied");
         *self.settled.entry(Node::Rule(id)).or_default() += 1;
@@ -800,7 +833,7 @@ impl Solver<'_> {
                         env.vars.insert(param, self.g.child(at, Position::TypeParam(i)));
                     }
                     let slot = self.build_ty(&ty, &mut env, scope, &site);
-                    self.g.merge(slot, place);
+                    self.g.same_text(slot, place);
                 } else {
                     let position = Position::Field(field.clone());
                     let any = self.g.new_vertex(Kind::Type, scope, site.clone());

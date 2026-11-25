@@ -15,7 +15,10 @@ use crate::solve::{Effects, Solver, can};
 /// A parameter before or after its vertices exist.
 #[derive(Clone, Copy)]
 enum Shape<'t> {
+    /// A vertex with what the text wrote on it and below it.
     Vertex(V),
+    /// A child vertex made on demand: no text wrote on it or below it.
+    Bare(V),
     Ty(&'t Ty, &'t Sig),
     /// A place with no written head and no vertex yet.
     Open,
@@ -48,9 +51,6 @@ struct Marks<'s, 'a> {
     solver: &'s Solver<'a>,
     marks: HashMap<V, u8>,
     groups: &'s Groups,
-    /// The vertices that may still be made one with a type vertex
-    /// (`Solver::may_become_types`).
-    becoming: &'s HashSet<V>,
     /// The parameter vertices the walk came down through: one met again
     /// below itself writes no finite type (S7), and the walk ends there.
     above: Vec<V>,
@@ -66,12 +66,10 @@ struct Marks<'s, 'a> {
 }
 
 impl Marks<'_, '_> {
-    /// P1-1, P1-2: where a scheme that comes to `v` is instantiated — at a
-    /// type vertex, or at a vertex that may still be made one. Every rule
-    /// that can pass a scheme on asks this one question.
+    /// P1-1, P1-2: a scheme that comes to `v` is instantiated there where
+    /// `v` is a type vertex.
     fn instantiates_at(&self, v: V) -> bool {
-        let g = &self.solver.g;
-        g.kind(v) == Kind::Type || self.becoming.contains(&g.find(v))
+        self.solver.g.kind(v) == Kind::Type
     }
 
     fn mark(&mut self, v: V, flags: u8) {
@@ -97,16 +95,17 @@ impl Marks<'_, '_> {
     /// The head the shape writes.
     fn head(&self, shape: Shape) -> Option<Head> {
         match shape {
-            Shape::Vertex(v) if self.above.contains(&self.solver.g.find(v)) => None,
-            Shape::Vertex(v) => self.solver.g.written_head(v).cloned(),
+            Shape::Vertex(v) if self.above.contains(&v) => None,
+            Shape::Vertex(v) => self.solver.g.own_head(v).cloned(),
             Shape::Ty(ty, sig) => self.solver.sig_head(sig, ty),
-            Shape::Open => None,
+            Shape::Bare(_) | Shape::Open => None,
         }
     }
 
     fn child<'t>(&self, shape: Shape<'t>, position: &Position) -> Shape<'t> {
         match shape {
-            Shape::Vertex(v) => self.solver.g.existing_child(v, position).map_or(Shape::Open, Shape::Vertex),
+            Shape::Vertex(v) => self.below(v, position),
+            Shape::Bare(v) => self.solver.g.existing_child(v, position).map_or(Shape::Open, Shape::Bare),
             Shape::Ty(ty, sig) => {
                 let child = match (ty, position) {
                     (Ty::Ref(_, t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::AnonError(t), _) => Some(&**t),
@@ -130,6 +129,15 @@ impl Marks<'_, '_> {
         }
     }
 
+    /// The child of the vertex `v` at a position, as a target.
+    fn below<'t>(&self, v: V, position: &Position) -> Shape<'t> {
+        let g = &self.solver.g;
+        match g.own_child(v, position) {
+            Some(own) => Shape::Vertex(own),
+            None => g.existing_child(v, position).map_or(Shape::Open, Shape::Bare),
+        }
+    }
+
     /// §1.2 target connection of `a` to a target of shape `p`, and S8
     /// below it.
     fn boundary(&mut self, a: Option<V>, p: Shape) {
@@ -137,7 +145,7 @@ impl Marks<'_, '_> {
             // A general lower bound `a <= p`; a type vertex may get the
             // head `Fn` from it (P1-1).
             let asks = match p {
-                Shape::Vertex(p) => self.instantiates_at(p),
+                Shape::Vertex(p) | Shape::Bare(p) => self.instantiates_at(p),
                 Shape::Ty(..) | Shape::Open => true,
             };
             if let Some(a) = a {
@@ -146,7 +154,7 @@ impl Marks<'_, '_> {
                     self.passed(a);
                 }
             }
-            if let Shape::Vertex(p) = p {
+            if let Shape::Vertex(p) | Shape::Bare(p) = p {
                 // P1-1 writes the head itself.
                 let writes = a.is_some_and(|a| self.solver.may_monomorphize(a, p));
                 self.reach(p, can::LOWER | can::CLASS | if writes { can::MERGE } else { 0 });
@@ -161,8 +169,8 @@ impl Marks<'_, '_> {
             self.captured(a);
         }
         let came_through = match p {
-            Shape::Vertex(p) => Some(self.solver.g.find(p)),
-            Shape::Ty(..) | Shape::Open => None,
+            Shape::Vertex(p) => Some(p),
+            Shape::Bare(_) | Shape::Ty(..) | Shape::Open => None,
         };
         self.above.extend(came_through);
         for position in head.positions() {
@@ -173,7 +181,7 @@ impl Marks<'_, '_> {
                 continue;
             }
             let pk = match pk {
-                Shape::Vertex(v) => Some(v),
+                Shape::Vertex(v) | Shape::Bare(v) => Some(v),
                 _ => None,
             };
             for merged in ak.into_iter().chain(pk) {
@@ -469,7 +477,8 @@ impl Marks<'_, '_> {
                 for position in head.positions() {
                     let (ak, bk) = (g.existing_child(*lower, &position), g.existing_child(*upper, &position));
                     if head.variance() == Variance::Covariant {
-                        self.boundary(ak, bk.map_or(Shape::Open, Shape::Vertex));
+                        let target = self.below(*upper, &position);
+                        self.boundary(ak, target);
                         continue;
                     }
                     for merged in ak.into_iter().chain(bk) {
@@ -477,7 +486,7 @@ impl Marks<'_, '_> {
                     }
                 }
             }
-            Rule::Connect { arg, param, conversions, .. } if g.is_written(*param) => {
+            Rule::Connect { arg, param, conversions, .. } if g.own_head(*param).is_some() => {
                 self.boundary(Some(*arg), Shape::Vertex(*param));
                 if *conversions {
                     self.conversions(*arg);
@@ -608,8 +617,8 @@ impl Marks<'_, '_> {
             Rule::Try { error, ret, .. } => {
                 // B5: the error vertex is passed on inside a new `Result`,
                 // as the error itself or below a new error head.
-                let err_written = g.written_head(*ret).and_then(Head::ctor) == Some(&Ctor::Result)
-                    && g.existing_child(*ret, &Position::Payload("Err".into())).is_some_and(|e| g.is_written(e));
+                let err_written = g.own_head(*ret).and_then(Head::ctor) == Some(&Ctor::Result)
+                    && g.own_child(*ret, &Position::Payload("Err".into())).is_some_and(|e| g.own_head(e).is_some());
                 self.reach(*error, if err_written { can::UPPER } else { can::UPPER | can::CLASS });
                 self.boundary(None, Shape::Vertex(*ret));
             }
@@ -621,35 +630,11 @@ impl Marks<'_, '_> {
 }
 
 impl Solver<'_> {
-    /// For each vertex, the pending rules that can record on it and what.
-    ///
-    /// What a call of an undecided callee can instantiate (P4) depends on
-    /// which classes can still be united, and that on what the rules can
-    /// record: the two are computed together, from no possible union
-    /// upward until nothing is added.
-    ///
-    /// Which vertices may still be made one with a type vertex depends on
-    /// what the rules can record, and that on where a scheme may be
-    /// instantiated — at such a vertex: these two as well, from the
-    /// vertices no rule is needed for upward.
-    pub fn effects(&self) -> (Effects, HashSet<V>) {
-        let mut becoming = self.may_become_types(&Effects::new());
-        loop {
-            let effects = self.effects_where(&becoming);
-            let next = self.may_become_types(&effects);
-            if next == becoming {
-                return (effects, becoming);
-            }
-            becoming = next;
-        }
-    }
-
-    fn marks<'s>(&'s self, groups: &'s Groups, becoming: &'s HashSet<V>) -> Marks<'s, 's> {
+    fn marks<'s>(&'s self, groups: &'s Groups) -> Marks<'s, 's> {
         Marks {
             solver: self,
             marks: HashMap::new(),
             groups,
-            becoming,
             above: Vec::new(),
             links: Vec::new(),
             loose: false,
@@ -657,10 +642,16 @@ impl Solver<'_> {
         }
     }
 
-    fn effects_where(&self, becoming: &HashSet<V>) -> Effects {
+    /// For each vertex, the pending rules that can record on it and what.
+    ///
+    /// What a call of an undecided callee can instantiate (P4) depends on
+    /// which classes can still be united, and that on what the rules can
+    /// record: the two are computed together, from no possible union
+    /// upward until nothing is added.
+    pub fn effects(&self) -> Effects {
         let mut groups = Groups::new();
         loop {
-            let reader = self.marks(&groups, becoming);
+            let reader = self.marks(&groups);
             let may_call: Vec<(usize, Vec<(ClosureId, ClosureId)>)> =
                 self.pending().map(|(id, pending)| (id, reader.may_call(&pending.rule, &pending.chain))).collect();
             // §1.3: the groups there would be, were every call placed that
@@ -681,7 +672,7 @@ impl Solver<'_> {
             let of = |c: &ClosureId| component[&(c.0 as usize)];
             let mut reaches = Vec::new();
             for ((id, pending), (_, calls)) in self.pending().zip(&may_call) {
-                let mut marks = self.marks(&groups, becoming);
+                let mut marks = self.marks(&groups);
                 marks.rule(&pending.rule);
                 // A call that lies on a cycle of calls is one within a
                 // group, shown already or shown by placing it.
