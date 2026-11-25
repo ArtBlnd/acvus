@@ -1047,6 +1047,32 @@ fn s3_2_one_source_is_the_constructor_of_every_vertex_of_the_class() {
 }
 
 #[test]
+fn s3_2_the_constructor_is_settled_where_the_first_source_arrives() {
+    // The class of `a` — `a`, the join, `b`, `n`, `E::B` — has the source
+    // `E` from the text, and gets `u8` when S8 connects the payload of `@o`
+    // to `n`, after decisions. With a source the constructor depends on
+    // nothing (S5-3), so it is `E` for `a` and stays that (G2): the grade
+    // of `takes(a)` reads `E` against `u8` and goes to the conversion,
+    // which there is none of (B8-2) — though `a` is decided `u8`. The
+    // lower bounds of `b` have no join (S6). The same under any order.
+    let src = "enum E { A(u8), B } context o: Option<u8>; extern fn takes(u8); let a; let b;
+               b = match @o { Some(n) => n, None => a }; b = E::B; takes(a);";
+    for order in (1..=16).map(Some).chain([None]) {
+        let report = check_with(src, order).unwrap_or_else(|error| panic!("{error}"));
+        let mut found: Vec<(Cause, bool)> = report
+            .rejections
+            .iter()
+            .map(|r| (r.cause, r.at.iter().any(|site| site.contains("takes(a)"))))
+            .collect();
+        found.sort();
+        let mut expected = vec![(Cause::HeadConflict, false), (Cause::NotAssignable, true)];
+        expected.sort();
+        assert_eq!(found, expected, "under order {order:?}:\n{:#?}", report.rejections);
+        assert_eq!(report.types["a"], "u8");
+    }
+}
+
+#[test]
 fn s3_3_no_constructor_is_read_once_nothing_is_left_that_may_give_one() {
     // An assignment still to be connected, and an `as _` operand still to
     // be decided, are waited for.

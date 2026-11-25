@@ -195,12 +195,6 @@ impl Graph {
         self.class_ctor[self.class_of(v).0 as usize].is_some()
     }
 
-    /// What the sources of the class give so far: with a source, the
-    /// constructor will be that one or a conflict, never absent or another.
-    pub fn ctor_so_far(&self, v: V) -> Option<&ClassCtor> {
-        self.class_ctor[self.class_of(v).0 as usize].as_ref()
-    }
-
     /// S3-1/S3-2: one more source of constructor for the class of `v`.
     pub fn add_ctor_source(&mut self, v: V, ctor: Ctor) {
         let class = self.class_of(v).0 as usize;
@@ -212,9 +206,27 @@ impl Graph {
         self.class_ctor[class] = Some(next);
     }
 
-    /// S3: the constructor is what the sources so far give — `Absent`
-    /// (S3-3) where there is none. The caller has established that
-    /// nothing can still add a source.
+    /// S3-1, S3-2: a class that has a source of constructor has its
+    /// constructor — the one, or a conflict of two. S5-3 has it depend on
+    /// something only while it has no source, so it is settled where the
+    /// source is, not where a rule first reads it, and each vertex keeps
+    /// what it was given (G2). It is called between steps, and when the
+    /// relations a body's text says together have all been recorded: the
+    /// sources those bring count as one arrival.
+    pub fn settle_sourced(&mut self) {
+        for v in self.vertices().collect::<Vec<_>>() {
+            if self.vertex(v).ctor.get().is_some() {
+                continue;
+            }
+            let Some(value) = self.class_ctor[self.class_of(v).0 as usize].clone() else {
+                continue;
+            };
+            let _ = self.vertex_mut(v).ctor.set(value);
+        }
+    }
+
+    /// S3-3: the constructor of a class without a source is `Absent`. The
+    /// caller has established that nothing can still add a source.
     pub fn settle_ctor(&mut self, v: V) {
         let class = self.class_of(v);
         let value = self.class_ctor[class.0 as usize].clone().unwrap_or(ClassCtor::Absent);

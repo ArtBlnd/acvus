@@ -83,7 +83,7 @@ impl Solver<'_> {
             Some(head) => head.closures().and_then(|set| self.arity(set)),
             None => {
                 let scheme = crate::graph::ClassCtor::Has(Ctor::Scheme);
-                let is_scheme = self.g.ctor(a).or_else(|| self.g.ctor_so_far(a)) == Some(&scheme);
+                let is_scheme = self.g.ctor(a) == Some(&scheme);
                 self.scheme_arities(a).into_iter().next().filter(|_| is_scheme)
             }
         };
@@ -259,6 +259,7 @@ impl Solver<'_> {
         if self.placing > 0 {
             return;
         }
+        self.g.settle_sourced();
         for (arg, target, site, conversions, chain) in std::mem::take(&mut self.asking) {
             self.connect(arg, target, &site, conversions, (&chain, &None));
         }

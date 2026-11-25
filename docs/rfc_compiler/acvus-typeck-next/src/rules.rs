@@ -203,10 +203,7 @@ impl Solver<'_> {
     /// one or is in conflict, whatever is added to it (S3-1, S3-2).
     pub fn ctor_may_be_scheme(&self, v: V) -> bool {
         let scheme = ClassCtor::Has(Ctor::Scheme);
-        match self.g.ctor(v) {
-            Some(settled) => *settled == scheme,
-            None => self.g.ctor_so_far(v).is_none_or(|so_far| *so_far == scheme),
-        }
+        self.g.ctor(v).is_none_or(|settled| *settled == scheme)
     }
 
     /// Whether the decision of `v` can still be a set of closures: its

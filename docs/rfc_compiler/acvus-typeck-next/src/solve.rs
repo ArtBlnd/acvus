@@ -431,7 +431,7 @@ impl<'a> Solver<'a> {
             // member through the vertex above it (S5-3).
             let data = self.g.vertex(member);
             let an_enum = |p: &V| {
-                let ctor = self.g.ctor(*p).or_else(|| self.g.ctor_so_far(*p));
+                let ctor = self.g.ctor(*p);
                 matches!(ctor, Some(ClassCtor::Has(Ctor::Enum(_))))
             };
             let payload_of = |p: &V| {
@@ -767,6 +767,7 @@ impl<'a> Solver<'a> {
     /// requirement is checked once (P10).
     pub fn run(&mut self) {
         loop {
+            self.g.settle_sourced();
             self.absorb_faults();
             self.reject_cycles();
             let effects = self.effects();
