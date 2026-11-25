@@ -77,7 +77,7 @@ impl Solver<'_> {
     /// constructor the sources of its class give. `conversions` is true at
     /// the root of a call argument (B8-2).
     pub fn connect(&mut self, a: V, p: V, site: &Site, conversions: bool, context: Context) {
-        let asks = self.g.kind(p) == Kind::Type && self.g.own_head(p).is_none() && self.g.kind(a) != Kind::Type;
+        let asks = self.asks(a, p);
         let arity = match self.g.written_head(a).cloned() {
             _ if !asks => None,
             Some(head) => head.closures().and_then(|set| self.arity(set)),
@@ -88,6 +88,12 @@ impl Solver<'_> {
             }
         };
         self.connect_now(a, p, site, conversions, arity, context);
+    }
+
+    /// Whether a connection reads P1-1: its target is a type vertex whose
+    /// head no text wrote, and what is passed is no type vertex.
+    fn asks(&self, a: V, p: V) -> bool {
+        self.g.kind(p) == Kind::Type && self.g.own_head(p).is_none() && self.g.kind(a) != Kind::Type
     }
 
     /// The two cases of §1.2, read now. `arity`: P1-1 makes the target a
@@ -247,6 +253,18 @@ impl Solver<'_> {
 
     /// Places the generalized part of a body, or the part that is not.
     pub fn replay(&mut self, body: BodyId, generalized: bool, env: &mut HashMap<Tv, V>, chain: &Chain) {
+        self.placing += 1;
+        self.replay_ops(body, generalized, env, chain);
+        self.placing -= 1;
+        if self.placing > 0 {
+            return;
+        }
+        for (arg, target, site, conversions, chain) in std::mem::take(&mut self.asking) {
+            self.connect(arg, target, &site, conversions, (&chain, &None));
+        }
+    }
+
+    fn replay_ops(&mut self, body: BodyId, generalized: bool, env: &mut HashMap<Tv, V>, chain: &Chain) {
         let lowered = self.lowered;
         let body = &lowered.bodies[body.0 as usize];
         let context: Context = (chain, &None);
@@ -321,6 +339,9 @@ impl Solver<'_> {
                 Op::Callee { .. } | Op::Same { .. } if early.contains(&(op as *const Op)) => {}
                 Op::Callee { .. } => callee(self, env, op),
                 Op::Same { a, b } => self.g.same_text(env[a], env[b]),
+                Op::Connect { arg, target, site, conversions } if self.asks(env[arg], env[target]) => {
+                    self.asking.push((env[arg], env[target], site.clone(), *conversions, chain.clone()));
+                }
                 Op::Connect { arg, target, site, conversions } => {
                     self.connect(env[arg], env[target], site, *conversions, context);
                 }

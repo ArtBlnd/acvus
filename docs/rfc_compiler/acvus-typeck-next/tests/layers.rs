@@ -106,21 +106,29 @@ fn p1_a_vertex_made_one_with_a_type_vertex_is_a_callee_as_it_is() {
 }
 
 #[test]
-fn p1_a_type_vertex_made_one_with_the_target_of_a_lambda_has_the_head_fn() {
-    // `p` and the join are one vertex (S9-1), a type vertex the lambda
-    // was passed to.
-    let report = passes("fn pick(c: bool, p: _) -> _ { if c { p } else { |x| x } } let f = pick(true, |y| y); let r = f(1u8);");
-    assert_eq!(report.signatures["pick"], "pick<X1>(bool, Fn(X1) -> X1) -> Fn(X1) -> X1");
-    assert_eq!(report.types["r"], "u8");
-    let report = passes("fn h(p: _) -> u8 { let mut q = p; q = |x| x; 1u8 }");
-    assert_eq!(report.signatures["h"], "h<X1>(Fn(X1) -> X1) -> u8");
-    let report = passes("fn orelse(o: Option<_>) -> _ { match o { Some(f) => f, None => |x| x } }");
-    assert_eq!(report.signatures["orelse"], "orelse<X1>(Option<Fn(X1) -> X1>) -> Fn(X1) -> X1");
-    let report = passes(concat!(
-        VEC!(),
-        " context c: bool; let mut v = Vec::new(); let f = if @c { v.first() } else { |x| x }; let r = f(1u8);"
-    ));
-    assert_eq!(report.types["r"], "u8");
+fn p1_a_lambda_passed_to_a_join_that_is_one_with_a_type_vertex_is_rejected() {
+    // `p`, a `_`, has no lower bound and the join has it for one: the two
+    // are one vertex (S9-1(b)), a type vertex. The lambda was passed to the
+    // join, a scheme vertex, as a general lower bound (B3-1, B8-1); the
+    // range of a type vertex is the types (P1, T5), so the vertex is
+    // rejected for the scheme below it (S6 stage 1). The same where the
+    // type vertex is a pattern's child or the result of a signature.
+    rejected("fn pick(c: bool, p: _) -> _ { if c { p } else { |x| x } }", Cause::Domain, &["p of pick"]);
+    rejected("fn h(p: _) -> u8 { let mut q = p; q = |x| x; 1u8 }", Cause::Domain, &["p of h"]);
+    rejected(
+        "fn orelse(o: Option<_>) -> _ { match o { Some(f) => f, None => |x| x } }",
+        Cause::Domain,
+        &["o of orelse.Payload"],
+    );
+    rejected(
+        concat!(VEC!(), " context c: bool; let mut v = Vec::new(); let f = if @c { v.first() } else { |x| x };"),
+        Cause::Domain,
+        &["v.first()"],
+    );
+    // Passed to the `_` itself, the lambda is passed to a type vertex: it
+    // has the head `Fn` (P1-1, the sixteenth row of the table).
+    let report = passes("fn id() -> _ { |x| x }");
+    assert_eq!(report.signatures["id"], "id<X1>() -> Fn(X1) -> X1");
 }
 
 // ---- G3 ----------------------------------------------------------------------------

@@ -359,9 +359,6 @@ extern type Vec<T>; extern fn each<T>(&Vec<T>, Fn(&T)); extern fn add(u8, u8) ->
 enum Tree { Leaf(u8), Node((u8, u8)) } extern fn add(u8, u8) -> u8; fn total(t: &Tree) -> u8 { match *t { Tree::Leaf(n) => n, Tree::Node(p) => { let (a, b) = p; a + b } } }
 enum E { A(u8), B } fn f(e: _) -> _ { match e { E::A(n) => n, E::B => 0 } } let r = f(E::A(1));
 enum E { A(u8), B } extern fn want(u8); let e = E::B; match e { E::A(n) => want(n), E::B => () };
-fn pick(c: bool, p: _) -> _ { if c { p } else { |x| x } } let f = pick(true, |y| y); let r = f(1u8);
-extern fn eq(u8, u8) -> bool; extern fn sub(u8, u8) -> u8; fn mk(n: u8) -> _ { if n == 0 { |x| x } else { mk(n - 1) } } let f = mk(3); let a = f(1u8);
-fn mk(c: bool) -> _ { if c { mk(c) } else { |x| x } }
 extern fn f(&[&[u8]]); let a = [1u8; 2]; let b = [&a; 3]; f(&b);
 extern fn f(&[&[&[u8]]]); let a = [1u8; 2]; let b = [&a; 3]; let d = [&b; 1]; f(&d);
 extern fn abs(i32) -> i32; extern fn abs(f64) -> f64; let a = 1.abs(); let b = 1.5.abs();

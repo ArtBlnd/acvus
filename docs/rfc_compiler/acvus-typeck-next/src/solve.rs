@@ -19,19 +19,18 @@
 //!   nothing outside the component is left for it to depend on.
 //! - **S7** is read of the graph as it stands, each time it has changed.
 //!
-//! A target connection (§1.2) depends on nothing (B8-1). It reads whether
-//! its target has a written head as the graph stands when it is made. The
-//! order in which ready steps are taken puts a connection after the steps
-//! that can still change what it reads (`comes_last`); when nothing else
-//! is ready it is made as things stand. That is a choice of order, not a
-//! dependency: a connection is never part of a cycle.
+//! A target connection (§1.2) depends on nothing (B8-1): it is made where
+//! it arises and reads whether its target has a written head as the graph
+//! stands then. The text of a body says its relations together, so of the
+//! connections of one body the ones that read P1-1 are made after the
+//! ones that read nothing (`apply::replay`).
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::assign::{Conversion, Term};
 use crate::decl::Decls;
-use crate::graph::{ClassCtor, Decision, Fault, Graph, Kind, Site, Stage, V};
+use crate::graph::{ClassCtor, Decision, Fault, Graph, Site, Stage, V};
 use crate::ir::{BodyId, Lowered, Tv};
 use crate::order::{ClosureId, Ctor, Head, Position, Scopes};
 use crate::reject::{Cause, Rejection};
@@ -229,6 +228,14 @@ pub struct Solver<'a> {
     /// P1-1: the type vertices that had no written head when a call of
     /// them was placed, and so have the head `Fn` by that use.
     pub fn_by_use: Vec<V>,
+    /// The connections of the bodies being placed that read P1-1 — a
+    /// vertex that can hold a scheme passed to a type vertex whose head no
+    /// text wrote. The text of a body says its relations together, in no
+    /// order (G3): these are made after the connections that read nothing,
+    /// so that what they read does not turn on the order of statements.
+    pub asking: Vec<(V, V, Site, bool, Chain)>,
+    /// How many bodies are being placed, one within another.
+    pub placing: usize,
     /// P10: each requirement checked — once — with the places it stands.
     pub requirements: HashMap<Rc<Requirement>, Checked>,
     /// P10: the requirements whose check failed.
@@ -301,6 +308,8 @@ impl<'a> Solver<'a> {
             placings: Vec::new(),
             instantiated: HashSet::new(),
             fn_by_use: Vec::new(),
+            asking: Vec::new(),
+            placing: 0,
             requirements: HashMap::new(),
             unmet: HashSet::new(),
             occurs: HashSet::new(),
@@ -706,76 +715,6 @@ impl<'a> Solver<'a> {
         self.rejections = all.into_iter().collect();
     }
 
-    /// Whether a vertex with no head and no decision can still be made
-    /// one with a type vertex by S9-1: such a type vertex is below it
-    /// through general lower bounds, or a connection or a call not made
-    /// yet would put one there.
-    fn may_become_a_type(&self, v: V) -> bool {
-        let open = |v: V| self.g.decision(v).is_none() && !self.g.is_written(v);
-        let coming: Vec<(V, V)> = self
-            .pending()
-            .filter_map(|(_, pending)| match &pending.rule {
-                Rule::Connect { arg, param, .. } if self.g.own_head(*param).is_none() => {
-                    Some((self.g.find(*arg), self.g.find(*param)))
-                }
-                _ => None,
-            })
-            .collect();
-        // The result of a call not made yet gets the result of what is
-        // called: a type vertex of a signature, or what a body returns.
-        let results: HashSet<V> =
-            self.pending().filter_map(|(_, pending)| pending.rule.result()).map(|v| self.g.find(v)).collect();
-        let mut seen = HashSet::from([self.g.find(v)]);
-        let mut work = vec![self.g.find(v)];
-        while let Some(at) = work.pop() {
-            if results.contains(&at) {
-                return true;
-            }
-            let lowers = self.g.vertex(at).lowers.iter().map(|edge| self.g.find(edge.other));
-            let passed = coming.iter().filter(|(_, param)| *param == at).map(|(arg, _)| *arg);
-            for below in lowers.chain(passed).filter(|below| open(*below)).collect::<Vec<_>>() {
-                if self.g.kind(below) == Kind::Type {
-                    return true;
-                }
-                if seen.insert(below) {
-                    work.push(below);
-                }
-            }
-        }
-        false
-    }
-
-    /// P1-1 reads, as the graph stands, two things of a connection whose
-    /// target no text wrote the head of: whether what is passed is a
-    /// scheme, and whether the target is a type vertex. Among the steps
-    /// that are ready, a connection of a scheme vertex whose class has no
-    /// constructor yet is taken after the others (`Some(1)`: they are
-    /// what can give the class one), and a connection of a scheme to a
-    /// scheme vertex that S9-1 can still make one with a type vertex
-    /// after those (`Some(2)`). This orders steps that are all ready
-    /// (G3); it makes nothing wait on anything.
-    fn comes_last(&self, id: usize) -> Option<u8> {
-        let Some(Rule::Connect { arg, param, .. }) = self.rules[id].as_ref().map(|p| &p.rule) else {
-            return None;
-        };
-        if self.g.own_head(*param).is_some() || self.g.kind(*arg) == Kind::Type {
-            return None;
-        }
-        let scheme = ClassCtor::Has(Ctor::Scheme);
-        let of_class = self.g.ctor(*arg).or_else(|| self.g.ctor_so_far(*arg));
-        let is_scheme = match (self.g.written_head(*arg), of_class) {
-            (Some(head), _) => Some(head.closures().is_some()),
-            (None, Some(ctor)) => Some(*ctor == scheme),
-            (None, None) => None,
-        };
-        match is_scheme {
-            Some(false) => None,
-            Some(true) if self.g.kind(*param) == Kind::Type => None,
-            Some(true) => self.may_become_a_type(*param).then_some(2),
-            None => Some(1),
-        }
-    }
-
     /// S5: the dependency graph over what is not settled — every property
     /// without a value and every pending rule — as nodes and, for each,
     /// what it depends on.
@@ -816,8 +755,7 @@ impl<'a> Solver<'a> {
     /// inputs (S5-5); a component of the dependency graph that S9-1
     /// describes is merged; otherwise one ready step is taken; otherwise
     /// the components that depend on nothing outside themselves are
-    /// judged by S9-2 and S9-3; otherwise a connection that was put last
-    /// is made.
+    /// judged by S9-2 and S9-3.
     ///
     /// G1: every turn uses up something that is used once — a `Once` of a
     /// vertex is filled, a pending rule stops being pending, or vertices
@@ -833,7 +771,6 @@ impl<'a> Solver<'a> {
             self.reject_cycles();
             let effects = self.effects();
             let mut steps = Vec::new();
-            let mut last: [Vec<(usize, Eval)>; 2] = [Vec::new(), Vec::new()];
             let mut blocked: HashMap<usize, Blocked> = HashMap::new();
             let mut missing = Vec::new();
             let ids: Vec<usize> = self.pending().map(|(i, _)| i).collect();
@@ -847,10 +784,7 @@ impl<'a> Solver<'a> {
                         let on = read.iter().map(|p| self.node_of(p)).collect();
                         blocked.insert(id, Blocked { on, read });
                     }
-                    eval => match self.comes_last(id) {
-                        Some(tier) => last[tier as usize - 1].push((id, eval)),
-                        None => steps.push(Step::Rule(id, eval)),
-                    },
+                    eval => steps.push(Step::Rule(id, eval)),
                 }
             }
             if !missing.is_empty() {
@@ -888,11 +822,6 @@ impl<'a> Solver<'a> {
                 continue;
             }
             if self.judge_components(&nodes, &deps, &blocked) {
-                continue;
-            }
-            if let Some(tier) = last.iter_mut().find(|tier| !tier.is_empty()) {
-                let (id, eval) = tier.swap_remove(self.schedule.pick(tier.len()));
-                self.apply(id, eval);
                 continue;
             }
             assert!(nodes.is_empty(), "S5: what is not settled has a dependency, and those end in a component");

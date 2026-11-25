@@ -187,13 +187,12 @@ fn p6_1_an_external_function_writes_no_underscore() {
 // ---- P1-1 ---------------------------------------------------------------------------------
 
 #[test]
-fn p1_a_lambda_is_connected_once_its_target_is_known_to_be_a_type_vertex_or_not() {
-    // `p` and the join are made one vertex (S9-1) before the lambda is
-    // connected to it: nothing is recorded and taken back.
+fn p1_a_lambda_at_a_join_with_a_type_vertex_is_rejected_whichever_branch_it_is() {
+    // The join is a scheme vertex when the lambda is passed to it, and one
+    // vertex with `p` — a type vertex — by S9-1(b): a scheme below a type
+    // vertex (P1, T5, S6 stage 1), in whatever order the text says it.
     for body in ["if c { p } else { |x| x }", "if c { |x| x } else { p }", "let g = |x| x; if c { p } else { g }"] {
-        let report = passes(&format!("fn pick(c: bool, p: _) -> _ {{ {body} }} let f = pick(true, |y| y); let r = f(1u8);"));
-        assert_eq!(report.signatures["pick"], "pick<X1>(bool, Fn(X1) -> X1) -> Fn(X1) -> X1", "{body}");
-        assert_eq!(report.types["r"], "u8");
+        rejected(&format!("fn pick(c: bool, p: _) -> _ {{ {body} }}"), &[(Cause::Domain, "p of pick")]);
     }
 }
 
