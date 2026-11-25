@@ -466,6 +466,14 @@ impl Solver<'_> {
         let Some(head) = reader.written_head(p).filter(|_| !above.contains(&p)).cloned() else {
             return Truth::True;
         };
+        // The text wrote two heads on the parameter: there is no one
+        // written constructor to hold the argument against, and the
+        // parameter's decision, which the boundary is checked by (B8-2), is
+        // a rejection (S6). The rule is absorbed (S4).
+        if self.g.own_heads_differ(p) {
+            *absorbed = true;
+            return Truth::Unknown;
+        }
         let ctor = match reader.ctor(a) {
             None => return Truth::Unknown,
             Some(ClassCtor::Absent) => return Truth::True,

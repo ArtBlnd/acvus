@@ -108,6 +108,9 @@ pub struct Graph {
     /// itself": the head written on each vertex as it was made, whatever
     /// it was merged with since, and the children placed below it.
     own: Vec<(Option<Head>, BTreeMap<Position, V>)>,
+    /// The vertices the text itself wrote two heads on that differ: S6
+    /// rejects each, whatever else comes to it.
+    own_clash: Vec<bool>,
     faults: Vec<Fault>,
     /// The piece of text each vertex was made for.
     origin: Vec<Site>,
@@ -210,6 +213,7 @@ impl Graph {
         self.class.push(id);
         self.class_ctor.push(None);
         self.own.push((None, BTreeMap::new()));
+        self.own_clash.push(false);
         self.origin.push(site.clone());
         self.log(|| Event::Vertex { v: V(id), kind });
         self.data.push(Some(Vertex {
@@ -338,7 +342,10 @@ impl Graph {
     pub fn write_head(&mut self, v: V, head: Head, site: Site) {
         self.assert_undecided(v, "a written head");
         self.log(|| Event::Head { v, head: head.clone() });
-        self.own[v.0 as usize].0.get_or_insert_with(|| head.clone());
+        let own = self.own[v.0 as usize].0.get_or_insert_with(|| head.clone());
+        if *own != head {
+            self.own_clash[v.0 as usize] = true;
+        }
         if let Some(ctor) = head.ctor() {
             self.add_ctor_source(v, ctor.clone());
         }
@@ -618,6 +625,11 @@ impl Graph {
         let mut pairs = vec![(a, b)];
         while let Some((a, b)) = pairs.pop() {
             let (mut x, mut y) = (self.own[a.0 as usize].clone(), self.own[b.0 as usize].clone());
+            let clash = self.own_clash[a.0 as usize]
+                || self.own_clash[b.0 as usize]
+                || matches!((&x.0, &y.0), (Some(one), Some(other)) if one != other);
+            self.own_clash[a.0 as usize] = clash;
+            self.own_clash[b.0 as usize] = clash;
             x.0 = x.0.or(y.0.clone());
             y.0 = y.0.or(x.0.clone());
             for (position, child) in x.1.clone() {
@@ -636,6 +648,13 @@ impl Graph {
             self.own[b.0 as usize] = y;
         }
         self.merge(a, b);
+    }
+
+    /// Whether the text wrote two heads that differ on the vertex itself.
+    /// Such a vertex has no one written head to be read (§1.2), and its
+    /// decision is a rejection (S6).
+    pub fn own_heads_differ(&self, v: V) -> bool {
+        self.own_clash[v.0 as usize]
     }
 
     /// The child the vertex itself was given at a position.
