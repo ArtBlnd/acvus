@@ -328,6 +328,11 @@ impl Graph {
         if a == b {
             return;
         }
+        let (left, right) = (self.class_ctor[a.0 as usize].clone(), self.class_ctor[b.0 as usize].clone());
+        if left.is_some() || right.is_some() {
+            let settled = [a, b].map(|class| self.vertex(class).ctor.get().cloned());
+            self.log(|| Event::Classes { a, b, sources: [left, right], settled });
+        }
         let merged = match (self.class_ctor[a.0 as usize].take(), self.class_ctor[b.0 as usize].take())
         {
             (None, other) | (other, None) => other,

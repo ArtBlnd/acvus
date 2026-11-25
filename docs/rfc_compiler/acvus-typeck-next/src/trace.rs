@@ -38,6 +38,9 @@ pub enum Event {
     /// what the sources of the class give with it, and what the vertex had
     /// its constructor settled as before, if it had.
     Source { v: V, ctor: crate::order::Ctor, class: ClassCtor, settled: Option<ClassCtor> },
+    /// S2-1: two lower-bound classes become one: what the sources of each
+    /// gave, and what a vertex of each had its constructor settled as.
+    Classes { a: V, b: V, sources: [Option<ClassCtor>; 2], settled: [Option<ClassCtor>; 2] },
     /// S6: everything the decision of the vertex is taken from, at once —
     /// the heads written on it, its lower bounds and `as _` operands with
     /// their decisions, its upper bounds with theirs where the lower
@@ -114,6 +117,23 @@ pub fn render(g: &Graph, events: &[Event]) -> Vec<String> {
                 _ => String::new(),
             };
             format!("source   {} brings {ctor:?} to its class: the sources give {class:?}{late}", v(of))
+        }
+        Event::Classes { a, b, sources, settled } => {
+            let together = match sources {
+                [None, other] | [other, None] => other.clone(),
+                [Some(ClassCtor::Absent), other] | [other, Some(ClassCtor::Absent)] => other.clone(),
+                [Some(x), Some(y)] if x == y => Some(x.clone()),
+                _ => Some(ClassCtor::Conflict),
+            };
+            let late = settled.iter().flatten().any(|had| Some(had) != together.as_ref());
+            let late = if late { format!("  LATE: settled before as {settled:?}") } else { String::new() };
+            format!(
+                "classes  of {} and {} are one: their sources gave {:?} and {:?}, together {together:?}{late}",
+                v(a),
+                v(b),
+                sources[0],
+                sources[1]
+            )
         }
         Event::Inputs { v: of, written, lowers, uppers, domains } => {
             let decided = |d: &Option<Decision>| match d {
