@@ -262,7 +262,6 @@ const FOUND_LONG: &str = "let a; let b; let d; let e;
      d = |y| b(y); b(a); d = |y| { b(y); b((y, y)); y }; g(&e); a = if @c { b } else { d }; b(a);";
 
 #[test]
-#[ignore = "17 of these 34 programs still give rejections that differ with the order; 4 of them a different verdict or type"]
 fn the_programs_once_found_to_depend_on_the_order_do_not() {
     let found = FOUND.iter().map(|program| format!("{DECLS}{program}"));
     let long = [format!("{DECLS}{FOUND_LONG}")];

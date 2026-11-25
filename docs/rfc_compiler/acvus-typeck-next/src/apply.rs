@@ -285,6 +285,16 @@ impl Solver<'_> {
         }
     }
 
+    /// A connection the text of a body says: made where it stands, or,
+    /// where it reads P1-1, with the others of the body that do (`replay`).
+    fn place_connection(&mut self, arg: V, target: V, site: &Site, conversions: bool, chain: &Chain) {
+        if self.asks(arg, target) {
+            self.asking.push((arg, target, site.clone(), conversions, chain.clone()));
+        } else {
+            self.connect(arg, target, site, conversions, (chain, &None));
+        }
+    }
+
     fn replay_ops(&mut self, body: BodyId, generalized: bool, env: &mut HashMap<Tv, V>, chain: &Chain) {
         let lowered = self.lowered;
         let body = &lowered.bodies[body.0 as usize];
@@ -360,11 +370,8 @@ impl Solver<'_> {
                 Op::Callee { .. } | Op::Same { .. } if early.contains(&(op as *const Op)) => {}
                 Op::Callee { .. } => callee(self, env, op),
                 Op::Same { a, b } => self.g.same_text(env[a], env[b]),
-                Op::Connect { arg, target, site, conversions } if self.asks(env[arg], env[target]) => {
-                    self.asking.push((env[arg], env[target], site.clone(), *conversions, chain.clone()));
-                }
                 Op::Connect { arg, target, site, conversions } => {
-                    self.connect(env[arg], env[target], site, *conversions, context);
+                    self.place_connection(env[arg], env[target], site, *conversions, chain);
                 }
                 Op::As { operand, result } => self.g.record_as(env[operand], env[result]),
                 Op::Call { name, args, result, site, scope } => {
@@ -399,6 +406,24 @@ impl Solver<'_> {
                         inside: inside.clone(),
                     };
                     self.spawn(rule, context);
+                }
+                // P1-3: a callee that is a type vertex with the head `Fn`
+                // the text wrote — by its use as a callee (P1-1) or by a
+                // written type — is called by the one signature that head
+                // is (B8). Nothing is read for it: the connections are the
+                // text's own, with the rest of the body's.
+                Op::Apply { callee, args, result, site }
+                    if self.g.kind(env[callee]) == Kind::Type
+                        && !self.g.own_heads_differ(env[callee])
+                        && matches!(self.g.own_head(env[callee]).and_then(Head::ctor), Some(Ctor::Fn(n)) if *n == args.len()) =>
+                {
+                    let callee = env[callee];
+                    for (i, arg) in args.iter().enumerate() {
+                        let param = self.g.child(callee, Position::Param(i));
+                        self.place_connection(env[arg], param, site, true, chain);
+                    }
+                    let ret = self.g.child(callee, Position::Ret);
+                    self.place_connection(ret, env[result], site, true, chain);
                 }
                 Op::Apply { callee, args, result, site } => {
                     let rule = Rule::Apply {
