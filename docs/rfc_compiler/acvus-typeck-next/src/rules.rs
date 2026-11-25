@@ -76,6 +76,28 @@ impl Rule {
         }
     }
 
+    /// The vertices the rule stands on, as it was made.
+    pub fn vertices(&self) -> Vec<V> {
+        match self {
+            Rule::Grade { arg, param, .. } | Rule::Convert { arg, param, .. } | Rule::Pass { arg, param, .. } => {
+                vec![*arg, *param]
+            }
+            Rule::Propagate { lower, upper, .. } => vec![*lower, *upper],
+            Rule::Select { args, result, .. } => args.iter().copied().chain([*result]).collect(),
+            Rule::Receiver { receiver, value, args, result, .. } => {
+                args.iter().copied().chain([*receiver, *value, *result]).collect()
+            }
+            Rule::Field { object, place, assigns, .. } => {
+                assigns.iter().map(|(value, _)| *value).chain([*object, *place]).collect()
+            }
+            Rule::Apply { callee, args, result, .. } | Rule::Instantiate { callee, args, result, .. } => {
+                args.iter().copied().chain([*callee, *result]).collect()
+            }
+            Rule::Try { error, ret, .. } => vec![*error, *ret],
+            Rule::Requirement { args, .. } => args.clone(),
+        }
+    }
+
     pub fn site(&self) -> &Site {
         match self {
             Rule::Grade { site, .. }

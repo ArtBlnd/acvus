@@ -457,6 +457,19 @@ impl Graph {
         assert!(!breaks, "G2: {what} recorded on the decided vertex {}", self.site(v));
     }
 
+    /// G2 read strictly: what is decided does not change. Where a trace is
+    /// kept, everything recorded on a vertex that has its decision is
+    /// noted, whatever the decision was read from. The solve is not
+    /// stopped here: this is to find every such place.
+    pub fn strict(&mut self, what: &'static str, v: V) {
+        if self.trace.is_none() {
+            return;
+        }
+        if let Some(decision) = self.vertex(v).decision.get().cloned() {
+            self.log(|| Event::Late { what, on: v, decision, breaks: false });
+        }
+    }
+
     /// G2: an upper bound is read by stages 2 and 3 only (S6).
     fn assert_reads_no_upper(&mut self, v: V, what: &'static str) {
         match self.vertex(v).decision.get().cloned() {
@@ -471,6 +484,7 @@ impl Graph {
     /// new ones — so that what is written below `v` can be read, and
     /// recorded on, before `v` is decided.
     pub fn write_head(&mut self, v: V, head: Head, site: Site) {
+        self.strict("STRICT a written head", v);
         self.assert_undecided(v, "a written head");
         self.log(|| Event::Head { v, head: head.clone() });
         let own = self.own[v.0 as usize].0.get_or_insert_with(|| head.clone());
@@ -493,6 +507,7 @@ impl Graph {
     }
 
     pub fn register_domain(&mut self, v: V, domain: Domain, site: Site) {
+        self.strict("STRICT a domain", v);
         self.assert_undecided(v, "a domain");
         self.log(|| Event::Domain { v, domain: domain.clone() });
         self.vertex_mut(v).domains.push((domain, site));
@@ -606,7 +621,12 @@ impl Graph {
             self.assert_reads_no_upper(a, "an upper bound");
         }
         self.vertex_mut(b).lowers.push(Edge { other: a, site: site.clone() });
-        self.vertex_mut(a).uppers.push(Edge { other: b, site });
+        // G2: what is decided does not change. `b` is an upper bound that
+        // `a` collects only while `a` is still to be decided; of a decided
+        // `a` the relation is `b`'s lower bound and nothing of `a`'s.
+        if self.decision(a).is_none() {
+            self.vertex_mut(a).uppers.push(Edge { other: b, site });
+        }
         self.union_classes(a, b);
     }
 
@@ -616,7 +636,12 @@ impl Graph {
         self.log(|| Event::ParamUpper { arg: a, upper: p });
         let p = self.find(p);
         self.assert_reads_no_upper(a, "a parameter upper bound");
-        self.vertex_mut(a).param_uppers.push(Edge { other: p, site });
+        // G2: what is decided does not change. A decided `a` collects no
+        // upper bound: the boundary is checked against its decision (B8-2)
+        // by the S8 rule of the relation, and nothing is recorded on `a`.
+        if self.decision(a).is_none() {
+            self.vertex_mut(a).param_uppers.push(Edge { other: p, site });
+        }
     }
 
     /// B4: `result` takes the decision of `operand` as a lower head and as
@@ -625,6 +650,7 @@ impl Graph {
         self.log(|| Event::As { operand, result });
         self.flow.edge(operand.0, result.0, Flow { from: operand, child: false, site: self.site(result) });
         let operand = self.find(operand);
+        self.strict("STRICT an `as _` operand", result);
         self.assert_undecided(result, "an `as _` operand");
         self.vertex_mut(result).as_operands.push(operand);
         // S3: an operand decided already is a source at once.
@@ -646,6 +672,8 @@ impl Graph {
                 continue;
             }
             self.log(|| Event::Same { a: given_a, b: given_b });
+            self.strict("STRICT another vertex made one with it", a);
+            self.strict("STRICT another vertex made one with it", b);
             // Neither class is what it was: the handles of both are stale.
             self.generation[a.0 as usize] += 1;
             self.generation[b.0 as usize] += 1;

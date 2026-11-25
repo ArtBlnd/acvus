@@ -826,6 +826,7 @@ impl Solver<'_> {
             // rejects nothing and records nothing.
             (_, Eval::Absorb) => {}
             (rule, Eval::Reject(cause, because)) => {
+                self.rejected_on.extend(rule.vertices());
                 let on_rigid = match &rule {
                     Rule::Convert { arg, .. } => named_call && self.on_rigid(*arg),
                     _ => false,

@@ -270,6 +270,8 @@ pub struct Solver<'a> {
     /// How many times each decision and full decision was settled and
     /// each rule chose (G2).
     pub settled: HashMap<Settled, u32>,
+    /// The vertices of every rule that ended in a rejection.
+    pub rejected_on: Vec<V>,
 }
 
 /// §1.3: a requirement — a function name and argument types.
@@ -336,6 +338,7 @@ impl<'a> Solver<'a> {
             in_named_call: false,
             boundary: None,
             settled: HashMap::new(),
+            rejected_on: Vec::new(),
         }
     }
 
@@ -706,6 +709,15 @@ impl<'a> Solver<'a> {
         } else {
             self.decide_unwritten(v, &data, &lower_heads)
         };
+        if matches!(decision, Decision::Head(..)) && self.rejected_on.iter().any(|on| self.g.find(*on) == v) {
+            let noted = decision.clone();
+            self.g.log(|| Event::Late {
+                what: "STRICT a decision, after a rule on the vertex was rejected,",
+                on: v,
+                decision: noted,
+                breaks: false,
+            });
+        }
         self.g.decide(v, decision.clone());
         self.count(Settled::Dec(v));
         let Decision::Head(head, _) = decision else {

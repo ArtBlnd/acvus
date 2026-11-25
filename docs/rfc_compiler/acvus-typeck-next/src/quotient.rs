@@ -328,7 +328,11 @@ impl Solver<'_> {
                     let v = self.g.family_vertex(family);
                     self.g.fail_ctor(v)
                 }
-                Node::Rule(id) => self.rules[id] = None,
+                Node::Rule(id) => {
+                    if let Some(pending) = self.rules[id].take() {
+                        self.rejected_on.extend(pending.rule.vertices());
+                    }
+                }
             }
         }
     }
