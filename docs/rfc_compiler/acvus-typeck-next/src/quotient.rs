@@ -270,34 +270,8 @@ impl Solver<'_> {
         any
     }
 
-    /// Whether `v` is on a cycle of S7, or below a vertex that is.
-    fn below_a_cycle(&self, v: V, cyclic: &BTreeSet<V>) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut work = vec![self.g.find(v)];
-        while let Some(at) = work.pop() {
-            if cyclic.contains(&at) {
-                return true;
-            }
-            if seen.insert(at) {
-                work.extend(self.g.vertex(at).parents.iter().map(|p| self.g.find(*p)));
-            }
-        }
-        false
-    }
-
     /// S9-3: the component is rejected, and each of its members fails.
-    /// S4: a component that waits on a vertex with no finite type (S7)
-    /// fails without a rejection of its own.
     fn reject_component(&mut self, component: &[usize], nodes: &[Node], blocked: &HashMap<usize, Blocked>) {
-        let cyclic: BTreeSet<V> = self.occurs.iter().map(|v| self.g.find(*v)).collect();
-        let cyclic = &cyclic;
-        let absorbed = component.iter().any(|i| match nodes[*i] {
-            Node::Dec(v) | Node::Full(v) => self.below_a_cycle(v, cyclic),
-            Node::Ctor(_) => false,
-            Node::Rule(id) => blocked[&id].read.iter().any(|p| match p {
-                Prop::Ctor(v) | Prop::Dec(v) | Prop::Full(v) => self.below_a_cycle(*v, cyclic),
-            }),
-        });
         let mut sites: Vec<Site> = Vec::new();
         for i in component {
             match nodes[*i] {
@@ -322,10 +296,8 @@ impl Solver<'_> {
             Node::Rule(id) => format!("#{id}"),
         });
         let members: Vec<String> = members.collect();
-        self.g.log(|| Event::Judged { by: if absorbed { "S9-3, absorbed (S4)" } else { "S9-3" }, members });
-        if !absorbed {
-            self.reject(Cause::Deadlock, sites.clone(), sites);
-        }
+        self.g.log(|| Event::Judged { by: "S9-3", members });
+        self.reject(Cause::Deadlock, sites.clone(), sites);
         for i in component {
             match nodes[*i] {
                 Node::Dec(v) => self.g.decide(v, Decision::Rejected),
