@@ -916,9 +916,6 @@ impl Solver<'_> {
                         let (at, text) = (self.g.vertex(receiver).scope, self.g.site(receiver));
                         let amp = if kind == RefKind::Mut { "&mut " } else { "&" };
                         let v = self.g.new_vertex(Kind::Scheme, at, format!("{amp}({text})").into());
-                        // §1.2: the target of the reference is a child
-                        // vertex, and so a type vertex.
-                        self.g.demand_type(receiver);
                         self.g.set_child(v, Position::Target, receiver);
                         self.g.write_head(v, Head::reference(kind), site.clone());
                         v

@@ -570,16 +570,6 @@ impl Graph {
         }
     }
 
-    /// §1.2: the vertex stands at a child position from now on — the
-    /// target of a reference B6 adds — and so is a type vertex.
-    pub fn demand_type(&mut self, v: V) {
-        if self.vertex(v).kind == Kind::Type {
-            return;
-        }
-        self.assert_undecided(v, "a demand for a type");
-        self.vertex_mut(v).kind = Kind::Type;
-    }
-
     /// S7: the edge from a parameter upper bound `p` to `a`, a vertex whose
     /// lower bounds give no head — one that takes its head from `p`. It is
     /// recorded where that is established of `a`, and is there from then on.

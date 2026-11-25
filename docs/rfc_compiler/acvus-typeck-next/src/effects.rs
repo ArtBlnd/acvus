@@ -625,8 +625,6 @@ impl Marks<'_, '_> {
                         Some(head) if head == Head::reference(RefKind::Shared) => {
                             let target = self.child(first, &Position::Target);
                             self.boundary(Some(*receiver), target);
-                            // The receiver becomes a type vertex.
-                            self.mark(*receiver, can::LOWER);
                         }
                         _ => {}
                     }

@@ -558,10 +558,14 @@ impl<'a> Lowerer<'a> {
                     _ => false,
                 };
                 let value = self.expr(receiver)?;
+                // §1.2: the receiver of a method call is a place that
+                // demands a type, whatever B6 comes to make of it. The
+                // kind is fixed here, before any graph exists.
                 let receiver = if names_place {
+                    self.demand_type(value);
                     value
                 } else {
-                    let place = self.vertex(Kind::Scheme, Shape::Plain, format!("the place of {}", receiver.text).into());
+                    let place = self.plain_type_vertex(format!("the place of {}", receiver.text).into());
                     self.connect(value, place, site);
                     place
                 };

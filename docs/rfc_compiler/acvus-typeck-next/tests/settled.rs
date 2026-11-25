@@ -89,10 +89,10 @@ fn p4_a_closure_no_call_can_instantiate_records_on_nothing() {
     );
 }
 
-// ---- B6: the reference an adjustment adds ------------------------------------------
+// ---- §1.2: the receiver of a method call -------------------------------------------
 
 #[test]
-fn b6_the_target_of_an_added_reference_is_a_type_vertex() {
+fn the_receiver_of_a_method_call_is_a_type_vertex() {
     // §1.2: the target of a reference is a child vertex, a type vertex.
     // Where the text writes the reference, the variable is one from the
     // start, and the lambda passed to it is instantiated there (P1-1).
@@ -102,17 +102,21 @@ fn b6_the_target_of_an_added_reference_is_a_type_vertex() {
         "extern fn call(&Fn(u8) -> u8) -> u8; let f = |x| x; let r = call(&f); let a = f(true);",
         &[(Cause::NotAssignable, "call(&f)")],
     );
-    // Where B6 adds the reference, the lambda was passed to the variable
-    // before: B6 reads the constructor of the variable's class (S5-5),
-    // which waits for the rule that passes the lambda (S5-3), and that
-    // rule depends on nothing (B8-1). The variable then has a scheme as a
-    // general lower bound and is a type vertex.
-    rejected(
-        "extern fn call(&mut Fn(u8) -> u8) -> u8; let f = |x| x; let r = f.call();",
-        &[(Cause::HeadConflict, "f")],
-    );
-    // A receiver that stays as it is stays a scheme.
-    passes("extern fn show<T>(T) -> u8; let f = |x| x; let r = f.show(); let a = f(1u8); let b = f(true);");
+    // The receiver of a method call is a type vertex as well, from the
+    // start: what B6 goes on to make of it changes no kind of vertex. So
+    // the method call with the reference B6 adds is the function call
+    // with the reference written.
+    let report = passes("extern fn call(&mut Fn(u8) -> u8) -> u8; let f = |x| x; let r = f.call();");
+    assert_eq!(report.types["f"], "Fn(u8) -> u8");
+    let report = passes("extern fn call<T>(&T) -> u8; let f = |x| x; let r = f.call(); let a = f(1u8);");
+    assert_eq!(report.types["f"], "Fn(u8) -> u8");
+    // A receiver that stays as it is is one too: the lambda is
+    // instantiated once at the variable, where the function call leaves
+    // the variable a scheme.
+    let stays = "extern fn show<T>(T) -> u8; let f = |x| x;";
+    let report = check(&format!("{stays} let r = f.show(); let a = f(1u8); let b = f(true);")).expect("it parses");
+    assert!(!report.passes());
+    passes(&format!("{stays} let r = show(f); let a = f(1u8); let b = f(true);"));
 }
 
 // ---- T3: the payload of a variant ---------------------------------------------------
