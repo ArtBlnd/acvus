@@ -17,7 +17,10 @@
 //!   and evaluates nothing, so it is applied wherever such a component is;
 //!   S9-2 and S9-3 evaluate, so by the first sentence of S5 they come when
 //!   nothing outside the component is left for it to depend on.
-//! - **S7** is read of the graph as it stands, each time it has changed.
+//! - **S7** is no pass of its own. The graph keeps the components of its
+//!   edges as relations are recorded (`Graph::flow`), and a vertex is read
+//!   of its component where it is judged: at its decision, or with the
+//!   dependency component it is in.
 //!
 //! A target connection (§1.2) depends on nothing (B8-1): it is made where
 //! it arises and reads whether its target has a written head as the graph
@@ -241,8 +244,6 @@ pub struct Solver<'a> {
     pub requirements: HashMap<Rc<Requirement>, Checked>,
     /// P10: the requirements whose check failed.
     pub unmet: HashSet<Rc<Requirement>>,
-    /// S7: the vertices found on a cycle with a child edge.
-    pub occurs: HashSet<V>,
     /// Whether the rule being applied belongs to the call of a declared
     /// name; the rules it spawns inherit it.
     pub in_named_call: bool,
@@ -313,7 +314,6 @@ impl<'a> Solver<'a> {
             placing: 0,
             requirements: HashMap::new(),
             unmet: HashSet::new(),
-            occurs: HashSet::new(),
             in_named_call: false,
             boundary: None,
             settled: HashMap::new(),
@@ -334,10 +334,10 @@ impl<'a> Solver<'a> {
         self.rejections.insert(rejection);
     }
 
-    /// S7: whether `v` was found on a cycle, and so has no finite type.
+    /// S7: whether the component `v` is in holds a child edge: none of its
+    /// vertices has a finite type.
     pub fn on_cycle(&self, v: V) -> bool {
-        let v = self.g.find(v);
-        self.occurs.iter().any(|o| self.g.find(*o) == v)
+        self.g.flow.inside(self.g.find(v).0).iter().any(|edge| edge.child)
     }
 
     pub fn pending(&self) -> impl Iterator<Item = (usize, &Pending)> + '_ {
@@ -530,10 +530,6 @@ impl<'a> Solver<'a> {
         let decision = if absorbed {
             // S4: a failed input is absorbed without a new rejection.
             Decision::Rejected
-        } else if from_uppers && self.g.holds_itself(v) {
-            // S7: with those edges the vertex would hold itself.
-            self.occurs.extend([v]);
-            Decision::Rejected
         } else if let Some((head, _)) = data.written.first() {
             let unique = data.written.iter().all(|(h, _)| h == head);
             if !unique || !lower_heads.iter().all(|a| a.leq(head)) {
@@ -548,6 +544,11 @@ impl<'a> Solver<'a> {
         } else {
             self.decide_unwritten(v, &data, &lower_heads)
         };
+        // S7: the vertex is judged by its own bounds as any vertex is, and
+        // it is read of the component it is in whether it would hold
+        // itself: such a vertex has no finite type, whatever head its
+        // bounds come to. The rejection is the component's (`report_cycles`).
+        let decision = if self.g.holds_itself(v) { Decision::Rejected } else { decision };
         self.g.decide(v, decision.clone());
         self.count(Node::Dec(v));
         let Decision::Head(head, _) = decision else {
@@ -751,7 +752,7 @@ impl<'a> Solver<'a> {
 
     /// Evaluates until nothing is left to settle.
     ///
-    /// Each turn: S7 is read of the graph; every pending rule reads its
+    /// Each turn: every pending rule reads its
     /// inputs (S5-5); a component of the dependency graph that S9-1
     /// describes is merged; otherwise one ready step is taken; otherwise
     /// the components that depend on nothing outside themselves are
@@ -769,7 +770,6 @@ impl<'a> Solver<'a> {
         loop {
             self.g.settle_sourced();
             self.absorb_faults();
-            self.reject_cycles();
             let effects = self.effects();
             let mut steps = Vec::new();
             let mut blocked: HashMap<usize, Blocked> = HashMap::new();

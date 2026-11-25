@@ -71,11 +71,9 @@ pub fn components(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
 }
 
 impl Solver<'_> {
-    /// S7: in the graph of height-preserving edges and child edges, the
-    /// strongly connected components that hold a child edge — the vertices
-    /// of each, what its edges came from, and the vertices that are a
-    /// child, within the component, of a vertex of it.
-    pub fn cycles(&self) -> Vec<(Vec<V>, Vec<Site>, Vec<V>)> {
+    /// S7: the components the graph keeps that hold a child edge — the
+    /// vertices of each and what its edges came from.
+    pub fn cycles(&self) -> Vec<(Vec<V>, Vec<Site>)> {
         let flow = &self.g.flow;
         let mut cycles = Vec::new();
         for rep in flow.representatives() {
@@ -84,39 +82,17 @@ impl Solver<'_> {
                 continue;
             }
             let members: BTreeSet<V> = flow.members(rep).iter().map(|n| self.g.find(V(*n))).collect();
-            let below: BTreeSet<V> = inside.iter().filter(|edge| edge.child).map(|edge| self.g.find(edge.from)).collect();
             let because = inside.iter().map(|edge| edge.site.clone()).collect();
-            cycles.push((members.into_iter().collect(), because, below.into_iter().collect()));
+            cycles.push((members.into_iter().collect(), because));
         }
         cycles
     }
 
-    /// S7: a cycle that holds a child edge is rejected as soon as the
-    /// graph has it. A vertex that is, within the cycle, a child of a
-    /// vertex of the cycle would hold itself: it has no finite type, and
-    /// its decision is the rejection; what depends on it is absorbed (S4).
-    /// Every other vertex of the cycle is decided from its own bounds as
-    /// any vertex is (S6) — rejected on its own account where those do not
-    /// come to one head, whether the cycle was there yet or not.
-    pub fn reject_cycles(&mut self) {
-        for (members, _, below) in self.cycles() {
-            if below.iter().any(|child| self.g.decision(*child).is_none()) {
-                self.g.log(|| Event::Judged { by: "S7", members: members.iter().map(|v| format!("{v:?}")).collect() });
-            }
-            for child in &below {
-                if self.g.decision(*child).is_none() {
-                    self.g.decide(*child, Decision::Rejected);
-                }
-            }
-            self.occurs.extend(members.into_iter().map(|v| self.g.find(v)));
-        }
-    }
-
-    /// R1: each cycle rejected is reported at its vertices, for the
-    /// relations that make it — all of them, which is what the cycle has
-    /// when nothing more is recorded.
+    /// R1: a cycle is rejected at its vertices, for the relations that
+    /// make it — all of them. The component the graph kept holds them: it
+    /// is written out as it is, with nothing searched for again.
     pub fn report_cycles(&mut self) {
-        for (members, because, _) in self.cycles() {
+        for (members, because) in self.cycles() {
             let at: Vec<Site> = members.iter().map(|v| self.g.site(*v)).collect();
             self.reject(Cause::Occurs, at, because);
         }
@@ -187,11 +163,13 @@ impl Solver<'_> {
     /// lower bound, or runs between a vertex whose lower bounds join to
     /// `!` and a vertex without a written head that has it as a lower
     /// bound. Then the component is one vertex.
-    /// S7 within a component that depends on nothing outside itself: a
-    /// vertex of it whose lower bounds give no head, and which only the
-    /// rules of the component could still give a lower bound, takes its
-    /// head from its parameter upper bounds. With their edges it may hold
-    /// itself: it has no finite type, and its decision is the rejection.
+    /// S7 within a component that depends on nothing outside itself. A
+    /// vertex of it that would hold itself has no finite type: its
+    /// decision is the rejection, which is the cycle's and not a deadlock
+    /// of the component. For this a vertex whose lower bounds give no head,
+    /// and which only the rules of the component could still give a lower
+    /// bound, takes its head from its parameter upper bounds: their edges
+    /// are established first.
     fn holds_itself_within(
         &mut self,
         component: &[usize],
@@ -220,14 +198,15 @@ impl Solver<'_> {
             let from_uppers = data.written.is_empty()
                 && data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied()).all(bottom)
                 && self.recorders(effects, v, can::LOWER | can::MERGE).all(within);
-            if !from_uppers || self.g.decision(v).is_some() {
+            if self.g.decision(v).is_some() {
                 continue;
             }
-            self.establish_uppers(v);
+            if from_uppers {
+                self.establish_uppers(v);
+            }
             if self.g.holds_itself(v) {
                 self.g.log(|| Event::Judged { by: "S7", members: vec![format!("{v:?}")] });
                 self.g.decide(v, Decision::Rejected);
-                self.occurs.extend([v]);
                 found = true;
             }
         }
