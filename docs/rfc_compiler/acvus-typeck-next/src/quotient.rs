@@ -315,6 +315,7 @@ impl Solver<'_> {
         let members: Vec<String> = members.collect();
         self.g.log(|| Event::Judged { by: "S9-3", members });
         self.reject(Cause::Deadlock, sites.clone(), sites);
+        let mut results = Vec::new();
         for i in component {
             match nodes[*i] {
                 Node::Dec(class) => {
@@ -332,9 +333,13 @@ impl Solver<'_> {
                 Node::Rule(id) => {
                     if let Some(pending) = self.rules[id].take() {
                         self.rejected_on.extend(pending.rule.vertices());
+                        results.extend(pending.rule.result());
                     }
                 }
             }
+        }
+        for result in results {
+            self.fail_result(result);
         }
     }
 }

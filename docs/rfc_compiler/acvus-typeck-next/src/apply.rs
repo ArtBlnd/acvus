@@ -691,6 +691,19 @@ impl Solver<'_> {
         }
     }
 
+    /// A call that ended in a rejection gives its expression no type: the
+    /// vertex of the expression fails with the call, and nothing more is
+    /// reported for it (S4). Left to itself it would be decided from
+    /// whatever else reaches it — a default, a bound of another rule.
+    pub fn fail_result(&mut self, result: V) {
+        if self.g.decision(result).is_some() {
+            return;
+        }
+        let v = self.g.find(result);
+        self.g.decide(v, Decision::Rejected);
+        *self.settled.entry(crate::solve::Settled::Dec(v)).or_default() += 1;
+    }
+
     /// §1.2, T3: the child vertex of `parent` at a position. The payload
     /// of a variant of a declared `enum` is made here, where something
     /// comes to it, and has the declared type written on it from the
@@ -898,6 +911,9 @@ impl Solver<'_> {
             (_, Eval::Absorb) => {}
             (rule, Eval::Reject(cause, because)) => {
                 self.rejected_on.extend(rule.vertices());
+                if let Some(result) = rule.result() {
+                    self.fail_result(result);
+                }
                 let on_rigid = match &rule {
                     Rule::Convert { arg, .. } => named_call && self.on_rigid(*arg),
                     _ => false,

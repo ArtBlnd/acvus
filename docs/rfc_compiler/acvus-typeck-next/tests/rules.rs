@@ -2273,9 +2273,30 @@ fn r1_row_6_a_deadlock_is_at_the_vertices_and_calls_of_the_component() {
         panic!("{:#?}", report.rejections);
     };
     assert_eq!(rejection.cause, Cause::Deadlock);
-    // The call, and the vertex whose constructor it waits for.
-    assert_eq!(rejection.at.iter().map(|s| &**s).collect::<Vec<_>>(), ["f(x)", "f(x) ≡ x"]);
+    // The call, and the vertex whose constructor it waits for. The
+    // expression of the call fails with the call: it is not left to be
+    // made one with `x` afterwards.
+    assert_eq!(rejection.at.iter().map(|s| &**s).collect::<Vec<_>>(), ["f(x)", "x"]);
     assert_eq!(rejection.at, rejection.because);
+}
+
+#[test]
+fn s4_the_expression_of_a_rejected_call_has_no_type() {
+    // A call that is rejected gives its expression nothing. The vertex
+    // fails with the call, and is not decided afterwards from what else
+    // reaches it — a default, the condition of a `while`, a variable it is
+    // assigned to. What reads it fails without a rejection of its own.
+    for (src, name) in [
+        ("extern fn f(u8) -> u8; extern fn f(bool) -> bool; let r = f(\"s\");", "r"),
+        ("let mut i = 0u8; i = i + 1u8;", "i"),
+        ("extern fn clone<T>(&T) -> T; let x; x = x.clone();", "x"),
+    ] {
+        for order in (1..=8).map(Some).chain([None]) {
+            let report = check_with(src, order).unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(report.rejections.len(), 1, "under order {order:?}: {src}\n{:#?}", report.rejections);
+            assert_eq!(report.types[name], "?", "{src}");
+        }
+    }
 }
 
 #[test]
