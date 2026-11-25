@@ -70,12 +70,24 @@ impl Solver<'_> {
         self.boundary = outer;
     }
 
-    /// §1.2 target connection, as a rule that depends on nothing (see
-    /// `Rule::Connect`). `conversions` is true at the root of a call
-    /// argument (B8-2).
+    /// §1.2 target connection. It depends on nothing (B8-1), so it is made
+    /// where it arises, as the graph stands. P1-1: whether the target is a
+    /// type vertex whose head no text wrote, and whether what is passed to
+    /// it is a scheme — the argument's written head or, without one, the
+    /// constructor the sources of its class give. `conversions` is true at
+    /// the root of a call argument (B8-2).
     pub fn connect(&mut self, a: V, p: V, site: &Site, conversions: bool, context: Context) {
-        let rule = Rule::Connect { arg: a, param: p, site: site.clone(), conversions };
-        self.spawn(rule, context);
+        let asks = self.g.kind(p) == Kind::Type && self.g.own_head(p).is_none() && self.g.kind(a) != Kind::Type;
+        let arity = match self.g.written_head(a).cloned() {
+            _ if !asks => None,
+            Some(head) => head.closures().and_then(|set| self.arity(set)),
+            None => {
+                let scheme = crate::graph::ClassCtor::Has(Ctor::Scheme);
+                let is_scheme = self.g.ctor(a).or_else(|| self.g.ctor_so_far(a)) == Some(&scheme);
+                self.scheme_arities(a).into_iter().next().filter(|_| is_scheme)
+            }
+        };
+        self.connect_now(a, p, site, conversions, arity, context);
     }
 
     /// The two cases of §1.2, read now. `arity`: P1-1 makes the target a
@@ -571,7 +583,7 @@ impl Solver<'_> {
             let (ak, bk) = (self.g.child(lower, position.clone()), self.g.child(upper, position));
             match b.variance() {
                 Variance::Covariant => {
-                    self.spawn(Rule::Connect { arg: ak, param: bk, site: site.clone(), conversions: false }, context)
+                    self.connect(ak, bk, site, false, context)
                 }
                 Variance::Invariant => self.g.merge(ak, bk),
             }

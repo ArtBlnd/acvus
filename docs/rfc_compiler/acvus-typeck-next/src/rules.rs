@@ -161,7 +161,7 @@ fn both(a: Truth, b: Truth) -> Truth {
 }
 
 impl Solver<'_> {
-    fn arity(&self, closures: &BTreeSet<ClosureId>) -> Option<usize> {
+    pub(crate) fn arity(&self, closures: &BTreeSet<ClosureId>) -> Option<usize> {
         let closure = closures.iter().next()?;
         Some(self.lowered.bodies[self.closures[closure.0 as usize].body.0 as usize].params.len())
     }
