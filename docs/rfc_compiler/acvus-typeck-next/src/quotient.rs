@@ -93,6 +93,14 @@ impl Solver<'_> {
     /// is written out as it is, with nothing searched for again.
     pub fn report_cycles(&mut self) {
         for (members, because) in self.cycles() {
+            if self.g.trace.is_some() {
+                let shown = members.iter().map(|v| {
+                    let holds = if self.g.holds_itself(*v) { ", holds itself" } else { "" };
+                    format!("{v:?} decided {:?}{holds}", self.g.decision(*v))
+                });
+                let shown: Vec<String> = shown.collect();
+                self.g.log(|| Event::Judged { by: "S7, the component as kept", members: shown });
+            }
             let at: Vec<Site> = members.iter().map(|v| self.g.site(*v)).collect();
             self.reject(Cause::Occurs, at, because);
         }
