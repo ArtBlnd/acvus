@@ -558,16 +558,44 @@ impl<'a> Lowerer<'a> {
                     _ => false,
                 };
                 let value = self.expr(receiver)?;
-                // §1.2: the receiver of a method call is a place that
-                // demands a type, whatever B6 comes to make of it. The
-                // kind is fixed here, before any graph exists.
-                let receiver = if names_place {
-                    self.demand_type(value);
-                    value
-                } else {
-                    let place = self.plain_type_vertex(format!("the place of {}", receiver.text).into());
-                    self.connect(value, place, site);
-                    place
+                // §1.2: the target of the reference B6 adds is a child
+                // vertex, a type vertex. Whether B6 can add one is read of
+                // the declarations: it does where no candidate leaves the
+                // receiver as it is whatever it is — none has a first
+                // parameter without a written head — and one has a
+                // reference there. The kind is fixed here, before any
+                // graph exists, so that nothing is passed to the receiver
+                // as to a vertex of another kind.
+                let firsts: Vec<(&Ty, bool)> = self
+                    .decls
+                    .sigs
+                    .iter()
+                    .chain(&self.out.local_sigs)
+                    .filter(|s| s.name == *name)
+                    .filter_map(|s| s.params.first().map(|first| (first, s.generics.clone())))
+                    .map(|(first, generics)| {
+                        let open = match first {
+                            Ty::Infer => true,
+                            Ty::Named { name, args, .. } => args.is_empty() && generics.contains(name),
+                            _ => false,
+                        };
+                        (first, open)
+                    })
+                    .collect();
+                let may_be_referred_to = firsts.iter().all(|(_, open)| !open)
+                    && firsts.iter().any(|(first, _)| matches!(first, Ty::Ref(..)));
+                let receiver = match (names_place, may_be_referred_to) {
+                    (true, true) => {
+                        self.demand_type(value);
+                        value
+                    }
+                    (true, false) => value,
+                    (false, to_a_type) => {
+                        let kind = if to_a_type { Kind::Type } else { Kind::Scheme };
+                        let place = self.vertex(kind, Shape::Plain, format!("the place of {}", receiver.text).into());
+                        self.connect(value, place, site);
+                        place
+                    }
                 };
                 let args = self.exprs(args)?;
                 let result = self.vertex(Kind::Scheme, Shape::Plain, site.clone());
