@@ -149,7 +149,7 @@ fn index_grade(ctor: &Ctor, from: &Index, to: &Index) -> Option<Grade> {
     // variant `Error`, fewer fields of a record, more closures of a scheme.
     let coerces = match (ctor, from, to) {
         (Ctor::Ref, Index::Ref(RefKind::Mut), Index::Ref(RefKind::Shared)) => true,
-        (Ctor::Enum(_) | Ctor::VariantError, Index::Names(a), Index::Names(b)) => a.is_subset(b),
+        (Ctor::Enum(..) | Ctor::VariantError, Index::Names(a), Index::Names(b)) => a.is_subset(b),
         (Ctor::Record, Index::Names(a), Index::Names(b)) => b.is_subset(a),
         (Ctor::Scheme, Index::Closures(a), Index::Closures(b)) => a.is_subset(b),
         _ => false,
@@ -300,7 +300,7 @@ fn root_coercions(a: &Term, conversions: &[Conversion], scheme_arity: Option<usi
                 let function = Term::Node { ctor: to_ctor.clone(), index: Some(Index::Unit), children: BTreeMap::new() };
                 Some((Coercion::Fn(*n), function))
             }
-            (Ctor::Record | Ctor::Enum(_) | Ctor::VariantError, _) if ctor == to_ctor => {
+            (Ctor::Record | Ctor::Enum(..) | Ctor::VariantError, _) if ctor == to_ctor => {
                 let coerces = index.as_ref().is_none_or(|from| index_grade(ctor, from, to) == Some(Grade::Coercion));
                 // A record keeps the fields it is coerced to.
                 let kept = |position: &Position| match (position, to) {

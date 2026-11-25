@@ -232,7 +232,7 @@ impl Marks<'_, '_> {
                 // head.
                 Ty::Record(_) | Ty::VariantError(_) | Ty::EnumOf { .. } | Ty::Named { .. } => {
                     let positions = solver.sig_head(sig, param).filter(|head| {
-                        matches!(head.ctor(), Some(Ctor::Record | Ctor::VariantError | Ctor::Enum(_)))
+                        matches!(head.ctor(), Some(Ctor::Record | Ctor::VariantError | Ctor::Enum(..)))
                     });
                     for position in positions.iter().flat_map(Head::positions) {
                         self.lowered(g.existing_child(arg, &position));

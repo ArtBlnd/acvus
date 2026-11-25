@@ -9,6 +9,7 @@
 //! set of heads closed under intersection).
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Scalar {
@@ -117,7 +118,9 @@ pub struct ScopeId(pub u32);
 pub enum Ctor {
     Ref,
     Record,
-    Enum(String),
+    /// A named `enum`, with the variants its declaration gives a payload:
+    /// the others have no payload position (§1.1).
+    Enum(String, Rc<BTreeSet<String>>),
     VariantError,
     AnonError,
     Tuple(usize),
@@ -285,9 +288,10 @@ impl Head {
             (Ctor::Record, Index::Names(names)) => {
                 names.iter().cloned().map(Position::Field).collect()
             }
-            (Ctor::Enum(_) | Ctor::VariantError, Index::Names(names)) => {
-                names.iter().cloned().map(Position::Payload).collect()
+            (Ctor::Enum(_, with_payload), Index::Names(names)) => {
+                names.iter().filter(|name| with_payload.contains(*name)).cloned().map(Position::Payload).collect()
             }
+            (Ctor::VariantError, Index::Names(names)) => names.iter().cloned().map(Position::Payload).collect(),
             (Ctor::Option, _) => vec![Position::Payload("Some".into())],
             (Ctor::Result, _) => {
                 vec![Position::Payload("Ok".into()), Position::Payload("Err".into())]

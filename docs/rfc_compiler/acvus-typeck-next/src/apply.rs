@@ -866,9 +866,18 @@ impl Solver<'_> {
                 let args = std::iter::once(adjusted).chain(args).collect();
                 self.spawn(Rule::Select { name, args, result, site, scope }, context);
             }
-            (Rule::Field { field, place, assigns, site, inside, .. }, Eval::Field(chosen)) => {
-                let FieldAlt::Here(at) = chosen.into_inner() else {
-                    unreachable!("the field rule settles on a vertex");
+            (Rule::Field { object, field, place, assigns, site, inside }, Eval::Field(chosen)) => {
+                let at = match chosen.into_inner() {
+                    FieldAlt::Here(at) => at,
+                    // B6: "on choosing it, the same rule is applied to the
+                    // child vertex the reference points to".
+                    FieldAlt::Deref => {
+                        let object = self.g.child(object, Position::Target);
+                        self.spawn(Rule::Field { object, field, place, assigns, site, inside }, context);
+                        self.in_named_call = false;
+                        self.boundary = None;
+                        return;
+                    }
                 };
                 let scope = self.g.vertex(at).scope;
                 let own_struct = match self.g.ctor(at) {

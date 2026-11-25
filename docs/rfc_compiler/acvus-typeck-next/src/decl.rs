@@ -134,11 +134,14 @@ impl Decls {
     ) -> Option<(Head, Vec<(crate::order::Position, Ty)>)> {
         let variants = self.enums.get(name)?;
         let kept = variants.iter().filter(|(v, _)| only.is_none_or(|o| o.contains(v)));
+        // §1.1: a variant has a payload position where the declaration
+        // gives it a payload.
         let children = kept
             .clone()
-            .map(|(v, t)| (crate::order::Position::Payload(v.clone()), t.clone().unwrap_or(Ty::Unit)));
+            .filter_map(|(v, t)| Some((crate::order::Position::Payload(v.clone()), t.clone()?)));
+        let with_payload = variants.iter().filter(|(_, t)| t.is_some()).map(|(v, _)| v.clone()).collect();
         Some((
-            Head::names(Ctor::Enum(name.to_string()), kept.clone().map(|(v, _)| v.clone())),
+            Head::names(Ctor::Enum(name.to_string(), Rc::new(with_payload)), kept.clone().map(|(v, _)| v.clone())),
             children.collect(),
         ))
     }

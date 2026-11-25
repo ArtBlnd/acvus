@@ -439,7 +439,7 @@ impl<'a> Solver<'a> {
             let data = self.g.vertex(member);
             let an_enum = |p: &V| {
                 let ctor = self.g.ctor(*p);
-                matches!(ctor, Some(ClassCtor::Has(Ctor::Enum(_))))
+                matches!(ctor, Some(ClassCtor::Has(Ctor::Enum(..))))
             };
             let payload_of = |p: &V| {
                 let below = self.g.vertex(*p).children.iter();
@@ -595,7 +595,7 @@ impl<'a> Solver<'a> {
     /// a written type. It is written where the vertex comes to have the
     /// enum's head: where that is written, and where it is decided.
     pub fn declared_payloads(&mut self, v: V, head: &Head) {
-        let Head::Of { ctor: Ctor::Enum(name), .. } = head else {
+        let Head::Of { ctor: Ctor::Enum(name, _), .. } = head else {
             return;
         };
         let variants = self.decls.enums.get(name).cloned().unwrap_or_default();

@@ -335,7 +335,7 @@ impl Solver<'_> {
             Some(ClassCtor::Has(ctor)) => {
                 let existing = self.g.vertex(v).children.keys().cloned().collect();
                 // A constructor with one index has that index (T1).
-                let single = !matches!(ctor, Ctor::Ref | Ctor::Record | Ctor::Enum(_) | Ctor::VariantError | Ctor::Scheme);
+                let single = !matches!(ctor, Ctor::Ref | Ctor::Record | Ctor::Enum(..) | Ctor::VariantError | Ctor::Scheme);
                 Term::Node { ctor, index: single.then_some(Index::Unit), children: below(existing) }
             }
             _ => Term::Any(domains()),
@@ -394,7 +394,7 @@ impl Solver<'_> {
         // Below the root the decision says more than the constructor
         // only where a coercion keeps the constructor (B1): a reference,
         // a record, an error of variants, an enum.
-        let parts = root || matches!(ctor, Ctor::Ref | Ctor::Record | Ctor::VariantError | Ctor::Enum(_));
+        let parts = root || matches!(ctor, Ctor::Ref | Ctor::Record | Ctor::VariantError | Ctor::Enum(..));
         let index: Option<Index> = if with_index && parts {
             match reader.decision(a) {
                 Some(Decision::Head(Head::Of { index, .. }, _)) => Some(index),
@@ -753,27 +753,21 @@ impl Solver<'_> {
             // B6, the column of the field: `x` as it is where its
             // constructor is no reference, or it has none; `*x` where it
             // is one, and then the same of the target.
+            // B6, the column of the field, for one vertex: `x` as it is
+            // where its constructor is no reference, `*x` where it is one.
+            // The rule of the vertex below is another rule (`apply`).
             Rule::Field { object, .. } => {
-                let mut at = *object;
-                loop {
-                    let is_ref = match reader.ctor(at) {
-                        None => return unsettled(),
-                        Some(ClassCtor::Conflict) => return Eval::Absorb,
-                        Some(ctor) => ctor == ClassCtor::Has(Ctor::Ref),
-                    };
-                    let alternatives =
-                        [(FieldAlt::Here(at), Truth::of(!is_ref)), (FieldAlt::Deref, Truth::of(is_ref))];
-                    let Choice::Chosen(chosen) = choice::ordered(alternatives) else {
-                        unreachable!("one of the two conditions holds");
-                    };
-                    if matches!(chosen.get(), FieldAlt::Here(_)) {
-                        return Eval::Field(chosen);
-                    }
-                    let Some(target) = reader.child(at, &Position::Target) else {
-                        return unsettled();
-                    };
-                    at = target;
-                }
+                let is_ref = match reader.ctor(*object) {
+                    None => return unsettled(),
+                    Some(ClassCtor::Conflict) => return Eval::Absorb,
+                    Some(ctor) => ctor == ClassCtor::Has(Ctor::Ref),
+                };
+                let alternatives =
+                    [(FieldAlt::Here(*object), Truth::of(!is_ref)), (FieldAlt::Deref, Truth::of(is_ref))];
+                let Choice::Chosen(chosen) = choice::ordered(alternatives) else {
+                    unreachable!("one of the two conditions holds");
+                };
+                Eval::Field(chosen)
             }
             Rule::Apply { callee, args, .. } => {
                 let open_type = |v: V| self.g.kind(v) == Kind::Type && reader.written_head(v).is_none();
@@ -831,7 +825,7 @@ impl Solver<'_> {
                 // B5-1: a named type `N` — an `enum`, a `struct`, an
                 // external type.
                 let named = match &ctor {
-                    Ctor::Enum(name) | Ctor::Struct { name, .. } | Ctor::Extern { name, .. } => {
+                    Ctor::Enum(name, _) | Ctor::Struct { name, .. } | Ctor::Extern { name, .. } => {
                         Some((TryAlt::Named(name.clone()), Truth::True))
                     }
                     _ => None,

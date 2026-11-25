@@ -110,7 +110,7 @@ pub fn render(solver: &Solver, v: V) -> String {
             let variants = names.iter().map(|n| format!("{n}({})", child(Position::Payload(n.clone()))));
             format!("Error{{{}}}", variants.collect::<Vec<_>>().join(", "))
         }
-        (Ctor::Enum(name), Index::Names(names)) => {
+        (Ctor::Enum(name, _), Index::Names(names)) => {
             format!("{name}{{{}}}", names.iter().cloned().collect::<Vec<_>>().join(", "))
         }
         (Ctor::Struct { name, .. }, _) | (Ctor::Extern { name, .. }, _) => {
@@ -190,7 +190,7 @@ fn ty_of(solver: &Solver, v: V, own: &str, taken: &[String], params: &mut HashMa
         (Ctor::VariantError, Index::Names(names)) => Ty::VariantError(
             names.iter().map(|n| (n.clone(), *child(Position::Payload(n.clone()), params))).collect(),
         ),
-        (Ctor::Enum(name), Index::Names(names)) => {
+        (Ctor::Enum(name, _), Index::Names(names)) => {
             let all = solver.decls.enums.get(name).is_some_and(|vs| vs.len() == names.len());
             match all {
                 true => Ty::named(name),
@@ -347,7 +347,7 @@ pub fn show_requirement(name: &str, args: &[crate::assign::Term]) -> String {
                 let variants = names().into_iter().map(|n| format!("{n}({})", child(Position::Payload(n.clone()))));
                 format!("Error{{{}}}", variants.collect::<Vec<_>>().join(", "))
             }
-            Ctor::Enum(name) => format!("{name}{{{}}}", names().join(", ")),
+            Ctor::Enum(name, _) => format!("{name}{{{}}}", names().join(", ")),
             Ctor::Struct { name, .. } | Ctor::Extern { name, .. } if children.is_empty() => name.clone(),
             Ctor::Struct { name, .. } | Ctor::Extern { name, .. } => format!("{name}<{}>", all()),
             Ctor::Brand(id) => format!("brand#{}", id.0),
