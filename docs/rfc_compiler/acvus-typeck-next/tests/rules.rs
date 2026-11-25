@@ -1495,6 +1495,13 @@ fn b1_1_a_reference_to_a_reference_goes_under_a_reference_to_what_it_refers_to()
             assert_eq!(report.types[name], ty, "{src}");
         }
     }
+    // B7-1: a candidate reads the constructor of the argument vertex that
+    // corresponds to its parameter's position — below `&&`, what the inner
+    // reference refers to. `&&[u8]` is `len(&[u8])`'s and not `len(&Vec<u8>)`'s.
+    let report = passes(&format!(
+        "{vec} extern fn len(&Vec<u8>) -> u32; extern fn len(&[u8]) -> u8; context s: &[u8]; let e = len(&@s);"
+    ));
+    assert_eq!(report.types["e"], "u8");
     // The parameter's target has no written constructor: the argument is an
     // exact match as it stands, and exact match comes first (B8).
     let report = passes("extern fn g<U>(&U) -> U; let y = 1u8; let n = g(&&y);");

@@ -375,7 +375,7 @@ impl Solver<'_> {
     /// in conflict. `with_index` also reads the decisions of the argument
     /// vertices at those positions (B7-3).
     fn arg_term(&self, reader: &Reader, a: V, p: &Term, with_index: bool, absorbed: &mut bool) -> Term {
-        self.arg_term_at(reader, a, p, with_index, true, absorbed)
+        self.arg_term_at(reader, a, p, with_index, None, absorbed)
     }
 
     fn arg_term_at(
@@ -384,9 +384,12 @@ impl Solver<'_> {
         a: V,
         p: &Term,
         with_index: bool,
-        root: bool,
+        above: Option<&Ctor>,
         absorbed: &mut bool,
     ) -> Term {
+        // `above`: the constructor of the argument vertex one position up;
+        // none at the root.
+        let (root, below_ref) = (above.is_none(), above == Some(&Ctor::Ref));
         let Term::Node { ctor: param_ctor, children: param_children, .. } = p else {
             return Term::Any(Vec::new());
         };
@@ -418,12 +421,24 @@ impl Solver<'_> {
         };
         let same_shape = ctor == *param_ctor || matches!((&ctor, param_ctor), (Ctor::Array(_), Ctor::Slice));
         let mut children = BTreeMap::new();
+        // B1-1 `(&&T) -> &T`: a reference below a reference, against a
+        // written constructor that is none. The argument vertex that
+        // corresponds to the parameter's position (B7-1) is what this
+        // reference refers to.
+        if below_ref && ctor == Ctor::Ref && *param_ctor != Ctor::Ref {
+            if let Some(inner) = reader.child(a, &Position::Target) {
+                let inner = self.arg_term_at(reader, inner, p, with_index, Some(&ctor), absorbed);
+                children.insert(Position::Target, inner);
+            }
+            return Term::Node { ctor, index, children };
+        }
         for (position, pk) in param_children.iter().filter(|_| same_shape) {
             if let Some(ak) = reader.child(a, position) {
                 // B7-3: the decision is read of the argument vertex at
                 // the position where identity and coercion part — a
                 // reference below `Option` as one at the root.
-                children.insert(position.clone(), self.arg_term_at(reader, ak, pk, with_index, false, absorbed));
+                let below = self.arg_term_at(reader, ak, pk, with_index, Some(&ctor), absorbed);
+                children.insert(position.clone(), below);
             }
         }
         Term::Node { ctor, index, children }
