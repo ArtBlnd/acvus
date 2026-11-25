@@ -279,6 +279,7 @@ impl Marks<'_, '_> {
             Rule::Propagate { lower, upper, param: true, .. } | Rule::Grade { arg: lower, param: upper, .. } => {
                 (fn_head(*upper) && solver.may_be_scheme(*lower)).then_some(*lower)
             }
+            Rule::Pass { arg, param, .. } => solver.may_monomorphize(*arg, *param).then_some(*arg),
             _ => None,
         }
     }
@@ -447,6 +448,12 @@ impl Marks<'_, '_> {
                 solver.link_trees(*arg, *param, &mut self.links);
                 self.link_conversions(*arg, *param);
             }
+            Rule::Pass { arg, param, conversions, .. } => {
+                solver.link_trees(*arg, *param, &mut self.links);
+                if *conversions {
+                    self.link_conversions(*arg, *param);
+                }
+            }
             Rule::Propagate { lower, upper, .. } => solver.link_trees(*lower, *upper, &mut self.links),
             _ => self.loose = true,
         }
@@ -490,6 +497,20 @@ impl Marks<'_, '_> {
                     for merged in ak.into_iter().chain(bk) {
                         self.reach(merged, can::ANY);
                     }
+                }
+            }
+            // Either case of the connection is possible: a general lower
+            // bound, or the head `Fn` on the target and a parameter upper
+            // bound with what that instantiates (P1-2, P4).
+            Rule::Pass { arg, param, conversions, .. } => {
+                if *conversions {
+                    self.conversions(*arg);
+                }
+                let writes = if solver.may_monomorphize(*arg, *param) { can::MERGE } else { 0 };
+                self.reach(*arg, can::UPPER | can::CLASS);
+                self.reach(*param, can::LOWER | can::CLASS | writes);
+                if self.instantiates_at(*param) {
+                    self.passed(*arg);
                 }
             }
             Rule::Select { name, args, result, .. } => {

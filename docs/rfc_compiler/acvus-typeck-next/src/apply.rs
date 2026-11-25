@@ -69,6 +69,15 @@ impl Solver<'_> {
     /// constructor the sources of its class give. `conversions` is true at
     /// the root of a call argument (B8-2).
     pub fn connect(&mut self, a: V, p: V, site: &Site, conversions: bool, context: Context) {
+        // P1-1 reads whether what is passed is a scheme. Where that is not
+        // settled yet — no text wrote a head on it, it has no domain that
+        // rules a scheme out (T5), and its class has no constructor — the
+        // connection is a rule that reads it (S5-5).
+        let open = self.g.written_head(a).is_none() && self.g.vertex(a).domains.is_empty() && self.g.ctor(a).is_none();
+        if self.asks(a, p) && open {
+            let rule = Rule::Pass { arg: a, param: p, site: site.clone(), conversions };
+            return self.spawn(rule, context);
+        }
         for n in self.asked_arities(a, p) {
             self.g.write_head(p, Head::of(Ctor::Fn(n)), site.clone());
         }
@@ -277,7 +286,7 @@ impl Solver<'_> {
             }
         }
         for (arg, target, site, conversions, chain) in asking {
-            self.connect_now(arg, target, &site, conversions, (&chain, &None));
+            self.connect(arg, target, &site, conversions, (&chain, &None));
         }
     }
 
@@ -805,6 +814,14 @@ impl Solver<'_> {
                 }
                 GradeAlt::Conversion => self.spawn(Rule::Convert { arg, param, site }, context),
             },
+            (Rule::Pass { arg, param, site, conversions }, Eval::Pass(scheme)) => {
+                if scheme {
+                    for n in self.scheme_arities(arg) {
+                        self.g.write_head(param, Head::of(Ctor::Fn(n)), site.clone());
+                    }
+                }
+                self.connect_now(arg, param, &site, conversions, context);
+            }
             (Rule::Convert { arg, param, site }, Eval::Convert(path)) => {
                 // B2: the instances of the signatures on the path, composed:
                 // the argument under the first parameter, each result under

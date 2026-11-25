@@ -1744,6 +1744,35 @@ fn b8_3_the_result_of_the_signature_is_connected_to_the_call_expression() {
 // ---- P1: type vertices hold no scheme --------------------------------------------------------
 
 #[test]
+fn p1_1_reads_whether_what_is_passed_is_a_scheme_once_that_is_settled() {
+    // `mk(1u8)` is a scheme only once `mk` is instantiated: the class of
+    // the call's vertex has no constructor before. The connection of it to
+    // a type vertex whose head no text wrote reads that constructor
+    // (S5-5), so it is made after — and the target is a vertex with the
+    // head `Fn` (P1-1), under any order of steps.
+    let vec = "extern type Vec<T>; extern fn Vec::new<T>() -> Vec<T>; extern fn push<T>(&mut Vec<T>, T);";
+    for (src, name, ty) in [
+        (
+            format!("{vec} let mut hs = Vec::new(); let add = |h| hs.push(h); let mk = |k| |x| (k, x); add(mk(1u8));"),
+            "hs",
+            "Vec<Fn(!) -> (u8, !)>",
+        ),
+        (
+            "extern fn id<T>(T) -> T; let mk = |k| |x| (k, x); let f = id(mk(1u8)); let r = f(true);".to_string(),
+            "r",
+            "(u8, bool)",
+        ),
+        ("let mk = |k| |x| (k, x); let h = mk(1u8); let p = (h, 2u8);".to_string(), "p", "(Fn(!) -> (u8, !), u8)"),
+    ] {
+        for order in (1..=16).map(Some).chain([None]) {
+            let report = check_with(&src, order).unwrap_or_else(|error| panic!("{error}"));
+            assert!(report.passes(), "under order {order:?}:\n{src}\n{:#?}", report.rejections);
+            assert_eq!(report.types[name], ty, "{src}");
+        }
+    }
+}
+
+#[test]
 fn p1_1_says_what_the_vertex_is_for_every_connection_to_it() {
     // `d` is the target of `&d`, a child vertex and so a type vertex; no
     // text wrote its head. A lambda is passed to it: it is a vertex with

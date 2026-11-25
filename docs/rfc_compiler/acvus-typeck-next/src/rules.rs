@@ -25,6 +25,13 @@ pub enum Rule {
     Convert { arg: V, param: V, site: Site },
     /// S8, with the check of B8-2 where `param` (a parameter upper bound).
     Propagate { lower: V, upper: V, site: Site, param: bool },
+    /// P1-1 at a target connection: a vertex that can hold a scheme is
+    /// passed to a type vertex whose head no text wrote. Whether what is
+    /// passed is a scheme — and so whether the target is a vertex with the
+    /// head `Fn` and a parameter upper bound, or takes a general lower
+    /// bound (§1.2) — is read of the constructor of what is passed (S5-5),
+    /// once that is settled.
+    Pass { arg: V, param: V, site: Site, conversions: bool },
     /// B7.
     Select { name: String, args: Vec<V>, result: V, site: Site, scope: ScopeId },
     /// B6, method call. `value`: the receiver as it is; `receiver`: the
@@ -70,6 +77,7 @@ impl Rule {
             Rule::Grade { site, .. }
             | Rule::Convert { site, .. }
             | Rule::Propagate { site, .. }
+            | Rule::Pass { site, .. }
             | Rule::Select { site, .. }
             | Rule::Receiver { site, .. }
             | Rule::Field { site, .. }
@@ -124,6 +132,8 @@ pub enum Eval {
     Absorb,
     Reject(Cause, Vec<Site>),
     Grade(Chosen<GradeAlt>),
+    /// Whether what is passed is a scheme.
+    Pass(bool),
     Convert(Path),
     Propagate { lower: Head, upper: Head, array: Option<u64> },
     Select(Chosen<Rc<Sig>>),
@@ -707,6 +717,15 @@ impl Solver<'_> {
                 let array = param.then(|| self.settled_slice(*lower, *upper)).flatten();
                 Eval::Propagate { lower: a, upper: b, array }
             }
+            Rule::Pass { arg, .. } => match reader.ctor(*arg) {
+                // S9-2: the class has no source, and none can come to it
+                // but through the rules of the component — this one, which
+                // brings none: what is passed is no scheme.
+                None if !reader.strict => Eval::Pass(false),
+                None => unsettled(),
+                Some(ClassCtor::Conflict) => Eval::Absorb,
+                Some(ctor) => Eval::Pass(ctor == ClassCtor::Has(Ctor::Scheme)),
+            },
             Rule::Select { name, args, .. } => self.select(reader, name, args),
             // B6, the column of the receiver: the heads of the first
             // parameters of the candidates.
