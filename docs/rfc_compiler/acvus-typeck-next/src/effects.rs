@@ -58,6 +58,9 @@ struct Marks<'s, 'a> {
     /// vertices it relates and, by S8, their children position by
     /// position.
     links: Vec<(Place, Place)>,
+    /// The marks being made are of a declared conversion (B2), which is
+    /// tried on the argument's full decision (B2-2).
+    converting: bool,
     /// The rule may relate the vertices it marks otherwise than `links`
     /// says: it selects among signatures, or places the body of a closure.
     loose: bool,
@@ -73,6 +76,13 @@ impl Marks<'_, '_> {
     }
 
     fn mark(&mut self, v: V, flags: u8) {
+        // What a conversion records below its argument reaches a vertex
+        // there as an upper bound, or as an equivalence with a vertex of
+        // the conversion's own that brings one (`conversions`).
+        let flags = match self.converting {
+            true if flags & (can::LOWER | can::MERGE | can::UPPER) != 0 => can::UPPER | (flags & can::CLASS),
+            _ => flags,
+        };
         *self.marks.entry(self.solver.g.find(v)).or_default() |= flags;
     }
 
@@ -200,6 +210,12 @@ impl Marks<'_, '_> {
     /// argument. Each rule that may come to a conversion marks this, the
     /// conversion itself as the grade and the call before it.
     fn conversions(&mut self, arg: V) {
+        self.converting = true;
+        self.conversions_below(arg);
+        self.converting = false;
+    }
+
+    fn conversions_below(&mut self, arg: V) {
         let solver = self.solver;
         let g = &solver.g;
         for conversion in &solver.conversions {
@@ -606,6 +622,7 @@ impl Solver<'_> {
             groups,
             above: Vec::new(),
             links: Vec::new(),
+            converting: false,
             loose: false,
             places: HashSet::new(),
         }

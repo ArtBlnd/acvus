@@ -1417,6 +1417,26 @@ fn b2_1_a_conversion_applies_to_the_root_of_the_argument_of_any_call() {
 }
 
 #[test]
+fn b2_2_a_conversion_is_tried_on_the_full_decision_of_its_argument() {
+    // The vertices below `&a as _` are decided by stage 1, from the
+    // operand's (B4): they wait for nothing the conversion goes on to
+    // record (S6: a vertex decided by stage 1 does not depend on upper
+    // bounds). So the argument is decided in full, `&Vec<u8>`, before the
+    // conversion is tried, and `widen`, which takes `&Vec<bool>`, is on
+    // no path of it: the one path is `as_slice`. An unrelated conversion
+    // in the declarations changes nothing, under any order.
+    let src = "extern type Vec<T>; extern conv fn as_slice<T>(&Vec<T>) -> &[T];
+               extern conv fn widen(&Vec<bool>) -> &Vec<u8>;
+               extern fn g(&[u8]); extern fn h(&Vec<u8>);
+               let a; h(&a); g(&a as _);";
+    for order in (1..=32).map(Some).chain([None]) {
+        let report = check_with(src, order).unwrap_or_else(|error| panic!("{error}"));
+        assert!(report.passes(), "under order {order:?}:\n{:#?}", report.rejections);
+        assert_eq!(report.types["a"], "Vec<u8>");
+    }
+}
+
+#[test]
 fn b2_2_one_coercion_may_come_first_and_the_simple_path_is_the_only_one() {
     let conv = "extern type A; extern type B; extern type C; extern conv fn ab(&A) -> B; extern fn want(B);";
     passes(&format!("{conv} context a: &mut A; want(@a);"));
