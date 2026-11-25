@@ -548,23 +548,23 @@ impl Graph {
     }
 
     /// B4: at every depth the result of `as _` has a vertex of its own,
-    /// fed by the operand's vertex at the same depth. This holds of every
-    /// child the result has, however it came to have it — made for it,
-    /// placed there, or shared by a merge — once the operand is decided to
-    /// a head with that position.
+    /// fed by the operand's vertex at the same depth: once the operand is
+    /// decided to a head, at each position of that head.
     pub fn pair_as(&mut self, result: V) {
         let result = self.find(result);
-        let data = self.vertex(result);
-        let (operands, children) = (data.as_operands.clone(), data.children.clone());
+        let operands = self.vertex(result).as_operands.clone();
         for operand in operands {
             let Some(Decision::Head(head, _)) = self.decision(operand).cloned() else {
                 continue;
             };
-            for (position, child) in children.iter().filter(|(k, _)| head.positions().contains(k)) {
+            // "At every depth": the result has a vertex at each position
+            // the operand's head has, whatever the result itself comes to.
+            for position in head.positions() {
                 let from = self.child(operand, position.clone());
-                let paired = self.vertex(*child).as_operands.iter().any(|i| self.find(*i) == self.find(from));
+                let child = self.child(result, position);
+                let paired = self.vertex(child).as_operands.iter().any(|i| self.find(*i) == self.find(from));
                 if !paired {
-                    self.record_as(from, *child);
+                    self.record_as(from, child);
                 }
             }
         }
@@ -583,17 +583,25 @@ impl Graph {
     /// S7: the edge from a parameter upper bound `p` to `a`, a vertex whose
     /// lower bounds give no head — one that takes its head from `p`. It is
     /// recorded where that is established of `a`, and is there from then on.
-    pub fn record_upper_flow(&mut self, p: V, a: V, site: Site) {
-        if self.upper_flow.insert((p.0, a.0)) {
+    pub fn record_upper_flow(&mut self, p: V, a: V, site: Site) -> bool {
+        let new = self.upper_flow.insert((p.0, a.0));
+        if new {
             self.flow.edge(p.0, a.0, Flow { from: p, child: false, site });
         }
+        new
     }
 
-    /// S7: whether `v` is, within its component of `flow`, a child of a
-    /// vertex of the component — it would hold itself.
-    pub fn holds_itself(&self, v: V) -> bool {
+    /// S7: the knot `v` is in, if it is in one — the vertices of its
+    /// component of `flow`, where that holds a child edge. Such a
+    /// component cannot be a point: a vertex of it would hold itself, so
+    /// none of them has a finite type.
+    pub fn knot(&self, v: V) -> Option<Vec<V>> {
         let v = self.find(v);
-        self.flow.inside(v.0).iter().any(|edge| edge.child && self.find(edge.from) == v)
+        if !self.flow.inside(v.0).iter().any(|edge| edge.child) {
+            return None;
+        }
+        let members: BTreeSet<V> = self.flow.members(v.0).iter().map(|n| self.find(V(*n))).collect();
+        Some(members.into_iter().collect())
     }
 
     /// S2: `a` is a general lower bound of `b`. The two are of one

@@ -94,10 +94,7 @@ impl Solver<'_> {
     pub fn report_cycles(&mut self) {
         for (members, because) in self.cycles() {
             if self.g.trace.is_some() {
-                let shown = members.iter().map(|v| {
-                    let holds = if self.g.holds_itself(*v) { ", holds itself" } else { "" };
-                    format!("{v:?} decided {:?}{holds}", self.g.decision(*v))
-                });
+                let shown = members.iter().map(|v| format!("{v:?} decided {:?}", self.g.decision(*v)));
                 let shown: Vec<String> = shown.collect();
                 self.g.log(|| Event::Judged { by: "S7, the component as kept", members: shown });
             }
@@ -215,12 +212,14 @@ impl Solver<'_> {
             if self.g.decision(v).is_some() {
                 continue;
             }
-            if from_uppers {
-                self.establish_uppers(v);
+            // New edges change what the vertex is part of: the component
+            // is read anew with them.
+            if from_uppers && self.establish_uppers(v) {
+                found = true;
+                continue;
             }
-            if self.g.holds_itself(v) {
-                self.g.log(|| Event::Judged { by: "S7", members: vec![format!("{v:?}")] });
-                self.g.decide(v, Decision::Rejected);
+            if let Some(knot) = self.g.knot(v) {
+                self.decide_knot(&knot);
                 found = true;
             }
         }

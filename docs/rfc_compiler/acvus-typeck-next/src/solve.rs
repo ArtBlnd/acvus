@@ -395,10 +395,45 @@ impl<'a> Solver<'a> {
             && data.as_operands.iter().all(|i| bottom(*i))
     }
 
-    /// S5-1, S5-2. A pending rule that can only add an upper bound is a
-    /// dependency where the upper bounds are read: S6, "a vertex decided
-    /// by stage 1 does not depend on upper bounds".
+    /// S5-1, S5-2, of what is decided as one. A vertex that is in no knot
+    /// is decided by itself. A knot (S7) is decided once, as one: it waits
+    /// for what any of its vertices waits for from outside it — what its
+    /// vertices wait for of one another is within the one decision.
     pub fn decision_deps(
+        &self,
+        effects: &Effects,
+        blocked: &HashMap<usize, Blocked>,
+        v: V,
+    ) -> Vec<(Node, DepKind)> {
+        let Some(members) = self.g.knot(v) else {
+            return self.own_decision_deps(effects, blocked, v);
+        };
+        let inside: HashSet<Node> =
+            members.iter().flat_map(|m| [Node::Dec(self.g.class(*m)), Node::Full(self.g.class(*m))]).collect();
+        // A rule that waits only for decisions of the knot records only
+        // once the knot is decided.
+        let internal = |rule: usize| {
+            blocked.get(&rule).is_some_and(|waits| !waits.on.is_empty() && waits.on.iter().all(|n| inside.contains(n)))
+        };
+        let mut deps = Vec::new();
+        for member in members.iter().filter(|m| self.g.decision(**m).is_none()) {
+            for (node, kind) in self.own_decision_deps(effects, blocked, *member) {
+                let outside = match node {
+                    Node::Rule(rule) => !internal(rule),
+                    other => !inside.contains(&other),
+                };
+                if outside {
+                    deps.push((node, kind));
+                }
+            }
+        }
+        deps
+    }
+
+    /// S5-1, S5-2 for one vertex. A pending rule that can only add an
+    /// upper bound is a dependency where the upper bounds are read: S6, "a
+    /// vertex decided by stage 1 does not depend on upper bounds".
+    fn own_decision_deps(
         &self,
         effects: &Effects,
         blocked: &HashMap<usize, Blocked>,
@@ -515,15 +550,96 @@ impl<'a> Solver<'a> {
     }
 
     /// S7: the edges from the parameter upper bounds of `v` to `v`.
-    pub fn establish_uppers(&mut self, v: V) {
+    /// Whether any of them is new.
+    pub fn establish_uppers(&mut self, v: V) -> bool {
+        let mut new = false;
         for edge in self.g.vertex(v).param_uppers.clone() {
-            self.g.record_upper_flow(edge.other, v, edge.site);
+            new |= self.g.record_upper_flow(edge.other, v, edge.site);
+        }
+        new
+    }
+
+    /// S7: a knot is decided once, as one. It cannot be a point, so the
+    /// decision of each of its vertices is the rejection — the knot's,
+    /// written out from the kept component (`report_cycles`). With it, a
+    /// vertex of the knot whose own bounds are all known and do not come
+    /// to one head is rejected for that too (S6): the one decision gives
+    /// every refusal there is in the knot.
+    pub fn decide_knot(&mut self, members: &[V]) {
+        let open: Vec<V> = members.iter().copied().filter(|m| self.g.decision(*m).is_none()).collect();
+        self.g.log(|| Event::Judged {
+            by: "S7, the knot decided as one",
+            members: members.iter().map(|v| format!("{v:?}")).collect(),
+        });
+        // What each vertex of the knot comes to by its own bounds, as far
+        // as those are known — the heads decided outside the knot, the
+        // heads the text wrote, and what vertices of the knot come to in
+        // turn. `Some(head)`: it comes to that head. `None`: it is refused,
+        // or reads a refusal (S4). A vertex on the cycle itself reads its
+        // own head and comes to nothing here. Which vertices of the knot
+        // happened to be decided before the knot closed makes no
+        // difference to this: a decided vertex has the head its bounds
+        // came to.
+        let mut known: HashMap<V, Option<Head>> = HashMap::new();
+        let mut refused = Vec::new();
+        loop {
+            let mut progress = false;
+            for member in open.iter().filter(|m| !known.contains_key(*m)).copied().collect::<Vec<_>>() {
+                let data = self.g.vertex(member).clone();
+                let lowers = data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied());
+                let read = |a: V| -> Option<Option<Head>> {
+                    let a = self.g.find(a);
+                    match self.g.decision(a) {
+                        Some(Decision::Head(head, _)) => Some(Some(head.clone())),
+                        Some(Decision::Rejected) => Some(None),
+                        None => known.get(&a).cloned(),
+                    }
+                };
+                let inputs: Option<Vec<Option<Head>>> =
+                    lowers.filter(|a| self.g.find(*a) != member).map(read).collect();
+                let Some(inputs) = inputs else {
+                    continue;
+                };
+                progress = true;
+                let above_failed =
+                    data.parents.iter().any(|p| matches!(self.g.decision(*p), Some(Decision::Rejected)));
+                let Some(heads) = inputs.into_iter().collect::<Option<Vec<Head>>>().filter(|_| !above_failed) else {
+                    known.insert(member, None);
+                    continue;
+                };
+                let comes_to = match data.written.first() {
+                    Some((head, _)) => {
+                        let one = data.written.iter().all(|(h, _)| h == head) && heads.iter().all(|a| a.leq(head));
+                        one.then(|| head.clone())
+                    }
+                    None => Head::join_all(&heads),
+                };
+                if comes_to.is_none() {
+                    let because: Vec<Site> =
+                        data.written.iter().map(|(_, s)| s.clone()).chain(self.lower_sites(&data)).collect();
+                    refused.push((self.g.site(member), because));
+                }
+                known.insert(member, comes_to);
+            }
+            if !progress {
+                break;
+            }
+        }
+        for (at, because) in refused {
+            self.reject(Cause::HeadConflict, [at], because);
+        }
+        for member in open {
+            self.g.decide(member, Decision::Rejected);
+            self.count(Settled::Dec(member));
         }
     }
 
     /// S6. Every dependency of `v` is settled.
     fn decide(&mut self, v: V) {
         let v = self.g.find(v);
+        if let Some(members) = self.g.knot(v) {
+            return self.decide_knot(&members);
+        }
         let data = self.g.vertex(v).clone();
         let at = [self.g.site(v)];
         let mut lower_heads = Vec::new();
@@ -545,6 +661,12 @@ impl<'a> Solver<'a> {
         let from_uppers = !absorbed && data.written.is_empty() && lower_heads.iter().all(|h| *h == Head::Bottom);
         if from_uppers {
             self.establish_uppers(v);
+            // With those edges the vertex may be in a knot. A knot is
+            // decided as one, when what all of it waits for is settled:
+            // not here, where only this vertex was ready.
+            if self.g.knot(v).is_some() {
+                return;
+            }
         }
         if self.g.trace.is_some() {
             let decided = |other: V| (other, self.g.decision(other).cloned());
@@ -577,11 +699,6 @@ impl<'a> Solver<'a> {
         } else {
             self.decide_unwritten(v, &data, &lower_heads)
         };
-        // S7: the vertex is judged by its own bounds as any vertex is, and
-        // it is read of the component it is in whether it would hold
-        // itself: such a vertex has no finite type, whatever head its
-        // bounds come to. The rejection is the component's (`report_cycles`).
-        let decision = if self.g.holds_itself(v) { Decision::Rejected } else { decision };
         self.g.decide(v, decision.clone());
         self.count(Settled::Dec(v));
         let Decision::Head(head, _) = decision else {
@@ -751,11 +868,15 @@ impl<'a> Solver<'a> {
 
     /// S5: the dependency graph over what is not settled — every property
     /// without a value and every pending rule — as nodes and, for each,
-    /// what it depends on.
+    /// what it depends on. `as_one`: a knot is one thing to decide, and
+    /// its vertices wait for what the knot waits for; otherwise each
+    /// vertex is shown with what it waits for itself — the relations S9-1
+    /// reads to make vertices one, in a knot as anywhere.
     pub fn dependencies(
         &self,
         effects: &Effects,
         blocked: &HashMap<usize, Blocked>,
+        as_one: bool,
     ) -> (Vec<Node>, Vec<Vec<(Node, DepKind)>>) {
         let mut nodes: Vec<Node> = Vec::new();
         let mut deps: Vec<Vec<(Node, DepKind)>> = Vec::new();
@@ -768,7 +889,10 @@ impl<'a> Solver<'a> {
             }
             if self.g.decision(v).is_none() {
                 nodes.push(Node::Dec(self.g.class(v)));
-                deps.push(self.decision_deps(effects, blocked, v));
+                deps.push(match as_one {
+                    true => self.decision_deps(effects, blocked, v),
+                    false => self.own_decision_deps(effects, blocked, v),
+                });
             }
             if self.g.vertex(v).full.get().is_none() {
                 nodes.push(Node::Full(self.g.class(v)));
@@ -828,10 +952,11 @@ impl<'a> Solver<'a> {
                 }
                 continue;
             }
-            let (nodes, deps) = self.dependencies(&effects, &blocked);
-            if self.merge_components(&nodes, &deps) {
+            let (own_nodes, own_deps) = self.dependencies(&effects, &blocked, false);
+            if self.merge_components(&own_nodes, &own_deps) {
                 continue;
             }
+            let (nodes, deps) = self.dependencies(&effects, &blocked, true);
             // The rules that are ready go before the properties that are:
             // what can be recorded with nothing more settled is recorded
             // before anything more is settled.
