@@ -1,4 +1,4 @@
-//! An executable model of the type system of `DEFINITION_NEW.md`: from the
+//! An executable model of the type system of `DEFINITION.md`: from the
 //! text of declarations and a program to the verdict, the types of the
 //! named variables, and the place and cause of each rejection.
 //!

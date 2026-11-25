@@ -1,7 +1,8 @@
-//! The rules of the definition outside the table of §8, each from program
-//! text: B5–B8, P3–P10, T5, R1.
+//! The numbered rules of the definition, each sentence from program text:
+//! E1–E2, G1–G4, T1–T6, S1–S9, B1–B8, P1–P10, R1. A test is named by the
+//! rule it reads; the rows of §8 are in `section8.rs`.
 
-use acvus_typeck_next::{Cause, Report, check};
+use acvus_typeck_next::{Cause, Report, check, check_with};
 
 fn run(src: &str) -> Report {
     check(src).unwrap_or_else(|error| panic!("{error}\n{src}"))
@@ -25,6 +26,48 @@ fn rejections(src: &str) -> Vec<(Cause, String)> {
 
 fn one(cause: Cause, at: &str) -> Vec<(Cause, String)> {
     vec![(cause, at.to_string())]
+}
+
+/// The program is rejected exactly once, with `cause`, at a place whose
+/// names include each of `at`, for causes that include each of `because`.
+fn rejected(src: &str, cause: Cause, at: &[&str], because: &[&str]) -> Report {
+    let report = run(src);
+    let [rejection] = &report.rejections[..] else {
+        panic!("expected one rejection:\n{src}\n{:#?}", report.rejections);
+    };
+    assert_eq!(rejection.cause, cause, "{src}\n{rejection}");
+    for name in at {
+        assert!(rejection.at.iter().any(|site| site.contains(name)), "`{name}` is not a place of: {rejection}\n{src}");
+    }
+    for name in because {
+        assert!(rejection.because.iter().any(|site| site.contains(name)), "`{name}` is not a cause of: {rejection}\n{src}");
+    }
+    report
+}
+
+/// The types of the named variables, in the order asked.
+fn types(report: &Report, names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| report.types[*name].clone()).collect()
+}
+
+/// G3: the program under the order written and under eight others gives
+/// one verdict, the same rejections, and the same types (a set of
+/// closures is named by numbers the order gives, and is left out).
+fn under_every_order(src: &str) -> Report {
+    let stable = |report: &Report| -> Vec<(String, String)> {
+        let named = report.types.iter().filter(|(_, ty)| !ty.contains("closure"));
+        named.map(|(name, ty)| (name.clone(), ty.clone())).collect()
+    };
+    let base = run(src);
+    for order in 1..=8 {
+        let other = check_with(src, Some(order)).unwrap_or_else(|error| panic!("{error}\n{src}"));
+        assert_eq!(base.rejections, other.rejections, "G3 under order {order}:\n{src}");
+        assert_eq!(stable(&base), stable(&other), "G3 under order {order}:\n{src}");
+        // G2: nothing is settled twice.
+        assert!(other.most_settled <= 1, "G2 under order {order}:\n{src}");
+    }
+    assert!(base.most_settled <= 1, "G2:\n{src}");
+    base
 }
 
 const SHOW: &str = "extern type A; extern fn show(&A) -> String; context a: A;";
@@ -561,4 +604,1441 @@ fn r1_each_failed_rule_is_rejected_where_it_failed() {
     for cause in [Cause::HeadConflict, Cause::NotAssignable, Cause::UpperNotUnique] {
         assert!(found.contains(&cause), "{cause:?} is missing from {found:?}");
     }
+}
+
+// ==== The rules in the order of the definition ==================================
+
+const TWO: &str = "extern fn f(u8) -> u8; extern fn f(u16) -> u16;";
+const HANDLE: &str = "extern type Handle<; B>; extern fn open<; B>(u8) -> Handle<; B>;";
+const SLICE: &str = "extern type Vec<T>; extern conv fn as_slice<T>(&Vec<T>) -> &[T];";
+const BAD: &str = "let a = if true { 1u8 } else { true };";
+
+// ---- §1: the definitions ---------------------------------------------------------
+
+#[test]
+fn def_1_1_each_constructor_of_the_list_is_a_semilattice_of_its_own() {
+    // Each `struct`, external type and `enum`; each number of parameters
+    // of `Fn`; each scalar; each length of tuple and array (`t2_2`); each
+    // brand (`t6_2`); the two kinds of `Error` (`t3`).
+    for (decls, a, b) in [
+        ("struct A1 { x: u8 } struct A2 { x: u8 } context a: A1; context b: A2;", "@a", "@b"),
+        ("extern type X1; extern type X2; context a: X1; context b: X2;", "@a", "@b"),
+        ("enum E1 { V } enum E2 { V }", "E1::V", "E2::V"),
+        ("context a: Fn(u8) -> u8; context b: Fn(u8, u8) -> u8;", "@a", "@b"),
+        ("", "1u8", "1u16"),
+        ("", "()", "true"),
+    ] {
+        let join = format!("if @c {{ {a} }} else {{ {b} }}");
+        rejected(&format!("{decls} context c: bool; let x = {join};"), Cause::HeadConflict, &[&join], &[&join]);
+    }
+    rejected(
+        "context a: str; context b: String; context c: bool; let x = if @c { &@a } else { &@b };",
+        Cause::HeadConflict,
+        &["if @c { &@a } else { &@b }.Target"],
+        &[],
+    );
+}
+
+#[test]
+fn def_1_2_a_scheme_vertex_may_hold_a_scheme_and_a_type_vertex_holds_a_type() {
+    // Scheme vertices: a local binding, a join of branches, the result
+    // of a lambda body.
+    let report = passes(
+        "context c: bool; let f = |x| x; let g = if @c { f } else { f }; let mk = |u| |y| y; let h = mk(());
+         let a = (g(1u8), g(true)); let b = (h(1u8), h(true));",
+    );
+    assert_eq!(types(&report, &["a", "b"]), ["(u8, bool)", "(u8, bool)"]);
+    // Type vertices: a written type position, the parameter of a lambda,
+    // a child vertex — each holds one `Fn` (P1).
+    for (decl, at) in [
+        ("let h: _ = |x| x;", "parameter 0 of the callee h"),
+        ("let t = (|x| x, 1u8); let (h, n) = t;", "parameter 0 of the callee h"),
+    ] {
+        rejected(&format!("{decl} let a = h(1u8); let b = h(true);"), Cause::HeadConflict, &[at], &["h(1u8)", "h(true)"]);
+        assert_eq!(passes(&format!("{decl} let a = h(1u8); let b = h(2u8);")).types["h"], "Fn(u8) -> u8");
+    }
+    rejected(
+        "let ap = |h| (h(1u8), h(true)); let r = ap(|x| x);",
+        Cause::HeadConflict,
+        &["parameter 0 of the callee h"],
+        &["h(1u8)", "h(true)"],
+    );
+}
+
+#[test]
+fn def_1_3_an_operator_application_is_a_call_of_the_operators_name() {
+    let add = "extern fn add(u8, u8) -> u8; extern fn add(u16, u16) -> u16;";
+    let report = passes(&format!("{add} let z = 1u8 + 2; let w = 3 + 4u16; let v = add(5u8, 6);"));
+    assert_eq!(types(&report, &["z", "w", "v"]), ["u8", "u16", "u8"]);
+    for call in ["1 + 2", "add(1, 2)"] {
+        let src = format!("{add} let z = {call};");
+        rejected(&src, Cause::NoAlternative, &[call], &["extern fn add(u8, u8) -> u8", "extern fn add(u16, u16) -> u16"]);
+    }
+}
+
+// ---- E1, E2 -------------------------------------------------------------------
+
+#[test]
+fn e1_borrows_initialization_and_exhaustiveness_are_not_checked() {
+    // A write through `&`, a variable read before it is given a value, a
+    // `match` that leaves a variant out: none is a matter of the rules.
+    let report = passes(
+        "enum E { A, B } context r: &u8; context e: E;
+         *@r = 2u8; let x; let y = x; x = 1u8; let n = match @e { E::A => 1u8 };",
+    );
+    assert_eq!(types(&report, &["x", "y", "n"]), ["u8", "u8", "u8"]);
+}
+
+#[test]
+fn e1_a_reference_type_says_exclusive_or_shared_and_nothing_else() {
+    let report = passes("context m: &mut u8; context s: &u8; let a = @m; let b = @s; let c = *@m; let d = *@s;");
+    assert_eq!(types(&report, &["a", "b", "c", "d"]), ["&mut u8", "&u8", "u8", "u8"]);
+}
+
+#[test]
+fn e2_a_program_the_rules_do_not_determine_is_rejected_though_it_has_one_solution() {
+    // Only `f(u8)` gives a `u8`, but B7-1 does not read the upper bound of
+    // the result: the literal fits both candidates.
+    for call in ["f(1)", "1.f()"] {
+        let src = format!("{TWO} let x: u8 = {call};");
+        rejected(&src, Cause::NoAlternative, &[call], &["extern fn f(u8) -> u8", "extern fn f(u16) -> u16"]);
+    }
+}
+
+// ---- G1–G4 --------------------------------------------------------------------
+
+#[test]
+fn g1_requirements_conversions_and_instances_come_to_an_end() {
+    // P10: two requirements that ask for each other are each checked once.
+    passes("extern fn lp<T>(T) where lp2(T); extern fn lp2<T>(T) where lp(T); lp(1u8);");
+    // P5: a closure that reaches itself is not instantiated again.
+    let report = passes("let f; f = |x| f(x); let a = f(1u8); let b = f(true);");
+    assert_eq!(types(&report, &["a", "b"]), ["!", "!"]);
+    // B2-2: conversions that lead round end where a type comes again.
+    rejected(
+        "extern type A; extern type B; extern type C; extern conv fn ab(A) -> B; extern conv fn ba(B) -> A;
+         extern fn want(C); context a: A; want(@a);",
+        Cause::NotAssignable,
+        &["want(@a)"],
+        &[],
+    );
+}
+
+#[test]
+fn g2_nothing_is_settled_twice_and_no_decision_is_taken_back() {
+    // The literal is not decided `i32` and then `u8`: it is decided once,
+    // when its upper bound is.
+    let report = under_every_order("let x = 1; let y = x; let z: u8 = y;");
+    assert_eq!(types(&report, &["x", "y", "z"]), ["u8", "u8", "u8"]);
+    for src in [
+        "extern fn f(u8) -> u8; extern fn f(u16) -> u16; let a; let r = f(a); a = 1u16;",
+        "let mut last = None; let rem = |x| last = Some(x); rem(1u8);",
+        "let a; let b; a = b; b = a; a = 1u8;",
+    ] {
+        assert!(under_every_order(src).passes(), "{src}");
+    }
+}
+
+#[test]
+fn g3_the_order_of_statements_and_of_steps_changes_nothing() {
+    // One body written in two orders.
+    let first = under_every_order("let x; x = 1u8; let y = x;");
+    let second = under_every_order("let x; let y = x; x = 1u8;");
+    assert_eq!(first.types, second.types);
+    let first = under_every_order("let x; x = 1u8; x = true;");
+    let second = under_every_order("let x; x = true; x = 1u8;");
+    assert_eq!(first.rejections, second.rejections);
+    // The place and the causes of each of several rejections.
+    for src in [
+        "extern fn want(u8); let a = if true { 1u8 } else { true }; want(1u16); let b: u8 = 300;",
+        "let x; let y; x = Some(y); y = Some(x);",
+        "extern fn g(u8); extern fn h(u16); let a; g(a); h(a); let s = a.f;",
+        "extern fn clone<T>(&T) -> T; let x; x = x.clone();",
+    ] {
+        assert!(!under_every_order(src).passes(), "{src}");
+    }
+}
+
+#[test]
+fn g4_an_alternative_records_nothing_before_it_is_the_one() {
+    // B7: `f(u8)` gives `a` no upper bound while `f(u16)` may be the one.
+    let report = under_every_order(&format!("{TWO} let a; let r = f(a); a = 1u16;"));
+    assert_eq!(types(&report, &["a", "r"]), ["u16", "u16"]);
+    // B6: no reference is put on `v` while it may stand as it is.
+    let report = under_every_order(
+        "extern type Vec<T>; extern fn len(&Vec<u8>) -> u32; extern fn len(&str) -> u8;
+         let v; let n = v.len(); v = \"s\";",
+    );
+    assert_eq!(types(&report, &["v", "n"]), ["&str", "u8"]);
+}
+
+// ---- T1: the index of each constructor ----------------------------------------
+
+#[test]
+fn t1_references_join_to_shared_if_either_is_shared() {
+    let report = passes(
+        "context c: bool; context m: &mut u8; context n: &mut u8; context s: &u8;
+         let a = if @c { @m } else { @s }; let b = if @c { @s } else { @m }; let d = if @c { @m } else { @n };",
+    );
+    assert_eq!(types(&report, &["a", "b", "d"]), ["&u8", "&u8", "&mut u8"]);
+}
+
+#[test]
+fn t1_records_join_to_the_union_of_their_fields() {
+    let report = passes(
+        "context c: bool; let r = if @c { {a: 1u8} } else { {a: 2u8, b: true} };
+         let s = match @c { _ => {x: 1u8}, _ => {y: 2u16} };",
+    );
+    assert_eq!(types(&report, &["r", "s"]), ["{a: u8, b: bool}", "{x: u8, y: u16}"]);
+}
+
+#[test]
+fn t1_enums_and_variant_errors_join_to_the_union_of_their_variants() {
+    let report = passes(
+        "enum E { A(u8), B } context c: bool; context a: Error{A(u8)}; context b: Error{B(bool)};
+         let e = if @c { E::A(1) } else { E::B }; let x = if @c { @a } else { @b };",
+    );
+    assert_eq!(types(&report, &["e", "x"]), ["E{A, B}", "Error{A(u8), B(bool)}"]);
+}
+
+#[test]
+fn t1_schemes_join_to_the_union_of_their_closures() {
+    let report = passes("context c: bool; let f = if @c { |x| x } else { |y| 1u8 }; let a = f(2u8);");
+    assert_eq!(report.types["a"], "u8");
+    assert!(["closure{#0, #1}"].contains(&report.types["f"].as_str()), "{}", report.types["f"]);
+}
+
+#[test]
+fn t1_every_other_constructor_has_the_one_index() {
+    let report = passes(
+        "context c: bool; let a = if @c { 1u8 } else { 2u8 };
+         let b = if @c { (1u8, true) } else { (2u8, false) }; let o = if @c { Some(1u16) } else { None };",
+    );
+    assert_eq!(types(&report, &["a", "b", "o"]), ["u8", "(u8, bool)", "Option<u16>"]);
+}
+
+// ---- T2: the order of heads ---------------------------------------------------
+
+#[test]
+fn t2_1_bottom_is_below_every_head() {
+    let report = passes(
+        "context c: bool; let x = if @c { loop {} } else { 1u8 };
+         let y = if @c { loop {} } else { loop {} }; let z: u8 = loop {};",
+    );
+    assert_eq!(types(&report, &["x", "y", "z"]), ["u8", "!", "u8"]);
+}
+
+#[test]
+fn t2_2_heads_of_two_constructors_have_no_upper_bound() {
+    for (a, b) in [("1u8", "true"), ("(1u8, 2u8)", "(1u8, 2u8, 3u8)"), ("[1u8; 2]", "[1u8; 3]"), ("Some(1u8)", "1u8")] {
+        let join = format!("if @c {{ {a} }} else {{ {b} }}");
+        rejected(&format!("context c: bool; let x = {join};"), Cause::HeadConflict, &[&join], &[&join]);
+    }
+}
+
+// ---- T3: variants ---------------------------------------------------------------
+
+#[test]
+fn t3_a_variant_of_one_name_has_one_payload_position() {
+    // Two values of the variant `A` meet in the one payload vertex.
+    rejected(
+        "context c: bool; context a: Error{A(u8)}; context v: Error{A(bool)}; let x = if @c { @a } else { @v };",
+        Cause::HeadConflict,
+        &["Payload(\"A\")"],
+        &[],
+    );
+    let report = passes("enum E { A(u8), B } context c: bool; let e = if @c { E::A(1) } else { E::A(2) };");
+    assert_eq!(report.types["e"], "E{A}");
+}
+
+#[test]
+fn t3_the_unnamed_error_and_the_error_of_variants_are_two_constructors() {
+    let join = "if @c { @a } else { @v }";
+    let src = format!("context c: bool; context a: Error<u8>; context v: Error{{A(u8)}}; let x = {join};");
+    rejected(&src, Cause::HeadConflict, &[join], &[]);
+    // B5-1 and B5-3 give the two; one body that raises both has no error type.
+    rejected(
+        "enum E1 { A } extern fn g1() -> Result<u8, E1>; extern fn g2() -> Result<u8, u16>;
+         fn f() -> Result<u8, _> { g1()?; g2()?; Ok(1) }",
+        Cause::HeadConflict,
+        &["result of f.Payload(\"Err\")"],
+        &["g1()?", "g2()?"],
+    );
+}
+
+// ---- T4: variance ---------------------------------------------------------------
+
+#[test]
+fn t4_every_position_of_a_covariant_head_takes_a_coercion() {
+    for (from, to) in [
+        ("&&mut u8", "&&u8"),
+        ("(&mut u8, [&mut u8; 2])", "(&u8, [&u8; 2])"),
+        ("&[&mut u8]", "&[&u8]"),
+        ("Option<&mut u8>", "Option<&u8>"),
+        ("Result<&mut u8, Error<&mut u8>>", "Result<&u8, Error<&u8>>"),
+        ("Error{A(&mut u8)}", "Error{A(&u8)}"),
+        ("{a: &mut u8}", "{a: &u8}"),
+    ] {
+        let report = passes(&format!("context v: {from}; let x: {to} = @v;"));
+        assert_eq!(report.types["x"], to);
+    }
+}
+
+#[test]
+fn t4_every_position_of_an_invariant_head_makes_the_children_one_vertex() {
+    for (decls, from, to, at) in [
+        ("", "&mut &mut u8", "&mut &u8", "Target"),
+        ("", "Fn(&u8) -> u8", "Fn(&mut u8) -> u8", "Param(0)"),
+        ("", "Fn(u8) -> &mut u8", "Fn(u8) -> &u8", "Ret"),
+        ("struct W<T> { v: T }", "W<&mut u8>", "W<&u8>", "TypeParam(0)"),
+        ("extern type X<T>;", "X<&mut u8>", "X<&u8>", "TypeParam(0)"),
+    ] {
+        let src = format!("{decls} context v: {from}; let x: {to} = @v;");
+        // S8 makes the two children one vertex, which has two written heads.
+        rejected(&src, Cause::HeadConflict, &[&format!("x.{at}")], &[&format!("x.{at}")]);
+    }
+    passes("context v: &mut &u8; let x: &mut &u8 = @v;");
+}
+
+// ---- T5: domains ----------------------------------------------------------------
+
+#[test]
+fn t5_the_domains_of_one_vertex_intersect_and_an_empty_intersection_is_rejected() {
+    rejected("context c: bool; let x = if @c { 1 } else { 1.5 };", Cause::Domain, &["1 ≡ 1.5"], &["1", "1.5"]);
+    // Two integer literals: the types that hold both values.
+    let report = passes("context c: bool; let x = if @c { 300 } else { 1 }; let y: u16 = x;");
+    assert_eq!(report.types["x"], "u16");
+    let src = "context c: bool; let x = if @c { 300 } else { 1 }; let y: u8 = x;";
+    rejected(src, Cause::UpperNotUnique, &["300"], &["let y: u8 = x;"]);
+}
+
+#[test]
+fn t5_an_integer_literal_is_of_the_types_that_hold_its_value() {
+    let report = passes("let x: u32 = 3000000000; let y: u64 = 3000000000; let z: i64 = 3000000000; let w: u8 = 255;");
+    assert_eq!(types(&report, &["x", "y", "z", "w"]), ["u32", "u64", "i64", "u8"]);
+    // Stage 3: the default `i32` is not in the domain.
+    rejected("let x = 3000000000;", Cause::Domain, &["3000000000"], &["3000000000"]);
+    rejected("let x: u8 = 256;", Cause::UpperNotUnique, &["256"], &["let x: u8 = 256;"]);
+    // A literal with a fraction is of the floating-point types alone.
+    assert_eq!(passes("let x: f32 = 1.5;").types["x"], "f32");
+    rejected("let y: u8 = 1.5;", Cause::UpperNotUnique, &["1.5"], &[]);
+}
+
+#[test]
+fn t5_a_lower_head_outside_the_domain_is_rejected_at_the_vertex() {
+    // Stage 1: the join of the lower bounds is `bool`.
+    rejected("let x = 1; x = true;", Cause::Domain, &["1 ≡ x"], &["1", "x = true;"]);
+}
+
+#[test]
+fn t5_a_vertex_without_a_domain_defaults_to_bottom() {
+    let report = passes("let a; let b = a;");
+    assert_eq!(types(&report, &["a", "b"]), ["!", "!"]);
+}
+
+// ---- T6: brands -----------------------------------------------------------------
+
+#[test]
+fn t6_1_a_brand_belongs_to_the_scope_of_the_call_that_makes_it() {
+    // It is admitted in the scopes inside its own.
+    let report = passes(&format!("{HANDLE} let h = open(1); {{ let a = h; }}; {{ let b = h; }};"));
+    assert_eq!(report.types["a"], report.types["h"]);
+    assert_eq!(report.types["b"], report.types["h"]);
+    // The scope of a call in a block is the block.
+    rejected(&format!("{HANDLE} let x; {{ x = open(1); }};"), Cause::Domain, &["x.BrandParam(0)"], &["x.BrandParam(0)"]);
+    // The scope of a call in a lambda body is the lambda's.
+    passes(&format!("{HANDLE} extern fn close<; B>(Handle<; B>); let f = |u| {{ let h = open(1); close(h); }}; f(());"));
+    rejected(&format!("{HANDLE} let f = |u| open(1); let h = f(());"), Cause::Domain, &["h.BrandParam(0)"], &[]);
+}
+
+#[test]
+fn t6_1_a_brand_stands_at_a_brand_position_of_an_external_type_alone() {
+    // A struct has its type parameters as positions and no other (P6-2).
+    rejected("struct S<; B> { h: u8 }", Cause::Declaration, &["struct S<; B> { h: u8 }"], &["B"]);
+    // A brand parameter is declared by a `fn`, or by the `impl` block for
+    // each of its functions, as a type parameter is.
+    for decl in [
+        "fn same<; B>(h: Handle<; B>) -> Handle<; B> { h }",
+        "impl<; B> Handle<; B> { fn same(self: Handle<; B>) -> Handle<; B> { self } }",
+    ] {
+        let report = passes(&format!("{HANDLE} {decl} let h = open(1); let k = h.same();"));
+        assert_eq!(report.types["k"], report.types["h"], "{decl}");
+    }
+    let undeclared = format!("{HANDLE} fn same(h: Handle<; B>) -> Handle<; B> {{ h }}");
+    assert!(rejections(&undeclared).contains(&(Cause::Declaration, "fn same(h: Handle<; B>) -> Handle<; B>".to_string())));
+}
+
+#[test]
+fn t6_2_two_brands_have_no_upper_bound() {
+    let two = format!("{HANDLE} context c: bool; let a = open(1); let b = open(2); let x = if @c {{ a }} else {{ b }};");
+    rejected(&two, Cause::HeadConflict, &["x.BrandParam(0)"], &[]);
+    passes(&format!("{HANDLE} context c: bool; let a = open(1); let x = if @c {{ a }} else {{ a }};"));
+}
+
+#[test]
+fn t6_3_merged_brand_vertices_admit_the_brands_of_the_scope_that_holds_both() {
+    // `x` and `y` are of two blocks; the scope that holds both is the
+    // script's, where the brand made in the first block is not visible.
+    let apart = format!("{HANDLE} let x; {{ x = open(1); }}; {{ let y = x; }};");
+    rejected(&apart, Cause::Domain, &["x.BrandParam(0)", "y.BrandParam(0)"], &["x.BrandParam(0)", "y.BrandParam(0)"]);
+    passes(&format!("{HANDLE} {{ let h = open(1); let k = h; {{ let j = k; }} }}"));
+}
+
+// ---- S1–S3: relations and the constructor of a class -----------------------------
+
+#[test]
+fn s1_vertices_made_one_share_heads_bounds_domains_and_children() {
+    // A pattern and the type written for it: the children are shared, and
+    // each literal has the written head above it.
+    let report = passes("let (a, b): (u8, u16) = (1, 2);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "u16"]);
+    // S9-1 makes `300`, `x` and `y` one vertex, with the literal's domain.
+    let report = passes("let x = 300; let y = x; let z: u16 = y;");
+    assert_eq!(types(&report, &["x", "y"]), ["u16", "u16"]);
+    rejected("let x = 300; let y = x; let z: u8 = y;", Cause::UpperNotUnique, &["300 ≡ x ≡ y"], &["let z: u8 = y;"]);
+    // S8 at an invariant position: the child of `x` is the child of both.
+    let report = passes(&format!("{PUSH} context c: bool; let x = if @c {{ Vec::new() }} else {{ make() }}; x.push(1);"));
+    assert_eq!(report.types["x"], "Vec<u8>");
+}
+
+#[test]
+fn s2_a_general_lower_bound_shares_the_constructor_and_orders_the_decisions() {
+    // S2-1: the class is one whichever way the bounds run.
+    let report = passes(&format!("{TWO} let a; let b = a; b = 1u16; let r = f(a); let s = f(b);"));
+    assert_eq!(types(&report, &["a", "b", "r", "s"]), ["u16", "u16", "u16", "u16"]);
+    // S2-2: the decision of the lower side is below, not the same.
+    let report = passes("context m: &mut u8; context s: &u8; context c: bool; let a = @m; let b = if @c { a } else { @s };");
+    assert_eq!(types(&report, &["a", "b"]), ["&mut u8", "&u8"]);
+}
+
+#[test]
+fn s2_a_parameter_upper_bound_and_an_as_edge_share_no_constructor() {
+    // `want(a)` decides `a` (stage 2) and gives its class no constructor.
+    let src = format!("{TWO} extern fn want(u8); let a; want(a); let r = f(a);");
+    let report = rejected(&src, Cause::NoAlternative, &["f(a)"], &["extern fn f(u8) -> u8", "extern fn f(u16) -> u16"]);
+    assert_eq!(report.types["a"], "u8");
+    // B4: the class of the result gives the operand's nothing —
+    rejected(&format!("{TWO} let a; let b = a as _; b = 1u8; let r = f(a);"), Cause::NoAlternative, &["f(a)"], &[]);
+    // — and the operand's decision is a source for the result's.
+    let report = passes(&format!("{TWO} let a = 1u16; let b = a as _; let r = f(b);"));
+    assert_eq!(report.types["r"], "u16");
+}
+
+#[test]
+fn s3_1_two_sources_of_constructor_are_a_conflict() {
+    // The rule that reads the conflict is absorbed (S4): the one
+    // rejection is the vertex's.
+    for uses in ["let r = f(a);", "let s = a.f;"] {
+        let src = format!("{TWO} let a; {uses} a = 1u16; a = true;");
+        rejected(&src, Cause::HeadConflict, &["a"], &["a = 1u16;", "a = true;"]);
+    }
+}
+
+#[test]
+fn s3_2_one_source_is_the_constructor_of_every_vertex_of_the_class() {
+    let report = passes(&format!("{TWO} let a; let b = a; let d = b; let r = f(d); a = 1u16;"));
+    assert_eq!(types(&report, &["a", "b", "d", "r"]), ["u16", "u16", "u16", "u16"]);
+    let report = passes("let r; let q = r; let x = q.f; r = &{f: 1u8};");
+    assert_eq!(types(&report, &["q", "x"]), ["&{f: u8}", "u8"]);
+}
+
+#[test]
+fn s3_3_no_constructor_is_read_once_nothing_is_left_that_may_give_one() {
+    // An assignment still to be connected, and an `as _` operand still to
+    // be decided, are waited for.
+    let report = passes("let r; let x = r.f; r = &{f: 1u8};");
+    assert_eq!(types(&report, &["r", "x"]), ["&{f: u8}", "u8"]);
+    let report = passes("let a; let b = a as _; let x = b.f; a = &{f: 1u8};");
+    assert_eq!(types(&report, &["b", "x"]), ["&{f: u8}", "u8"]);
+    // With nothing left, the vertex has none: B6 reads the field of it.
+    assert_eq!(passes("let r; let x = r.f;").types["r"], "{f: !}");
+    let report = passes("extern type Vec<T>; extern fn take<T>(Vec<T>) -> u8; let v; let n = v.take();");
+    assert_eq!(report.types["v"], "Vec<!>");
+}
+
+// ---- S4, S5: properties and what they wait for ------------------------------------
+
+#[test]
+fn s4_a_failed_input_is_absorbed_without_a_rejection_of_its_own() {
+    for uses in [
+        "let b = a; extern fn want(u16); want(b); let c = (b, 1u8);",
+        "extern fn f(u8) -> u8; extern fn f(u16) -> u16; let r = f(a);",
+        "let s = a.f;",
+        "let t = a?;",
+        "extern fn len(&u8) -> u8; let n = a.len();",
+        "let d = a(1u8);",
+        "let (p, q) = a; let z = p?;",
+        "let f = |u| { let v = a?; Ok(v) }; let r = f(()); let s = r?;",
+    ] {
+        let report = rejected(&format!("{BAD} {uses}"), Cause::HeadConflict, &["if true { 1u8 } else { true }"], &[]);
+        assert_eq!(report.types["a"], "?", "{uses}");
+    }
+}
+
+#[test]
+fn s4_3_a_type_is_fully_decided_when_every_vertex_below_it_is() {
+    // B2-2 reads the full decision of `&v`: the element is decided by the
+    // `push` written after.
+    let report = passes(&format!(
+        "{SLICE} extern fn Vec::new<T>() -> Vec<T>; extern fn push<T>(&mut Vec<T>, T); extern fn first<U>(&[U]) -> U;
+         let v = Vec::new(); let n = first(&v); v.push(1u8);"
+    ));
+    assert_eq!(types(&report, &["v", "n"]), ["Vec<u8>", "u8"]);
+}
+
+#[test]
+fn s5_1_a_decision_waits_for_its_lower_bounds_and_reads_upper_bounds_only_without_them() {
+    // (a), (b): the assignment written after is a lower bound to wait for.
+    let report = passes("let x; let y = x; x = 1u8;");
+    assert_eq!(types(&report, &["x", "y"]), ["u8", "u8"]);
+    // (c): lower bounds that are `!`, or none, leave the upper bounds.
+    let report = passes("extern fn g(u8); let a; g(a); let b = a; let d = loop {}; g(d);");
+    assert_eq!(types(&report, &["a", "b", "d"]), ["u8", "u8", "u8"]);
+    // S6: a vertex decided by stage 1 does not depend on its upper bounds.
+    let report = rejected("extern fn g(u8); let a = 1u16; g(a);", Cause::NotAssignable, &["g(a)"], &["a", "parameter 0 of g"]);
+    assert_eq!(report.types["a"], "u16");
+}
+
+#[test]
+fn s5_2_a_child_vertex_is_decided_after_the_vertex_above_it_and_fails_with_it() {
+    let report = passes("context p: (u8, (u16, bool)); let (a, (b, d)) = @p;");
+    assert_eq!(types(&report, &["a", "b", "d"]), ["u8", "u16", "bool"]);
+    let src = "let p = if true { (1u8, 2u8) } else { 3u8 }; let (a, b) = p; let t = a?;";
+    let report = rejected(src, Cause::HeadConflict, &["if true { (1u8, 2u8) } else { 3u8 }"], &[]);
+    assert_eq!(types(&report, &["p", "a", "b"]), ["?", "?", "?"]);
+}
+
+#[test]
+fn s5_3_a_constructor_waits_for_the_rules_that_record_through_the_vertex_above() {
+    // `x` gets its constructor when S8 connects the first item of `p` to it.
+    let report = passes(
+        "extern type Vec<T>; extern fn len<T>(&Vec<T>) -> u32; context p: (Vec<u8>, u16);
+         let (x, _) = @p; let n = x.len(); let m = len(&x);",
+    );
+    assert_eq!(types(&report, &["x", "n", "m"]), ["Vec<u8>", "u32", "u32"]);
+}
+
+#[test]
+fn s5_3_a_class_with_a_source_of_constructor_waits_for_no_rule() {
+    // The call records on `x`, and reads the constructor of `x` (S5-5):
+    // with the source `1u8` that is no cycle; without it, it is row 13.
+    let report = passes("extern fn clone<T>(&T) -> T; let x; x = 1u8; x = x.clone();");
+    assert_eq!(report.types["x"], "u8");
+    rejected("extern fn clone<T>(&T) -> T; let x; x = x.clone();", Cause::Deadlock, &["x.clone()"], &[]);
+}
+
+// ---- S6: the decision of one vertex ------------------------------------------------
+
+#[test]
+fn s6_a_written_head_is_the_decision_where_every_lower_bound_is_below_it() {
+    // `T` of `cell` is one vertex with the written `&u8`, and has the
+    // lower bound `&mut u8`.
+    let report =
+        passes("extern type Cell<T>; extern fn cell<T>(T) -> Cell<T>; context m: &mut u8; let c: Cell<&u8> = cell(@m);");
+    assert_eq!(report.types["c"], "Cell<&u8>");
+    // Two written heads on one vertex.
+    rejected(
+        "context f: Fn(&u8) -> u8; let g: Fn(&mut u8) -> u8 = @f;",
+        Cause::HeadConflict,
+        &["g.Param(0)"],
+        &["context f: Fn(&u8) -> u8;.Param(0)", "g.Param(0)"],
+    );
+}
+
+#[test]
+fn s6_stage_1_the_join_of_the_lower_heads_is_the_decision() {
+    let report = passes("context c: bool; context m: &mut u8; context s: &u8; let y; y = @m; y = @s; y = loop {};");
+    assert_eq!(report.types["y"], "&u8");
+    rejected("let x; x = 1u8; x = true;", Cause::HeadConflict, &["x"], &["x = 1u8;", "x = true;"]);
+}
+
+#[test]
+fn s6_stage_2_the_one_head_of_the_upper_bounds_is_the_decision() {
+    let report = passes("extern fn g(u8); extern fn h(u8); let a; g(a); h(a);");
+    assert_eq!(report.types["a"], "u8");
+    // The heads are not joined: they are the same head or none.
+    for (g, h) in [("u8", "u16"), ("&u8", "&mut u8")] {
+        let src = format!("extern fn g({g}); extern fn h({h}); let a; g(a); h(a);");
+        rejected(&src, Cause::UpperNotUnique, &["a"], &["g(a)", "h(a)"]);
+    }
+    // Only the heads of the domain count: the literal is the `u8`, which
+    // the other boundary then finds not assignable.
+    let report = rejected(
+        "extern fn g(u8); extern fn h(bool); let x = 1; g(x); h(x);",
+        Cause::NotAssignable,
+        &["h(x)"],
+        &["parameter 0 of h"],
+    );
+    assert_eq!(report.types["x"], "u8");
+    // Identity alone: no conversion is looked for.
+    let report = passes(&format!("{SLICE} extern fn g(&[u8]); let a; g(&a);"));
+    assert_eq!(report.types["a"], "[u8]");
+}
+
+#[test]
+fn s6_stage_3_the_default_of_the_domain_is_the_decision() {
+    let report = passes("let a; let x = 1; let y = 1.5;");
+    assert_eq!(types(&report, &["a", "x", "y"]), ["!", "i32", "f64"]);
+    rejected("let x = 3000000000;", Cause::Domain, &["3000000000"], &["3000000000"]);
+}
+
+// ---- S7–S9 --------------------------------------------------------------------------
+
+#[test]
+fn s7_a_cycle_with_a_child_edge_is_rejected_at_its_vertices() {
+    rejected("let x; x = (x, 1u8);", Cause::Occurs, &["(x, 1u8).Item(0)"], &["x = (x, 1u8);"]);
+    rejected("let x; x = [x; 2];", Cause::Occurs, &["[x; 2].Elem"], &["x = [x; 2];"]);
+    rejected("let x; let y; x = Some(y); y = Some(x);", Cause::Occurs, &["Some(x)", "Some(y)"], &["x = Some(y);", "y = Some(x);"]);
+    // Height-preserving edges alone make no infinite type.
+    let report = passes("let x; x = x; let a; let b; a = b; b = a; a = 1u8;");
+    assert_eq!(types(&report, &["x", "a", "b"]), ["!", "u8", "u8"]);
+}
+
+#[test]
+fn s8_structure_is_propagated_position_by_position_at_every_depth() {
+    let report = passes("context p: Option<(u8, &mut u16)>; let q: Option<(u8, &u16)> = @p; let (a, (b, d)) = ((1u8, 2u8), (3u16, (4u32, true)));");
+    assert_eq!(types(&report, &["q", "a", "b", "d"]), ["Option<(u8, &u16)>", "(u8, u8)", "u16", "(u32, bool)"]);
+    // A child takes its upper bound through the vertex above it.
+    let report = passes("let p = (1, (2, 3)); let q: (u8, (u16, u32)) = p;");
+    assert_eq!(report.types["p"], "(u8, (u16, u32))");
+}
+
+#[test]
+fn s8_a_reference_goes_through_the_slice_signature_wherever_it_stands() {
+    for (decl, uses) in [
+        ("extern fn fill(&mut [u8]);", "fill(&mut a);"),
+        ("extern fn fill(&mut [u8]);", "a.fill();"),
+        ("extern fn sum(&[u8]) -> u8;", "let r = &mut a; sum(r);"),
+        ("extern fn sum(Option<&[u8]>) -> u8;", "sum(Some(&a));"),
+        ("extern fn sum((&[u8], u8)) -> u8;", "sum((&a, 1));"),
+        ("", "let o: Option<Option<&[u8]>> = Some(Some(&a));"),
+    ] {
+        let report = passes(&format!("{decl} let mut a = [0; 4]; {uses}"));
+        assert_eq!(report.types["a"], "[u8; 4]", "{uses}");
+    }
+}
+
+#[test]
+fn s9_1_vertices_that_wait_for_one_another_as_bounds_are_one_vertex() {
+    // (a): lower bounds of each other.
+    let report = passes("let a; let b; a = b; b = a; a = 1u8;");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "u8"]);
+    // (b): a vertex without lower bounds and the vertex without a written
+    // head above it, link after link.
+    let report = passes("let x = 1; let y = x; let z = y; let w: u16 = z;");
+    assert_eq!(types(&report, &["x", "y", "z", "w"]), ["u16", "u16", "u16", "u16"]);
+}
+
+#[test]
+fn s9_3_a_component_no_rule_settles_is_rejected() {
+    rejected("let x; x = x.f;", Cause::Deadlock, &["x.f"], &["x.f"]);
+    rejected(&format!("{TWO} let x; x = f(x);"), Cause::Deadlock, &["f(x)"], &["f(x)"]);
+}
+
+// ---- B1: coercions -------------------------------------------------------------------
+
+#[test]
+fn b1_1_the_builtin_signatures_hold_at_a_parameter_upper_bound_and_no_other_does() {
+    // `(&mut T) -> &T`: at a call, through a `let`, at an assignment, at a
+    // receiver that stands as it is.
+    let report = passes(
+        "context m: &mut u8; extern fn rd(&u8) -> u8;
+         let a = rd(@m); let r = @m; let b = rd(r); let s: &u8 = @m; let d = @m.rd();",
+    );
+    assert_eq!(types(&report, &["a", "b", "s", "d", "r"]), ["u8", "u8", "&u8", "u8", "&mut u8"]);
+    // `(!) -> T`.
+    passes("extern fn rd(u8) -> u8; let a = rd(loop {}); fn f() -> u8 { return 1u8; } fn g() -> u8 { loop {} }");
+    // `(&[T; n]) -> &[T]` and `(&mut [T; n]) -> &mut [T]`.
+    let report = passes(
+        "let mut a = [0u8; 4]; let r: &[u8] = &a; let m: &mut [u8] = &mut a;
+         extern fn sum(&[u8]) -> u8; let s = sum(&a);",
+    );
+    assert_eq!(types(&report, &["r", "m", "s"]), ["&[u8]", "&mut [u8]", "u8"]);
+    // Nothing else: not `&` to `&mut`, not an array to a slice of another
+    // kind of reference, of no reference, or of another element.
+    for src in [
+        "context s: &u8; extern fn wr(&mut u8); wr(@s);",
+        "let a = [0u8; 4]; extern fn wr(&mut [u8]); wr(&a);",
+        "let a = [0u8; 4]; extern fn wr([u8]); wr(a);",
+        "let a = [0u8; 4]; extern fn wr(&[u16]); wr(&a);",
+    ] {
+        let last = src.rsplit("; ").next().expect("a call").trim_end_matches(';');
+        rejected(src, Cause::NotAssignable, &[last], &["parameter 0 of wr"]);
+    }
+}
+
+#[test]
+fn b1_2_an_index_is_coerced_one_way() {
+    // More variants of an `Error`, of an `enum`.
+    let report = passes(
+        "enum E { A(u8), B } extern fn take(E); context e: Error{A(u8)};
+         let w: Error{A(u8), B(bool)} = @e; take(E::B); let v = E::A(1); take(v);",
+    );
+    assert_eq!(types(&report, &["w", "v"]), ["Error{A(u8), B(bool)}", "E{A}"]);
+    rejected(
+        "context e: Error{A(u8), B(bool)}; let w: Error{A(u8)} = @e;",
+        Cause::NotAssignable,
+        &["let w: Error{A(u8)} = @e;"],
+        &["context e: Error{A(u8), B(bool)};", "w"],
+    );
+    // Fewer fields of a record; S8 goes on below the fields that are left.
+    let report = passes("fn f(r: {a: u8}) {} f({a: 1, b: 2}); let r = {a: 3, b: true}; f(r);");
+    assert_eq!(report.types["r"], "{a: u8, b: bool}");
+    rejected("fn f(r: {a: u8, b: u8}) {} f({a: 1});", Cause::NotAssignable, &["f({a: 1})"], &["parameter 0 of f", "{a: 1}"]);
+    // A scheme under a written scheme head: the closures of `f` are no
+    // subset of the one closure written.
+    rejected("let f = |x| x; (|y| y) = f;", Cause::NotAssignable, &["(|y| y) = f;"], &["f", "|y| y"]);
+}
+
+#[test]
+fn b1_3_a_scheme_is_instantiated_for_the_function_type_above_it() {
+    let report = passes(
+        "extern fn ap(Fn(u8) -> u8) -> u8; extern fn add(u8, u8) -> u8;
+         let r = ap(|x| x + 1); let f = |y| y; let s = ap(f); let t = f(true);",
+    );
+    assert_eq!(types(&report, &["r", "s", "t"]), ["u8", "u8", "bool"]);
+    // Below a covariant position as at the root (S8).
+    passes("extern fn ap(Option<Fn(u8) -> u8>) -> u8; let r = ap(Some(|x| x));");
+    rejected("extern fn ap(Fn(u8) -> u8) -> u8; let r = ap(|x, y| x);", Cause::NotAssignable, &["ap(|x, y| x)"], &["|x, y| x"]);
+}
+
+// ---- B2: declared conversions -----------------------------------------------------------
+
+#[test]
+fn b2_a_conversion_is_declared_with_a_written_root_and_a_result_bound_by_its_parameter() {
+    for decl in [
+        "extern conv fn bad<T>(T) -> u8",
+        "extern conv fn bad<T, U>(&T) -> U",
+        "extern conv fn bad(u8, u8) -> u16",
+    ] {
+        assert_eq!(rejections(&format!("{decl};")), one(Cause::Declaration, decl));
+    }
+    // What is rejected as a conversion converts nothing.
+    let found = rejections("extern conv fn bad<T, U>(T) -> U; extern fn want(u8); want(true);");
+    assert!(found.contains(&(Cause::NotAssignable, "want(true)".to_string())), "{found:?}");
+}
+
+#[test]
+fn b2_1_a_conversion_applies_to_the_root_of_the_argument_of_any_call() {
+    // A `let`, an assignment, a last expression, a `return`.
+    let report = passes(&format!(
+        "{SLICE} context v: Vec<u8>; let s: &[u8] = &@v; let t: &[u8]; t = &@v;
+         fn f(v: &Vec<u8>) -> &[u8] {{ v }} fn g(v: &Vec<u8>) -> &[u8] {{ return v; }}"
+    ));
+    assert_eq!(types(&report, &["s", "t"]), ["&[u8]", "&[u8]"]);
+    // Not to an upper bound S8 propagated to a child.
+    let below = format!("{SLICE} context v: Vec<u8>; let x: (&[u8], u8) = (&@v, 1);");
+    rejected(&below, Cause::NotAssignable, &["let x: (&[u8], u8) = (&@v, 1);"], &["x"]);
+}
+
+#[test]
+fn b2_2_one_coercion_may_come_first_and_the_simple_path_is_the_only_one() {
+    let conv = "extern type A; extern type B; extern type C; extern conv fn ab(&A) -> B; extern fn want(B);";
+    passes(&format!("{conv} context a: &mut A; want(@a);"));
+    // Two coercions are not one.
+    rejected(&format!("{conv} context a: &mut &mut A; want(@a);"), Cause::NotAssignable, &["want(@a)"], &["parameter 0 of want"]);
+    // Two simple paths: `A -> C` and `A -> B -> C`.
+    rejected(
+        "extern type A; extern type B; extern type C;
+         extern conv fn ab(A) -> B; extern conv fn bc(B) -> C; extern conv fn ac(A) -> C;
+         extern fn want(C); context a: A; want(@a);",
+        Cause::NotAssignable,
+        &["want(@a)"],
+        &["extern conv fn ab(A) -> B", "extern conv fn bc(B) -> C", "extern conv fn ac(A) -> C"],
+    );
+}
+
+#[test]
+fn b2_3_the_parameter_is_an_upper_bound_of_the_result_of_the_conversion() {
+    // `U` takes its lower bound from the `&[u8]` the conversion gives: at
+    // the call, through a `let`, and after B6.
+    let report = passes(&format!(
+        "{SLICE} extern fn first<U>(&[U]) -> U; context v: Vec<u8>;
+         let a = first(&@v); let r = &@v; let b = first(r); let d = @v.first();"
+    ));
+    assert_eq!(types(&report, &["a", "b", "d"]), ["u8", "u8", "u8"]);
+}
+
+// ---- B3, B4 -------------------------------------------------------------------------------
+
+#[test]
+fn b3_1_every_place_takes_a_value_as_a_parameter_takes_an_argument() {
+    let report = passes(
+        "context k: u8; @k = 2; let r = {f: 1u8}; r.f = 2; let p = &mut 1u8; *p = 3;
+         let x; x = 4u8; let y: u16 = 5; context c: bool; let j = if @c { 6u8 } else { 7 };",
+    );
+    assert_eq!(types(&report, &["r", "p", "x", "y", "j"]), ["{f: u8}", "&mut u8", "u8", "u16", "u8"]);
+    // A target with a written head is a parameter upper bound (B8-2).
+    rejected("context k: u8; @k = true;", Cause::NotAssignable, &["@k = true;"], &["context k: u8;", "true"]);
+    rejected("let y: u16 = true;", Cause::NotAssignable, &["let y: u16 = true;"], &["y", "true"]);
+    // A target without one takes a general lower bound (B8-1).
+    rejected("let r = {f: 1u8}; r.f = true;", Cause::HeadConflict, &["r.f"], &["r.f = true;"]);
+    rejected("let p = &mut 1u8; *p = true;", Cause::HeadConflict, &["p.Target"], &["*p = true;"]);
+}
+
+#[test]
+fn b3_2_a_return_and_the_last_expression_go_to_the_one_result_vertex_of_the_body() {
+    // A result vertex with a written head, by either way.
+    assert_eq!(
+        rejections("fn f() -> u8 { true } fn g() -> u8 { return true; }"),
+        [(Cause::NotAssignable, "fn f() -> u8".to_string()), (Cause::NotAssignable, "return true;".to_string())]
+    );
+    // The result vertex of a lambda: both ways are lower bounds of it.
+    let report = passes(
+        "let f = |x| { return x; }; let a = f(1u8);
+         let g = |c| { if c { return 1u8; } else { }; 2u8 }; let b = g(true);",
+    );
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "u8"]);
+    rejected(
+        "let f = |c| { if c { return 1u8; } else { }; true }; let b = f(true);",
+        Cause::HeadConflict,
+        &["result of |c|"],
+        &["return 1u8;"],
+    );
+}
+
+#[test]
+fn b4_the_result_of_as_takes_the_decision_of_the_operand_and_gives_nothing_back() {
+    // `b` is no upper bound of `a`: the literal takes its default.
+    let report = rejected("let a = 1; let b = a as _; let c: u16 = b;", Cause::NotAssignable, &["let c: u16 = b;"], &["b", "c"]);
+    assert_eq!(types(&report, &["a", "b"]), ["i32", "i32"]);
+    // At every depth a vertex of its own, with the operand's head.
+    let report = passes("let a = (1u8, &mut 2u8); let b = a as _; let c: (u8, &u8) = b;");
+    assert_eq!(types(&report, &["a", "b"]), ["(u8, &mut u8)", "(u8, &mut u8)"]);
+    // The decision of the operand is waited for, and is a lower head of
+    // stage 1 like any other.
+    assert_eq!(passes("let a; let b = a as _; a = 1u8;").types["b"], "u8");
+    rejected("let a = 1u8; let b = a as _; b = true;", Cause::HeadConflict, &["b"], &["b = true;"]);
+}
+
+// ---- B5 -----------------------------------------------------------------------------------
+
+#[test]
+fn b5_the_operand_is_coerced_and_not_converted_and_its_value_is_the_expression() {
+    let found = rejections(
+        "extern type Vec<T>; extern conv fn to_res<T>(Vec<T>) -> Result<T, u8>; context v: Vec<u8>;
+         fn f() -> Result<u8, Error<u8>> { let x = @v?; Ok(x) }",
+    );
+    assert!(found.contains(&(Cause::NotAssignable, "@v?".to_string())), "{found:?}");
+    // `V <= e?`, in a `fn`, a lambda and the script.
+    let report = passes(
+        "extern fn mk() -> Result<u8, u16>; fn f() -> Result<bool, _> { let a = mk()?; Ok(true) }
+         let s = |u| { let b = mk()?; Ok(b) }; let d = mk()?;",
+    );
+    assert_eq!(types(&report, &["f::a", "d"]), ["u8", "u8"]);
+}
+
+#[test]
+fn b5_1_every_named_type_becomes_the_one_variant_of_its_name() {
+    for (decl, name) in [("enum N { Bad }", "N"), ("struct N { c: u8 }", "N"), ("extern type N;", "N")] {
+        let report = passes(&format!("{decl} extern fn g() -> Result<u8, {name}>; fn f() -> Result<u8, _> {{ let v = g()?; Ok(v) }}"));
+        assert_eq!(report.signatures["f"], "f() -> Result<u8, Error{N(N)}>", "{decl}");
+    }
+}
+
+#[test]
+fn b5_3_every_type_without_a_name_goes_below_the_unnamed_error() {
+    for (err, passed) in [("u16", "Error<u16>"), ("(u16, bool)", "Error<(u16, bool)>"), ("Error<u16>", "Error<Error<u16>>"), ("&str", "Error<&str>")] {
+        let report = passes(&format!("extern fn g() -> Result<u8, {err}>; fn f() -> Result<bool, _> {{ g()?; Ok(true) }}"));
+        assert_eq!(report.signatures["f"], format!("f() -> Result<bool, {passed}>"));
+    }
+    // The return it is passed to may have the head written.
+    passes("extern fn g() -> Result<u8, u16>; fn f() -> Result<bool, Error<u16>> { g()?; Ok(true) }");
+    rejected(
+        "extern fn g() -> Result<u8, u16>; fn f() -> Result<bool, u16> { g()?; Ok(true) }",
+        Cause::NotAssignable,
+        &["g()?"],
+        &["result of f"],
+    );
+}
+
+#[test]
+fn b5_4_an_error_without_a_constructor_is_rejected() {
+    rejected(
+        "fn f() -> Result<u8, u16> { let v = Ok(1u8)?; Ok(v) }",
+        Cause::NoAlternative,
+        &["Ok(1u8)?"],
+        &["error of Ok(1u8)?"],
+    );
+}
+
+// ---- B6: the cells of the table ---------------------------------------------------------------
+
+const LEN: &str = "extern type Vec<T>; extern fn len<T>(&Vec<T>) -> u32;";
+
+#[test]
+fn b6_the_receiver_stands_as_it_is_where_its_constructor_is_the_first_parameters() {
+    let report = passes(&format!(
+        "{LEN} extern fn take<T>(Vec<T>) -> u8; context v: Vec<u8>; context r: &Vec<u8>; context m: &mut Vec<u8>;
+         let a = @v.take(); let b = @r.len(); let d = @m.len();"
+    ));
+    assert_eq!(types(&report, &["a", "b", "d"]), ["u8", "u32", "u32"]);
+    // As it is, and so with no dereference and no second reference.
+    rejected(
+        &format!("{LEN} context v: &&Vec<u8>; let a = @v.len();"),
+        Cause::NotAssignable,
+        &["@v.len()"],
+        &["context v: &&Vec<u8>;", "parameter 0 of len"],
+    );
+    rejected(
+        "extern type Vec<T>; extern fn clear<T>(&mut Vec<T>); context v: &Vec<u8>; @v.clear();",
+        Cause::NotAssignable,
+        &["@v.clear()"],
+        &["context v: &Vec<u8>;", "parameter 0 of clear"],
+    );
+}
+
+#[test]
+fn b6_a_receiver_without_a_constructor_stands_as_it_is_unless_the_first_parameter_is_a_reference() {
+    let report = passes("extern type Vec<T>; extern fn take<T>(Vec<T>) -> u8; let v; let n = v.take();");
+    assert_eq!(report.types["v"], "Vec<!>");
+    // Against `&Vec<T>` it does not: the reference is added.
+    let report = passes(&format!("{LEN} let v; let n = v.len();"));
+    assert_eq!(report.types["v"], "Vec<!>");
+}
+
+#[test]
+fn b6_the_added_reference_is_the_head_of_the_first_parameter_and_mut_is_tried_first() {
+    let report = passes(
+        "extern type Vec<T>; extern fn pick(&mut Vec<u8>) -> u8; extern fn pick(&Vec<u8>) -> u16;
+         extern fn only(&Vec<u8>) -> bool; context v: Vec<u8>; let a = @v.pick(); let b = @v.only();",
+    );
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "bool"]);
+    // No alternative is true: every one of them is the cause.
+    rejected(
+        "extern type Vec<T>; extern fn len(Vec<u8>) -> u32; let n = 1u8.len();",
+        Cause::NoAlternative,
+        &["1u8.len()"],
+        &["extern fn len(Vec<u8>) -> u32"],
+    );
+}
+
+#[test]
+fn b6_after_the_adjustment_the_method_call_is_the_function_call() {
+    // The same candidates (B7), the same boundary (B8), the same result.
+    let report = passes(&format!(
+        "{SLICE} extern fn len(&Vec<u8>) -> u32; extern fn len(&[u8]) -> u8; context v: Vec<u8>; context s: &[u8];
+         let a = len(&@v); let b = @v.len(); let d = len(@s); let e = @s.len();"
+    ));
+    assert_eq!(types(&report, &["a", "b", "d", "e"]), ["u32", "u32", "u8", "u8"]);
+    let report = passes("struct S { v: u8 } impl S { fn get(self: &S) -> u8 { self.v } } context s: S; let a = @s.get(); let b = get(&@s);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "u8"]);
+}
+
+#[test]
+fn b6_a_field_is_read_of_the_first_vertex_that_is_no_reference() {
+    let report = passes(
+        "context r: {f: u8}; context p: &{f: u8}; context q: &mut &{f: u8};
+         let x = @r.f; let y = @p.f; let z = @q.f; let l = @p; let w = l.f;",
+    );
+    assert_eq!(types(&report, &["x", "y", "z", "w"]), ["u8", "u8", "u8", "u8"]);
+    // Without a constructor the vertex is taken as it is: a record.
+    let report = passes("let r; let x = r.f; let y: u8 = x;");
+    assert_eq!(report.types["r"], "{f: u8}");
+    // What is found there is no record with the field.
+    rejected("context r: u8; let x = @r.f;", Cause::NotAssignable, &["@r.f"], &["context r: u8;"]);
+    rejected("context p: &u8; let y = @p.f;", Cause::NotAssignable, &["@p.f"], &["context p: &u8;.Target"]);
+}
+
+// ---- B7, B8 ---------------------------------------------------------------------------------
+
+#[test]
+fn b7_1_a_candidate_reads_constructors_and_domains_at_every_written_position() {
+    // The domain of a literal.
+    let report = passes(
+        "extern fn add(u8, u8) -> u8; extern fn add(f32, f32) -> f32; extern fn wide(u8) -> u8; extern fn wide(u16) -> u16;
+         let y = add(1, 2); let z = add(1.5, 2.5); let w = wide(300);",
+    );
+    assert_eq!(types(&report, &["y", "z", "w"]), ["u8", "f32", "u16"]);
+    // A constructor below the root, directly and through a `let`.
+    let report = passes(
+        "extern fn f(Option<u8>) -> u8; extern fn f(Option<u16>) -> u16;
+         let a = f(Some(1u16)); let o = Some(2u8); let b = f(o);",
+    );
+    assert_eq!(types(&report, &["a", "b"]), ["u16", "u8"]);
+}
+
+#[test]
+fn b7_2_a_candidate_no_extension_of_the_argument_is_assignable_to_is_false() {
+    // Every candidate false: all of them are the cause (R1).
+    rejected(
+        "extern fn f(u8); extern fn f(u16); extern fn f(bool); f(\"s\");",
+        Cause::NoAlternative,
+        &["f(\"s\")"],
+        &["extern fn f(u8)", "extern fn f(u16)", "extern fn f(bool)"],
+    );
+    // A candidate of another number of parameters is false.
+    let report = passes("extern fn f(u8) -> u8; extern fn f(u8, u8) -> u16; let a = f(1); let b = f(1, 2);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "u16"]);
+    // What is assignable by a coercion or by a conversion is true.
+    let report = passes(&format!(
+        "{SLICE} extern fn f(&[u8]) -> u8; extern fn f(bool) -> bool; extern fn g(&u8) -> u8; extern fn g(bool) -> bool;
+         context v: Vec<u8>; context m: &mut u8; let a = f(&@v); let b = g(@m);"
+    ));
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "u8"]);
+}
+
+#[test]
+fn b7_3_the_candidate_highest_at_every_argument_is_chosen_or_none_is() {
+    let two = "extern fn two(&mut u8, &u8) -> u8; extern fn two(&u8, &mut u8) -> u16; context x: u8; context y: u8;";
+    assert_eq!(passes(&format!("{two} let a = two(&mut @x, &@y);")).types["a"], "u8");
+    // Each candidate is highest at one argument.
+    rejected(
+        &format!("{two} let a = two(&mut @x, &mut @y);"),
+        Cause::NoAlternative,
+        &["two(&mut @x, &mut @y)"],
+        &["extern fn two(&mut u8, &u8) -> u8", "extern fn two(&u8, &mut u8) -> u16"],
+    );
+    // The cause is the candidates that are not false, and no other.
+    let report = run("extern fn f(u8); extern fn f(u16); extern fn f(bool); f(1);");
+    let [rejection] = &report.rejections[..] else {
+        panic!("{:#?}", report.rejections);
+    };
+    assert_eq!(rejection.cause, Cause::NoAlternative);
+    let because: Vec<&str> = rejection.because.iter().map(|s| &**s).collect();
+    assert_eq!(because, ["extern fn f(u16)", "extern fn f(u8)"]);
+}
+
+#[test]
+fn b8_1_an_argument_is_connected_to_a_parameter_without_a_written_head() {
+    // `T` takes a general lower bound: a type, or — being a type vertex — a
+    // scheme as `Fn` (P1-1).
+    let report = passes("extern fn id<T>(T) -> T; let a = id(1u8); let f = id(|x| x); let b = f(2u8);");
+    assert_eq!(types(&report, &["a", "f", "b"]), ["u8", "Fn(u8) -> u8", "u8"]);
+}
+
+#[test]
+fn b8_2_a_written_parameter_is_matched_coerced_to_or_converted_to() {
+    let report = passes(&format!(
+        "{SLICE} extern fn want(&u8); extern fn sl(&[u8]); context m: &mut u8; context v: Vec<u8>;
+         let x = 1; want(&x); want(@m); sl(&@v);"
+    ));
+    assert_eq!(report.types["x"], "u8");
+    // The constructors differ, at the root or below it, and nothing
+    // converts: rejected at the call, for the two types.
+    rejected("extern fn want(u8); want(1u16);", Cause::NotAssignable, &["want(1u16)"], &["1u16", "parameter 0 of want"]);
+    rejected(
+        "extern fn want(Option<u8>); want(Some(1u16));",
+        Cause::NotAssignable,
+        &["want(Some(1u16))"],
+        &["Some(1u16)", "parameter 0 of want"],
+    );
+    // Whether the coercion holds is checked once the argument is decided.
+    rejected("context s: &u8; extern fn want(&mut u8); let r = @s; want(r);", Cause::NotAssignable, &["want(r)"], &["r"]);
+}
+
+#[test]
+fn b8_3_the_result_of_the_signature_is_connected_to_the_call_expression() {
+    // To a target without a written head it is a lower bound, and under a
+    // written one a parameter upper bound.
+    let report = passes("extern fn mk<T>() -> T; extern fn one() -> u8; let x: u16 = mk(); let y = mk(); let z = one();");
+    assert_eq!(types(&report, &["x", "y", "z"]), ["u16", "!", "u8"]);
+    rejected("extern fn one() -> u8; let x: u16 = one();", Cause::NotAssignable, &["let x: u16 = one();"], &["one()", "x"]);
+}
+
+// ---- P1: type vertices hold no scheme --------------------------------------------------------
+
+#[test]
+fn p1_1_a_type_vertex_without_a_head_that_is_called_or_passed_a_scheme_has_the_head_fn() {
+    // Called: the parameter `f` is one `Fn`, whatever is passed.
+    let report = passes("let ap = |f, x| f(x); let a = ap(|n| n, 1u8); let b = ap(|t| t, true);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "bool"]);
+    rejected(
+        "let ap = |f| (f(1u8), f(true)); let a = ap(|n| n);",
+        Cause::HeadConflict,
+        &["parameter 0 of the callee f"],
+        &["f(1u8)", "f(true)"],
+    );
+    // Passed a scheme: the child of a tuple, and a declared type parameter.
+    let report = passes("let p = (|x| x, 1u8); let (f, n) = p; let a = f(2u8); let b = f(3u8);");
+    assert_eq!(types(&report, &["p", "f"]), ["(Fn(u8) -> u8, u8)", "Fn(u8) -> u8"]);
+    rejected(
+        "let p = (|x| x, 1u8); let (f, n) = p; let a = f(2u8); let b = f(true);",
+        Cause::HeadConflict,
+        &["p.Item(0).Param(0)"],
+        &["f(2u8)", "f(true)"],
+    );
+}
+
+#[test]
+fn p1_1_is_not_of_a_type_vertex_with_a_written_head() {
+    // A written `Fn` is called by P1-3: the call of another number of
+    // arguments is rejected, and the vertex keeps its head — however the
+    // head came to be written on it.
+    for (decl, call) in [
+        ("context g: Fn(u8) -> u16;", "@g(1, 2)"),
+        ("let g: Fn(u8) -> u8 = |x| x;", "g(1, 2)"),
+        ("let (g, n): (Fn(u8) -> u8, u8) = (|x| x, 1);", "g(1, 2)"),
+    ] {
+        rejected(&format!("{decl} let a = {call};"), Cause::NotAssignable, &[call], &[]);
+    }
+    rejected("fn f(g: Fn(u8) -> u8) -> u8 { g(1, 2) }", Cause::NotAssignable, &["g(1, 2)"], &["g of f"]);
+    rejected("fn f(g: &Fn(u8) -> u8) -> u8 { (*g)(1, 2) }", Cause::NotAssignable, &["(*g)(1, 2)"], &["g of f.Target"]);
+    // A written head that is no `Fn` is no callee, and stays what it is.
+    for (decl, call) in [("context k: u8;", "@k(1)"), ("let k: u8 = 1;", "k(1)"), ("let (k, n): (u8, u8) = (1, 2);", "k(1)")] {
+        rejected(&format!("{decl} let a = {call};"), Cause::NoAlternative, &[call], &[]);
+    }
+    // P7-1: a rigid type parameter is a constructor, and no `Fn`.
+    rejected("fn f<T>(x: T) -> u8 { x(1u8) }", Cause::NoAlternative, &["x(1u8)"], &["x of f"]);
+}
+
+#[test]
+fn p1_2_each_closure_is_instantiated_once_for_a_function_type_above_it() {
+    // `g` is instantiated for the `Fn(u8) -> _` of `h`, and stays a scheme.
+    let report = passes("let g = |x| x; let add = |h| h(1u8); let a = add(g); let b = g(true);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "bool"]);
+    // Every closure of the set.
+    let report = passes(
+        "extern fn ap(Fn(u8) -> u8) -> u8; context c: bool; let f = if @c { |x| x } else { |y| 1u8 }; let r = ap(f);",
+    );
+    assert_eq!(report.types["r"], "u8");
+    rejected(
+        "extern fn ap(Fn(u8) -> u8) -> u8; context c: bool; let f = if @c { |x| x } else { |y| true }; let r = ap(f);",
+        Cause::NotAssignable,
+        &["ap(f)"],
+        &[],
+    );
+}
+
+#[test]
+fn p1_3_a_callee_with_the_head_fn_is_called_by_its_one_signature() {
+    let report = passes("context g: Fn(u8) -> u16; let a = @g(1); let h = @g; let b = h(2);");
+    assert_eq!(types(&report, &["a", "h", "b"]), ["u16", "Fn(u8) -> u16", "u16"]);
+    rejected("context g: Fn(u8) -> u16; let a = @g(true);", Cause::NotAssignable, &["@g(true)"], &["true"]);
+    // It is not instantiated: the second call meets the same parameter.
+    let report = rejected("let f: Fn(u8) -> u8 = |x| x; let a = f(1); let b = f(true);", Cause::NotAssignable, &["f(true)"], &["f.Param(0)", "true"]);
+    assert_eq!(report.types["a"], "u8");
+}
+
+// ---- P2–P5 ---------------------------------------------------------------------------------------
+
+#[test]
+fn p2_1_what_is_connected_to_a_parameter_is_generalized() {
+    let report = passes("let f = |x| (x, x); let a = f(1u8); let b = f(true);");
+    assert_eq!(types(&report, &["a", "b"]), ["(u8, u8)", "(bool, bool)"]);
+    // An inner lambda that captures a generalized vertex is generalized:
+    // each instance of `mk` makes a closure of its own.
+    let report = passes("let mk = |k| |x| (k, x); let f = mk(1u8); let g = mk(true); let a = f(2u16); let b = g(3u16);");
+    assert_eq!(types(&report, &["a", "b"]), ["(u8, u16)", "(bool, u16)"]);
+}
+
+#[test]
+fn p2_2_what_is_not_generalized_exists_once_and_is_solved_without_a_call() {
+    let report = passes("let y; let n = 1; let f = |x| { y = 1u8; let m: u16 = n; x };");
+    assert_eq!(types(&report, &["y", "n"]), ["u8", "u16"]);
+    // Once: every call of `f` leaves it as it is.
+    let report = passes("let y; let f = |x| { y = 1u8; x }; let a = f(true); let b = f(2u16);");
+    assert_eq!(types(&report, &["y", "a", "b"]), ["u8", "bool", "u16"]);
+}
+
+#[test]
+fn p3_a_call_instantiates_every_closure_of_the_decided_callee() {
+    // Through a `let`: the callee is decided to the set of closures.
+    let report = passes("let f = |x| x; let g = f; let a = g(1u8); let b = g(true);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "bool"]);
+    // Each closure of the set: both results come to the call.
+    let report = passes("context c: bool; let f = if @c { |x| 1u8 } else { |y| 2u8 }; let a = f(true); let b = f(3u16);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "u8"]);
+    let both = "context c: bool; let f = if @c { |x| 1u8 } else { |y| true }; let a = f(true);";
+    rejected(both, Cause::HeadConflict, &["f(true)"], &["f(true)"]);
+    // An argument for each parameter.
+    rejected("let f = |x, y| x; let a = f(1u8);", Cause::NotAssignable, &["f(1u8)"], &["|x, y| x"]);
+}
+
+#[test]
+fn p4_a_capture_waits_for_every_call_that_can_instantiate_its_closure() {
+    // A call of the closure, a call whose callee is not decided yet, and
+    // an `Fn` upper bound (P1-2).
+    for uses in ["rem(1u8);", "let f; f(1u8); f = rem;", "extern fn ap(Fn(u8)); ap(rem);"] {
+        let report = passes(&format!("let mut last = None; let rem = |x| last = Some(x); {uses}"));
+        assert_eq!(report.types["last"], "Option<u8>", "{uses}");
+    }
+    // No call can: `last` is decided from what there is.
+    let report = passes("let mut last = None; let rem = |x| last = Some(x); let seen = last;");
+    assert_eq!(report.types["seen"], "Option<!>");
+}
+
+#[test]
+fn p5_a_call_within_the_group_shares_and_a_call_from_outside_instantiates() {
+    // The call of `f` in its own instance shares `n`: one type for it.
+    let report = passes("let f; f = |x, n| { f(x, 1u8); n }; let r = f(true, 2u8);");
+    assert_eq!(report.types["r"], "u8");
+    rejected(
+        "let f; f = |x, n| { f(x, 1u8); n }; let r = f(true, 2u16);",
+        Cause::HeadConflict,
+        &["n"],
+        &["f(x, 1u8)", "f(true, 2u16)"],
+    );
+    // Each call from outside the group is an instance of its own.
+    let report = passes("let f; f = |x| { f(x); x }; let a = f(1u8); let b = f(true);");
+    assert_eq!(types(&report, &["a", "b"]), ["u8", "bool"]);
+    // The same of a `fn` with `_`, in function form and method form.
+    for call in ["f(1u8)", "1u8.f()"] {
+        let report = passes(&format!("fn f(x: _) -> _ {{ {call}; x }}"));
+        assert_eq!(report.signatures["f"], "f(u8) -> u8", "{call}");
+    }
+    // A `fn` without `_` is called by its declared signature (P7-4).
+    passes("fn f<T>(x: T) -> T { f(1u8); x }");
+}
+
+// ---- P6–P10 --------------------------------------------------------------------------------------
+
+#[test]
+fn p6_1_a_boundary_declaration_writes_every_type_and_no_underscore() {
+    assert_eq!(
+        rejections("extern fn f(Option<_>) -> u8; enum E { A(_) }"),
+        [(Cause::Declaration, "enum E".to_string()), (Cause::Declaration, "extern fn f(Option<_>) -> u8".to_string())]
+    );
+    // A type parameter is itself, whatever type is declared under its name.
+    passes("extern type E<T>; let x = Ok(1u8);");
+    let report = passes("extern type T<X>; struct S<T> { v: T } let s = S::{ v: 1u8 };");
+    assert_eq!(report.types["s"], "S<u8>");
+}
+
+#[test]
+fn p6_2_a_struct_is_opaque_and_invariant_in_its_type_parameters() {
+    let decls = "struct P<T> { a: T } struct L { next: Option<&L>, v: u8 } struct G { p: P<u8> }";
+    let report = passes(&format!("{decls} let p = P::{{ a: 1u8 }}; let q: P<u8> = p;"));
+    assert_eq!(report.types["p"], "P<u8>");
+    // Outside the struct's own `impl` a field is no field.
+    rejected(&format!("{decls} context p: P<u8>; let x = @p.a;"), Cause::NotAssignable, &["@p.a"], &["context p: P<u8>;"]);
+    rejected(
+        &format!("{decls} impl G {{ fn a(self: &G) -> u8 {{ self.p.a }} }}"),
+        Cause::NotAssignable,
+        &["self.p.a"],
+        &["self.p"],
+    );
+    passes(&format!("{decls} impl L {{ fn v(self: &L) -> u8 {{ self.v }} }} impl G {{ fn p(self: &G) -> &P<u8> {{ &self.p }} }}"));
+    // Invariant: no coercion below.
+    rejected(
+        &format!("{decls} context p: P<&mut u8>; let q: P<&u8> = @p;"),
+        Cause::HeadConflict,
+        &["q.TypeParam(0)"],
+        &[],
+    );
+}
+
+#[test]
+fn p7_1_a_declared_type_parameter_is_a_constructor_of_its_own_in_the_body() {
+    // It is no other type, and no other parameter.
+    rejected("fn f<T, U>(x: T, y: U) -> T { y }", Cause::NotAssignable, &["fn f<T, U>(x: T, y: U) -> T"], &["y of f", "result of f"]);
+    passes("fn f<T, U>(x: T, y: U) -> (U, T) { (y, x) }");
+    // Its candidates are the `where` signatures, for `T`, `&T`, `&mut T`.
+    passes(&format!(
+        "{SHOW} fn m<T>(x: &mut T) -> String where show(&T) -> String, own(T) -> u8, put(&mut T) {{ put(x); show(x) }}"
+    ));
+}
+
+#[test]
+fn p7_2_a_called_group_is_substituted_before_its_caller_is_solved() {
+    // In either order of declaration.
+    for decls in ["fn outer(x: _) -> _ { inner(x) } fn inner(y: _) -> _ { (y, 1u8) }", "fn inner(y: _) -> _ { (y, 1u8) } fn outer(x: _) -> _ { inner(x) }"] {
+        let report = passes(&format!("{decls} let a = outer(true);"));
+        assert_eq!(report.signatures["inner"], "inner<X1>(X1) -> (X1, u8)");
+        assert_eq!(report.signatures["outer"], "outer<X1>(X1) -> (X1, u8)");
+        assert_eq!(report.types["a"], "(bool, u8)");
+    }
+}
+
+#[test]
+fn p7_3_each_underscore_becomes_a_new_parameter_a_default_or_the_decided_type() {
+    let report = passes(
+        "fn opt() -> Option<_> { None } fn lp() -> _ { loop {} } fn two(x: _, y: _) -> _ { (y, x) }
+         fn k(x: _) { let n = 1; n = x; } fn dec(x: _) -> _ { let y: u8 = x; y }",
+    );
+    assert_eq!(report.signatures["opt"], "opt<X1>() -> Option<X1>");
+    assert_eq!(report.signatures["lp"], "lp<X1>() -> X1");
+    assert_eq!(report.signatures["two"], "two<X1, X2>(X1, X2) -> (X2, X1)");
+    // A vertex with a domain: the default of the domain.
+    assert_eq!(report.signatures["k"], "k(i32) -> ()");
+    assert_eq!(report.signatures["dec"], "dec(u8) -> u8");
+}
+
+#[test]
+fn p7_4_a_substituted_function_is_called_by_its_signature_alone() {
+    let decls = "fn dec(x: _) -> _ { let y: u8 = x; y } fn idt(x: _) -> _ { x }";
+    let report = passes(&format!("{decls} let a = dec(1); let b = idt(true); let d = idt(2u16);"));
+    assert_eq!(types(&report, &["a", "b", "d"]), ["u8", "bool", "u16"]);
+    // The body is not solved again for the call: the boundary rejects.
+    rejected(&format!("{decls} let a = dec(true);"), Cause::NotAssignable, &["dec(true)"], &["parameter 0 of dec", "true"]);
+}
+
+#[test]
+fn p8_every_impl_of_a_struct_writes_the_requirements_of_the_struct() {
+    let decls = "extern type A; extern fn show(&A) -> String; struct S<T> { x: T } where show(&T) -> String;";
+    // Under the impl's own name for the parameter, or for the type it is of.
+    passes(&format!("{decls} impl<U> S<U> where show(&U) -> String {{ fn m(self: &S<U>) {{}} }}"));
+    passes(&format!("{decls} impl S<A> where show(&A) -> String {{ fn m(self: &S<A>) {{}} }}"));
+    rejected(&format!("{decls} impl S<A> {{ fn m(self: &S<A>) {{}} }}"), Cause::Declaration, &["impl S<A>"], &["show(&T) -> String"]);
+    // Each `impl` block of the struct.
+    let two = format!(
+        "{decls} impl<T> S<T> where show(&T) -> String {{ fn m(self: &S<T>) {{}} }} impl<T> S<T> {{ fn k(self: &S<T>) {{}} }}"
+    );
+    assert_eq!(rejections(&two), one(Cause::Declaration, "impl<T> S<T>"));
+}
+
+#[test]
+fn p9_1_an_argument_type_of_a_requirement_is_a_parameter_a_reference_to_one_or_closed() {
+    passes("extern type Vec<T>; extern fn f<T>(T) where g(&T), h(&mut T, u8) -> T, k(T), z(u8, Vec<u8>) -> Option<Vec<T>>;");
+    for req in ["g(Vec<T>)", "g(&&T)", "g(Option<&T>)", "g((T, u8))", "g(&T, _)"] {
+        let decl = format!("extern fn f<T>(T) where {req}");
+        let src = format!("extern type Vec<T>; {decl};");
+        rejected(&src, Cause::Declaration, &[&decl], &[req]);
+    }
+    rejected("struct S<T> { x: T } where g(Option<T>);", Cause::Declaration, &["struct S<T>"], &["g(Option<T>)"]);
+}
+
+#[test]
+fn p9_2_the_parameters_a_requirement_names_appear_in_the_parameter_types_of_the_declaration() {
+    // At any depth of a parameter type.
+    passes("extern type Vec<T>; extern fn f<T>(Vec<Option<T>>) where g(&T);");
+    rejected("extern fn f<T, U>(T) where g(U);", Cause::Declaration, &["extern fn f<T, U>(T) where g(U)"], &["g(U)"]);
+    // Not the result type.
+    rejected("extern fn f<T>() -> T where g(T);", Cause::Declaration, &["extern fn f<T>() -> T where g(T)"], &["g(T)"]);
+    // A method: its own parameters, `self` among them; an `impl`: its type.
+    passes("struct S<T> { x: T } impl<T> S<T> where g(T) { fn m<U>(self: &S<T>, u: U) where h(U), k(T) {} }");
+    rejected(
+        "struct S<T> { x: T } impl<T> S<T> { fn m<U>(self: &S<T>) where h(U) {} }",
+        Cause::Declaration,
+        &["fn m<U>(self: &S<T>) where h(U)"],
+        &["h(U)"],
+    );
+}
+
+#[test]
+fn p10_the_same_requirement_is_checked_once_and_rejected_at_each_call_that_has_it() {
+    let decls = "extern fn show(&u8) -> String; extern fn print<T>(T) where show(&T) -> String;";
+    assert_eq!(
+        rejections(&format!("{decls} print(1u8); print(1u8); print(true); print(false);")),
+        [(Cause::Requirement, "print(false)".to_string()), (Cause::Requirement, "print(true)".to_string())]
+    );
+    // The call that checks it is one of B7 and B8: several candidates, a
+    // coercion.
+    passes(
+        "extern fn show(&u8) -> String; extern fn show(&u16) -> String; extern fn rd(&u8) -> u8;
+         extern fn print<T>(T) where show(&T) -> String; extern fn peek<T>(T) where rd(T) -> u8;
+         print(1u8); print(2u16); context m: &mut u8; peek(@m);",
+    );
+    // The requirement is over the decided type: the default of the literal.
+    rejected(
+        "extern fn show(&u8) -> String; extern fn show(&u16) -> String; extern fn print<T>(T) where show(&T) -> String; print(3);",
+        Cause::Requirement,
+        &["print(3)"],
+        &["show(&T) -> String"],
+    );
+}
+
+#[test]
+fn p10_a_method_call_checks_the_requirements_of_its_impl() {
+    let decls = format!(
+        "{SHOW} struct B<T> {{ v: T }} where show(&T) -> String;
+         impl<T> B<T> where show(&T) -> String {{ fn get(self: &B<T>) -> u8 {{ 1 }} }}"
+    );
+    passes(&format!("{decls} context b: B<A>; let n = @b.get(); let m = get(&@b);"));
+    rejected(&format!("{decls} context b: B<u8>; let n = @b.get();"), Cause::Requirement, &["@b.get()"], &["show(&T) -> String"]);
+}
+
+// ---- R1: the rows of the table -------------------------------------------------------------------
+
+#[test]
+fn r1_row_1_a_head_conflict_is_at_the_vertex_for_its_written_heads_and_all_its_lower_bounds() {
+    let report = run("let x; x = 1u8; x = true; x = 2u8;");
+    let [rejection] = &report.rejections[..] else {
+        panic!("{:#?}", report.rejections);
+    };
+    assert_eq!(rejection.cause, Cause::HeadConflict);
+    assert_eq!(rejection.at.iter().map(|s| &**s).collect::<Vec<_>>(), ["x"]);
+    assert_eq!(rejection.because.iter().map(|s| &**s).collect::<Vec<_>>(), ["x = 1u8;", "x = 2u8;", "x = true;"]);
+}
+
+#[test]
+fn r1_row_2_upper_bounds_that_are_not_one_head_are_at_the_vertex_for_all_of_them() {
+    let report = run("extern fn g(u8); extern fn h(u16); extern fn k(u8); let a; g(a); h(a); k(a);");
+    let [rejection] = &report.rejections[..] else {
+        panic!("{:#?}", report.rejections);
+    };
+    assert_eq!(rejection.cause, Cause::UpperNotUnique);
+    assert_eq!(rejection.at.iter().map(|s| &**s).collect::<Vec<_>>(), ["a"]);
+    assert_eq!(rejection.because.iter().map(|s| &**s).collect::<Vec<_>>(), ["g(a)", "h(a)", "k(a)"]);
+}
+
+#[test]
+fn r1_row_3_a_domain_is_rejected_at_the_vertex_for_what_registered_it_and_what_left_it() {
+    // An empty intersection: the two sources.
+    rejected("context c: bool; let x = if @c { 1 } else { 1.5 };", Cause::Domain, &["x"], &["1", "1.5"]);
+    // A head from outside: the source and the boundary that gave the head.
+    rejected("let x = 1; x = true;", Cause::Domain, &["x"], &["1", "x = true;"]);
+    rejected(&format!("{HANDLE} let x; {{ x = open(1); }};"), Cause::Domain, &["x.BrandParam(0)"], &["x.BrandParam(0)", "result of open.BrandParam(0)"]);
+}
+
+#[test]
+fn r1_row_4_no_single_alternative_is_at_the_call_or_expression() {
+    // B7: see `b7_2`, `b7_3`. B6: every alternative.
+    rejected(
+        "extern type Vec<T>; extern fn len(Vec<u8>) -> u32; extern fn len(Vec<u16>) -> u32; let n = true.len();",
+        Cause::NoAlternative,
+        &["true.len()"],
+        &["extern fn len(Vec<u8>) -> u32", "extern fn len(Vec<u16>) -> u32"],
+    );
+}
+
+#[test]
+fn r1_row_5_an_occurs_cycle_is_at_its_vertices_for_its_relations() {
+    let report = rejected("let x; x = &x;", Cause::Occurs, &["x", "&x"], &["x = &x;"]);
+    assert_eq!(report.types["x"], "?");
+}
+
+#[test]
+fn r1_row_6_a_deadlock_is_at_the_vertices_and_calls_of_the_component() {
+    let report = run(&format!("{TWO} let x; x = f(x);"));
+    let [rejection] = &report.rejections[..] else {
+        panic!("{:#?}", report.rejections);
+    };
+    assert_eq!(rejection.cause, Cause::Deadlock);
+    // The call, and the vertex whose constructor it waits for.
+    assert_eq!(rejection.at.iter().map(|s| &**s).collect::<Vec<_>>(), ["f(x)", "f(x) ≡ x"]);
+    assert_eq!(rejection.at, rejection.because);
+}
+
+#[test]
+fn r1_row_7_not_assignable_is_at_the_boundary_for_the_two_types() {
+    // A call, an assignment, a return; also where S8 found it below.
+    for (src, at, because) in [
+        ("extern fn want(u8); want(true);", "want(true)", ["true", "parameter 0 of want"]),
+        ("let a: u8 = true;", "let a: u8 = true;", ["true", "a"]),
+        ("fn f() -> u8 { return true; }", "return true;", ["true", "result of f"]),
+        ("extern fn want(Option<(u8, u8)>); want(Some((1u8, true)));", "want(Some((1u8, true)))", ["Some((1u8, true))", "parameter 0 of want"]),
+    ] {
+        rejected(src, Cause::NotAssignable, &[at], &because);
+    }
+    // Several conversion paths: `b2_two_conversion_paths_are_rejected_with_the_conversions`.
+}
+
+#[test]
+fn r1_row_8_an_unmet_requirement_is_at_the_call_and_in_a_body_at_the_call_on_the_rigid_type() {
+    rejected(
+        &format!("{SHOW} extern fn print<T>(T) where show(&T) -> String; print(1u8);"),
+        Cause::Requirement,
+        &["print(1u8)"],
+        &["show(&T) -> String"],
+    );
+    for call in ["show(&x)", "x.show()"] {
+        rejected(&format!("{SHOW} fn bad<T>(x: T) -> String {{ {call} }}"), Cause::Requirement, &[call], &[]);
+    }
+}
+
+#[test]
+fn r1_row_9_a_broken_declaration_is_rejected_where_it_is_declared_for_the_item() {
+    rejected("struct S { x: _ }", Cause::Declaration, &["struct S { x: _ }"], &["x: _"]);
+    rejected("extern fn f(_);", Cause::Declaration, &["extern fn f(_)"], &["_"]);
+    rejected("extern fn f<T>(T) where g(&&T);", Cause::Declaration, &["extern fn f<T>(T) where g(&&T)"], &["g(&&T)"]);
+}
+
+#[test]
+fn r1_one_expression_may_be_a_cause_of_several_rejections() {
+    let report = run("extern fn want(u8); extern fn wantb(bool); let a = 1u16; want(a); wantb(a);");
+    assert_eq!(report.rejections.len(), 2);
+    assert!(report.rejections.iter().all(|r| r.cause == Cause::NotAssignable && r.because.iter().any(|s| &**s == "a")));
+    // One boundary, one rejection, however many times it is written.
+    assert_eq!(rejections("extern fn want(u8); want(true); want(true);").len(), 1);
 }

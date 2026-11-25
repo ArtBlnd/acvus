@@ -341,6 +341,7 @@ impl<'a> Lowerer<'a> {
 
     fn stmt(&mut self, stmt: &Stmt, pattern: Option<Tv>) -> LResult<()> {
         match stmt {
+            // B3-1: `let p = e` passes `e` to the place `p`.
             Stmt::Let { init, text, .. } => {
                 let target = pattern.expect("every let was declared");
                 if let Some(init) = init {
@@ -352,6 +353,7 @@ impl<'a> Lowerer<'a> {
                 let value = self.expr(value)?;
                 self.assign(place, value, text)?;
             }
+            // B3-2: `return e` passes `e` to the result vertex of the body.
             Stmt::Return { value, text } => {
                 let value = match value {
                     Some(value) => self.expr(value)?,
@@ -568,12 +570,14 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Field(object, field) => self.field(object, field, site)?.0,
             ExprKind::Try(operand) => self.try_(operand, site)?,
+            // B4: the result is a vertex of its own, fed by the operand's.
             ExprKind::As(operand) => {
                 let operand = self.expr(operand)?;
                 let result = self.vertex(Kind::Scheme, Shape::Plain, site.clone());
                 self.emit(Op::As { operand, result });
                 result
             }
+            // §1.3: an operator application is a call of the operator's name.
             ExprKind::Binary(name, left, right) => {
                 let args = vec![self.expr(left)?, self.expr(right)?];
                 self.call(name, args, site)
@@ -582,6 +586,7 @@ impl<'a> Lowerer<'a> {
                 let cond_value = self.expr(cond)?;
                 let boolean = self.written(Head::scalar(Scalar::Bool), Vec::new(), &cond.text);
                 self.connect(cond_value, boolean, &cond.text);
+                // B3-1: each branch passes its value to the join vertex.
                 let join = self.vertex(Kind::Scheme, Shape::Plain, site.clone());
                 for branch in [then, otherwise] {
                     let value = self.block_value(branch, site)?;
@@ -739,9 +744,12 @@ impl<'a> Lowerer<'a> {
             self.declare(name, tv);
             self.out.bodies[id].params.push(tv);
         }
+        // B3-2: the body's last expression goes to its result vertex — a
+        // scheme vertex, the lambda having no signature (§1.2).
         let value = self.expr(body)?;
         self.connect(value, result, &body.text);
         self.frames.pop();
+        // P2: the body's partition into what is generalized and what is not.
         let mut this = self.out.bodies[id].clone();
         this.partition(&self.out.bodies);
         self.out.bodies[id] = this;
@@ -762,6 +770,8 @@ impl<'a> Lowerer<'a> {
             prefix: format!("{}::", f.sig.name),
             owner: f.owner.clone(),
         });
+        // B3-2: the last expression goes to the result vertex — the type
+        // vertex of the declared result (§1.2).
         let value = self.block_value(&f.body, &f.sig.text)?;
         self.connect(value, result, &f.sig.text);
         self.frames.pop();
@@ -793,6 +803,7 @@ pub fn lower_script(
     schedule: &mut Schedule,
 ) -> LResult<(Lowered, Scopes)> {
     let mut lowerer = Lowerer::new(decls, schedule);
+    // B3-2: the last expression of the script goes to its result vertex.
     let tail = lowerer.block(script)?;
     if let Some(tail) = tail {
         let result = lowerer.frames[0].result;

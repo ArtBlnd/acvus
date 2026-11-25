@@ -145,11 +145,13 @@ fn index_grade(ctor: &Ctor, from: &Index, to: &Index) -> Option<Grade> {
     if from == to {
         return Some(Grade::Exact);
     }
-    // B1-1 `(&mut T) -> &T` and B1-2.
+    // B1-1 `(&mut T) -> &T`, and B1-2: more variants of an `enum` or of a
+    // variant `Error`, fewer fields of a record, more closures of a scheme.
     let coerces = match (ctor, from, to) {
         (Ctor::Ref, Index::Ref(RefKind::Mut), Index::Ref(RefKind::Shared)) => true,
         (Ctor::Enum(_) | Ctor::VariantError, Index::Names(a), Index::Names(b)) => a.is_subset(b),
         (Ctor::Record, Index::Names(a), Index::Names(b)) => b.is_subset(a),
+        (Ctor::Scheme, Index::Closures(a), Index::Closures(b)) => a.is_subset(b),
         _ => false,
     };
     coerces.then_some(Grade::Coercion)
@@ -503,9 +505,11 @@ pub fn term_of(decls: &Decls, ty: &Ty, generics: &[String], vars: &mut HashMap<S
 }
 
 pub fn conversions_of(decls: &Decls) -> Vec<Conversion> {
+    // B2: a declaration that has not the form of a conversion is rejected
+    // where it is declared (`decl::collect`) and is no conversion.
     decls
         .conversions()
-        .filter(|sig| sig.params.len() == 1)
+        .filter(|sig| crate::decl::has_conversion_form(sig))
         .map(|sig| {
             let mut vars = HashMap::new();
             let param = term_of(decls, &sig.params[0], &sig.generics, &mut vars);
@@ -542,6 +546,20 @@ mod tests {
         assert_eq!(direct(&m, &s, false), Some(Grade::Coercion));
         assert_eq!(direct(&s, &m, false), None);
         assert_eq!(direct(&s, &s, false), Some(Grade::Exact));
+    }
+
+    #[test]
+    fn a_scheme_coerces_to_a_superset_of_its_closures_and_not_back() {
+        // B1-2. No program writes a head of two closures for a scheme to
+        // be passed under, so the sentence is read here, over terms.
+        let scheme = |ids: &[u32]| Term::Node {
+            ctor: Ctor::Scheme,
+            index: Some(Index::Closures(ids.iter().map(|id| crate::order::ClosureId(*id)).collect())),
+            children: BTreeMap::new(),
+        };
+        assert_eq!(direct(&scheme(&[0]), &scheme(&[0, 1]), false), Some(Grade::Coercion));
+        assert_eq!(direct(&scheme(&[0]), &scheme(&[0]), false), Some(Grade::Exact));
+        assert_eq!(direct(&scheme(&[0, 1]), &scheme(&[0]), false), None);
     }
 
     #[test]

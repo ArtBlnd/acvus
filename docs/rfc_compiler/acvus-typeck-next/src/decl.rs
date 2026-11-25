@@ -185,9 +185,13 @@ where
 
 /// P6-1: a type is written in full — each declared type with as many type
 /// arguments and brand arguments as its declaration has parameters.
-fn written_in_full(decls: &Decls, ty: &Ty, brands: &[String]) -> bool {
+///
+/// `generics`: the type parameters the declaration names; such a name is
+/// the parameter, whatever type is declared under the same name.
+fn written_in_full(decls: &Decls, ty: &Ty, generics: &[String], brands: &[String]) -> bool {
     let mut full = true;
     walk(ty, &mut |t| match t {
+        Ty::Named { name, args, .. } if args.is_empty() && generics.contains(name) => {}
         Ty::Named { name, args, brands: written } => {
             let declared = decls
                 .externs
@@ -200,11 +204,6 @@ fn written_in_full(decls: &Decls, ty: &Ty, brands: &[String]) -> bool {
             }
             // A brand is a parameter the declaration names, as a type is.
             full &= written.iter().all(|brand| brand == "_" || brands.contains(brand));
-        }
-        // T3: within one `Error` a variant name is one variant.
-        Ty::VariantError(variants) => {
-            let names: BTreeSet<&String> = variants.iter().map(|(name, _)| name).collect();
-            full &= names.len() == variants.len();
         }
         _ => {}
     });
@@ -231,10 +230,6 @@ fn params_in(ty: &Ty, generics: &[String]) -> BTreeSet<String> {
 /// P9: the form of one requirement inside a declaration.
 fn check_requirement(req: &Req, generics: &[String], declared: &[&Ty]) -> bool {
     let is_param = |t: &Ty| matches!(t, Ty::Named { name, args, .. } if args.is_empty() && generics.contains(name));
-    // P9-1 names three forms of an argument type, and `_` is none of them.
-    if req.params.iter().any(mentions_infer) {
-        return false;
-    }
     let form_ok = req.params.iter().all(|b| match b {
         Ty::Ref(_, inner) if is_param(inner) => true,
         other => is_param(other) || params_in(other, generics).is_empty(),
@@ -243,6 +238,19 @@ fn check_requirement(req: &Req, generics: &[String], declared: &[&Ty]) -> bool {
         declared.iter().flat_map(|t| params_in(t, generics)).collect();
     let used: BTreeSet<String> = req.params.iter().flat_map(|t| params_in(t, generics)).collect();
     form_ok && used.is_subset(&available)
+}
+
+/// B2: a conversion is declared as `P -> R` — one parameter — with a type
+/// constructor written at the root of `P` and every type parameter of `R`
+/// appearing in `P`. (That it is on no chain that deepens a type is read
+/// of all the conversions together, `assign::deepening`.)
+pub fn has_conversion_form(sig: &Sig) -> bool {
+    let [param] = &sig.params[..] else {
+        return false;
+    };
+    let root_written = !matches!(param, Ty::Infer)
+        && !matches!(param, Ty::Named { name, args, .. } if args.is_empty() && sig.generics.contains(name));
+    root_written && params_in(&sig.ret, &sig.generics).is_subset(&params_in(param, &sig.generics))
 }
 
 fn requirement_sig(req: &Req) -> Rc<Sig> {
@@ -289,7 +297,7 @@ pub fn collect(program: &Program) -> (Decls, Vec<Rejection>) {
     let add_fn = |decls: &mut Decls,
                   rejections: &mut Vec<Rejection>,
                   f: &FnDecl,
-                  outer: &[String],
+                  outer: (&[String], &[String]),
                   outer_wheres: &[Req],
                   impl_of: Option<String>,
                   owner: Option<String>| {
@@ -300,7 +308,10 @@ pub fn collect(program: &Program) -> (Decls, Vec<Rejection>) {
         if let (Some(owner), true) = (&impl_of, associated) {
             sig.name = format!("{owner}::{}", sig.name);
         }
-        sig.generics = outer.iter().chain(&f.sig.generics).cloned().collect();
+        // The type and brand parameters of the `impl` block are parameters
+        // of each of its functions.
+        sig.generics = outer.0.iter().chain(&f.sig.generics).cloned().collect();
+        sig.brands = outer.1.iter().chain(&f.sig.brands).cloned().collect();
         sig.wheres = outer_wheres.iter().chain(&f.sig.wheres).cloned().collect();
         // P9-2: a requirement written on the function is held to the
         // function's own parameter types. One written on the `impl` block
@@ -309,22 +320,15 @@ pub fn collect(program: &Program) -> (Decls, Vec<Rejection>) {
         for req in f.sig.wheres.iter().filter(|r| !check_requirement(r, &sig.generics, &declared)) {
             rejections.push(declaration(&sig.text, &req.text));
         }
-        if f.body.is_none() && has_infer(&sig) {
+        // P6-1: an external function writes no `_`, in its `where` clause
+        // as elsewhere.
+        let in_wheres = sig.wheres.iter().flat_map(|req| req.params.iter().chain([&req.ret])).any(mentions_infer);
+        if f.body.is_none() && (has_infer(&sig) || in_wheres) {
             rejections.push(declaration(&sig.text, &"_".into()));
         }
         let required = sig.wheres.iter().flat_map(|req| req.params.iter().chain([&req.ret]));
-        if !sig.params.iter().chain([&sig.ret]).chain(required).all(|ty| written_in_full(decls, ty, &sig.brands)) {
+        if !sig.params.iter().chain([&sig.ret]).chain(required).all(|ty| written_in_full(decls, ty, &sig.generics, &sig.brands)) {
             rejections.push(declaration(&sig.text, &sig.text));
-        }
-        if sig.conversion {
-            let root_written = sig.params.len() == 1
-                && !matches!(&sig.params[0], Ty::Named { name, args, .. } if args.is_empty() && sig.generics.contains(name));
-            let result_bound = sig.params.first().is_some_and(|p| {
-                params_in(&sig.ret, &sig.generics).is_subset(&params_in(p, &sig.generics))
-            });
-            if !(root_written && result_bound) {
-                rejections.push(declaration(&sig.text, &sig.text));
-            }
         }
         let sig = Rc::new(sig);
         decls.sigs.push(sig.clone());
@@ -342,8 +346,8 @@ pub fn collect(program: &Program) -> (Decls, Vec<Rejection>) {
 
     for item in items() {
         match item {
-            Item::Fn(f) => add_fn(&mut decls, &mut rejections, f, &[], &[], None, None),
-            Item::Impl { generics, target, wheres, methods, text } => {
+            Item::Fn(f) => add_fn(&mut decls, &mut rejections, f, (&[], &[]), &[], None, None),
+            Item::Impl { generics, brands, target, wheres, methods, text } => {
                 if let Ty::Named { name, args, .. } = target
                     && let Some(info) = decls.structs.get(name)
                 {
@@ -375,14 +379,15 @@ pub fn collect(program: &Program) -> (Decls, Vec<Rejection>) {
                     _ => None,
                 };
                 for method in methods {
-                    add_fn(&mut decls, &mut rejections, method, generics, wheres, impl_of.clone(), owner.clone());
+                    let outer = (&generics[..], &brands[..]);
+                    add_fn(&mut decls, &mut rejections, method, outer, wheres, impl_of.clone(), owner.clone());
                 }
             }
             Item::Struct { name, params, fields, wheres, text } => {
                 for (field, _) in fields.iter().filter(|(_, t)| mentions_infer(t)) {
                     rejections.push(declaration(text, &Rc::from(format!("{field}: _"))));
                 }
-                for (field, _) in fields.iter().filter(|(_, t)| !written_in_full(&decls, t, &[])) {
+                for (field, _) in fields.iter().filter(|(_, t)| !written_in_full(&decls, t, params, &[])) {
                     rejections.push(declaration(text, &Rc::from(field.as_str())));
                 }
                 let own: Vec<Ty> = params.iter().map(|p| Ty::named(p)).collect();
@@ -403,17 +408,10 @@ pub fn collect(program: &Program) -> (Decls, Vec<Rejection>) {
                 }));
             }
             Item::Enum { name, variants } => {
-                // T3: within one enum a variant name is one variant.
-                for (i, (variant, _)) in variants.iter().enumerate() {
-                    if variants[..i].iter().any(|(earlier, _)| earlier == variant) {
-                        let at: Rc<str> = format!("enum {name}").into();
-                        rejections.push(declaration(&at, &Rc::from(variant.as_str())));
-                    }
-                }
                 // P6-1, P7: `_` is written in the declaration of a `fn` or
                 // a method only.
                 let payloads = variants.iter().filter_map(|(variant, payload)| Some((variant, payload.as_ref()?)));
-                for (variant, _) in payloads.filter(|(_, t)| mentions_infer(t) || !written_in_full(&decls, t, &[])) {
+                for (variant, _) in payloads.filter(|(_, t)| mentions_infer(t) || !written_in_full(&decls, t, &[], &[])) {
                     let at: Rc<str> = format!("enum {name}").into();
                     rejections.push(declaration(&at, &Rc::from(variant.as_str())));
                 }
@@ -434,7 +432,7 @@ pub fn collect(program: &Program) -> (Decls, Vec<Rejection>) {
                 if mentions_infer(ty) {
                     rejections.push(declaration(text, &"_".into()));
                 }
-                if !written_in_full(&decls, ty, &[]) {
+                if !written_in_full(&decls, ty, &[], &[]) {
                     rejections.push(declaration(text, text));
                 }
                 decls.contexts.push((name.clone(), ty.clone(), text.clone()));

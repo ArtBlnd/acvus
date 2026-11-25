@@ -149,6 +149,9 @@ impl Solver<'_> {
             }
         }
         let Some((head, children)) = self.decls.head_of(ty) else {
+            // `_` writes no head (P7). A name that is no declared type
+            // writes none either: the text names what no declaration
+            // declares, and is rejected where it stands for that name.
             if let Ty::Named { name, .. } = ty {
                 self.reject(Cause::Declaration, [site.clone()], [Site::from(name.as_str())]);
             }
@@ -234,40 +237,74 @@ impl Solver<'_> {
         let body = &lowered.bodies[body.0 as usize];
         let context: Context = (chain, &None);
         let part = || body.ops.iter().zip(&body.generalized).filter(|(_, g)| **g == generalized);
-        // P1-1: a type vertex used as the callee of an n-argument call is
-        // a vertex with the head `Fn`. Whether the callee is a type vertex
-        // is what the vertex was made as, whatever the text that names it.
+        // P1-1: a type vertex without a written head that is used as the
+        // callee of an n-argument call is a vertex with the head `Fn`.
+        // Whether the callee is a type vertex is what the vertex was made
+        // as, whatever the text that names it. A type vertex whose head the
+        // text or a declaration wrote is not such a vertex: its call is the
+        // call of P1-3, or of nothing callable. Which of the two a vertex
+        // is must not turn on which call of it is placed first (G3), so a
+        // vertex P1-1 wrote on stays one P1-1 writes on (`fn_by_use`).
         let callee = |this: &mut Self, env: &HashMap<Tv, V>, op: &Op| {
             let Op::Callee { tv, arity, children, site } = op else {
                 return;
             };
-            if this.g.kind(env[tv]) != Kind::Type {
+            let v = this.g.find(env[tv]);
+            if this.g.kind(v) != Kind::Type {
                 return;
             }
-            for (position, child) in children {
-                this.g.set_child(env[tv], position.clone(), env[child]);
+            let by_use = this.fn_by_use.iter().any(|u| this.g.find(*u) == v);
+            if this.g.is_written(v) && !by_use {
+                return;
             }
-            this.g.write_head(env[tv], Head::of(Ctor::Fn(*arity)), site.clone());
+            if !by_use {
+                this.fn_by_use.push(v);
+            }
+            for (position, child) in children {
+                this.g.set_child(v, position.clone(), env[child]);
+            }
+            this.g.write_head(v, Head::of(Ctor::Fn(*arity)), site.clone());
         };
-        // First the vertices that stand alone and the heads P1-1 writes on
-        // them, so that no order of statements meets one without its head.
-        let mut written_early = Vec::new();
+        // First the vertices and what the text alone says of them — the
+        // heads it writes, the types written for patterns (S1) — and then
+        // the heads P1-1 writes, so that no order of statements meets a
+        // callee without its head, or reads a vertex as having no written
+        // head before the text has written it (G3).
+        let placeable = |env: &HashMap<Tv, V>, spec: &Spec| match &spec.shape {
+            Shape::Plain | Shape::Ty(_) => true,
+            Shape::Head(_, children) => children.iter().all(|(_, child)| env.contains_key(child)),
+            Shape::ChildOf(parent, _) => env.contains_key(parent),
+            Shape::Lambda(_) => false,
+        };
+        let mut early = Vec::new();
         for (op, _) in part() {
-            match op {
-                Op::Vertex(spec) if matches!(spec.shape, Shape::Plain | Shape::Ty(_)) => {
-                    self.place(spec, env, chain)
-                }
-                Op::Callee { tv, .. } if env.contains_key(tv) => {
-                    callee(self, env, op);
-                    written_early.push(op as *const Op);
-                }
-                _ => {}
+            if let Op::Vertex(spec) = op
+                && placeable(env, spec)
+            {
+                self.place(spec, env, chain);
+            }
+        }
+        for (op, _) in part() {
+            if let Op::Same { a, b } = op
+                && env.contains_key(a)
+                && env.contains_key(b)
+            {
+                self.g.merge(env[a], env[b]);
+                early.push(op as *const Op);
+            }
+        }
+        for (op, _) in part() {
+            if let Op::Callee { tv, .. } = op
+                && env.contains_key(tv)
+            {
+                callee(self, env, op);
+                early.push(op as *const Op);
             }
         }
         for (op, _) in part() {
             match op {
                 Op::Vertex(spec) => self.place(spec, env, chain),
-                Op::Callee { .. } if written_early.contains(&(op as *const Op)) => {}
+                Op::Callee { .. } | Op::Same { .. } if early.contains(&(op as *const Op)) => {}
                 Op::Callee { .. } => callee(self, env, op),
                 Op::Same { a, b } => self.g.merge(env[a], env[b]),
                 Op::Connect { arg, target, site, conversions } => {
@@ -386,6 +423,9 @@ impl Solver<'_> {
         let lowered = self.lowered;
         let closure = self.closures[id.0 as usize].clone();
         let body = &lowered.bodies[closure.body.0 as usize];
+        // P3, P1-2: each argument is connected to the parameter at its
+        // place. A call of another number of arguments connects to no
+        // instance: not assignable, at the call (R1).
         if body.params.len() != args.len() {
             self.reject(Cause::NotAssignable, [site.clone()], [body.site.clone()]);
             return;
@@ -479,6 +519,7 @@ impl Solver<'_> {
             return;
         };
         if param {
+            // T2-1: only `!` is below `!`.
             let Head::Of { ctor: c2, index: i2 } = &b else {
                 return self.not_assignable(lower, upper, site, context);
             };
@@ -500,11 +541,18 @@ impl Solver<'_> {
             }
             let exact_or_coerced = c1 == c2
                 && match (c1, i1, i2) {
+                    // B1-1 `(&mut T) -> &T`.
                     (Ctor::Ref, Index::Ref(x), Index::Ref(y)) => x <= y,
+                    // B1-2: a record to a subset of its fields; an `enum`
+                    // or a variant `Error` to a superset of its variants; a
+                    // scheme to a superset of its closures.
                     (Ctor::Record, Index::Names(x), Index::Names(y)) => y.is_subset(x),
                     (_, Index::Names(x), Index::Names(y)) => x.is_subset(y),
+                    (_, Index::Closures(x), Index::Closures(y)) => x.is_subset(y),
                     _ => i1 == i2,
                 };
+            // B8-2: whether the exact match or the coercion holds is
+            // checked here, once both are decided.
             if !exact_or_coerced {
                 return self.not_assignable(lower, upper, site, context);
             }
@@ -512,6 +560,9 @@ impl Solver<'_> {
                 return self.through_slice_signature(lower, upper, n, *kind, site, context);
             }
         }
+        // S8: at each position the two heads have in common, by the
+        // variance the position has in the upper head (T4) — a target
+        // connection of the children, or one vertex of the two.
         let shared: Vec<Position> =
             a.positions().into_iter().filter(|k| b.positions().contains(k)).collect();
         for position in shared {
@@ -582,11 +633,16 @@ impl Solver<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn call_signature(&mut self, sig: &Sig, args: &[V], result: V, site: &Site, scope: ScopeId, context: Context) {
+        // B7-2: a signature of another number of parameters is assignable
+        // from no extension of the arguments. As the one candidate of its
+        // name it is the one alternative, and false (R1).
         if sig.params.len() != args.len() {
             self.reject(Cause::NoAlternative, [site.clone()], [sig.text.clone()]);
             return;
         }
         let mut env = TyEnv::of(sig);
+        // B8-1, B8-2: each argument to its parameter; B8-3: the result of
+        // the signature to the call expression.
         for (i, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
             let param_site: Site = format!("parameter {i} of {}", sig.name).into();
             let param = self.build_ty(ty, &mut env, scope, &param_site);
@@ -624,16 +680,9 @@ impl Solver<'_> {
         let site = rule.site().clone();
         match (rule, eval) {
             (_, Eval::Blocked | Eval::Open) => unreachable!("an unsettled rule is not applied"),
-            // S4: a rule that failed on an input records nothing, and what
-            // it would have given a lower bound has a failed input in
-            // turn: it is not decided as if nothing had been passed.
-            (rule, Eval::Absorb) => {
-                let target = match &rule {
-                    Rule::Connect { param, .. } => Some(*param),
-                    other => other.result(),
-                };
-                self.failed.extend(target);
-            }
+            // S4: a rule one of whose input properties failed is absorbed: it
+            // rejects nothing and records nothing.
+            (_, Eval::Absorb) => {}
             (rule, Eval::Reject(cause, because)) => {
                 let on_rigid = match &rule {
                     Rule::Convert { arg, .. } => named_call && self.on_rigid(*arg),
@@ -651,6 +700,10 @@ impl Solver<'_> {
                     None => self.reject(cause, [site], because),
                 }
             }
+            // B8-2, the ordered alternatives: an exact match or a coercion
+            // can hold — the argument goes under the parameter, through the
+            // slice signature where B1-1 is that one, and S8 follows — or it
+            // cannot, and the conversion of B2 is looked for.
             (Rule::Grade { arg, param, site }, Eval::Grade(chosen)) => match chosen.into_inner() {
                 GradeAlt::Direct(slices) => {
                     for (a, p, n) in slices {
@@ -762,6 +815,8 @@ impl Solver<'_> {
                 }
             }
             (Rule::Apply { callee, args, result, site }, Eval::Apply(chosen)) => match chosen.into_inner() {
+                // P1-3: the call is one of the single signature the head
+                // writes (B8), which takes that many arguments and no other.
                 CalleeAlt::Signature(n) if n != args.len() => {
                     let callee_site = self.g.site(callee);
                     self.reject(Cause::NotAssignable, [site], [callee_site]);
@@ -795,13 +850,18 @@ impl Solver<'_> {
                     self.call_closure(closure, &args, result, &site, context);
                 }
             }
+            // B5: `Result<a vertex without a head, T>` is passed to the
+            // return of the body (B3-2).
             (Rule::Try { error, ret, site, scope }, Eval::Try(chosen)) => {
                 let passed = match chosen.into_inner() {
+                    // B5-1: the `Error` of the one variant `N(x)`.
                     TryAlt::Named(name) => {
                         let head = Head::names(Ctor::VariantError, [name.clone()]);
                         self.written_vertex(head, vec![(Position::Payload(name), error)], scope, &site)
                     }
+                    // B5-2: `x` itself.
                     TryAlt::Variant => error,
+                    // B5-3: the unnamed `Error<x>`.
                     TryAlt::Anonymous => {
                         let head = Head::of(Ctor::AnonError);
                         self.written_vertex(head, vec![(Position::Elem, error)], scope, &site)

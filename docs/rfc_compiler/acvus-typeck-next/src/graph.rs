@@ -360,7 +360,9 @@ impl Graph {
         self.vertex_mut(v).kind = Kind::Type;
     }
 
-    /// S2: `a` is a general lower bound of `b`.
+    /// S2: `a` is a general lower bound of `b`. The two are of one
+    /// lower-bound class from here on (S2-1); the order of their decisions
+    /// (S2-2) is read where `b` is decided (S6).
     pub fn record_lower(&mut self, a: V, b: V, site: Site) {
         let (a, b) = (self.find(a), self.find(b));
         if a != b {
@@ -372,7 +374,8 @@ impl Graph {
         self.union_classes(a, b);
     }
 
-    /// §1.2: `p` is a parameter upper bound of `a` (no constructor sharing).
+    /// §1.2, S2: `p` is a parameter upper bound of `a`; the two stay of
+    /// two lower-bound classes.
     pub fn record_param_upper(&mut self, a: V, p: V, site: Site) {
         let p = self.find(p);
         self.assert_reads_no_upper(a, "a parameter upper bound");
@@ -464,6 +467,8 @@ impl Graph {
         }
     }
 
+    /// T5: the domain of a vertex is the intersection of the domains
+    /// registered on it, and an empty one is rejected at the vertex.
     fn check_domain(&mut self, v: V) {
         let domains = &self.vertex(v).domains;
         let empty = domains

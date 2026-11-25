@@ -52,6 +52,7 @@ Item: Item = {
     <l:@L> "context" <name:Ident> ":" <ty:Type> ";" <r:@R> => Item::Context { name, ty, text: text(src, l, r) },
     <l:@L> "impl" <generics:Generics> <target:Type> <wheres:Where?> <r:@R> "{" <methods:Function*> "}" => Item::Impl {
         generics: generics.0,
+        brands: generics.1,
         target,
         wheres: wheres.unwrap_or_default(),
         methods,
@@ -258,7 +259,9 @@ Primary: (usize, Expr) = {
     <l:@L> "@" <name:Ident> <r:@R> => node(src, l, r, ExprKind::Context(name)),
     <l:@L> "(" <mut items:Comma<Expr>> ")" <r:@R> => match items.len() {
         0 => node(src, l, r, ExprKind::Unit),
-        1 => items.remove(0),
+        // A parenthesized expression is that expression; what stands on it
+        // — a call, a field — names its text from the parenthesis.
+        1 => (l, items.remove(0).1),
         _ => node(src, l, r, ExprKind::Tuple(items.into_iter().map(|e| e.1).collect())),
     },
     <l:@L> "[" <elem:Expr> ";" <n:Length> "]" <r:@R> => node(src, l, r, ExprKind::Repeat(Box::new(elem.1), n)),

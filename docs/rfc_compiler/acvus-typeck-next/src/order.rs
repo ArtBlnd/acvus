@@ -156,17 +156,23 @@ pub enum Index {
 }
 
 impl Index {
+    /// T1, the column of joins: two indices of one constructor.
     fn join(&self, other: &Index) -> Index {
         match (self, other) {
+            // A reference: shared if either is.
             (Index::Ref(a), Index::Ref(b)) => Index::Ref(*a.max(b)),
+            // A record, an `enum`, a variant `Error`: the union of names.
             (Index::Names(a), Index::Names(b)) => Index::Names(a.union(b).cloned().collect()),
+            // A scheme: the union of closures.
             (Index::Closures(a), Index::Closures(b)) => {
                 Index::Closures(a.union(b).copied().collect())
             }
+            // Every other constructor: the one index.
             _ => Index::Unit,
         }
     }
 
+    /// T1, the column of orders.
     fn leq(&self, other: &Index) -> bool {
         match (self, other) {
             (Index::Ref(a), Index::Ref(b)) => a <= b,
@@ -243,7 +249,10 @@ impl Head {
     /// T2: the least upper bound, `None` where the two have no upper bound.
     pub fn join(&self, other: &Head) -> Option<Head> {
         match (self, other) {
+            // T2-1: `!` joined with a head is that head.
             (Head::Bottom, head) | (head, Head::Bottom) => Some(head.clone()),
+            // T2-2: heads of one constructor join by its index (T1); heads
+            // of two constructors have no upper bound.
             (Head::Of { ctor: c1, index: i1 }, Head::Of { ctor: c2, index: i2 }) => {
                 (c1 == c2).then(|| Head::Of { ctor: c1.clone(), index: i1.join(i2) })
             }
@@ -257,6 +266,8 @@ impl Head {
         heads.into_iter().try_fold(Head::Bottom, |acc, head| acc.join(head))
     }
 
+    /// T2: `!` is below every head (T2-1); two other heads are ordered
+    /// where they are of one constructor, by its index (T2-2).
     pub fn leq(&self, other: &Head) -> bool {
         match (self, other) {
             (Head::Bottom, _) => true,
@@ -298,13 +309,19 @@ impl Head {
         }
     }
 
-    /// T4.
+    /// T4: the variance of every child position of the head.
     pub fn variance(&self) -> Variance {
         match self {
+            // Invariant: the target of `&mut`; every parameter and the
+            // result of `Fn`; every position of a `struct` and of an
+            // external type, brand positions included.
             Head::Of { ctor: Ctor::Ref, index: Index::Ref(RefKind::Mut) } => Variance::Invariant,
             Head::Of { ctor: Ctor::Fn(_) | Ctor::Struct { .. } | Ctor::Extern { .. }, .. } => {
                 Variance::Invariant
             }
+            // Covariant: `&`, tuples, arrays, slices, `Option`, `Result`,
+            // both kinds of `Error`, `enum`s and records. (The heads left
+            // have no position.)
             _ => Variance::Covariant,
         }
     }
@@ -366,12 +383,17 @@ pub enum Domain {
 }
 
 impl Domain {
+    /// T5, the column of admitted heads.
     pub fn admits(&self, head: &Head, scopes: &Scopes) -> bool {
         match (self, head.ctor()) {
+            // The integer types that can hold the value of the literal.
             (Domain::IntLit(value), Some(Ctor::Scalar(scalar))) => scalar
                 .integer_range()
                 .is_some_and(|(low, high)| (low..=high).contains(value)),
+            // The floating-point types.
             (Domain::FloatLit, Some(Ctor::Scalar(scalar))) => Scalar::FLOATS.contains(scalar),
+            // The brands made in the scopes that contain the scope of the
+            // vertex (T6-1, T6-3).
             (Domain::Brand(scope), Some(Ctor::Brand(brand))) => {
                 scopes.contains(scopes.scope_of(*brand), *scope)
             }
@@ -381,6 +403,7 @@ impl Domain {
         }
     }
 
+    /// T5, the column of default types; a brand domain has none.
     pub fn default_head(&self) -> Option<Head> {
         match self {
             Domain::IntLit(_) => Some(Head::scalar(Scalar::I32)),
@@ -389,7 +412,8 @@ impl Domain {
         }
     }
 
-    /// Whether two registered domains can share a head at all.
+    /// T5: whether the intersection of two registered domains holds a
+    /// head at all; where it holds none the vertex is rejected.
     pub fn meets(&self, other: &Domain, scopes: &Scopes) -> bool {
         match (self, other) {
             (Domain::Brand(a), Domain::Brand(b)) => scopes.join(*a, *b).is_some(),

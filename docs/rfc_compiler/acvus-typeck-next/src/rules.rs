@@ -289,11 +289,15 @@ impl Solver<'_> {
         self.decls.candidates(name).into_iter().chain(local).collect()
     }
 
-    /// P7-1: the candidates for a call with these arguments. For a rigid
-    /// type parameter — as P9-1 lets a requirement name it: `T`, `&T`,
-    /// `&mut T` — they are the `where` signatures of the declaration and
-    /// no other; the declared functions of the name do not stand beside
-    /// them.
+    /// P7-1: "the candidates for that type are the `where` signatures of
+    /// the declaration alone". Read against the programs that must pass:
+    /// for a call on a rigid type parameter — as P9-1 lets a requirement
+    /// name it: `T`, `&T`, `&mut T` — the `where` signatures of the name
+    /// are the candidates, and the declared functions of that name do not
+    /// stand beside them (`show<U>(&U)` beside `where show(&T)` would tie,
+    /// B7-3); a name the `where` clause does not have keeps its declared
+    /// candidates (`Some(x)`, a struct value of `x`), or no body could
+    /// pass a value of the type on.
     fn candidates_for(&self, reader: &Reader, name: &str, args: &[V]) -> (Vec<Rc<Sig>>, bool) {
         let declares_rigid =
             self.lowered.signatures.iter().any(|(sig, _, _)| !(sig.generics.is_empty() && sig.brands.is_empty()));
@@ -607,6 +611,9 @@ impl Solver<'_> {
                 })
                 .collect()
         };
+        // B7-1: each candidate reads the constructors and the domains of
+        // the argument at the positions its parameters write; B7-2: it is
+        // true where some extension of them is assignable.
         let by_ctor = graded(false, &mut absorbed);
         if absorbed {
             return Eval::Absorb;
@@ -642,6 +649,7 @@ impl Solver<'_> {
                     Err(_) => Eval::Open,
                 };
             }
+            // R1: every candidate is false — all of them are the cause.
             Choice::NoneTrue => return Eval::Reject(Cause::NoAlternative, texts(&candidates)),
             Choice::Several(live) => live,
         };
@@ -796,27 +804,32 @@ impl Solver<'_> {
                 }
             }
             Rule::Select { name, args, .. } => self.select(reader, name, args),
-            Rule::Receiver { name, receiver, args, .. } => {
-                let candidates: Vec<Rc<Sig>> = self
-                    .candidates_for(reader, name, &[*receiver])
-                    .0
-                    .into_iter()
-                    .filter(|s| s.params.len() == args.len() + 1)
+            // B6, the column of the receiver: the heads of the first
+            // parameters of the candidates.
+            Rule::Receiver { name, receiver, .. } => {
+                let candidates = self.candidates_for(reader, name, &[*receiver]).0;
+                let firsts: Vec<Option<Head>> = candidates
+                    .iter()
+                    .filter_map(|s| s.params.first().map(|first| self.sig_head(s, first)))
                     .collect();
-                let firsts: Vec<Option<Head>> =
-                    candidates.iter().map(|s| self.sig_head(s, &s.params[0])).collect();
                 let as_is = match reader.ctor(*receiver) {
                     None => return unsettled(),
                     Some(ClassCtor::Conflict) => return Eval::Absorb,
-                    // A first parameter that writes no constructor — a type
-                    // parameter, `_` — has none for `x` to differ from.
+                    // "`x` as it is", with a constructor: it is the first
+                    // parameter's. A first parameter that writes no
+                    // constructor — a type parameter, `_` — has none for
+                    // `x` to differ from.
                     Some(ClassCtor::Has(c)) => {
                         firsts.iter().any(|h| h.as_ref().is_none_or(|h| h.ctor() == Some(&c)))
                     }
+                    // "`x` as it is", without one: the first parameter is
+                    // no reference.
                     Some(ClassCtor::Absent) => {
                         firsts.iter().any(|h| h.as_ref().and_then(Head::ctor) != Some(&Ctor::Ref))
                     }
                 };
+                // The other alternatives, in their order: the reference
+                // added is exactly the head of the first parameter.
                 let adds = |kind: RefKind| Truth::of(firsts.contains(&Some(Head::reference(kind))));
                 let alternatives = [
                     (None, Truth::of(as_is)),
@@ -825,12 +838,17 @@ impl Solver<'_> {
                 ];
                 match choice::ordered(alternatives) {
                     Choice::Chosen(chosen) => Eval::Receiver(chosen),
+                    // No alternative is true: rejected at the call, for
+                    // every alternative (R1).
                     _ => Eval::Reject(
                         Cause::NoAlternative,
                         candidates.iter().map(|s| s.text.clone()).collect(),
                     ),
                 }
             }
+            // B6, the column of the field: `x` as it is where its
+            // constructor is no reference, or it has none; `*x` where it
+            // is one, and then the same of the target.
             Rule::Field { object, .. } => {
                 let mut at = *object;
                 loop {
@@ -882,6 +900,10 @@ impl Solver<'_> {
                 let alternatives = signature.into_iter().chain(written).chain([scheme]);
                 match choice::ordered(alternatives) {
                     Choice::Chosen(chosen) => Eval::Apply(chosen),
+                    // P1-3 and P3 name the callees there are: a vertex
+                    // with the head `Fn`, and a scheme. A value of another
+                    // constructor, or of none where P1-1 gives it no head,
+                    // is neither: rejected at the call (R1).
                     _ => {
                         // That the callee is no type vertex is read once no
                         // pending rule can still make it one.
@@ -909,12 +931,16 @@ impl Solver<'_> {
                     }
                     Some(ClassCtor::Has(ctor)) => ctor,
                 };
+                // B5-1: a named type `N` — an `enum`, a `struct`, an
+                // external type.
                 let named = match &ctor {
                     Ctor::Enum(name) | Ctor::Struct { name, .. } | Ctor::Extern { name, .. } => {
                         Some((TryAlt::Named(name.clone()), Truth::True))
                     }
                     _ => None,
                 };
+                // B5-2: a variant `Error`; B5-3: every other constructor
+                // is a type without a name.
                 let variant = ctor == Ctor::VariantError;
                 let alternatives = named
                     .into_iter()
@@ -924,6 +950,7 @@ impl Solver<'_> {
                 };
                 Eval::Try(chosen)
             }
+            // P10: the requirement is over the decided type arguments.
             Rule::Requirement { args, .. } => {
                 let full: Vec<Option<bool>> = args.iter().map(|a| reader.full(*a)).collect();
                 if full.contains(&None) {

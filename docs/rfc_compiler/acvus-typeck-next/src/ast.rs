@@ -77,7 +77,14 @@ pub enum Item {
     Enum { name: String, variants: Vec<(String, Option<Ty>)> },
     Context { name: String, ty: Ty, text: Rc<str> },
     Fn(FnDecl),
-    Impl { generics: Vec<String>, target: Ty, wheres: Vec<Req>, methods: Vec<FnDecl>, text: Rc<str> },
+    Impl {
+        generics: Vec<String>,
+        brands: Vec<String>,
+        target: Ty,
+        wheres: Vec<Req>,
+        methods: Vec<FnDecl>,
+        text: Rc<str>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]

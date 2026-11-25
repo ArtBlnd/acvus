@@ -302,9 +302,6 @@ pub struct Solver<'a> {
     /// B1-1, B8-2: the references a grade settled to go through the slice
     /// signature — argument and parameter — with the array's length.
     pub slices: HashMap<(V, V), u64>,
-    /// S4: the vertices a failed rule would have recorded a lower bound
-    /// on.
-    pub failed: Vec<V>,
     /// P3: every instance made.
     pub instances: Vec<Instance>,
     /// What an instance of each lambda body may instantiate in turn.
@@ -317,6 +314,9 @@ pub struct Solver<'a> {
     pub placings: Vec<ClosureId>,
     /// P1-2: a closure is instantiated once for one `Fn` upper bound.
     pub instantiated: HashSet<(ClosureId, V)>,
+    /// P1-1: the type vertices that had no written head when a call of
+    /// them was placed, and so have the head `Fn` by that use.
+    pub fn_by_use: Vec<V>,
     /// P10: each requirement checked — once — with the places it stands.
     pub requirements: HashMap<Rc<Requirement>, Checked>,
     /// P10: the requirements whose check failed.
@@ -385,7 +385,6 @@ impl<'a> Solver<'a> {
             schedule,
             env: HashMap::new(),
             slices: HashMap::new(),
-            failed: Vec::new(),
             instances: Vec::new(),
             placed: {
                 let kinds = lowered.kinds();
@@ -394,6 +393,7 @@ impl<'a> Solver<'a> {
             calls: BTreeSet::new(),
             placings: Vec::new(),
             instantiated: HashSet::new(),
+            fn_by_use: Vec::new(),
             requirements: HashMap::new(),
             unmet: HashSet::new(),
             occurs: HashSet::new(),
@@ -663,6 +663,10 @@ impl<'a> Solver<'a> {
     /// already: one more source would make the constructor a conflict
     /// (S3-1), and G2 lets it be read once.
     pub fn ctor_deps(&self, effects: &Effects, class: V) -> Vec<(Node, DepKind)> {
+        // S5-3: the dependencies are there "while C is empty".
+        if self.g.has_ctor_source(class) {
+            return Vec::new();
+        }
         let mut deps = Vec::new();
         for member in self.g.class_members(class) {
             deps.extend(
@@ -733,6 +737,14 @@ impl<'a> Solver<'a> {
         edges.into_iter().map(|e| e.site.clone()).collect()
     }
 
+    /// R1, "every lower bound": what the general lower bounds of a vertex
+    /// came from, and its `as _` operands — the decision of each is a
+    /// lower head of stage 1 as a lower bound's is (B4).
+    fn lower_sites(&self, data: &crate::graph::Vertex) -> Vec<Site> {
+        let operands = data.as_operands.iter().map(|operand| self.g.site(*operand));
+        data.lowers.iter().map(|e| e.site.clone()).chain(operands).collect()
+    }
+
     /// S7: the vertices `v` takes its head from, by one height-preserving
     /// edge — its general lower bounds, its `as _` operands and, where its
     /// lower bounds join to `!` or it has none, its parameter upper bounds.
@@ -796,7 +808,9 @@ impl<'a> Solver<'a> {
         let data = self.g.vertex(v).clone();
         let at = [self.g.site(v)];
         let mut lower_heads = Vec::new();
-        let mut absorbed = self.failed.iter().any(|f| self.g.find(*f) == v);
+        // S5-2, S4: the decision of a child vertex depends on that of the
+        // vertex above it, and fails with it.
+        let mut absorbed = data.parents.iter().any(|p| matches!(self.g.decision(*p), Some(Decision::Rejected)));
         let lowers = data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied());
         for lower in lowers.filter(|a| self.g.find(*a) != v) {
             match self.g.decision(lower) {
@@ -806,7 +820,7 @@ impl<'a> Solver<'a> {
         }
         let written_sites = || data.written.iter().map(|(_, s)| s.clone());
         let domain_sites = || data.domains.iter().map(|(_, s)| s.clone());
-        let lower_sites = self.sites(&data.lowers);
+        let lower_sites = self.lower_sites(&data);
         let decision = if absorbed {
             // S4: a failed input is absorbed without a new rejection.
             Decision::Rejected
@@ -877,7 +891,7 @@ impl<'a> Solver<'a> {
     fn decide_unwritten(&mut self, v: V, data: &crate::graph::Vertex, lower_heads: &[Head]) -> Decision {
         let at = [self.g.site(v)];
         let domain_sites = || data.domains.iter().map(|(_, s)| s.clone());
-        let lower_sites = self.sites(&data.lowers);
+        let lower_sites = self.lower_sites(data);
         // Stage 1.
         let Some(join) = Head::join_all(lower_heads) else {
             self.reject(Cause::HeadConflict, at, lower_sites);
@@ -921,6 +935,41 @@ impl<'a> Solver<'a> {
                 Decision::Rejected
             }
         }
+    }
+
+    /// S9-1, EXPERIMENT: components of decisions that wait for one another
+    /// as bounds alone, merged as soon as they are there.
+    fn merge_bounds(&mut self, effects: &Effects) -> bool {
+        let vertices: Vec<V> = self.g.vertices().filter(|v| self.g.decision(*v).is_none()).collect();
+        let index: HashMap<V, usize> = vertices.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+        let mut successors = vec![Vec::new(); vertices.len()];
+        for (i, v) in vertices.iter().enumerate() {
+            let data = self.g.vertex(*v);
+            for edge in &data.lowers {
+                if let Some(j) = index.get(&self.g.find(edge.other)).filter(|j| **j != i) {
+                    successors[i].push(*j);
+                }
+            }
+            if data.written.is_empty() && self.lowers_are_bottom(effects, *v) {
+                for edge in &data.uppers {
+                    let upper = self.g.find(edge.other);
+                    if let Some(j) = index.get(&upper).filter(|j| **j != i && !self.g.is_written(upper)) {
+                        successors[i].push(*j);
+                    }
+                }
+            }
+        }
+        let mut merged = false;
+        for component in crate::quotient::components(&successors) {
+            if component.len() < 2 {
+                continue;
+            }
+            for other in &component[1..] {
+                self.g.merge(vertices[component[0]], vertices[*other]);
+            }
+            merged = true;
+        }
+        merged
     }
 
     /// S4-3.
@@ -1008,13 +1057,17 @@ impl<'a> Solver<'a> {
             self.absorb_faults();
             let (effects, tainted) = self.effects();
             let (effects, tainted) = self.narrowed(effects, tainted);
+            if self.merge_bounds(&effects) {
+                self.left = Left::default();
+                continue;
+            }
             let mut steps = Vec::new();
             let mut blocked: HashMap<usize, Blocked> = HashMap::new();
             let mut missing = Vec::new();
             let ids: Vec<usize> = self.pending().map(|(i, _)| i).collect();
 
             for id in ids {
-                if let Some(target) = self.connection_target(id) {
+                if let Some(target) = self.connection_target(id).filter(|_| false) {
                     // G2: which relation a target connection records is
                     // not taken back, so whether the target has a written
                     // head is read once no pending rule can still merge it
@@ -1055,6 +1108,7 @@ impl<'a> Solver<'a> {
                     .iter()
                     .flat_map(|v| self.recorders(&effects, *v, can::MERGE))
                     .filter(|other| *other != id)
+                    .filter(|_| false)
                     .collect();
                 match eval {
                     Eval::Blocked => {

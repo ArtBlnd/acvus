@@ -151,11 +151,11 @@ fn rigid_names(solver: &Solver, v: V, seen: &mut Vec<V>, out: &mut Vec<String>) 
 ///
 /// `taken`: the type parameters the declaration writes; a new parameter
 /// is none of them.
-fn ty_of(solver: &Solver, v: V, taken: &[String], params: &mut HashMap<V, String>) -> Ty {
+fn ty_of(solver: &Solver, v: V, own: &str, taken: &[String], params: &mut HashMap<V, String>) -> Ty {
     let v = solver.g.find(v);
     let data = solver.g.vertex(v);
     let child = |k: Position, params: &mut HashMap<V, String>| match solver.g.existing_child(v, &k) {
-        Some(c) => Box::new(ty_of(solver, c, taken, params)),
+        Some(c) => Box::new(ty_of(solver, c, own, taken, params)),
         None => Box::new(Ty::Infer),
     };
     let fresh = |params: &mut HashMap<V, String>| {
@@ -216,7 +216,7 @@ fn ty_of(solver: &Solver, v: V, taken: &[String], params: &mut HashMap<V, String
             let brand = |position: Position| {
                 let brand = solver.g.existing_child(v, &position)?;
                 match head_of(solver, brand)?.ctor()? {
-                    Ctor::Rigid(name) => Some(name.rsplit("::").next().unwrap_or(name).to_string()),
+                    Ctor::Rigid(name) => Some(name.strip_prefix(own).unwrap_or(name).to_string()),
                     _ => None,
                 }
             };
@@ -228,7 +228,7 @@ fn ty_of(solver: &Solver, v: V, taken: &[String], params: &mut HashMap<V, String
                 .collect();
             Ty::Named { name: name.clone(), args, brands }
         }
-        (Ctor::Rigid(name), _) => Ty::named(name.rsplit("::").next().unwrap_or(name)),
+        (Ctor::Rigid(name), _) => Ty::named(name.strip_prefix(own).unwrap_or(name)),
         _ => fresh(params),
     }
 }
@@ -508,15 +508,12 @@ pub fn check_with(src: &str, seed: Option<u64>) -> Result<Report, String> {
     let program: Program = crate::syntax::parse(src).map_err(|e| e.0)?;
     let (mut decls, rejections) = decl::collect(&program);
     let mut report = Report { rejections, ..Report::default() };
-    // B2: no conversion is on a recursive chain that deepens a type.
-    let conversions = crate::assign::conversions_of(&decls);
-    for i in crate::assign::deepening(&conversions) {
-        let text = conversions[i].sig.text.clone();
-        report.rejections.push(Rejection::new(crate::reject::Cause::Declaration, [text.clone()], [text]));
-    }
     let mut schedule = seed.map(Schedule::seeded).unwrap_or_default();
     let lower_error = |e: lower::LowerError| e.0;
 
+    // P7-2: the functions with `_`, a recursive group together (P5) and a
+    // called group before its caller, each from its declaration and body
+    // alone (P7).
     let functions = decls.functions.clone();
     let mut replaced = vec![false; functions.len()];
     for (group, recursive) in groups(&functions) {
@@ -532,25 +529,14 @@ pub fn check_with(src: &str, seed: Option<u64>) -> Result<Report, String> {
             let old = &decls.functions[*i].sig;
             let mut fresh = HashMap::new();
             let mut opened = Vec::new();
-            // R1: a `_` decided to a rigid type parameter of another
-            // function of the group makes of this declaration one that
-            // writes a type it does not declare. It is rejected there,
-            // once, and its `_` is left open.
+            // P7-3: a `_` is replaced by the type it is decided to — also
+            // where that is the rigid type parameter of another function
+            // of the group, which stays the constructor it is (P7-1).
             let function = &decls.functions[*i];
-            let own: Vec<String> =
-                function.rigid.iter().map(|p| lower::rigid_name(&function.sig.name, p)).collect();
-            let mut rigid = Vec::new();
-            for tv in params.iter().chain([result]) {
-                rigid_names(&solver, solver.env[tv], &mut Vec::new(), &mut rigid);
-            }
-            let foreign = solver.rejections.is_empty() && rigid.iter().any(|name| !own.contains(name));
-            if foreign {
-                let text = old.text.clone();
-                report.rejections.push(Rejection::new(crate::reject::Cause::Declaration, [text.clone()], [text]));
-            }
-            let solved = solver.rejections.is_empty() && !foreign;
+            let own = format!("'{}::", function.sig.name);
+            let solved = solver.rejections.is_empty();
             let mut replace = |declared: &Ty, tv: &crate::ir::Tv| match solved {
-                true => ty_of(&solver, solver.env[tv], &old.generics, &mut fresh),
+                true => ty_of(&solver, solver.env[tv], &own, &old.generics, &mut fresh),
                 // A rejected solve decided nothing to substitute: each `_`
                 // is left open as a parameter of its own.
                 false => open_infer(declared, &old.generics, &mut opened),
@@ -573,6 +559,9 @@ pub fn check_with(src: &str, seed: Option<u64>) -> Result<Report, String> {
             replaced[i] = true;
         }
     }
+    // P7-1: the body of a function without `_` is checked against its
+    // declared signature, its type parameters rigid; its calls of the
+    // functions above use their substituted signatures (P7-4).
     for (i, function) in decls.functions.iter().enumerate().filter(|(i, _)| !replaced[*i]) {
         let _ = i;
         let (lowered, scopes) =
