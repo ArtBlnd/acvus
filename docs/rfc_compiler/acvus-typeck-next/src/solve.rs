@@ -36,6 +36,7 @@ use crate::order::{ClosureId, Ctor, Head, Position, Scopes};
 use crate::reject::{Cause, Rejection};
 use crate::rules::{Eval, Rule};
 use crate::schedule::Schedule;
+use crate::trace::Event;
 
 /// §1.3: a lambda body with the vertices it captured.
 #[derive(Clone, Debug)]
@@ -324,7 +325,13 @@ impl<'a> Solver<'a> {
         A: IntoIterator<Item = Site>,
         B: IntoIterator<Item = Site>,
     {
-        self.rejections.insert(Rejection::new(cause, at, because));
+        let rejection = Rejection::new(cause, at, because);
+        self.g.log(|| Event::Rejected {
+            cause,
+            at: rejection.at.iter().map(|site| site.to_string()).collect(),
+            because: rejection.because.iter().map(|site| site.to_string()).collect(),
+        });
+        self.rejections.insert(rejection);
     }
 
     /// S7: whether `v` was found on a cycle, and so has no finite type.
@@ -486,16 +493,6 @@ impl<'a> Solver<'a> {
     fn lower_sites(&self, data: &crate::graph::Vertex) -> Vec<Site> {
         let operands = data.as_operands.iter().map(|operand| self.g.site(*operand));
         data.lowers.iter().map(|e| e.site.clone()).chain(operands).collect()
-    }
-
-    /// S7: the vertices `v` takes its head from, by one height-preserving
-    /// edge — its general lower bounds, its `as _` operands and, where its
-    /// lower bounds join to `!` or it has none, its parameter upper bounds.
-    pub fn propagates_into(&self, v: V) -> Vec<V> {
-        let data = self.g.vertex(v);
-        let lowers = data.lowers.iter().map(|e| e.other).chain(data.as_operands.iter().copied());
-        let uppers = data.param_uppers.iter().filter(|_| self.takes_from_uppers(v)).map(|e| e.other);
-        lowers.chain(uppers).map(|a| self.g.find(a)).collect()
     }
 
     /// S7: the lower bounds of `v` join to `!`, or it has none, and it has

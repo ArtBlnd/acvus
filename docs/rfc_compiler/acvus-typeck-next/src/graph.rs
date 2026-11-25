@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use crate::once::Once;
 use crate::order::{Ctor, Domain, Head, Position, ScopeId, Scopes};
+use crate::trace::Event;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct V(pub u32);
@@ -108,11 +109,56 @@ pub struct Graph {
     /// it was merged with since, and the children placed below it.
     own: Vec<(Option<Head>, BTreeMap<Position, V>)>,
     faults: Vec<Fault>,
+    /// The piece of text each vertex was made for.
+    origin: Vec<Site>,
+    /// What the solve does, in order, where a trace was asked for
+    /// (`trace`). The solver reads none of it.
+    pub trace: Option<Vec<Event>>,
 }
 
 impl Graph {
     pub fn new(scopes: Scopes) -> Self {
         Self { scopes, ..Self::default() }
+    }
+
+    /// Adds to the trace, where one is kept.
+    pub fn log<F>(&mut self, event: F)
+    where
+        F: FnOnce() -> Event,
+    {
+        if let Some(trace) = &mut self.trace {
+            trace.push(event());
+        }
+    }
+
+    /// The text `v` itself was made for, whatever it was merged with.
+    pub fn own_name(&self, v: V) -> String {
+        self.own_text_within(&self.origin[v.0 as usize], &mut vec![v])
+    }
+
+    /// `text` with each reference to a vertex written as that vertex's own
+    /// name.
+    pub fn own_text(&self, text: &str) -> String {
+        self.own_text_within(text, &mut Vec::new())
+    }
+
+    fn own_text_within(&self, text: &str, naming: &mut Vec<V>) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once(NAME_OPEN) {
+            let (id, after) = after.split_once(NAME_CLOSE).expect("a name reference is closed");
+            let v = V(id.parse().expect("a name reference holds a vertex"));
+            out.push_str(before);
+            if naming.contains(&v) {
+                out.push('\u{2026}');
+            } else {
+                naming.push(v);
+                out.push_str(&self.own_text_within(&self.origin[v.0 as usize], naming));
+                naming.pop();
+            }
+            rest = after;
+        }
+        out + rest
     }
 
     pub fn find(&self, v: V) -> V {
@@ -164,6 +210,8 @@ impl Graph {
         self.class.push(id);
         self.class_ctor.push(None);
         self.own.push((None, BTreeMap::new()));
+        self.origin.push(site.clone());
+        self.log(|| Event::Vertex { v: V(id), kind });
         self.data.push(Some(Vertex {
             kind,
             scope,
@@ -221,6 +269,7 @@ impl Graph {
             let Some(value) = self.class_ctor[self.class_of(v).0 as usize].clone() else {
                 continue;
             };
+            self.log(|| Event::Ctor { v, value: value.clone() });
             let _ = self.vertex_mut(v).ctor.set(value);
         }
     }
@@ -243,7 +292,9 @@ impl Graph {
     fn give_ctor(&mut self, class: V, value: ClassCtor) {
         for member in self.class_members(class) {
             // G2: a member that has its constructor keeps it.
-            let _ = self.vertex_mut(member).ctor.set(value.clone());
+            if self.vertex_mut(member).ctor.set(value.clone()).is_ok() {
+                self.log(|| Event::Ctor { v: member, value: value.clone() });
+            }
         }
     }
 
@@ -286,6 +337,7 @@ impl Graph {
     /// recorded on, before `v` is decided.
     pub fn write_head(&mut self, v: V, head: Head, site: Site) {
         self.assert_undecided(v, "a written head");
+        self.log(|| Event::Head { v, head: head.clone() });
         self.own[v.0 as usize].0.get_or_insert_with(|| head.clone());
         if let Some(ctor) = head.ctor() {
             self.add_ctor_source(v, ctor.clone());
@@ -304,6 +356,7 @@ impl Graph {
 
     pub fn register_domain(&mut self, v: V, domain: Domain, site: Site) {
         self.assert_undecided(v, "a domain");
+        self.log(|| Event::Domain { v, domain: domain.clone() });
         self.vertex_mut(v).domains.push((domain, site));
         self.check_domain(v);
     }
@@ -342,6 +395,7 @@ impl Graph {
     }
 
     fn attach(&mut self, parent: V, position: Position, child: V, site: Site) {
+        self.log(|| Event::Child { parent, position: position.clone(), child });
         self.own[parent.0 as usize].1.entry(position.clone()).or_insert(child);
         let (parent, child) = (self.find(parent), self.find(child));
         let scope = self.vertex(parent).scope;
@@ -391,6 +445,7 @@ impl Graph {
     /// lower-bound class from here on (S2-1); the order of their decisions
     /// (S2-2) is read where `b` is decided (S6).
     pub fn record_lower(&mut self, a: V, b: V, site: Site) {
+        self.log(|| Event::Lower { lower: a, upper: b });
         let (a, b) = (self.find(a), self.find(b));
         if a != b {
             self.assert_undecided(b, "a lower bound");
@@ -404,6 +459,7 @@ impl Graph {
     /// §1.2, S2: `p` is a parameter upper bound of `a`; the two stay of
     /// two lower-bound classes.
     pub fn record_param_upper(&mut self, a: V, p: V, site: Site) {
+        self.log(|| Event::ParamUpper { arg: a, upper: p });
         let p = self.find(p);
         self.assert_reads_no_upper(a, "a parameter upper bound");
         self.vertex_mut(a).param_uppers.push(Edge { other: p, site });
@@ -412,6 +468,7 @@ impl Graph {
     /// B4: `result` takes the decision of `operand` as a lower head and as
     /// a source of constructor, and gives nothing back.
     pub fn record_as(&mut self, operand: V, result: V) {
+        self.log(|| Event::As { operand, result });
         let operand = self.find(operand);
         self.assert_undecided(result, "an `as _` operand");
         self.vertex_mut(result).as_operands.push(operand);
@@ -428,10 +485,12 @@ impl Graph {
     pub fn merge(&mut self, a: V, b: V) {
         let mut work = vec![(a, b)];
         while let Some((a, b)) = work.pop() {
+            let (given_a, given_b) = (a, b);
             let (a, b) = (self.find(a), self.find(b));
             if a == b {
                 continue;
             }
+            self.log(|| Event::Same { a: given_a, b: given_b });
             self.union_classes(a, b);
             let from = self.data[b.0 as usize].take().expect("a representative holds its data");
             self.same[b.0 as usize] = a.0;
@@ -510,6 +569,7 @@ impl Graph {
     // ---- S4: settling properties ---------------------------------------
 
     pub fn decide(&mut self, v: V, decision: Decision) {
+        self.log(|| Event::Decided { v, decision: decision.clone() });
         self.vertex_mut(v)
             .decision
             .set(decision)
@@ -517,6 +577,7 @@ impl Graph {
     }
 
     pub fn settle_full(&mut self, v: V, ok: bool) {
+        self.log(|| Event::Full { v, ok });
         self.vertex_mut(v).full.set(ok).expect("G2: a full decision is settled once");
     }
 

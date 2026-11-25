@@ -139,11 +139,6 @@ impl Ctor {
     pub fn is_type(&self) -> bool {
         !matches!(self, Ctor::Scheme)
     }
-
-    /// B5: `enum`, `struct` and external types are the named types.
-    pub fn is_named(&self) -> bool {
-        matches!(self, Ctor::Enum(_) | Ctor::Struct { .. } | Ctor::Extern { .. })
-    }
 }
 
 /// T1: an element of the semilattice attached to a constructor.

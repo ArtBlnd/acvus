@@ -8,6 +8,7 @@ use crate::graph::{Decision, Site, V};
 use crate::reject::Cause;
 use crate::rules::Eval;
 use crate::solve::{Blocked, DepKind, Node, Prop, Reader, Solver};
+use crate::trace::Event;
 
 /// Tarjan's algorithm: the strongly connected components of a graph given
 /// by successor lists.
@@ -110,6 +111,9 @@ impl Solver<'_> {
     /// are the rejection, and what depends on them is absorbed (S4).
     pub fn reject_cycles(&mut self) {
         for (members, _) in self.cycles() {
+            if members.iter().any(|member| self.g.decision(*member).is_none()) {
+                self.g.log(|| Event::Judged { by: "S7", members: members.iter().map(|v| format!("{v:?}")).collect() });
+            }
             for member in &members {
                 if self.g.decision(*member).is_none() {
                     self.g.decide(*member, Decision::Rejected);
@@ -226,6 +230,7 @@ impl Solver<'_> {
         if !mergeable || one {
             return false;
         }
+        self.g.log(|| Event::Judged { by: "S9-1", members: vertices.iter().map(|v| format!("{v:?}")).collect() });
         for other in &vertices[1..] {
             self.g.merge(vertices[0], *other);
         }
@@ -250,6 +255,9 @@ impl Solver<'_> {
             }
         }
         let any = !settled.is_empty();
+        if any {
+            self.g.log(|| Event::Judged { by: "S9-2", members: settled.iter().map(|(id, _)| format!("#{id}")).collect() });
+        }
         for (id, eval) in settled {
             self.apply(id, eval);
         }
@@ -301,6 +309,14 @@ impl Solver<'_> {
                 Node::Ctor(_) => {}
             }
         }
+        let members = component.iter().map(|i| match nodes[*i] {
+            Node::Dec(v) => format!("decision of {v:?}"),
+            Node::Full(v) => format!("full decision of {v:?}"),
+            Node::Ctor(class) => format!("constructor of {class:?}"),
+            Node::Rule(id) => format!("#{id}"),
+        });
+        let members: Vec<String> = members.collect();
+        self.g.log(|| Event::Judged { by: if absorbed { "S9-3, absorbed (S4)" } else { "S9-3" }, members });
         if !absorbed {
             self.reject(Cause::Deadlock, sites.clone(), sites);
         }

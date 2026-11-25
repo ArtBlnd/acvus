@@ -19,10 +19,6 @@ impl<T> Once<T> {
         self.0.as_ref()
     }
 
-    pub fn is_set(&self) -> bool {
-        self.0.is_some()
-    }
-
     pub fn set(&mut self, value: T) -> Result<(), AlreadySet<T>> {
         if self.0.is_some() {
             return Err(AlreadySet(value));

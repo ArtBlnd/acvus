@@ -31,6 +31,8 @@
 //!   and the report; `reject`: §7.
 //! - `syntax` (a LALRPOP grammar), `ast`: the surface, which the definition
 //!   does not define.
+//! - `trace`: what a solve did, in order, for a reader; the `trace` binary
+//!   prints it.
 
 pub mod apply;
 pub mod assign;
@@ -50,6 +52,7 @@ pub mod rules;
 pub mod schedule;
 pub mod solve;
 pub mod syntax;
+pub mod trace;
 
-pub use check::{Report, check, check_with};
+pub use check::{Report, check, check_traced, check_with};
 pub use reject::{Cause, Rejection};

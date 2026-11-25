@@ -198,14 +198,6 @@ impl Solver<'_> {
         self.g.class_members(v).into_iter().any(open_type)
     }
 
-    /// Whether the class of `v` can still come to have the scheme as its
-    /// constructor: a class with a source of another constructor has that
-    /// one or is in conflict, whatever is added to it (S3-1, S3-2).
-    pub fn ctor_may_be_scheme(&self, v: V) -> bool {
-        let scheme = ClassCtor::Has(Ctor::Scheme);
-        self.g.ctor(v).is_none_or(|settled| *settled == scheme)
-    }
-
     /// Whether the decision of `v` can still be a set of closures: its
     /// written head is one, or it has none, it is no type vertex (§1.2:
     /// one holds types alone, and stays one), its class has not been

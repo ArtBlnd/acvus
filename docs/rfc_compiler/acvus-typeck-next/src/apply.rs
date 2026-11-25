@@ -12,6 +12,7 @@ use crate::order::{ClosureId, Ctor, Head, Index, Position, RefKind, ScopeId, Var
 use crate::reject::Cause;
 use crate::rules::{CalleeAlt, Eval, FieldAlt, GradeAlt, Rule, TryAlt};
 use crate::solve::{Active, Chain, Closure, Instance, Node, Pending, Requirement, Solver};
+use crate::trace::Event;
 
 /// The vertices a signature's type parameters stand for in one
 /// instantiation (§1.3).
@@ -49,6 +50,8 @@ impl Solver<'_> {
     fn spawn(&mut self, rule: Rule, context: Context) {
         let (chain, requirement) = context;
         let (named_call, boundary) = (self.in_named_call, self.boundary);
+        let id = self.rules.len();
+        self.g.log(|| Event::Pending { id, rule: format!("{rule:?}") });
         let pending = Pending { rule, chain: chain.clone(), requirement: requirement.clone(), named_call, boundary };
         self.rules.push(Some(pending));
     }
@@ -702,6 +705,7 @@ impl Solver<'_> {
 
     /// Records what rule `id` settled on. The rule stops being pending.
     pub fn apply(&mut self, id: usize, eval: Eval) {
+        self.g.log(|| Event::Applied { id, outcome: format!("{eval:?}") });
         let Pending { rule, chain, requirement, named_call, boundary } =
             self.rules[id].take().expect("only pending rules are applied");
         *self.settled.entry(Node::Rule(id)).or_default() += 1;

@@ -25,11 +25,22 @@ pub struct Report {
     pub signatures: BTreeMap<String, String>,
     /// G2: the most times any one property was settled or rule chose.
     pub most_settled: u32,
+    /// What each solve did, in order (`trace`), where it was asked for.
+    pub trace: Vec<String>,
 }
 
 impl Report {
     pub fn passes(&self) -> bool {
         self.rejections.is_empty()
+    }
+
+    /// Adds the trace of one solve, where it kept one.
+    fn traced(&mut self, solver: &Solver, what: &str) {
+        let Some(events) = &solver.g.trace else {
+            return;
+        };
+        self.trace.push(format!("==== {what}"));
+        self.trace.extend(crate::trace::render(&solver.g, events));
     }
 
     fn absorb(&mut self, solver: &Solver, lowered: &Lowered) {
@@ -478,8 +489,15 @@ fn groups(functions: &[Function]) -> Vec<(Vec<usize>, bool)> {
         .collect()
 }
 
-fn solve<'a>(decls: &'a Decls, lowered: &'a Lowered, scopes: Scopes, schedule: &Schedule) -> Solver<'a> {
+fn solve<'a>(
+    decls: &'a Decls,
+    lowered: &'a Lowered,
+    scopes: Scopes,
+    schedule: &Schedule,
+    traced: bool,
+) -> Solver<'a> {
     let mut solver = Solver::new(decls, lowered, scopes, schedule.clone());
+    solver.g.trace = traced.then(Vec::new);
     let mut env = HashMap::new();
     solver.replay(crate::ir::BodyId(0), false, &mut env, &Rc::new(Vec::new()));
     solver.env = env;
@@ -489,6 +507,16 @@ fn solve<'a>(decls: &'a Decls, lowered: &'a Lowered, scopes: Scopes, schedule: &
 
 /// Checks a program. `seed` picks one of the orders G3 leaves open.
 pub fn check_with(src: &str, seed: Option<u64>) -> Result<Report, String> {
+    run(src, seed, false)
+}
+
+/// Checks a program and keeps what each solve did, in order
+/// (`Report::trace`).
+pub fn check_traced(src: &str, seed: Option<u64>) -> Result<Report, String> {
+    run(src, seed, true)
+}
+
+fn run(src: &str, seed: Option<u64>, traced: bool) -> Result<Report, String> {
     let program: Program = crate::syntax::parse(src).map_err(|e| e.0)?;
     let (mut decls, rejections) = decl::collect(&program);
     let mut report = Report { rejections, ..Report::default() };
@@ -504,7 +532,9 @@ pub fn check_with(src: &str, seed: Option<u64>) -> Result<Report, String> {
         let members: Vec<&Function> = group.iter().map(|i| &decls.functions[*i]).collect();
         let (lowered, scopes) =
             lower::lower_functions(&decls, &members, recursive, &mut schedule).map_err(lower_error)?;
-        let solver = solve(&decls, &lowered, scopes, &schedule);
+        let solver = solve(&decls, &lowered, scopes, &schedule, traced);
+        let names: Vec<&str> = members.iter().map(|f| f.sig.name.as_str()).collect();
+        report.traced(&solver, &format!("the functions with `_` solved together (P7): {}", names.join(", ")));
         report.absorb(&solver, &lowered);
         // P7-3, P7-4: from here the functions are called by these
         // signatures.
@@ -550,11 +580,13 @@ pub fn check_with(src: &str, seed: Option<u64>) -> Result<Report, String> {
         let _ = i;
         let (lowered, scopes) =
             lower::lower_functions(&decls, &[function], false, &mut schedule).map_err(lower_error)?;
-        let solver = solve(&decls, &lowered, scopes, &schedule);
+        let solver = solve(&decls, &lowered, scopes, &schedule, traced);
+        report.traced(&solver, &format!("the body of {} against its signature", function.sig.name));
         report.absorb(&solver, &lowered);
     }
     let (lowered, scopes) = lower::lower_script(&decls, &program.script, &mut schedule).map_err(lower_error)?;
-    let solver = solve(&decls, &lowered, scopes, &schedule);
+    let solver = solve(&decls, &lowered, scopes, &schedule, traced);
+    report.traced(&solver, "the script");
     report.absorb(&solver, &lowered);
     report.rejections.sort();
     report.rejections.dedup();
