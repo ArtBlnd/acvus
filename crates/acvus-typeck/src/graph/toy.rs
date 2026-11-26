@@ -6,8 +6,8 @@
 //! exclusive or shared. The content of a part the solver makes is 100 plus
 //! its position.
 //!
-//! It has two labels. A relation with `Flow` says that the value of its
-//! source goes where the value of its target is expected. A relation with
+//! It has two labels. A labelled relation with `Flow` says that the value of its
+//! source goes where the value of its target is expected. A labelled relation with
 //! `Cast` says that its target is a new vertex with the value of its
 //! source.
 //!
@@ -28,10 +28,10 @@
 //! while a `Cast` from a vertex to itself is not accepted.
 //!
 //! A `Flow` between two values is handed down as follows.
-//! - Between two pairs: a relation between their parts at 0, and one between
+//! - Between two pairs: a labelled relation between their parts at 0, and one between
 //!   their parts at 1.
 //! - Between two boxes: their parts are the same.
-//! - From any reference to a shared reference: a relation between their
+//! - From any reference to a shared reference: a labelled relation between their
 //!   parts.
 //! - Between two exclusive references: their parts are the same.
 //! - From a shared reference to an exclusive one, and between two values of
@@ -45,12 +45,12 @@
 //! A vertex is decided as follows. Its contents are not looked at.
 //! - At the first level: with nothing to read, the next level is asked.
 //!   Otherwise it takes the join of the values it is the target of
-//!   relations from, of either label, which must be the value it is the same
+//!   labelled relations from, of either label, which must be the value it is the same
 //!   as where it is the same as one. Two equal values join to that value, an
 //!   exclusive and a shared reference join to a shared reference, and no
 //!   other two values join.
 //! - At the second level: with no `Flow` it is the source of, the next level
-//!   is asked. Otherwise it takes the value those relations go to, which
+//!   is asked. Otherwise it takes the value those labelled relations go to, which
 //!   must be one value.
 //! - At the last level it takes a unit.
 //!
@@ -87,8 +87,8 @@
 //! what they record, of their refusal, and what they give when stuck.
 
 use crate::domain::{
-    Answer, Ask, Bond, Decides, Declared, End, Fact, Handed, HandedDown, Input, Known, Last, Named,
-    Nature, Place, Record, Rules, Start, Step, Values, Verdict,
+    Answer, Ask, Decides, Declared, End, Fact, Handed, HandedDown, Input, Known, Last, Named,
+    Nature, Place, Record, Relation, Rules, Start, Step, Values, Verdict,
 };
 use crate::structure::pending::{Kinds, Table};
 
@@ -145,13 +145,13 @@ pub(crate) struct Toy;
 impl Declared for Toy {
     type Label = Label;
 
-    fn brings(bond: Bond<Label>, end: End) -> Kinds {
-        match (bond, end) {
-            (Bond::Relation(Flow), End::Source) => UPPER,
-            (Bond::Relation(Flow), End::Target) => LOWER,
-            (Bond::Relation(Cast), End::Source) => Kinds::NONE,
-            (Bond::Relation(Cast), End::Target) => CAST,
-            (Bond::Same, _) => SAME,
+    fn brings(relation: Relation<Label>, end: End) -> Kinds {
+        match (relation, end) {
+            (Relation::Labelled(Flow), End::Source) => UPPER,
+            (Relation::Labelled(Flow), End::Target) => LOWER,
+            (Relation::Labelled(Cast), End::Source) => Kinds::NONE,
+            (Relation::Labelled(Cast), End::Target) => CAST,
+            (Relation::Same, _) => SAME,
         }
     }
 
@@ -182,12 +182,12 @@ fn positions(value: &Value) -> u8 {
     }
 }
 
-/// The bond between the parts at `position` of two values.
-fn at(position: u8, bond: Bond<Label>) -> Handed<u8, Label> {
+/// The relation between the parts at `position` of two values.
+fn at(position: u8, relation: Relation<Label>) -> Handed<u8, Label> {
     Handed {
         source: position,
         target: position,
-        bond,
+        relation,
     }
 }
 
@@ -227,8 +227,8 @@ impl Values for Toy {
             }),
             // Whatever a box is brought, its part is the same as another.
             Value::Boxed => Table::new(|kind| if kind <= same { SAME } else { Kinds::NONE }),
-            // A shared reference is the source only of a relation to a shared
-            // reference, and the target only of relations between parts.
+            // A shared reference is the source only of a labelled relation to a shared
+            // reference, and the target only of labelled relations between parts.
             Value::Reference(Mode::Shared) => Table::new(|kind| {
                 if kind <= same {
                     Kinds::only(kind)
@@ -258,33 +258,38 @@ impl Values for Toy {
         })
     }
 
-    fn hand_down(&self, bond: Bond<Label>, source: &Value, target: &Value) -> HandedDown<Self> {
-        let flow = Bond::Relation(Flow);
-        let alike = match bond {
-            Bond::Relation(Flow) => {
+    fn hand_down(
+        &self,
+        relation: Relation<Label>,
+        source: &Value,
+        target: &Value,
+    ) -> HandedDown<Self> {
+        let flow = Relation::Labelled(Flow);
+        let alike = match relation {
+            Relation::Labelled(Flow) => {
                 return match (source, target) {
                     (Value::Unit, Value::Unit) | (Value::Number, Value::Number) => Ok(Vec::new()),
                     (Value::Pair, Value::Pair) => Ok(vec![at(0, flow), at(1, flow)]),
-                    (Value::Boxed, Value::Boxed) => Ok(vec![at(0, Bond::Same)]),
+                    (Value::Boxed, Value::Boxed) => Ok(vec![at(0, Relation::Same)]),
                     (Value::Reference(_), Value::Reference(Mode::Shared)) => Ok(vec![at(0, flow)]),
                     (Value::Reference(Mode::Exclusive), Value::Reference(Mode::Exclusive)) => {
-                        Ok(vec![at(0, Bond::Same)])
+                        Ok(vec![at(0, Relation::Same)])
                     }
                     _ => Err(format!(
                         "{source:?} does not go where {target:?} is expected"
                     )),
                 };
             }
-            Bond::Relation(Cast) => "cast to",
-            Bond::Same => "the same as",
+            Relation::Labelled(Cast) => "cast to",
+            Relation::Same => "the same as",
         };
         if source != target {
             return Err(format!("{source:?} is not {alike} {target:?}"));
         }
         Ok(match source {
             Value::Unit | Value::Number => Vec::new(),
-            Value::Pair => vec![at(0, bond), at(1, bond)],
-            Value::Boxed | Value::Reference(_) => vec![at(0, bond)],
+            Value::Pair => vec![at(0, relation), at(1, relation)],
+            Value::Boxed | Value::Reference(_) => vec![at(0, relation)],
         })
     }
 }
@@ -309,9 +314,11 @@ impl Decides for Toy {
             let wanted = inputs.iter().filter(|input| wanted(input));
             wanted.map(|input| *input.value).collect()
         };
-        let lower = of(|input| matches!(input.bond, Bond::Relation(_)) && input.end == End::Target);
-        let same = of(|input| matches!(input.bond, Bond::Same));
-        let upper = of(|input| matches!(input.bond, Bond::Relation(_)) && input.end == End::Source);
+        let lower =
+            of(|input| matches!(input.relation, Relation::Labelled(_)) && input.end == End::Target);
+        let same = of(|input| matches!(input.relation, Relation::Same));
+        let upper =
+            of(|input| matches!(input.relation, Relation::Labelled(_)) && input.end == End::Source);
         if level == 0 {
             let mut joined: Option<Value> = None;
             for value in lower {
@@ -534,7 +541,7 @@ impl Rules for Toy {
 #[cfg(test)]
 mod tests {
     use super::{Cast, Flow, Label, Mode, Toy, Value};
-    use crate::domain::{Bond, Declared, End, Handed, Values};
+    use crate::domain::{Declared, End, Handed, Relation, Values};
 
     const VALUES: [Value; 6] = [
         Value::Unit,
@@ -545,12 +552,12 @@ mod tests {
         Value::Reference(Mode::Shared),
     ];
 
-    /// What a bond handed down brings to each of the two parts is within
-    /// what the table at the position gives for what the bond above brought
+    /// What a relation handed down brings to each of the two parts is within
+    /// what the table at the position gives for what the relation above brought
     /// to each value.
     fn check(
         toy: &Toy,
-        above: Bond<Label>,
+        above: Relation<Label>,
         source: &Value,
         target: &Value,
         handed: &[Handed<u8, Label>],
@@ -561,9 +568,9 @@ mod tests {
                 (End::Target, target, part.target),
             ] {
                 let place = toy.position(value, &position);
-                let place = place.expect("a bond is handed down to a part the value has");
+                let place = place.expect("a relation is handed down to a part the value has");
                 let allowed = place.below.image(Toy::brings(above, end));
-                let brought = Toy::brings(part.bond, end);
+                let brought = Toy::brings(part.relation, end);
                 assert!(
                     brought.without(allowed).is_empty(),
                     "{above:?} from {source:?} to {target:?}, at {position} of the {end:?}"
@@ -578,9 +585,13 @@ mod tests {
         let mut handed_down = 0;
         for source in &VALUES {
             for target in &VALUES {
-                for bond in [Bond::Relation(Flow), Bond::Relation(Cast), Bond::Same] {
-                    if let Ok(handed) = toy.hand_down(bond, source, target) {
-                        check(&toy, bond, source, target, &handed);
+                for relation in [
+                    Relation::Labelled(Flow),
+                    Relation::Labelled(Cast),
+                    Relation::Same,
+                ] {
+                    if let Ok(handed) = toy.hand_down(relation, source, target) {
+                        check(&toy, relation, source, target, &handed);
                         handed_down += 1;
                     }
                 }

@@ -9,10 +9,10 @@
 //! - A *level* is a number below the number of levels there are: those at
 //!   which the domain declares a kind to be read, and one after them, the
 //!   *last*. An undecided vertex is *at* a level, and *reads* at it some of
-//!   the bonds it is an end of.
+//!   the relations it is an end of.
 //! - What a vertex reads *has arrived* at a level when nothing more that
 //!   it would read at that level or a lower one can be brought to it, and
-//!   every bond it reads there has a decided vertex at its other end.
+//!   every relation it reads there has a decided vertex at its other end.
 //! - A refusal is *met* when it is put, with the origins that led to it,
 //!   among the refusals that are kept until they are taken.
 //!
@@ -35,7 +35,7 @@
 //!    from its contents and from what it reads there. If it answers a
 //!    value, that is the answer. If it answers a refusal, the answer is that
 //!    the vertex is refused, with that refusal to be met with the origins
-//!    of the bonds that were read. If it answers that the next level is to
+//!    of the relations that were read. If it answers that the next level is to
 //!    be asked, the vertex is put at the next level and the same is tried
 //!    there.
 //! 4. The domain is asked about a vertex at a level at most once while
@@ -357,7 +357,7 @@ mod tests {
         store.relate(&toy, open, Flow, open, 0);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
         assert_eq!(taken(&store, open), Some(Value::Unit));
-        // Such a relation asks nothing of the vertex.
+        // Such a labelled relation asks nothing of the vertex.
         assert!(store.take_refusals().is_empty());
     }
 

@@ -5,14 +5,14 @@
 //! - A *vertex* is a place for one value. It can have
 //!   *taken a value*; a value has *parts*, each a vertex.
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
-//!   *bond* between two vertices, its *ends*, *brings* a kind set to each,
+//!   *relation* between two vertices, its *ends*, *brings* a kind set to each,
 //!   and is *recorded at* each.
 //! - A *hold* is placed on one vertex with one kind set, and is live until
 //!   it is released. Holds are placed for two things. For a rule that is
 //!   deferred or firing there is a live hold on each of its operands, with
-//!   the role of the rule there. For a bond exactly one end of which has
+//!   the role of the rule there. For a relation exactly one end of which has
 //!   taken a value there is a live hold on that end, with the kinds the
-//!   bond brings to it.
+//!   relation brings to it.
 //! - A *table* gives a kind set for every kind, and the *image* of a kind
 //!   set under it is the union of what it gives for its kinds. Every part
 //!   has the table the domain gave for its value and its position.
@@ -25,9 +25,9 @@
 //!
 //! # Why the two differ
 //!
-//! The hold placed for a bond is on the end that has taken a value so that
-//! the parts of that value have pending what the bond will bring them when
-//! it is handed down. Of the value itself it says nothing: the bond is
+//! The hold placed for a relation is on the end that has taken a value so that
+//! the parts of that value have pending what the relation will bring them when
+//! it is handed down. Of the value itself it says nothing: the relation is
 //! recorded at it already and will not be recorded at it again. The pending
 //! kinds of the value count that hold; its due kinds do not. At a vertex
 //! that has not taken a value there is no such hold, and the two are the
@@ -47,13 +47,13 @@
 //! # Panics
 //!
 //! For some vertex, the kinds pending at it are not the kinds due at it
-//! together with the kinds of the holds placed on it for bonds; or a bond
+//! together with the kinds of the holds placed on it for relations; or a relation
 //! for which a hold is placed does not have exactly one end that has taken
 //! a value.
 
 use crate::domain::{Domain, End};
 use crate::graph::rule::Stage;
-use crate::graph::store::{BondId, Decision, Life, RuleId, Store, Vertex};
+use crate::graph::store::{Decision, Life, RelationId, RuleId, Store, Vertex};
 use crate::structure::pending::Kinds;
 use acvus_utils::LocalIdOps;
 
@@ -78,7 +78,7 @@ where
     ///
     /// # Panics
     /// The kinds pending at a vertex are not those due at it together
-    /// with those of the holds placed on it for bonds.
+    /// with those of the holds placed on it for relations.
     pub fn due(&self) -> Due {
         let count = self.vertex_count();
         let mut due = vec![Kinds::NONE; count];
@@ -97,20 +97,21 @@ where
             due[at] = due[at].with(table.image(self.pending.of(above)));
         }
 
-        let mut for_bonds = vec![Kinds::NONE; count];
-        for index in 0..self.bond_count() {
-            let bond = BondId::from_raw(index);
-            if !matches!(self.life(bond), Life::Holding(_)) {
+        let mut for_relations = vec![Kinds::NONE; count];
+        for index in 0..self.relation_count() {
+            let relation = RelationId::from_raw(index);
+            if !matches!(self.life(relation), Life::Holding(_)) {
                 continue;
             }
-            let (source, target) = self.ends(bond);
+            let (source, target) = self.ends(relation);
             let (value, end) = match (self.decision(source), self.decision(target)) {
                 (Some(Decision::Value(_)), None) => (source, End::Source),
                 (None, Some(Decision::Value(_))) => (target, End::Target),
-                _ => panic!("exactly one end of a bond a hold is placed for has taken a value"),
+                _ => panic!("exactly one end of a relation a hold is placed for has taken a value"),
             };
             let at = self.named(value).to_raw();
-            for_bonds[at] = for_bonds[at].with(D::brings(self.bond(bond).bond, end));
+            for_relations[at] =
+                for_relations[at].with(D::brings(self.relation(relation).relation, end));
         }
 
         for index in 0..count {
@@ -118,8 +119,8 @@ where
             let named = self.named(vertex);
             if named == vertex {
                 assert!(
-                    self.pending(vertex) == due[index].with(for_bonds[index]),
-                    "what is pending at a vertex is what is due at it and what bonds hold at it"
+                    self.pending(vertex) == due[index].with(for_relations[index]),
+                    "what is pending at a vertex is what is due at it and what relations hold at it"
                 );
             }
         }
@@ -160,9 +161,9 @@ mod tests {
         let part = store.open(0);
         let exclusive = store.born(&Toy, Value::Reference(Mode::Exclusive), vec![(0, part)]);
         let target = store.open(0);
-        // The relation waits at the reference for its target. To the
+        // The labelled relation waits at the reference for its target. To the
         // reference itself nothing more is to be recorded; to its part, what
-        // the table gives for what the relation brought.
+        // the table gives for what the labelled relation brought.
         store.relate(&Toy, exclusive, Flow, target, 0);
         assert_eq!(store.pending(exclusive), UPPER);
         assert_eq!(store.due().of(exclusive), Kinds::NONE);

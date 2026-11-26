@@ -117,7 +117,7 @@ where
 mod tests {
     use super::{Polled, poll};
     use crate::graph::rule::{Awaited, Stage};
-    use crate::graph::store::{BondId, Cause, Decision, RuleId, Store, Vertex, Waiter};
+    use crate::graph::store::{Cause, Decision, RelationId, RuleId, Store, Vertex, Waiter};
     use crate::graph::toy::{
         CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Value,
     };
@@ -163,7 +163,7 @@ mod tests {
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
         assert_eq!(store.stage(rule), Stage::Deferred);
         assert_eq!(store.awaits(rule), Some(Awaited::Constructor(read)));
-        assert_eq!(store.bond_count(), 0);
+        assert_eq!(store.relation_count(), 0);
 
         let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, read, 0);
@@ -172,8 +172,8 @@ mod tests {
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.awaits(rule), None);
         // A new number goes to where the rule records, with its origin.
-        let recorded_by_rule = BondId::from_raw(1);
-        assert_eq!(store.bond(recorded_by_rule).origin, 7);
+        let recorded_by_rule = RelationId::from_raw(1);
+        assert_eq!(store.relation(recorded_by_rule).origin, 7);
         assert_eq!(store.ends(recorded_by_rule).1, recorded);
         let mut levels = Levels::new();
         assert!(judge_and_record_vertex(
@@ -194,7 +194,7 @@ mod tests {
         store.relate(&Toy, pair, Flow, read, 0);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
         // What it read goes, as a cast, to where it records.
-        assert_eq!(store.ends(BondId::from_raw(1)), (read, recorded));
+        assert_eq!(store.ends(RelationId::from_raw(1)), (read, recorded));
     }
 
     #[test]
@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(store.stage(rule), Stage::Failed);
         assert!(store.take_refusals().is_empty());
         assert_eq!(store.failed(recorded), LOWER);
-        assert_eq!(store.bond_count(), 0);
+        assert_eq!(store.relation_count(), 0);
     }
 
     #[test]
@@ -249,7 +249,7 @@ mod tests {
         let recorded = store.open(0);
         let rule = store.defer(First(7), vec![(pair, UPPER), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
-        assert_eq!(store.ends(BondId::from_raw(0)), (part, recorded));
+        assert_eq!(store.ends(RelationId::from_raw(0)), (part, recorded));
     }
 
     #[test]
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(store.rule_count(), 2);
         // The new part the first rule made takes the number, and the part
         // of where it recorded takes it from there.
-        let (written_anew, _) = store.ends(BondId::from_raw(0));
+        let (written_anew, _) = store.ends(RelationId::from_raw(0));
         let between = store
             .part(&Toy, written_anew, 0)
             .expect("a reference has a part");

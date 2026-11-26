@@ -9,7 +9,7 @@
 //! - A *value* is what a vertex takes, apart from its parts.
 //! - The *shared constructor* of a vertex is, once known, either a constructor
 //!   or that there is none. The domain gives a constructor for every value.
-//! - A *bond* is recorded between two vertices, its ends, and *waits for*
+//! - A *relation* is recorded between two vertices, its ends, and *waits for*
 //!   each end that is undecided.
 //!
 //! # Operations
@@ -28,8 +28,8 @@
 //!    `record_value` that decision is an entry, with no part yet, whose value
 //!    is the one given.
 //! 2. Both give back the contents the vertex had while it was undecided.
-//! 3. Every bond that waited for the vertex is placed again, and every
-//!    bond that thereby has two values for ends is handed down, before the
+//! 3. Every relation that waited for the vertex is placed again, and every
+//!    relation that thereby has two values for ends is handed down, before the
 //!    operation returns. Every other waiter that waited for the vertex is
 //!    put, once, among those woken.
 //! 4. Neither operation changes a shared constructor.
@@ -80,18 +80,18 @@ where
         let contents = self.record_decision(vertex, Decision::Refused);
         debug_assert!(
             self.to_hand_down.is_empty(),
-            "a bond an end of which was refused is not handed down"
+            "a relation an end of which was refused is not handed down"
         );
         contents
     }
 
-    /// Decides `vertex` and places again the bonds that waited for it. It
+    /// Decides `vertex` and places again the relations that waited for it. It
     /// hands nothing down.
     fn record_decision(&mut self, vertex: Vertex, decision: Decision) -> Vec<D::Content> {
         let contents = self.states.settle(vertex, decision);
         for waiter in self.decisions.set(vertex, decision) {
             match waiter {
-                Waiter::Bond(bond) => self.place(bond),
+                Waiter::Relation(relation) => self.place(relation),
                 Waiter::Rule(_) => self.woken.push(waiter),
             }
         }

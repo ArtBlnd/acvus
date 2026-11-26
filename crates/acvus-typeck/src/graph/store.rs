@@ -10,9 +10,10 @@
 //!   it was refused. A vertex that has a decision is *decided*; a vertex
 //!   that has none is *undecided*, and has *contents*: what the domain gave
 //!   for the vertices that have become one with it.
-//! - A *bond* between two vertices is a relation from one to the other that
-//!   carries a label, or the two being the same. A bond is recorded under a
-//!   key of the type `BondId`, with the *origin* it was recorded with. Its
+//! - A *relation* between two vertices is *labelled*, going from one to the
+//!   other and carrying a label, or says that the two are the same. A
+//!   relation is recorded under a
+//!   key of the type `RelationId`, with the *origin* it was recorded with. Its
 //!   *life* says how far it has come: it is *recorded*; or a hold was placed
 //!   for it; or it was handed down; or it was dropped.
 //! - The *shared constructor* of a vertex is, once it is known, a constructor,
@@ -25,7 +26,7 @@
 //!   itself; vertices and rules none of which can go on before another of
 //!   them does.
 //! - For every vertex this module keeps seven *records*: the block of
-//!   vertices it is one with; its state; the bonds it is an end of; the
+//!   vertices it is one with; its state; the relations it is an end of; the
 //!   kinds of what may still be brought to it; its shared constructor, once
 //!   known; its decision, once it has one, together with those who wait for
 //!   it; and the kinds of what rules that failed would have brought to it.
@@ -40,7 +41,7 @@
 //!   shared constructor that has become known since it was last called.
 //! - `take_refusals` gives, and forgets, the refusals met while recording
 //!   since it was last called; `refused` adds one to them.
-//! - `take_sames` gives, and forgets, the bonds of being the same recorded
+//! - `take_sames` gives, and forgets, the relations of being the same recorded
 //!   between two undecided vertices since it was last called.
 //! - `take_touched` gives, and forgets, vertices about which something
 //!   changed since it was last called. It is a hint: it may leave out a
@@ -51,12 +52,12 @@
 //!
 //! 1. Every record has every vertex under the same key.
 //! 2. A vertex made by `open` is undecided with the one content it was made with,
-//!    is alone in its block, is an end of no bond, has nothing that may
+//!    is alone in its block, is an end of no relation, has nothing that may
 //!    still be brought to it, has no shared constructor known, and has no
 //!    decision.
 //! 3. A vertex made by `new_decided` is decided with the decision it was made
 //!    with, and its shared constructor is known and is the one it was made
-//!    with. It is alone in its block, is an end of no bond, and has nothing
+//!    with. It is alone in its block, is an end of no relation, and has nothing
 //!    that may still be brought to it.
 //!
 //! # Panics
@@ -66,7 +67,7 @@
 //! for it, a key other than the one the other records issue.
 
 use crate::declared;
-use crate::domain::{Bond, Domain, Values};
+use crate::domain::{Domain, Relation, Values};
 use crate::graph::firing::Firing;
 use crate::graph::part::Parts;
 use crate::graph::rule::Rules;
@@ -80,7 +81,7 @@ use acvus_utils::{LocalFactory, LocalVec};
 
 acvus_utils::declare_local_id!(pub Vertex);
 acvus_utils::declare_local_id!(pub EntryId);
-acvus_utils::declare_local_id!(pub BondId);
+acvus_utils::declare_local_id!(pub RelationId);
 acvus_utils::declare_local_id!(pub HoldId);
 acvus_utils::declare_local_id!(pub RuleId);
 
@@ -102,16 +103,16 @@ pub enum Shared<C> {
     Failed,
 }
 
-/// What a bond was recorded with. It never changes.
+/// What a relation was recorded with. It never changes.
 pub struct Recorded<D>
 where
     D: Domain,
 {
-    pub bond: Bond<D::Label>,
+    pub relation: Relation<D::Label>,
     pub origin: D::Origin,
 }
 
-/// How far a bond has come.
+/// How far a relation has come.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Life {
     Recorded,
@@ -126,7 +127,7 @@ pub enum Life {
 pub enum Cause<R, C> {
     /// The domain refused it, with this.
     Domain(R),
-    /// The two ends of a bond that shares a constructor have these two
+    /// The two ends of a relation that shares a constructor have these two
     /// constructors.
     Clash(C, C),
     /// A vertex would be a part of itself.
@@ -152,7 +153,7 @@ where
 /// One who waits for a vertex to have a decision or a shared constructor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Waiter {
-    Bond(BondId),
+    Relation(RelationId),
     Rule(RuleId),
 }
 
@@ -162,8 +163,8 @@ where
 {
     pub(super) blocks: Partition<Vertex>,
     pub(super) states: States<Vertex, Vec<D::Content>, Decision>,
-    pub(super) bonds: Relations<Vertex, BondId, Recorded<D>>,
-    pub(super) lives: LocalVec<BondId, Life>,
+    pub(super) relations: Relations<Vertex, RelationId, Recorded<D>>,
+    pub(super) lives: LocalVec<RelationId, Life>,
     pub(super) pending: Pending<Vertex, HoldId>,
     pub(super) shared: Once<Vertex, Shared<D::Constructor>, Waiter>,
     pub(super) sharers: Sharers,
@@ -181,15 +182,15 @@ where
     /// Those who waited for something that has since become known, in the
     /// order they were given back, until they are taken.
     pub(super) woken: Vec<Waiter>,
-    /// The bonds of being the same that were recorded between two undecided
+    /// The relations of being the same that were recorded between two undecided
     /// vertices, until they are taken.
-    pub(super) sames: Vec<BondId>,
+    pub(super) sames: Vec<RelationId>,
     /// Vertices about which something changed since they were last taken.
     /// A hint: a vertex about which something changed may be missing.
     pub(super) touched: Vec<Vertex>,
-    /// The bonds whose two ends have taken values and that are yet to be
+    /// The relations whose two ends have taken values and that are yet to be
     /// handed down, each with the hold that was placed for it.
-    pub(super) to_hand_down: Vec<(BondId, Option<HoldId>)>,
+    pub(super) to_hand_down: Vec<(RelationId, Option<HoldId>)>,
 }
 
 impl<D> Default for Store<D>
@@ -212,8 +213,8 @@ where
         Self {
             blocks: Partition::new(),
             states: States::new(),
-            bonds: Relations::new(),
-            lives: LocalFactory::new().build_vec(|| unreachable!("no bond was recorded")),
+            relations: Relations::new(),
+            lives: LocalFactory::new().build_vec(|| unreachable!("no relation was recorded")),
             pending: Pending::new(),
             shared: Once::new(),
             sharers: Sharers::new(),
@@ -235,7 +236,7 @@ where
     fn issue(&mut self, vertex: Vertex) {
         let issued = [
             self.blocks.fresh(),
-            self.bonds.fresh(),
+            self.relations.fresh(),
             self.pending.fresh(),
             self.shared.fresh(),
             self.sharers.fresh(),
@@ -322,9 +323,9 @@ where
         self.states.named(vertex)
     }
 
-    /// Takes the bonds of being the same that were recorded between two
+    /// Takes the relations of being the same that were recorded between two
     /// undecided vertices since they were last taken.
-    pub fn take_sames(&mut self) -> Vec<BondId> {
+    pub fn take_sames(&mut self) -> Vec<RelationId> {
         std::mem::take(&mut self.sames)
     }
 
@@ -339,40 +340,40 @@ where
         self.blocks.len()
     }
 
-    /// How many bonds were recorded. Their keys have the indices below it.
-    pub fn bond_count(&self) -> usize {
+    /// How many relations were recorded. Their keys have the indices below it.
+    pub fn relation_count(&self) -> usize {
         self.lives.len()
     }
 
-    /// The bonds an end of which `vertex` holds, each with which end: every
-    /// bond recorded at it or at a vertex that has become one with it.
-    pub fn bonds_of(
+    /// The relations an end of which `vertex` holds, each with which end: every
+    /// relation recorded at it or at a vertex that has become one with it.
+    pub fn relations_of(
         &self,
         vertex: Vertex,
-    ) -> impl Iterator<Item = (BondId, crate::domain::End)> + '_ {
+    ) -> impl Iterator<Item = (RelationId, crate::domain::End)> + '_ {
         let vertex = self.named(vertex);
-        let outgoing = self.bonds.outgoing(vertex);
-        let incoming = self.bonds.incoming(vertex);
+        let outgoing = self.relations.outgoing(vertex);
+        let incoming = self.relations.incoming(vertex);
         outgoing
-            .map(|bond| (bond, crate::domain::End::Source))
-            .chain(incoming.map(|bond| (bond, crate::domain::End::Target)))
+            .map(|relation| (relation, crate::domain::End::Source))
+            .chain(incoming.map(|relation| (relation, crate::domain::End::Target)))
     }
 
-    /// The two vertices `bond` was recorded between: for a relation, its
+    /// The two vertices `relation` was recorded between: for a labelled relation, its
     /// source and then its target.
-    pub fn ends(&self, bond: BondId) -> (Vertex, Vertex) {
-        let relation = self.bonds.get(bond);
-        (relation.source, relation.target)
+    pub fn ends(&self, relation: RelationId) -> (Vertex, Vertex) {
+        let kept = self.relations.get(relation);
+        (kept.source, kept.target)
     }
 
-    /// What `bond` was recorded with.
-    pub fn bond(&self, bond: BondId) -> &Recorded<D> {
-        &self.bonds.get(bond).payload
+    /// What `relation` was recorded with.
+    pub fn relation(&self, relation: RelationId) -> &Recorded<D> {
+        &self.relations.get(relation).payload
     }
 
-    /// How far `bond` has come.
-    pub fn life(&self, bond: BondId) -> Life {
-        self.lives[bond]
+    /// How far `relation` has come.
+    pub fn life(&self, relation: RelationId) -> Life {
+        self.lives[relation]
     }
 }
 

@@ -9,9 +9,9 @@
 //! - A *class* is a set of vertices whose shared constructors are kept as
 //!   one, with no vertex outside it whose shared constructor is kept as one
 //!   with theirs. Every vertex is a *member* of exactly one class.
-//! - A *kind* is a number in `0..16`. A *bond* between two vertices
+//! - A *kind* is a number in `0..16`. A *relation* between two vertices
 //!   *brings* a set of kinds to each of them and is *recorded at* each. The
-//!   domain declares of every kind whether it *shares a constructor*. A bond
+//!   domain declares of every kind whether it *shares a constructor*. A relation
 //!   that brings such a kind to its ends makes, when it is recorded, their
 //!   two classes one class, and the shared constructor of the one class is that
 //!   of whichever of the two had a known one.
@@ -49,11 +49,11 @@
 //!
 //! # Why a closed class never comes to have a constructor
 //!
-//! A class comes to have a constructor only when a bond that brings a kind
+//! A class comes to have a constructor only when a relation that brings a kind
 //! that shares a constructor is recorded at one of its members. After the
-//! vertices and bonds a solve starts with were made, bonds are recorded in
+//! vertices and relations a solve starts with were made, relations are recorded in
 //! two ways. A rule that fires records at a vertex that was there before
-//! it fired; the kinds it brings there are due there. A bond between two
+//! it fired; the kinds it brings there are due there. A relation between two
 //! values is handed down to their parts; the kinds brought to a part are
 //! within what its table gives for what was pending at its value, so they
 //! are due there. And no kind comes to be due at a vertex that was there
@@ -61,14 +61,14 @@
 //! everything else only releases what was held.
 //!
 //! So where no kind that shares a constructor is due at any member of a class,
-//! none ever will be, and no such bond will be recorded at a member. The
+//! none ever will be, and no such relation will be recorded at a member. The
 //! class can be closed at that moment, whatever else is still to happen,
 //! and the order in which classes are closed and rules fire does not change
 //! which classes are closed.
 //!
 //! # What is relied on
 //!
-//! 1. Once `absent` has been called, bonds are recorded only by rules that
+//! 1. Once `absent` has been called, relations are recorded only by rules that
 //!    fire and by handing down.
 //! 2. A rule that fires records at a vertex that was there before it
 //!    fired only kinds that are due there.
@@ -76,7 +76,7 @@
 //! Neither is checked here. The check made of a firing compares what it
 //! records with the pending kinds, which at a vertex that has taken a
 //! value can be more than the due kinds. Where either statement fails, the
-//! recording of a bond that shares a constructor at a member of a closed class
+//! recording of a relation that shares a constructor at a member of a closed class
 //! panics.
 
 use crate::declared::some_shares;
@@ -202,12 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn a_part_waits_for_what_a_bond_at_its_value_will_bring_it() {
+    fn a_part_waits_for_what_a_relation_at_its_value_will_bring_it() {
         let mut store = Store::<Toy>::new();
         let part = store.open(0);
         let boxed = store.born(&Toy, Value::Boxed, vec![(0, part)]);
         let source = store.open(0);
-        // The relation waits at the box for its source. Handed down, it
+        // The labelled relation waits at the box for its source. Handed down, it
         // makes the part the same as a part of the source.
         store.relate(&Toy, source, Flow, boxed, 0);
         assert_eq!(store.pending(part), SAME);
@@ -220,12 +220,12 @@ mod tests {
     }
 
     #[test]
-    fn a_bond_that_waits_at_a_member_that_took_a_value_does_not_keep_its_class_open() {
+    fn a_relation_that_waits_at_a_member_that_took_a_value_does_not_keep_its_class_open() {
         let mut store = Store::<Toy>::new();
         let (value, open) = (store.open(0), store.open(0));
         store.record_value(&Toy, value, Value::Number);
         store.relate(&Toy, open, Flow, value, 0);
-        // The hold placed for the relation is on the value, for the sake of
+        // The hold placed for the labelled relation is on the value, for the sake of
         // its parts; nothing more is to be recorded at the value itself.
         assert_eq!(store.pending(value), LOWER);
         assert!(absent(&mut store));

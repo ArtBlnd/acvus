@@ -16,28 +16,26 @@
 //!   part is a vertex.
 //! - The *constructor* of a value, of the type `Constructor`, is what the domain
 //!   gives for it.
-//! - A *relation* goes from one vertex, its *source*, to another, its
-//!   *target*, and carries a *label*, of the type `Label`.
-//! - Two vertices can be said to be the *same*: they are places for one and
-//!   the same value.
-//! - A *bond* between two vertices, its *ends*, is either a relation
-//!   between them or their being the same. For being the same, either
-//!   vertex may be taken as the source.
+//! - A *relation* is recorded between two vertices, its *ends*. It is either
+//!   *labelled*: it goes from one end, its *source*, to the other, its
+//!   *target*, and carries a *label*, of the type `Label`; or it says that
+//!   the two are the *same*: they are places for one and the same value.
+//!   For being the same, either vertex may be taken as the source.
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
-//!   bond *brings* a kind set to each of its ends. The domain chooses what
+//!   relation *brings* a kind set to each of its ends. The domain chooses what
 //!   each kind stands for. The solver keeps, for every vertex, the set of
 //!   kinds of what may still be brought to it.
 //! - A kind has a *nature*: a *level*, a number, at which what is of that
 //!   kind is *read*, or none; whether what is of that kind *shares a
-//!   constructor*, which is to say that the two ends of a bond that brings it
+//!   constructor*, which is to say that the two ends of a relation that brings it
 //!   must be values of one constructor; and whether it *contracts*, which is to
 //!   say that two vertices, the value of each of which comes from the other
 //!   only through what is of that kind, are one vertex.
 //! - A *table* gives a kind set for every kind.
-//! - To *hand down* a bond between two values is to replace it by bonds
+//! - To *hand down* a relation between two values is to replace it by relations
 //!   between parts of the one and parts of the other.
 //! - To *decide* a vertex at a level is to say, from the contents kept
-//!   with it and from the values at the other ends of the bonds it reads at
+//!   with it and from the values at the other ends of the relations it reads at
 //!   that level or a lower one, what value it takes. The contents are
 //!   those of all the vertices that were found to be one vertex with it.
 //! - The *shared constructor* of a vertex is the constructor of the values it
@@ -53,7 +51,7 @@
 //!   vertex, or the value it has taken.
 //! - A *record* is one thing a rule that fires has the solver record: a new
 //!   vertex, a new vertex that has taken a value from the start, a
-//!   bond, or a further rule. A record names a vertex by an operand of the
+//!   relation, or a further rule. A record names a vertex by an operand of the
 //!   rule, or by a vertex an earlier record of the same list made, and a
 //!   list of positions to take from it.
 //! - An *origin*, of the type `Origin`, is what the solver is given with
@@ -63,19 +61,19 @@
 //!
 //! # What the solver asks, and when
 //!
-//! - `brings` is asked about a bond and one of its ends, and `nature` about
+//! - `brings` is asked about a relation and one of its ends, and `nature` about
 //!   a kind. Their answers depend on nothing else.
 //! - `constructor` is asked once for a value, when a vertex takes it.
 //! - `position` is asked about a value and a position: when a vertex is
 //!   named as the part there, when the part there is wanted and none was
-//!   named, and when a bond is handed down to the part there. Where the
+//!   named, and when a relation is handed down to the part there. Where the
 //!   value has a part there, the answer gives the table for that part and
 //!   the content of a vertex the solver makes to be that part.
-//! - `hand_down` is asked once for a bond, when both its ends have taken
+//! - `hand_down` is asked once for a relation, when both its ends have taken
 //!   values.
 //! - `decide_vertex` is asked about a vertex at a level when nothing of a kind
 //!   read at that level or a lower one may still be brought to it, and every
-//!   bond it reads at that level or a lower one has a value at its other
+//!   relation it reads at that level or a lower one has a value at its other
 //!   end. It is asked at the levels in increasing order, each at most once,
 //!   until it answers a value or a refusal. After the highest level at which
 //!   a kind is read, `decide_vertex_at_last` is asked in its place; it must answer
@@ -100,14 +98,14 @@
 //! 1. Every answer depends only on the arguments and on what the domain was
 //!    made with. The same question has the same answer whenever it is asked.
 //! 2. A kind that contracts shares a constructor. Being the same brings at
-//!    least one kind to each end, and every kind it brings contracts. A bond
+//!    least one kind to each end, and every kind it brings contracts. A relation
 //!    that brings a kind that shares a constructor to one of its ends brings
 //!    such a kind to the other.
-//! 3. Let a bond between two values be handed down to a bond between the
+//! 3. Let a relation between two values be handed down to a relation between the
 //!    part of the one at position `p` and the part of the other at position
-//!    `q`. Then what the bond below brings to the part at `p` is contained
+//!    `q`. Then what the relation below brings to the part at `p` is contained
 //!    in the image, under the table the domain gives for the one value at
-//!    `p`, of what the bond above brought to that value; and likewise for
+//!    `p`, of what the relation above brought to that value; and likewise for
 //!    the part at `q`.
 //! 4. What `decide_vertex` and `decide_vertex_at_last` answer does not depend on the
 //!    order in which the contents, or the inputs, are given.
@@ -123,8 +121,8 @@
 //!    when an answer was withheld.
 //!
 //! The solver checks the first two sentences of statement 2 once, before
-//! anything is recorded, the third each time a bond is recorded, statement
-//! 3 each time it hands a bond down, and statements 5 and 6 as a rule asks
+//! anything is recorded, the third each time a relation is recorded, statement
+//! 3 each time it hands a relation down, and statements 5 and 6 as a rule asks
 //! and fires; it panics where one fails. It does not check statements 1
 //! and 4, nor the first sentence of statement 7. What `decide_vertex` answers
 //! can depend on nothing that is read at a higher level, because it is
@@ -132,18 +130,18 @@
 
 use crate::structure::pending::{Kinds, Table};
 
-/// One of the two vertices of a bond.
+/// One of the two vertices of a relation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum End {
     Source,
     Target,
 }
 
-/// A bond between two vertices: a relation from the first to the second
-/// that carries a label, or the two being the same.
+/// A relation between two vertices: labelled, going from the first to the
+/// second and carrying a label, or saying that the two are the same.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Bond<L> {
-    Relation(L),
+pub enum Relation<L> {
+    Labelled(L),
     Same,
 }
 
@@ -152,7 +150,7 @@ pub enum Bond<L> {
 pub struct Nature {
     /// The level at which what is of the kind is read, or none.
     pub level: Option<usize>,
-    /// Whether the two ends of a bond that brings the kind must be values
+    /// Whether the two ends of a relation that brings the kind must be values
     /// of one constructor.
     pub shares: bool,
     /// Whether two vertices whose values come from each other only through
@@ -160,16 +158,16 @@ pub struct Nature {
     pub contracts: bool,
 }
 
-/// A bond between the part of one value at `source` and the part of another
-/// value at `target`. For a relation, the first part is its source.
+/// A relation between the part of one value at `source` and the part of another
+/// value at `target`. For a labelled relation, the first part is its source.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Handed<P, L> {
     pub source: P,
     pub target: P,
-    pub bond: Bond<L>,
+    pub relation: Relation<L>,
 }
 
-/// What handing a bond down gives: the bonds between parts that replace it,
+/// What handing a relation down gives: the relations between parts that replace it,
 /// or the refusal of it.
 pub type HandedDown<D> =
     Result<Vec<Handed<<D as Values>::Position, <D as Declared>::Label>>, <D as Values>::Refusal>;
@@ -183,18 +181,18 @@ pub struct Place<C> {
     pub content: C,
 }
 
-/// The kinds, and what a bond brings.
+/// The kinds, and what a relation brings.
 pub trait Declared {
     type Label: Copy;
 
-    /// The kinds of what `bond` brings to the vertex at `end`.
-    fn brings(bond: Bond<Self::Label>, end: End) -> Kinds;
+    /// The kinds of what `relation` brings to the vertex at `end`.
+    fn brings(relation: Relation<Self::Label>, end: End) -> Kinds;
 
     /// The nature of `kind`.
     fn nature(kind: usize) -> Nature;
 }
 
-/// Values, their parts, and how a bond between two values is handed down.
+/// Values, their parts, and how a relation between two values is handed down.
 pub trait Values: Declared {
     type Value;
     type Position: Clone + Ord;
@@ -213,23 +211,23 @@ pub trait Values: Declared {
         position: &Self::Position,
     ) -> Option<Place<Self::Content>>;
 
-    /// The bonds between parts that replace `bond` from `source` to
+    /// The relations between parts that replace `relation` from `source` to
     /// `target`, or the refusal of it.
     fn hand_down(
         &self,
-        bond: Bond<Self::Label>,
+        relation: Relation<Self::Label>,
         source: &Self::Value,
         target: &Self::Value,
     ) -> HandedDown<Self>;
 }
 
-/// One bond a vertex reads, as it is given to `decide_vertex`: the bond, the
+/// One relation a vertex reads, as it is given to `decide_vertex`: the relation, the
 /// end of it the vertex is at, and the value at its other end.
 pub struct Input<'a, D>
 where
     D: Values + ?Sized,
 {
-    pub bond: Bond<D::Label>,
+    pub relation: Relation<D::Label>,
     pub end: End,
     pub value: &'a D::Value,
 }
@@ -256,7 +254,7 @@ pub enum Last<W, R> {
 /// Deciding a vertex from what was brought to it.
 pub trait Decides: Values {
     /// Decides a vertex at `level` from `contents`, the contents
-    /// kept with it, and `inputs`, the bonds it reads at that level or a
+    /// kept with it, and `inputs`, the relations it reads at that level or a
     /// lower one.
     fn decide_vertex(
         &self,
@@ -266,7 +264,7 @@ pub trait Decides: Values {
     ) -> Verdict<Self::Value, Self::Refusal>;
 
     /// Decides a vertex from `contents` and from `inputs`, every
-    /// bond it reads, when no level said.
+    /// relation it reads, when no level said.
     fn decide_vertex_at_last(
         &self,
         contents: &[Self::Content],
@@ -343,7 +341,7 @@ where
         value: D::Value,
         parts: Vec<(D::Position, Named<D::Position>)>,
     },
-    /// A relation with `label` from `source` to `target`.
+    /// A labelled relation with `label` from `source` to `target`.
     Relate {
         source: Named<D::Position>,
         label: D::Label,

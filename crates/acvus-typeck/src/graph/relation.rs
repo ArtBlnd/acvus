@@ -1,4 +1,4 @@
-//! Bonds: recording them, and keeping each where the states of its two ends
+//! Relations: recording them, and keeping each where the states of its two ends
 //! put it.
 //!
 //! # Terms
@@ -6,43 +6,43 @@
 //! - A *vertex* is a place for one value. It is *undecided*,
 //!   or it has *taken a value*, or it was *refused*. Two undecided vertices can
 //!   become *one vertex*.
-//! - A *bond* between two vertices, its *ends*, is a relation from one to
-//!   the other that carries a label, or the two being the same. It is
-//!   recorded with an *origin*.
-//! - A bond *brings* to each of its ends the kinds the domain gives for it
+//! - A *relation* between two vertices, its *ends*, is *labelled*, going from
+//!   one to the other and carrying a label, or says that the two are the
+//!   same. It is recorded with an *origin*.
+//! - A relation *brings* to each of its ends the kinds the domain gives for it
 //!   and that end. Every kind has a *nature*, declared by the domain: a
 //!   level at which it is read, or none; whether it shares a constructor; and
 //!   whether it contracts.
-//! - A bond *shares a constructor* when it brings to its ends a kind that
-//!   does. The ends of such a bond must have one constructor; they *clash* when
+//! - A relation *shares a constructor* when it brings to its ends a kind that
+//!   does. The ends of such a relation must have one constructor; they *clash* when
 //!   they are known to have two.
-//! - A bond *asks nothing of* a vertex that is both its ends when every
+//! - A relation *asks nothing of* a vertex that is both its ends when every
 //!   kind it brings to either end, and that is read at some level,
 //!   contracts.
 //! - A *hold* says that something of some kinds may still be brought to a
 //!   vertex.
 //! - A refusal is *met* when it is put, with the origins that led to it,
 //!   among the refusals that are kept until they are taken.
-//! - To *hand down* a bond between two values is to replace it by bonds
+//! - To *hand down* a relation between two values is to replace it by relations
 //!   between their parts.
-//! - The *life* of a bond is one of: *recorded*; *holding*, with one hold;
+//! - The *life* of a relation is one of: *recorded*; *holding*, with one hold;
 //!   *handed down*; *dropped*.
 //!
 //! # Operations
 //!
-//! - `relate` records a relation, and `same` records two vertices being the
+//! - `relate` records a labelled relation, and `same` records two vertices being the
 //!   same.
-//! - `place` moves one bond to where the table below puts it. It is called
-//!   when a bond is recorded, when one of its ends takes a value or is
+//! - `place` moves one relation to where the table below puts it. It is called
+//!   when a relation is recorded, when one of its ends takes a value or is
 //!   refused, and when its ends become one vertex.
 //!
-//! # Where a bond is put
+//! # Where a relation is put
 //!
 //! The first line that applies decides.
 //!
 //! | The ends                                 | Life        |
 //! |------------------------------------------|-------------|
-//! | clashed when the bond was recorded       | dropped     |
+//! | clashed when the relation was recorded   | dropped     |
 //! | are one vertex, of which it asks nothing | dropped     |
 //! | one of them was refused                  | dropped     |
 //! | both have taken values                   | handed down |
@@ -53,44 +53,44 @@
 //!
 //! # What holds
 //!
-//! 1. What a bond was recorded with never changes. Its ends are recorded as
+//! 1. What a relation was recorded with never changes. Its ends are recorded as
 //!    the vertices that stood for their blocks when it was recorded.
 //! 2. A life never goes back: from recorded to any other, from holding to
 //!    handed down or dropped, and from those two nowhere.
-//! 3. When an operation of this folder returns, the life of every bond is
+//! 3. When an operation of this folder returns, the life of every relation is
 //!    the one the table puts it at.
-//! 4. A holding bond has one live hold, placed on its end that has taken a
-//!    value, with the kinds the bond brings to that end. No other hold is
-//!    placed for a bond, and the hold of a bond is released when the bond
+//! 4. A holding relation has one live hold, placed on its end that has taken a
+//!    value, with the kinds the relation brings to that end. No other hold is
+//!    placed for a relation, and the hold of a relation is released when the relation
 //!    leaves holding.
-//! 5. For every bond that shares a constructor, the two ends were told to have
-//!    one constructor when it was recorded. A bond whose ends clashed then is
+//! 5. For every relation that shares a constructor, the two ends were told to have
+//!    one constructor when it was recorded. A relation whose ends clashed then is
 //!    dropped, and the refusal of the clash was met once.
-//! 6. A bond whose ends are one vertex, and that asks something of it,
-//!    is not dropped for that: the vertex goes on reading a bond whose
+//! 6. A relation whose ends are one vertex, and that asks something of it,
+//!    is not dropped for that: the vertex goes on reading a relation whose
 //!    other end is itself. No refusal is met for it here.
-//! 7. A bond of being the same that is recorded between two undecided vertices
+//! 7. A relation of being the same that is recorded between two undecided vertices
 //!    is put, once, among those to be taken.
 //!
 //! # Panics
 //!
-//! A bond is recorded that brings a kind that shares a constructor to one of
+//! A relation is recorded that brings a kind that shares a constructor to one of
 //! its ends and none to the other.
 //!
 //! Statements 3 and 4 are checked by a test that applies random operations
-//! of this folder and after each one computes, for every bond, the line of
+//! of this folder and after each one computes, for every relation, the line of
 //! the table from the states of its ends.
 
 use crate::declared;
-use crate::domain::{Bond, Domain, End};
+use crate::domain::{Domain, End, Relation};
 use crate::graph::share::Sharing;
-use crate::graph::store::{BondId, Decision, HoldId, Life, Recorded, Store, Vertex, Waiter};
+use crate::graph::store::{Decision, HoldId, Life, Recorded, RelationId, Store, Vertex, Waiter};
 
 impl<D> Store<D>
 where
     D: Domain,
 {
-    /// Records a relation with `label` from `source` to `target`.
+    /// Records a labelled relation with `label` from `source` to `target`.
     pub fn relate(
         &mut self,
         domain: &D,
@@ -98,54 +98,62 @@ where
         label: D::Label,
         target: Vertex,
         origin: D::Origin,
-    ) -> BondId {
-        let bond = self.record(source, target, Bond::Relation(label), origin);
+    ) -> RelationId {
+        let relation = self.record(source, target, Relation::Labelled(label), origin);
         self.hand_down_all(domain);
-        bond
+        relation
     }
 
     /// Records `left` and `right` being the same.
-    pub fn same(&mut self, domain: &D, left: Vertex, right: Vertex, origin: D::Origin) -> BondId {
-        let bond = self.record(left, right, Bond::Same, origin);
+    pub fn same(
+        &mut self,
+        domain: &D,
+        left: Vertex,
+        right: Vertex,
+        origin: D::Origin,
+    ) -> RelationId {
+        let relation = self.record(left, right, Relation::Same, origin);
         self.hand_down_all(domain);
-        bond
+        relation
     }
 
-    /// Records `bond` between `source` and `target` and places it. It hands
+    /// Records `relation` between `source` and `target` and places it. It hands
     /// nothing down.
     pub(super) fn record(
         &mut self,
         source: Vertex,
         target: Vertex,
-        bond: Bond<D::Label>,
+        relation: Relation<D::Label>,
         origin: D::Origin,
-    ) -> BondId {
+    ) -> RelationId {
         let source = self.blocks.representative(source);
         let target = self.blocks.representative(target);
-        self.check_recorded(source, D::brings(bond, End::Source));
-        self.check_recorded(target, D::brings(bond, End::Target));
-        let id = self.bonds.relate(source, target, Recorded { bond, origin });
+        self.check_recorded(source, D::brings(relation, End::Source));
+        self.check_recorded(target, D::brings(relation, End::Target));
+        let id = self
+            .relations
+            .relate(source, target, Recorded { relation, origin });
         let life = self.lives.push(Life::Recorded);
-        assert!(life == id, "a bond and its life have one key");
+        assert!(life == id, "a relation and its life have one key");
 
-        let shares = declared::shares::<D>(bond);
+        let shares = declared::shares::<D>(relation);
         if shares && self.share(source, target, origin) == Sharing::Clash {
             self.lives[id] = Life::Dropped;
             return id;
         }
-        // Where an end is undecided, the bond waits for its decision.
+        // Where an end is undecided, the relation waits for its decision.
         for end in [source, target] {
-            self.decisions.wait(end, Waiter::Bond(id));
+            self.decisions.wait(end, Waiter::Relation(id));
         }
         let both_open = self.decision(source).is_none() && self.decision(target).is_none();
-        if matches!(bond, Bond::Same) && both_open && source != target {
+        if matches!(relation, Relation::Same) && both_open && source != target {
             self.sames.push(id);
         }
         self.place(id);
         id
     }
 
-    /// Releases the hold of a bond that leaves holding, and notes the
+    /// Releases the hold of a relation that leaves holding, and notes the
     /// vertices that have less that may be brought to them.
     pub(super) fn unhold(&mut self, held: Option<HoldId>) {
         let Some(hold) = held else {
@@ -157,33 +165,33 @@ where
             .extend(no_longer.into_iter().map(|(vertex, _)| vertex));
     }
 
-    /// Moves `bond` to where the states of its ends put it.
-    pub(super) fn place(&mut self, bond: BondId) {
-        let held = match self.lives[bond] {
+    /// Moves `relation` to where the states of its ends put it.
+    pub(super) fn place(&mut self, relation: RelationId) {
+        let held = match self.lives[relation] {
             Life::HandedDown | Life::Dropped => return,
             Life::Holding(hold) => Some(hold),
             Life::Recorded => None,
         };
-        let relation = self.bonds.get(bond);
-        let recorded = relation.payload.bond;
-        let (source, target) = (relation.source, relation.target);
+        let kept = self.relations.get(relation);
+        let recorded = kept.payload.relation;
+        let (source, target) = (kept.source, kept.target);
         let source = self.blocks.representative(source);
         let target = self.blocks.representative(target);
 
         if source == target && declared::asks_nothing_of_itself::<D>(recorded) {
             self.unhold(held);
-            self.lives[bond] = Life::Dropped;
+            self.lives[relation] = Life::Dropped;
             return;
         }
         match (self.decision(source), self.decision(target)) {
             (Some(Decision::Refused), _) | (_, Some(Decision::Refused)) => {
                 self.unhold(held);
-                self.lives[bond] = Life::Dropped;
+                self.lives[relation] = Life::Dropped;
                 self.touched.extend([source, target]);
             }
             (Some(Decision::Value(_)), Some(Decision::Value(_))) => {
-                self.lives[bond] = Life::HandedDown;
-                self.to_hand_down.push((bond, held));
+                self.lives[relation] = Life::HandedDown;
+                self.to_hand_down.push((relation, held));
             }
             (Some(Decision::Value(_)), None) | (None, Some(Decision::Value(_))) => {
                 if held.is_some() {
@@ -195,7 +203,7 @@ where
                     (target, End::Target)
                 };
                 let hold = self.pending.hold(value, D::brings(recorded, end));
-                self.lives[bond] = Life::Holding(hold);
+                self.lives[relation] = Life::Holding(hold);
             }
             (None, None) => {}
         }
@@ -208,7 +216,7 @@ mod tests {
     use crate::graph::ask::{Ask, Asked, Fact};
     use crate::graph::rule::Stage;
     use crate::graph::store::{
-        BondId, Cause, Decision, HoldId, Life, RuleId, Shared, Store, Vertex,
+        Cause, Decision, HoldId, Life, RelationId, RuleId, Shared, Store, Vertex,
     };
     use crate::graph::toy::{Cast, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
@@ -225,8 +233,8 @@ mod tests {
         Value::Reference(Mode::Shared),
     ];
 
-    /// Where the table puts a bond; for holding, the end that has taken a
-    /// value and the kinds the bond brings to it.
+    /// Where the table puts a relation; for holding, the end that has taken a
+    /// value and the kinds the relation brings to it.
     #[derive(PartialEq, Debug)]
     enum Put {
         Recorded,
@@ -235,9 +243,9 @@ mod tests {
         Dropped,
     }
 
-    fn put(store: &mut Store<Toy>, bond: BondId) -> Put {
-        let (source, target) = store.ends(bond);
-        let recorded = store.bond(bond).bond;
+    fn put(store: &mut Store<Toy>, relation: RelationId) -> Put {
+        let (source, target) = store.ends(relation);
+        let recorded = store.relation(relation).relation;
         if crate::declared::shares::<Toy>(recorded)
             && let (Some(Shared::Has(of_source)), Some(Shared::Has(of_target))) =
                 (store.shared(source), store.shared(target))
@@ -272,8 +280,8 @@ mod tests {
             assert_eq!(store.decisions.named(vertex), block, "seed {seed}");
             assert_eq!(store.pending.named(vertex), block, "seed {seed}");
             if vertex != block {
-                assert_eq!(store.bonds.outgoing(vertex).count(), 0, "seed {seed}");
-                assert_eq!(store.bonds.incoming(vertex).count(), 0, "seed {seed}");
+                assert_eq!(store.relations.outgoing(vertex).count(), 0, "seed {seed}");
+                assert_eq!(store.relations.incoming(vertex).count(), 0, "seed {seed}");
             }
             // The state and the record of decisions say the same.
             let decided = match store.state(vertex) {
@@ -292,18 +300,18 @@ mod tests {
             }
         }
 
-        // Every bond is where the table puts it, and the holds are those of
-        // the holding bonds.
+        // Every relation is where the table puts it, and the holds are those of
+        // the holding relations.
         let live: Vec<(usize, Vertex, Kinds)> = store
             .pending
             .holds()
             .map(|(hold, vertex, kinds)| (hold.to_raw(), vertex, kinds))
             .collect();
         let mut holding = 0;
-        for index in 0..store.bond_count() {
-            let bond = BondId::from_raw(index);
-            let expected = put(store, bond);
-            match (store.life(bond), &expected) {
+        for index in 0..store.relation_count() {
+            let relation = RelationId::from_raw(index);
+            let expected = put(store, relation);
+            match (store.life(relation), &expected) {
                 (Life::Recorded, Put::Recorded)
                 | (Life::HandedDown, Put::HandedDown)
                 | (Life::Dropped, Put::Dropped) => {}
@@ -316,7 +324,9 @@ mod tests {
                         "seed {seed}"
                     );
                 }
-                (life, _) => panic!("seed {seed}: bond {index} is {life:?}, expected {expected:?}"),
+                (life, _) => {
+                    panic!("seed {seed}: relation {index} is {life:?}, expected {expected:?}")
+                }
             }
         }
         // A rule that is deferred or firing has one hold at each operand,
@@ -359,19 +369,22 @@ mod tests {
             assert_eq!(store.failed(vertex), expected, "seed {seed}");
         }
 
-        // What a handed-down bond was replaced by is recorded, or its
+        // What a handed-down relation was replaced by is recorded, or its
         // refusal was told.
-        for index in 0..store.bond_count() {
-            let bond = BondId::from_raw(index);
-            if store.life(bond) != Life::HandedDown {
+        for index in 0..store.relation_count() {
+            let relation = RelationId::from_raw(index);
+            if store.life(relation) != Life::HandedDown {
                 continue;
             }
-            let (source, target) = store.ends(bond);
-            let (above, origin) = (store.bond(bond).bond, store.bond(bond).origin);
+            let (source, target) = store.ends(relation);
+            let (above, origin) = (
+                store.relation(relation).relation,
+                store.relation(relation).origin,
+            );
             let (Some(Decision::Value(source_entry)), Some(Decision::Value(target_entry))) =
                 (store.decision(source), store.decision(target))
             else {
-                panic!("seed {seed}: a handed-down bond has two values for ends");
+                panic!("seed {seed}: a handed-down relation has two values for ends");
             };
             let (of_source, of_target) = (*store.value(source_entry), *store.value(target_entry));
             let handed = match toy.hand_down(above, &of_source, &of_target) {
@@ -393,18 +406,22 @@ mod tests {
                 let (Some(source_part), Some(target_part)) =
                     (at(source_entry, part.source), at(target_entry, part.target))
                 else {
-                    panic!("seed {seed}: a bond was handed down to parts that were not made");
+                    panic!("seed {seed}: a relation was handed down to parts that were not made");
                 };
                 let between = (store.block(source_part), store.block(target_part));
-                let recorded = (0..store.bond_count()).map(BondId::from_raw).any(|below| {
-                    let (below_source, below_target) = store.ends(below);
-                    let ends = (store.block(below_source), store.block(below_target));
-                    let payload = store.bond(below);
-                    ends == between && payload.bond == part.bond && payload.origin == origin
-                });
+                let recorded = (0..store.relation_count())
+                    .map(RelationId::from_raw)
+                    .any(|below| {
+                        let (below_source, below_target) = store.ends(below);
+                        let ends = (store.block(below_source), store.block(below_target));
+                        let payload = store.relation(below);
+                        ends == between
+                            && payload.relation == part.relation
+                            && payload.origin == origin
+                    });
                 assert!(
                     recorded,
-                    "seed {seed}: what replaces bond {index} is recorded"
+                    "seed {seed}: what replaces relation {index} is recorded"
                 );
             }
         }
@@ -434,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn every_bond_is_where_the_table_puts_it_after_every_operation() {
+    fn every_relation_is_where_the_table_puts_it_after_every_operation() {
         for seed in 0..400 {
             let mut sample = Sample::new(seed);
             let toy = Toy;
@@ -484,11 +501,11 @@ mod tests {
                         store.record_value(&toy, vertex, value);
                     }
                 } else if choice == 9 {
-                    for bond in store.take_sames() {
-                        let (left, right) = store.ends(bond);
+                    for relation in store.take_sames() {
+                        let (left, right) = store.ends(relation);
                         let open =
                             store.decision(left).is_none() && store.decision(right).is_none();
-                        if open && store.life(bond) == Life::Recorded {
+                        if open && store.life(relation) == Life::Recorded {
                             store.join(left, right);
                         }
                     }
@@ -526,8 +543,8 @@ mod tests {
                     if choice == 12 {
                         store.fail(rule);
                     } else if choice == 13 {
-                        // A firing that keeps within its roles: relations between
-                        // operands whose roles allow them, a relation with a new
+                        // A firing that keeps within its roles: labelled relations between
+                        // operands whose roles allow them, a labelled relation with a new
                         // vertex, and a rule deferred with no more than its roles.
                         store.begin(rule);
                         for &(source, source_role) in &operands {
@@ -606,10 +623,10 @@ mod tests {
         assert_eq!(store.life(above), Life::HandedDown);
         let sames = store.take_sames();
         let [below] = sames.as_slice() else {
-            panic!("one bond of being the same was recorded between the parts");
+            panic!("one relation of being the same was recorded between the parts");
         };
         assert_eq!(store.ends(*below), (left_part, right_part));
-        assert_eq!(store.bond(*below).origin, 7);
+        assert_eq!(store.relation(*below).origin, 7);
         let kept = store.join(left_part, right_part).expect("the two were two");
         let State::Open(contents) = store.state(kept) else {
             panic!("two undecided vertices are one undecided vertex");

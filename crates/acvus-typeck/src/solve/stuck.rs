@@ -5,7 +5,7 @@
 //!
 //! - A *vertex* is a place for one value. It is *undecided*,
 //!   or it has *taken a value*, or it was *refused*. An undecided vertex is
-//!   *at* a level and *reads* some of the bonds it is an end of.
+//!   *at* a level and *reads* some of the relations it is an end of.
 //! - A *class* is the vertices whose shared constructors are kept as one. Its
 //!   shared constructor is *unknown* until it is known.
 //! - A *rule* is *deferred* until it fires or fails. A deferred rule that
@@ -17,7 +17,7 @@
 //!   vertex, the class or the rule it is of.
 //! - One item *waits for* another in these cases, and in no other.
 //!   - An undecided vertex waits for the undecided vertex at the other end of a
-//!     bond it reads at its level or a lower one and that was not dropped.
+//!     relation it reads at its level or a lower one and that was not dropped.
 //!   - An undecided vertex waits for whatever keeps pending at it a kind it
 //!     reads at its level or a lower one.
 //!   - A class waits for whatever makes due, at one of its members, a kind
@@ -28,7 +28,7 @@
 //!   role there has the kind; and, where the vertex is a part of a value,
 //!   whatever keeps pending at that value a kind for which the table of the
 //!   part gives the kind, together with the undecided vertex at the other end
-//!   of a bond that waits at that value and brings it such a kind. What
+//!   of a relation that waits at that value and brings it such a kind. What
 //!   *makes a kind due* is the same.
 //! - *Nothing can go on* when no undecided vertex can be decided, no two
 //!   vertices are to be made one, no class can be closed, and no deferred
@@ -61,7 +61,7 @@
 //! | all are stuck, or there is no rule          | one refusal is met; every undecided vertex of the knot is refused, every rule fails, and every class is closed as failed |
 //!
 //! The refusal carries nothing of the domain's. Its origins are those of the
-//! bonds through which items of the knot wait for items of the knot, and
+//! relations through which items of the knot wait for items of the knot, and
 //! those the stuck rules gave.
 //!
 //! `stuck` answers whether it changed anything. Where asking a rule made a
@@ -112,7 +112,7 @@ use crate::domain::{Answer, Ask, Domain, Record, Step};
 use crate::graph::ask::{Found, Probed};
 use crate::graph::rule::{Awaited, Stage};
 use crate::graph::share::Closed;
-use crate::graph::store::{BondId, Cause, Life, RuleId, Store, Vertex};
+use crate::graph::store::{Cause, Life, RelationId, RuleId, Store, Vertex};
 use crate::solve::ready::{Levels, reads};
 use crate::structure::components::{Arrow, Marks, components};
 use crate::structure::pending::{Kinds, Table};
@@ -130,8 +130,8 @@ enum Unresolved {
     Rule(RuleId),
 }
 
-/// One wait: who waits, for what, and the bond it waits through, if one.
-type Wait = (Unresolved, Unresolved, Option<BondId>);
+/// One wait: who waits, for what, and the relation it waits through, if one.
+type Wait = (Unresolved, Unresolved, Option<RelationId>);
 
 /// Whether the two kind sets have a kind in common.
 fn meet(left: Kinds, right: Kinds) -> bool {
@@ -154,9 +154,9 @@ struct Held {
     vertices: usize,
     /// The deferred rules with a role at the vertex, each with that role.
     roles: Vec<Vec<(RuleId, Kinds)>>,
-    /// The bonds that wait at the vertex, which has taken a value: the
-    /// bond, the kinds it brings to the vertex, and its other end.
-    waiting: Vec<Vec<(BondId, Kinds, Vertex)>>,
+    /// The relations that wait at the vertex, which has taken a value: the
+    /// relation, the kinds it brings to the vertex, and its other end.
+    waiting: Vec<Vec<(RelationId, Kinds, Vertex)>>,
     /// The values the vertex is a part of, each with the table of the
     /// part.
     above: Vec<Vec<(Vertex, Table)>>,
@@ -183,20 +183,20 @@ impl Held {
                 held.roles[store.named(operand).to_raw()].push((rule, role));
             }
         }
-        for index in 0..store.bond_count() {
-            let bond = BondId::from_raw(index);
-            if !matches!(store.life(bond), Life::Holding(_)) {
+        for index in 0..store.relation_count() {
+            let relation = RelationId::from_raw(index);
+            if !matches!(store.life(relation), Life::Holding(_)) {
                 continue;
             }
-            let (source, target) = store.ends(bond);
+            let (source, target) = store.ends(relation);
             let (source, target) = (store.named(source), store.named(target));
-            let brought = |end| D::brings(store.bond(bond).bond, end);
+            let brought = |end| D::brings(store.relation(relation).relation, end);
             let (value, kinds, other) = if store.decision(source).is_some() {
                 (source, brought(crate::domain::End::Source), target)
             } else {
                 (target, brought(crate::domain::End::Target), source)
             };
-            held.waiting[value.to_raw()].push((bond, kinds, other));
+            held.waiting[value.to_raw()].push((relation, kinds, other));
         }
         for (above, below, table) in store.steps() {
             held.above[below.to_raw()].push((above, table));
@@ -223,14 +223,14 @@ impl Held {
     }
 
     /// Adds to `found` what keeps a kind of `wanted` pending at `at`, each
-    /// with the bond it does so through. The bonds that wait at `at` itself
+    /// with the relation it does so through. The relations that wait at `at` itself
     /// are counted only where `own` says so.
     fn keeps(
         &self,
         at: Vertex,
         wanted: Kinds,
         own: bool,
-        found: &mut Vec<(Unresolved, Option<BondId>)>,
+        found: &mut Vec<(Unresolved, Option<RelationId>)>,
     ) {
         let rules = self.roles[at.to_raw()].iter();
         found.extend(
@@ -239,11 +239,11 @@ impl Held {
                 .map(|&(rule, _)| (Unresolved::Rule(rule), None)),
         );
         if own {
-            let bonds = self.waiting[at.to_raw()].iter();
+            let relations = self.waiting[at.to_raw()].iter();
             found.extend(
-                bonds
+                relations
                     .filter(|&&(_, kinds, _)| meet(kinds, wanted))
-                    .map(|&(bond, _, other)| (Unresolved::Decision(other), Some(bond))),
+                    .map(|&(relation, _, other)| (Unresolved::Decision(other), Some(relation))),
             );
         }
         for &(above, table) in &self.above[at.to_raw()] {
@@ -372,15 +372,19 @@ where
             present[held.index(from)] = true;
             let level = levels.at(vertex);
             for read in reads(store, vertex, level) {
-                let live = store.life(read.bond) != Life::Dropped;
+                let live = store.life(read.relation) != Life::Dropped;
                 if live && store.decision(read.other).is_none() {
-                    waits.push((from, Unresolved::Decision(read.other), Some(read.bond)));
+                    waits.push((from, Unresolved::Decision(read.other), Some(read.relation)));
                 }
             }
             let read = kinds_where(|kind| read_below::<D>(Kinds::only(kind), level));
             let mut keeping = Vec::new();
             held.keeps(vertex, read, false, &mut keeping);
-            waits.extend(keeping.into_iter().map(|(to, bond)| (from, to, bond)));
+            waits.extend(
+                keeping
+                    .into_iter()
+                    .map(|(to, relation)| (from, to, relation)),
+            );
         }
         if store.cell(vertex) == vertex && store.shared(vertex).is_none() {
             let from = Unresolved::Constructor(vertex);
@@ -389,7 +393,11 @@ where
             for member in store.sharers(vertex) {
                 held.keeps(store.named(member), shares, false, &mut keeping);
             }
-            waits.extend(keeping.into_iter().map(|(to, bond)| (from, to, bond)));
+            waits.extend(
+                keeping
+                    .into_iter()
+                    .map(|(to, relation)| (from, to, relation)),
+            );
         }
     }
     for index in 0..store.rule_count() {
@@ -502,16 +510,16 @@ where
                 continue;
             }
             let inside = |item: Unresolved| component_of[held.index(item)] == at;
-            let mut through: Vec<BondId> = waits
+            let mut through: Vec<RelationId> = waits
                 .iter()
                 .filter(|&&(from, to, _)| inside(from) && inside(to))
-                .filter_map(|&(_, _, bond)| bond)
+                .filter_map(|&(_, _, relation)| relation)
                 .collect();
-            through.sort_unstable_by_key(|bond| bond.to_raw());
+            through.sort_unstable_by_key(|relation| relation.to_raw());
             through.dedup();
             let mut origins: Vec<D::Origin> = through
                 .into_iter()
-                .map(|bond| store.bond(bond).origin)
+                .map(|relation| store.relation(relation).origin)
                 .collect();
             for (_, says) in of_knot {
                 let Said::Stuck(of_rule) = says else {
@@ -559,10 +567,10 @@ mod tests {
                 let polled = poll(store, &Toy, rule);
                 changed |= !matches!(polled, Polled::NotDeferred | Polled::Waiting);
             }
-            for bond in store.take_sames() {
-                let (left, right) = store.ends(bond);
+            for relation in store.take_sames() {
+                let (left, right) = store.ends(relation);
                 let open = store.decision(left).is_none() && store.decision(right).is_none();
-                if open && store.life(bond) == Life::Recorded {
+                if open && store.life(relation) == Life::Recorded {
                     changed |= store.join(left, right).is_some();
                 }
             }
@@ -612,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vertex_that_waits_for_itself_is_refused_with_the_bond_it_waits_through() {
+    fn a_vertex_that_waits_for_itself_is_refused_with_the_relation_it_waits_through() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let vertex = store.open(0);
@@ -635,7 +643,7 @@ mod tests {
     fn what_waits_for_a_knot_fails_with_it_without_a_refusal_of_its_own() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        // Two vertices that wait for each other, one through a bond that
+        // Two vertices that wait for each other, one through a relation that
         // does not make them one; and a third that waits for the first.
         let (first, second, behind) = (store.open(0), store.open(0), store.open(0));
         store.relate(&Toy, first, Cast, second, 1);
@@ -679,7 +687,7 @@ mod tests {
             let [refused] = met.as_slice() else {
                 panic!("one refusal is met for the knot");
             };
-            // The vertices are behind the knot, not of it: the relations
+            // The vertices are behind the knot, not of it: the labelled relations
             // between them are not among the origins.
             assert_eq!(refused.origins, [7]);
             assert_eq!(refused.cause, Cause::Deadlock);

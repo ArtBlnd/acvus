@@ -4,21 +4,21 @@
 //!
 //! - A *vertex* is a place for one value. It is *undecided*,
 //!   or it has *taken a value*, or it was *refused*.
-//! - A *bond* between two vertices, its *ends*, *brings* a kind set to
-//!   each. A bond is *dropped* when it will never be handed down.
+//! - A *relation* between two vertices, its *ends*, *brings* a kind set to
+//!   each. A relation is *dropped* when it will never be handed down.
 //! - A *level* is a number. Every kind is *read at* one level or at none,
-//!   as the domain declares. A vertex *reads a bond at*
-//!   the lowest level at which a kind the bond brings to it is read, and
-//!   does not read the bond when there is none.
+//!   as the domain declares. A vertex *reads a relation at*
+//!   the lowest level at which a kind the relation brings to it is read, and
+//!   does not read the relation when there is none.
 //! - For every vertex there is a kind set of what may still be brought to
 //!   it, and a kind set of what rules that failed would have brought to it.
 //! - Every undecided vertex is *at* a level. It starts at level 0.
 //!
 //! # Operations
 //!
-//! - `reads` lists the bonds a vertex reads at a level or a lower one,
+//! - `reads` lists the relations a vertex reads at a level or a lower one,
 //!   each with the end the vertex is at and the vertex at the other
-//!   end. It leaves out a dropped bond whose two ends are that one vertex.
+//!   end. It leaves out a dropped relation whose two ends are that one vertex.
 //! - `ready` says, of an undecided vertex and a level, one of three things.
 //! - `Levels` keeps the level every vertex is at.
 //!
@@ -27,68 +27,72 @@
 //! The first line that applies decides. "Below" means at the level asked
 //! about or a lower one.
 //!
-//! | What is the case                                                             | Answer   |
-//! |------------------------------------------------------------------------------|----------|
-//! | a kind read below may still be brought to the vertex                         | not yet  |
-//! | a bond it reads below, not dropped, has an undecided vertex at its other end | not yet  |
-//! | a rule that failed would have brought it a kind read below                   | absorbed |
-//! | a bond it reads below has a refused vertex at its other end                  | absorbed |
-//! | a bond it reads below was dropped                                            | absorbed |
-//! | otherwise                                                                    | inputs   |
+//! | What is the case                                                                 | Answer   |
+//! |----------------------------------------------------------------------------------|----------|
+//! | a kind read below may still be brought to the vertex                             | not yet  |
+//! | a relation it reads below, not dropped, has an undecided vertex at its other end | not yet  |
+//! | a rule that failed would have brought it a kind read below                       | absorbed |
+//! | a relation it reads below has a refused vertex at its other end                  | absorbed |
+//! | a relation it reads below was dropped                                            | absorbed |
+//! | otherwise                                                                        | inputs   |
 //!
-//! With `inputs` it gives, for every bond the vertex reads below: the
-//! bond, the end the vertex is at, and the value at the other end; and
-//! the origins those bonds were recorded with.
+//! With `inputs` it gives, for every relation the vertex reads below: the
+//! relation, the end the vertex is at, and the value at the other end; and
+//! the origins those relations were recorded with.
 //!
-//! A dropped bond whose two ends are this one vertex is not read: it
-//! asked nothing of the vertex. A bond whose two ends are this one
+//! A dropped relation whose two ends are this one vertex is not read: it
+//! asked nothing of the vertex. A relation whose two ends are this one
 //! vertex and that was not dropped is read like any other; its other end
 //! is this vertex, which is undecided, so the answer is "not yet".
 //!
 //! # What holds
 //!
 //! 1. `reads` and `ready` change nothing.
-//! 2. When `ready` answers anything but "not yet", every bond the vertex
+//! 2. When `ready` answers anything but "not yet", every relation the vertex
 //!    reads below has a decided vertex at its other end or was dropped,
 //!    and nothing of a kind read below may still be brought to the vertex.
 //! 3. A level kept by `Levels` changes only when it is set.
 
 use crate::declared::read_below;
-use crate::domain::{Bond, Domain, End, Input};
-use crate::graph::store::{BondId, Decision, Life, Store, Vertex};
+use crate::domain::{Domain, End, Input, Relation};
+use crate::graph::store::{Decision, Life, RelationId, Store, Vertex};
 use acvus_utils::LocalIdOps;
 
-/// One bond a vertex reads: the bond, the end of it the vertex is at,
+/// One relation a vertex reads: the relation, the end of it the vertex is at,
 /// and the vertex at its other end.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Read {
-    pub bond: BondId,
+    pub relation: RelationId,
     pub end: End,
     pub other: Vertex,
 }
 
-/// The bonds `vertex` reads at `level` or a lower one, but for a dropped
-/// bond whose two ends are `vertex`.
+/// The relations `vertex` reads at `level` or a lower one, but for a dropped
+/// relation whose two ends are `vertex`.
 pub fn reads<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Vec<Read>
 where
     D: Domain,
 {
     let vertex = store.named(vertex);
     let mut read = Vec::new();
-    for (bond, end) in store.bonds_of(vertex) {
-        let label: Bond<D::Label> = store.bond(bond).bond;
+    for (relation, end) in store.relations_of(vertex) {
+        let label: Relation<D::Label> = store.relation(relation).relation;
         if !read_below::<D>(D::brings(label, end), level) {
             continue;
         }
-        let (source, target) = store.ends(bond);
+        let (source, target) = store.ends(relation);
         let other = store.named(match end {
             End::Source => target,
             End::Target => source,
         });
-        if other == vertex && store.life(bond) == Life::Dropped {
+        if other == vertex && store.life(relation) == Life::Dropped {
             continue;
         }
-        read.push(Read { bond, end, other });
+        read.push(Read {
+            relation,
+            end,
+            other,
+        });
     }
     read
 }
@@ -118,17 +122,22 @@ where
     }
     let mut absorbed = read_below::<D>(store.failed(vertex), level);
     let (mut inputs, mut origins) = (Vec::new(), Vec::new());
-    for Read { bond, end, other } in reads(store, vertex, level) {
-        let recorded = store.bond(bond);
-        let label: Bond<D::Label> = recorded.bond;
-        let dropped = store.life(bond) == Life::Dropped;
+    for Read {
+        relation,
+        end,
+        other,
+    } in reads(store, vertex, level)
+    {
+        let recorded = store.relation(relation);
+        let label: Relation<D::Label> = recorded.relation;
+        let dropped = store.life(relation) == Life::Dropped;
         match store.decision(other) {
             None if !dropped => return Ready::NotYet,
             None | Some(Decision::Refused) => absorbed = true,
             Some(Decision::Value(_)) if dropped => absorbed = true,
             Some(Decision::Value(entry)) => {
                 inputs.push(Input {
-                    bond: label,
+                    relation: label,
                     end,
                     value: store.value(entry),
                 });

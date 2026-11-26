@@ -8,7 +8,7 @@
 //!   *fires*, which it does at most once. Its *firing* is the stretch from
 //!   when it begins to fire to when it has fired.
 //! - A *record* is one of: a new vertex with a content; a new vertex
-//!   that has taken a value, with named vertices for parts; a relation
+//!   that has taken a value, with named vertices for parts; a labelled relation
 //!   between two named vertices; two named vertices being the same; a
 //!   further rule with named vertices for operands. The first two *make* a
 //!   vertex.
@@ -137,7 +137,7 @@ where
 mod tests {
     use crate::domain::{Named, Record, Start};
     use crate::graph::rule::Stage;
-    use crate::graph::store::{BondId, Decision, Life, RuleId, Store, Vertex};
+    use crate::graph::store::{Decision, Life, RelationId, RuleId, Store, Vertex};
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
     use crate::structure::states::State;
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn every_record_is_recorded_in_one_firing_with_what_it_names() {
         let (mut store, first, second, rule) = two_operands();
-        let before = (store.vertex_count(), store.bond_count());
+        let before = (store.vertex_count(), store.relation_count());
         store.apply(
             &Toy,
             rule,
@@ -202,7 +202,7 @@ mod tests {
         );
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.vertex_count(), before.0 + 2);
-        assert_eq!(store.bond_count(), before.1 + 2);
+        assert_eq!(store.relation_count(), before.1 + 2);
         let (opened, born) = (Vertex::from_raw(before.0), Vertex::from_raw(before.0 + 1));
         assert_eq!(store.state(opened), State::Open(&[5][..]));
         let Some(Decision::Value(entry)) = store.decision(born) else {
@@ -210,13 +210,13 @@ mod tests {
         };
         assert_eq!(*store.value(entry), Value::Pair);
         assert_eq!(store.parts_of(entry), [(0, opened), (1, second)]);
-        let relation = BondId::from_raw(before.1);
+        let relation = RelationId::from_raw(before.1);
         assert_eq!(store.ends(relation), (first, born));
-        assert_eq!(store.bond(relation).origin, 3);
+        assert_eq!(store.relation(relation).origin, 3);
         assert!(matches!(store.life(relation), Life::Holding(_)));
-        let same = BondId::from_raw(before.1 + 1);
+        let same = RelationId::from_raw(before.1 + 1);
         assert_eq!(store.ends(same), (opened, second));
-        assert_eq!(store.bond(same).origin, 4);
+        assert_eq!(store.relation(same).origin, 4);
         // The further rule holds its roles; the rule that fired holds none.
         let further = RuleId::from_raw(1);
         assert_eq!(store.stage(further), Stage::Deferred);
@@ -226,7 +226,7 @@ mod tests {
             .map(|(vertex, role, _)| (vertex, role))
             .collect();
         assert_eq!(operands, [(opened, SAME), (first, UPPER)]);
-        // What is still pending at the second operand is what the relation
+        // What is still pending at the second operand is what the labelled relation
         // that waits at the pair will bring its part.
         assert_eq!(store.pending(second), LOWER);
     }
@@ -249,7 +249,7 @@ mod tests {
         let [(0, part)] = *store.parts_of(entry) else {
             panic!("the part the record named was made");
         };
-        let relation = BondId::from_raw(0);
+        let relation = RelationId::from_raw(0);
         assert_eq!(store.ends(relation), (part, target));
     }
 
@@ -259,7 +259,7 @@ mod tests {
         store.apply(&Toy, rule, Vec::new());
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.pending(first), Kinds::NONE);
-        assert_eq!(store.bond_count(), 0);
+        assert_eq!(store.relation_count(), 0);
     }
 
     #[test]

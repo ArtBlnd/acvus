@@ -107,7 +107,7 @@ where
         .into_iter()
         .map(|waiter| match waiter {
             Waiter::Rule(rule) => rule,
-            Waiter::Bond(_) => panic!("only rules are woken"),
+            Waiter::Relation(_) => panic!("only rules are woken"),
         })
         .collect();
     order.arrange(&mut woken);

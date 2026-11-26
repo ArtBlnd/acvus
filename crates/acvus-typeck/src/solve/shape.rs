@@ -6,12 +6,12 @@
 //! - A *vertex* is a place for one value. It is *undecided*,
 //!   or it has *taken a value*, or it was *refused*. A value has *parts*,
 //!   each a vertex.
-//! - An undecided vertex is *at* a level, and *reads* at it some of the bonds
-//!   it is an end of. A bond is *dropped* when it will never be handed down.
+//! - An undecided vertex is *at* a level, and *reads* at it some of the relations
+//!   it is an end of. A relation is *dropped* when it will never be handed down.
 //! - The value of an undecided vertex *comes from* another vertex when the
-//!   undecided vertex reads, at the level it is at or a lower one, a bond that
-//!   is not dropped whose other end is that other vertex. A bond an end of
-//!   which was refused is dropped. The bond *contracts* when every kind that it
+//!   undecided vertex reads, at the level it is at or a lower one, a relation that
+//!   is not dropped whose other end is that other vertex. A relation an end of
+//!   which was refused is dropped. The relation *contracts* when every kind that it
 //!   brings to the undecided vertex, and that is read at that level or a lower
 //!   one, is declared by the domain to contract.
 //! - There is an *arrow* from one vertex to another when the value of the
@@ -34,8 +34,8 @@
 //!
 //! 1. If a part arrow was inside it, every undecided vertex of it is refused,
 //!    and a refusal that says that a vertex would be a part of itself is
-//!    met once, with the origins of the bonds whose arrows were inside it.
-//! 2. Otherwise, if every arrow inside it was of a bond that contracts, its
+//!    met once, with the origins of the relations whose arrows were inside it.
+//! 2. Otherwise, if every arrow inside it was of a relation that contracts, its
 //!    vertices, which are all undecided, are one vertex, and that vertex is
 //!    at level 0.
 //! 3. Otherwise nothing is done to it.
@@ -56,16 +56,16 @@
 
 use crate::declared;
 use crate::domain::Domain;
-use crate::graph::store::{BondId, Cause, Decision, Life, Store, Vertex};
+use crate::graph::store::{Cause, Decision, Life, RelationId, Store, Vertex};
 use crate::solve::ready::{Levels, reads};
 use crate::structure::components::{Arrow, Marks, components};
 use acvus_utils::LocalIdOps;
 
 /// The arrow is a part arrow.
 const PART: u8 = 0;
-/// The arrow is of a bond that contracts.
+/// The arrow is of a relation that contracts.
 const CONTRACTS: u8 = 1;
-/// The arrow is of a bond that does not contract.
+/// The arrow is of a relation that does not contract.
 const HOLDS: u8 = 2;
 
 /// Looks at every ring and does to each what its arrows say. Answers whether
@@ -76,8 +76,8 @@ where
 {
     let count = store.vertex_count();
     let mut arrows: Vec<Arrow> = Vec::new();
-    // For each arrow, the bond it is of; a part arrow is of none.
-    let mut of_bond: Vec<Option<BondId>> = Vec::new();
+    // For each arrow, the relation it is of; a part arrow is of none.
+    let mut of_relation: Vec<Option<RelationId>> = Vec::new();
     for index in 0..count {
         let vertex = Vertex::from_raw(index);
         if store.named(vertex) != vertex {
@@ -92,24 +92,24 @@ where
                         to: index,
                         marks: Marks::only(PART),
                     });
-                    of_bond.push(None);
+                    of_relation.push(None);
                 }
             }
             None => {
                 let level = levels.at(vertex);
                 for read in reads(store, vertex, level) {
-                    // A bond an end of which was refused is dropped.
-                    if store.life(read.bond) == Life::Dropped {
+                    // A relation an end of which was refused is dropped.
+                    if store.life(read.relation) == Life::Dropped {
                         continue;
                     }
-                    let bond = store.bond(read.bond).bond;
-                    let contracts = declared::contracts::<D>(bond, read.end, level);
+                    let relation = store.relation(read.relation).relation;
+                    let contracts = declared::contracts::<D>(relation, read.end, level);
                     arrows.push(Arrow {
                         from: read.other.to_raw(),
                         to: index,
                         marks: Marks::only(if contracts { CONTRACTS } else { HOLDS }),
                     });
-                    of_bond.push(Some(read.bond));
+                    of_relation.push(Some(read.relation));
                 }
             }
         }
@@ -135,9 +135,11 @@ where
             let within = |arrow: &Arrow| ring_of[arrow.from] == ring && ring_of[arrow.to] == ring;
             let origins = arrows
                 .iter()
-                .zip(&of_bond)
+                .zip(&of_relation)
                 .filter(|(arrow, _)| within(arrow))
-                .filter_map(|(_, bond)| bond.map(|bond| store.bond(bond).origin))
+                .filter_map(|(_, relation)| {
+                    relation.map(|relation| store.relation(relation).origin)
+                })
                 .collect();
             store.refused(origins, Cause::Endless);
             for member in members {
@@ -254,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ring_with_a_bond_that_does_not_contract_is_left_alone() {
+    fn a_ring_with_a_relation_that_does_not_contract_is_left_alone() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
@@ -281,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_vertex_and_a_dropped_bond_make_no_ring() {
+    fn a_refused_vertex_and_a_dropped_relation_make_no_ring() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
@@ -290,7 +292,7 @@ mod tests {
         store.relate(&toy, left, Flow, right, 0);
         store.relate(&toy, right, Flow, left, 1);
         store.record_refused(right);
-        // Two vertices of two constructors; the relations between them clash
+        // Two vertices of two constructors; the labelled relations between them clash
         // and are dropped as they are recorded.
         let (number, pair) = (store.open(0), store.open(0));
         let a_number = store.born(&toy, Value::Number, Vec::new());
@@ -306,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vertex_that_reads_a_bond_from_itself_is_left_alone() {
+    fn a_vertex_that_reads_a_relation_from_itself_is_left_alone() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();

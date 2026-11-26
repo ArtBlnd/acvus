@@ -6,7 +6,7 @@
 //! - A *vertex* is a place for one value.
 //! - For every vertex there is a kind set of what may still be brought to
 //!   it; a kind in it is *pending* at the vertex.
-//! - A *bond* between two vertices *brings* a kind set to each of them.
+//! - A *relation* between two vertices *brings* a kind set to each of them.
 //! - A *rule* is *fired* once: its firing *begins*, the domain records what
 //!   it will, and the firing *ends*. At most one firing is under way.
 //! - A vertex is *old* in a firing when it was made before the firing
@@ -17,11 +17,11 @@
 //! - `begin` begins the firing of a deferred rule and gives back what the
 //!   domain handed over for it.
 //! - `end` ends the firing that is under way.
-//! - `check_recorded` is called for each end of every bond that is recorded.
+//! - `check_recorded` is called for each end of every relation that is recorded.
 //!
 //! # What holds
 //!
-//! 1. While a firing is under way, a bond is recorded at an old vertex
+//! 1. While a firing is under way, a relation is recorded at an old vertex
 //!    only if every kind it brings to that vertex is pending there at that
 //!    moment.
 //! 2. When a firing ends, no kind has become pending at an old vertex
@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(store.pending(left_part), UPPER.with(SAME));
         assert_eq!(store.pending(right_part), SAME);
         store.begin(rule);
-        // Both ends are values, so the relation is handed down at once: the
+        // Both ends are values, so the labelled relation is handed down at once: the
         // two old parts are recorded as the same, which was pending at both.
         store.relate(&toy, left, Flow, right, 0);
         store.end();
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "a firing records at a vertex only what was pending there")]
-    fn a_bond_outside_the_roles_of_the_firing_is_caught_when_it_is_recorded() {
+    fn a_relation_outside_the_roles_of_the_firing_is_caught_when_it_is_recorded() {
         let (toy, mut store, source, target, rule) = one_sided();
         store.begin(rule);
         // Nothing is pending at the target: the rule has no role there.
