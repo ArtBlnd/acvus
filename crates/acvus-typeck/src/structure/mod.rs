@@ -12,4 +12,3 @@ pub mod entries;
 pub mod ground;
 pub mod pending;
 pub mod relations;
-pub mod waits;
