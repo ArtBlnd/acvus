@@ -3,8 +3,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*,
-//!   or it has *become a whole*, or it was *refused*. Two open variables can
+//! - A *variable* is a place for one value. It is *open*,
+//!   or it has *taken a value*, or it was *refused*. Two open variables can
 //!   become *one variable*.
 //! - A *bond* between two variables, its *ends*, is a relation from one to
 //!   the other that carries a label, or the two being the same. It is
@@ -23,7 +23,7 @@
 //!   variable.
 //! - A refusal is *met* when it is put, with the origins that led to it,
 //!   among the refusals that are kept until they are taken.
-//! - To *hand down* a bond between two wholes is to replace it by bonds
+//! - To *hand down* a bond between two values is to replace it by bonds
 //!   between their parts.
 //! - The *life* of a bond is one of: *recorded*; *holding*, with one hold;
 //!   *handed down*; *dropped*.
@@ -33,7 +33,7 @@
 //! - `relate` records a relation, and `same` records two variables being the
 //!   same.
 //! - `place` moves one bond to where the table below puts it. It is called
-//!   when a bond is recorded, when one of its ends becomes a whole or is
+//!   when a bond is recorded, when one of its ends takes a value or is
 //!   refused, and when its ends become one variable.
 //!
 //! # Where a bond is put
@@ -45,8 +45,8 @@
 //! | clashed when the bond was recorded         | dropped     |
 //! | are one variable, of which it asks nothing | dropped     |
 //! | one of them was refused                    | dropped     |
-//! | both have become wholes                    | handed down |
-//! | exactly one has become a whole             | holding     |
+//! | both have taken values                     | handed down |
+//! | exactly one has taken a value              | holding     |
 //! | both are open                              | recorded    |
 //!
 //! In the last four lines the two ends may be one variable.
@@ -59,8 +59,8 @@
 //!    handed down or dropped, and from those two nowhere.
 //! 3. When an operation of this folder returns, the life of every bond is
 //!    the one the table puts it at.
-//! 4. A holding bond has one live hold, placed on its end that has become a
-//!    whole, with the kinds the bond brings to that end. No other hold is
+//! 4. A holding bond has one live hold, placed on its end that has taken a
+//!    value, with the kinds the bond brings to that end. No other hold is
 //!    placed for a bond, and the hold of a bond is released when the bond
 //!    leaves holding.
 //! 5. For every bond that shares a category, the two ends were told to have
@@ -181,20 +181,20 @@ where
                 self.lives[bond] = Life::Dropped;
                 self.touched.extend([source, target]);
             }
-            (Some(Outcome::Whole(_)), Some(Outcome::Whole(_))) => {
+            (Some(Outcome::Value(_)), Some(Outcome::Value(_))) => {
                 self.lives[bond] = Life::HandedDown;
                 self.to_hand_down.push((bond, held));
             }
-            (Some(Outcome::Whole(_)), None) | (None, Some(Outcome::Whole(_))) => {
+            (Some(Outcome::Value(_)), None) | (None, Some(Outcome::Value(_))) => {
                 if held.is_some() {
                     return;
                 }
-                let (whole, end) = if self.outcome(source).is_some() {
+                let (value, end) = if self.outcome(source).is_some() {
                     (source, End::Source)
                 } else {
                     (target, End::Target)
                 };
-                let hold = self.pending.hold(whole, D::brings(recorded, end));
+                let hold = self.pending.hold(value, D::brings(recorded, end));
                 self.lives[bond] = Life::Holding(hold);
             }
             (None, None) => {}
@@ -204,27 +204,27 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::{Declared, End, Wholes};
+    use crate::domain::{Declared, End, Values};
     use crate::graph::ask::{Ask, Asked, Fact};
     use crate::graph::rule::Stage;
     use crate::graph::store::{BondId, Cause, HoldId, Life, Outcome, RuleId, Shared, Store, Var};
-    use crate::graph::toy::{Cast, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Whole};
+    use crate::graph::toy::{Cast, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::Kinds;
     use crate::structure::states::State;
     use acvus_utils::LocalIdOps;
 
-    const WHOLES: [Whole; 6] = [
-        Whole::Unit,
-        Whole::Number,
-        Whole::Pair,
-        Whole::Boxed,
-        Whole::Reference(Mode::Exclusive),
-        Whole::Reference(Mode::Shared),
+    const VALUES: [Value; 6] = [
+        Value::Unit,
+        Value::Number,
+        Value::Pair,
+        Value::Boxed,
+        Value::Reference(Mode::Exclusive),
+        Value::Reference(Mode::Shared),
     ];
 
-    /// Where the table puts a bond; for holding, the end that has become a
-    /// whole and the kinds the bond brings to it.
+    /// Where the table puts a bond; for holding, the end that has taken a
+    /// value and the kinds the bond brings to it.
     #[derive(PartialEq, Debug)]
     enum Put {
         Recorded,
@@ -249,11 +249,11 @@ mod tests {
         }
         match (store.outcome(source), store.outcome(target)) {
             (Some(Outcome::Refused), _) | (_, Some(Outcome::Refused)) => Put::Dropped,
-            (Some(Outcome::Whole(_)), Some(Outcome::Whole(_))) => Put::HandedDown,
-            (Some(Outcome::Whole(_)), None) => {
+            (Some(Outcome::Value(_)), Some(Outcome::Value(_))) => Put::HandedDown,
+            (Some(Outcome::Value(_)), None) => {
                 Put::Holding(source, Toy::brings(recorded, End::Source))
             }
-            (None, Some(Outcome::Whole(_))) => {
+            (None, Some(Outcome::Value(_))) => {
                 Put::Holding(target, Toy::brings(recorded, End::Target))
             }
             (None, None) => Put::Recorded,
@@ -281,11 +281,11 @@ mod tests {
             assert_eq!(store.outcome(variable), settled, "seed {seed}");
         }
 
-        // What is due at a variable that has not become a whole is what is
+        // What is due at a variable that has not taken a value is what is
         // pending at it; computing it checks the rest.
         let due = store.due();
         for &variable in variables {
-            if !matches!(store.outcome(variable), Some(Outcome::Whole(_))) {
+            if !matches!(store.outcome(variable), Some(Outcome::Value(_))) {
                 assert_eq!(due.of(variable), store.pending(variable), "seed {seed}");
             }
         }
@@ -305,12 +305,12 @@ mod tests {
                 (Life::Recorded, Put::Recorded)
                 | (Life::HandedDown, Put::HandedDown)
                 | (Life::Dropped, Put::Dropped) => {}
-                (Life::Holding(hold), Put::Holding(whole, kinds)) => {
+                (Life::Holding(hold), Put::Holding(value, kinds)) => {
                     holding += 1;
                     let placed = live.iter().find(|held| held.0 == hold.to_raw());
                     assert_eq!(
                         placed.map(|held| (held.1, held.2)),
-                        Some((*whole, *kinds)),
+                        Some((*value, *kinds)),
                         "seed {seed}"
                     );
                 }
@@ -366,12 +366,12 @@ mod tests {
             }
             let (source, target) = store.ends(bond);
             let (above, origin) = (store.bond(bond).bond, store.bond(bond).origin);
-            let (Some(Outcome::Whole(source_entry)), Some(Outcome::Whole(target_entry))) =
+            let (Some(Outcome::Value(source_entry)), Some(Outcome::Value(target_entry))) =
                 (store.outcome(source), store.outcome(target))
             else {
-                panic!("seed {seed}: a handed-down bond has two wholes for ends");
+                panic!("seed {seed}: a handed-down bond has two values for ends");
             };
-            let (of_source, of_target) = (*store.whole(source_entry), *store.whole(target_entry));
+            let (of_source, of_target) = (*store.value(source_entry), *store.value(target_entry));
             let handed = match toy.hand_down(above, &of_source, &of_target) {
                 Ok(handed) => handed,
                 Err(refusal) => {
@@ -443,14 +443,14 @@ mod tests {
                 if variables.is_empty() || choice <= 1 {
                     variables.push(store.open(step));
                 } else if choice <= 3 {
-                    let whole = WHOLES[sample.below(WHOLES.len())];
+                    let value = VALUES[sample.below(VALUES.len())];
                     let mut parts = Vec::new();
                     for position in 0..2u8 {
-                        if toy.position(&whole, &position).is_some() && sample.one_in(2) {
+                        if toy.position(&value, &position).is_some() && sample.one_in(2) {
                             parts.push((position, variables[sample.below(variables.len())]));
                         }
                     }
-                    variables.push(store.born(&toy, whole, parts));
+                    variables.push(store.born(&toy, value, parts));
                 } else if choice <= 5 {
                     let (source, target) =
                         (sample.below(variables.len()), sample.below(variables.len()));
@@ -468,16 +468,16 @@ mod tests {
                     if sample.one_in(4) {
                         store.refuse(variable);
                     } else {
-                        // A whole of the shared category, where that is known.
-                        let fitting: Vec<Whole> = WHOLES
+                        // A value of the shared category, where that is known.
+                        let fitting: Vec<Value> = VALUES
                             .into_iter()
-                            .filter(|whole| match store.shared(variable) {
-                                Some(Shared::Has(category)) => toy.category(whole) == *category,
+                            .filter(|value| match store.shared(variable) {
+                                Some(Shared::Has(category)) => toy.category(value) == *category,
                                 _ => true,
                             })
                             .collect();
-                        let whole = fitting[sample.below(fitting.len())];
-                        store.become_whole(&toy, variable, whole);
+                        let value = fitting[sample.below(fitting.len())];
+                        store.give_value(&toy, variable, value);
                     }
                 } else if choice == 9 {
                     for bond in store.take_sames() {
@@ -490,7 +490,7 @@ mod tests {
                 } else if choice == 10 {
                     let variable = variables[sample.below(variables.len())];
                     let position = u8::try_from(sample.below(2)).expect("a number below 2 is a u8");
-                    if matches!(store.outcome(variable), Some(Outcome::Whole(_))) {
+                    if matches!(store.outcome(variable), Some(Outcome::Value(_))) {
                         store.part(&toy, variable, position);
                     }
                 } else if choice == 11 {
@@ -594,7 +594,7 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let (left_part, right_part) = (store.open(1), store.open(2));
-        let exclusive = Whole::Reference(Mode::Exclusive);
+        let exclusive = Value::Reference(Mode::Exclusive);
         let left = store.born(&toy, exclusive, vec![(0, left_part)]);
         let right = store.born(&toy, exclusive, vec![(0, right_part)]);
         let above = store.relate(&toy, left, Flow, right, 7);

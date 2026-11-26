@@ -1,19 +1,19 @@
-//! Settling a variable: making an open variable a whole, or refusing it.
+//! Settling a variable: making an open variable a value, or refusing it.
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*
-//!   until it is *settled*, and it is settled at most once: it *becomes a
-//!   whole*, or it is *refused*.
-//! - A *whole* is one type as far as it is known without its parts.
+//! - A *variable* is a place for one value. It is *open*
+//!   until it is *settled*, and it is settled at most once: it *takes a
+//!   value*, or it is *refused*.
+//! - A *value* is what a variable takes, apart from its parts.
 //! - The *shared category* of a variable is, once known, either a category
-//!   or that there is none. The domain gives a category for every whole.
+//!   or that there is none. The domain gives a category for every value.
 //! - A *bond* is recorded between two variables, its ends, and *waits for*
 //!   each end that is open.
 //!
 //! # Operations
 //!
-//! - `become_whole` makes an open variable a whole it is given.
+//! - `give_value` makes an open variable a value it is given.
 //! - `refuse` refuses an open variable.
 //!
 //! Neither decides anything: which variable, and what it becomes, is the
@@ -23,18 +23,18 @@
 //!
 //! 1. After either operation the variable is settled, in its state and in
 //!    the record of outcomes alike, with one and the same outcome; and for
-//!    `become_whole` that outcome is an entry, with no part yet, whose whole
+//!    `give_value` that outcome is an entry, with no part yet, whose value
 //!    is the one given.
 //! 2. Both give back the contents the variable had while it was open.
 //! 3. Every bond that waited for the variable is placed again, and every
-//!    bond that thereby has two wholes for ends is handed down, before the
+//!    bond that thereby has two values for ends is handed down, before the
 //!    operation returns. Every other waiter that waited for the variable is
 //!    put, once, among those woken.
 //! 4. Neither operation changes a shared category.
 //!
 //! # Panics
 //!
-//! The variable is settled already; or `become_whole` is given a whole whose
+//! The variable is settled already; or `give_value` is given a value whose
 //! category is not the shared category of the variable, when that is known
 //! to be a category.
 
@@ -45,17 +45,17 @@ impl<D> Store<D>
 where
     D: Domain,
 {
-    /// Makes the open variable `variable` the whole `whole`, and gives back
+    /// Makes the open variable `variable` the value `value`, and gives back
     /// its contents.
     ///
     /// # Panics
     /// `variable` is settled, or its shared category is known to be a
-    /// category other than that of `whole`.
-    pub fn become_whole(&mut self, domain: &D, variable: Var, whole: D::Whole) -> Vec<D::Content> {
+    /// category other than that of `value`.
+    pub fn give_value(&mut self, domain: &D, variable: Var, value: D::Value) -> Vec<D::Content> {
         if let Some(Shared::Has(shared)) = self.shared.get(variable) {
             assert!(
-                *shared == domain.category(&whole),
-                "a variable becomes a whole of its shared category"
+                *shared == domain.category(&value),
+                "a variable takes a value of its shared category"
             );
         }
         let variable = self.blocks.representative(variable);
@@ -63,8 +63,8 @@ where
             self.outcome(variable).is_none(),
             "a variable is settled at most once"
         );
-        let entry = self.parts.record(whole);
-        let contents = self.settle(variable, Outcome::Whole(entry));
+        let entry = self.parts.record(value);
+        let contents = self.settle(variable, Outcome::Value(entry));
         self.hand_down_all(domain);
         contents
     }

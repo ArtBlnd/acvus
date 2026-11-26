@@ -2,8 +2,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known.
-//! - A *category* is a value the domain gives for a type.
+//! - A *variable* is a place for one value.
+//! - A *category* is what the domain gives for a value.
 //! - Every variable has a *shared category*. It is *unknown* until it
 //!   becomes *known*, and it becomes known at most once. A known shared
 //!   category is one category; or *absent*: the variable is known to share
@@ -194,19 +194,19 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::Wholes;
+    use crate::domain::Values;
     use crate::graph::store::{BondId, Shared, Store, Var, Waiter};
-    use crate::graph::toy::{Category, Mode, Toy, Whole};
+    use crate::graph::toy::{Category, Mode, Toy, Value};
     use crate::sample::Sample;
     use acvus_utils::LocalIdOps;
 
-    const WHOLES: [Whole; 6] = [
-        Whole::Unit,
-        Whole::Number,
-        Whole::Pair,
-        Whole::Boxed,
-        Whole::Reference(Mode::Exclusive),
-        Whole::Reference(Mode::Shared),
+    const VALUES: [Value; 6] = [
+        Value::Unit,
+        Value::Number,
+        Value::Pair,
+        Value::Boxed,
+        Value::Reference(Mode::Exclusive),
+        Value::Reference(Mode::Shared),
     ];
 
     /// One cell as the list sees it: its category once known, and how many
@@ -234,11 +234,11 @@ mod tests {
                     group_of.push(groups.len());
                     groups.push(Group::default());
                 } else if choice <= 4 {
-                    let whole = WHOLES[sample.below(WHOLES.len())];
-                    variables.push(store.born(&toy, whole, Vec::new()));
+                    let value = VALUES[sample.below(VALUES.len())];
+                    variables.push(store.born(&toy, value, Vec::new()));
                     group_of.push(groups.len());
                     groups.push(Group {
-                        category: Some(toy.category(&whole)),
+                        category: Some(toy.category(&value)),
                         waiting: 0,
                     });
                 } else if choice == 5 {
@@ -315,7 +315,7 @@ mod tests {
     #[should_panic(expected = "only an unknown shared category is closed")]
     fn a_known_shared_category_is_not_made_absent() {
         let mut store = Store::<Toy>::new();
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         store.close(number, super::Closed::Absent);
     }
 

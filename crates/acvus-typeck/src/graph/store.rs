@@ -2,13 +2,13 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is a key of
+//! - A *variable* is a place for one value. It is a key of
 //!   the type `Var`.
-//! - An *entry* is one type as far as it is known without its parts, as it
-//!   was recorded, under a key of the type `EntryId`.
-//! - The *outcome* of a variable is either the entry it has become, or that
+//! - An *entry* is a value as it was recorded, under a key of the type
+//!   `EntryId`.
+//! - The *outcome* of a variable is either the entry of the value it has taken, or that
 //!   it was refused. A variable that has an outcome is *settled*; a variable
-//!   that has none is *open*, and has *contents*: the values the domain gave
+//!   that has none is *open*, and has *contents*: what the domain gave
 //!   for the variables that have become one with it.
 //! - A *bond* between two variables is a relation from one to the other that
 //!   carries a label, or the two being the same. A bond is recorded under a
@@ -66,7 +66,7 @@
 //! for it, a key other than the one the other records issue.
 
 use crate::declared;
-use crate::domain::{Bond, Domain, Wholes};
+use crate::domain::{Bond, Domain, Values};
 use crate::graph::firing::Firing;
 use crate::graph::part::Parts;
 use crate::graph::rule::Rules;
@@ -87,7 +87,7 @@ acvus_utils::declare_local_id!(pub RuleId);
 /// What a settled variable is settled as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
-    Whole(EntryId),
+    Value(EntryId),
     Refused,
 }
 
@@ -115,7 +115,7 @@ where
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Life {
     Recorded,
-    /// A hold was placed for it on the one end of it that is a whole.
+    /// A hold was placed for it on the one end of it that is a value.
     Holding(HoldId),
     HandedDown,
     Dropped,
@@ -137,7 +137,7 @@ pub enum Cause<R, C> {
 }
 
 /// A cause, in the types of the domain `D`.
-pub type CauseOf<D> = Cause<<D as Wholes>::Refusal, <D as Wholes>::Category>;
+pub type CauseOf<D> = Cause<<D as Values>::Refusal, <D as Values>::Category>;
 
 /// A refusal: its cause, with the origins of what was recorded that led to
 /// it.
@@ -187,7 +187,7 @@ where
     /// Variables about which something changed since they were last taken.
     /// A hint: a variable about which something changed may be missing.
     pub(super) touched: Vec<Var>,
-    /// The bonds whose two ends have become wholes and that are yet to be
+    /// The bonds whose two ends have taken values and that are yet to be
     /// handed down, each with the hold that was placed for it.
     pub(super) to_hand_down: Vec<(BondId, Option<HoldId>)>,
 }

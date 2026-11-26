@@ -1,58 +1,58 @@
 //! A small domain for tests.
 //!
-//! Its wholes are a unit, a number, a pair, a box and a reference. A pair
+//! Its values are a unit, a number, a pair, a box and a reference. A pair
 //! has parts at positions 0 and 1; a box and a reference have one part, at
 //! position 0; a unit and a number have none. A reference is either
 //! exclusive or shared. The content of a part the solver makes is 100 plus
 //! its position.
 //!
-//! It has two labels. A relation with `Flow` says that the type of its
-//! source goes where the type of its target is expected. A relation with
-//! `Cast` says that its target is a new variable with the type of its
+//! It has two labels. A relation with `Flow` says that the value of its
+//! source goes where the value of its target is expected. A relation with
+//! `Cast` says that its target is a new variable with the value of its
 //! source.
 //!
 //! It uses four kinds.
 //!
-//! | Kind        | Brought                       | Read at | Shares | Contracts |
-//! |-------------|-------------------------------|---------|--------|-----------|
-//! | `LOWER`     | by a `Flow` to its target     | 0       | yes    | yes       |
-//! | `UPPER`     | by a `Flow` to its source     | 1       | yes    | yes       |
-//! | `SAME`      | by being the same to each end | 0       | yes    | yes       |
-//! | `CAST`      | by a `Cast` to its target     | 0       | no     | no        |
+//! | Kind    | Brought                       | Read at | Shares | Contracts |
+//! |---------|-------------------------------|---------|--------|-----------|
+//! | `LOWER` | by a `Flow` to its target     | 0       | yes    | yes       |
+//! | `UPPER` | by a `Flow` to its source     | 1       | yes    | yes       |
+//! | `SAME`  | by being the same to each end | 0       | yes    | yes       |
+//! | `CAST`  | by a `Cast` to its target     | 0       | no     | no        |
 //!
 //! A `Cast` brings nothing to its source.
 //!
 //! So there are three levels, the third being the last; variables whose
-//! types come from one another along `Flow` are one variable, and along
+//! values come from one another along `Flow` are one variable, and along
 //! `Cast` they are not; and a `Flow` from a variable to itself asks nothing,
 //! while a `Cast` from a variable to itself is not accepted.
 //!
-//! A `Flow` between two wholes is handed down as follows.
+//! A `Flow` between two values is handed down as follows.
 //! - Between two pairs: a relation between their parts at 0, and one between
 //!   their parts at 1.
 //! - Between two boxes: their parts are the same.
 //! - From any reference to a shared reference: a relation between their
 //!   parts.
 //! - Between two exclusive references: their parts are the same.
-//! - From a shared reference to an exclusive one, and between two wholes of
+//! - From a shared reference to an exclusive one, and between two values of
 //!   different categories: refused.
 //!
-//! A `Cast` between two equal wholes is handed down as a `Cast` between
-//! their parts at every position, and two wholes being the same as their
+//! A `Cast` between two equal values is handed down as a `Cast` between
+//! their parts at every position, and two values being the same as their
 //! parts at every position being the same; both are refused between two
-//! wholes that are not equal.
+//! values that are not equal.
 //!
 //! A variable is contracted as follows. Its contents are not looked at.
 //! - At the first level: with nothing to read, the next level is asked.
-//!   Otherwise it becomes the join of the wholes it is the target of
-//!   relations from, of either label, which must be the whole it is the same
-//!   as where it is the same as one. Two equal wholes join to that whole, an
+//!   Otherwise it takes the join of the values it is the target of
+//!   relations from, of either label, which must be the value it is the same
+//!   as where it is the same as one. Two equal values join to that value, an
 //!   exclusive and a shared reference join to a shared reference, and no
-//!   other two wholes join.
+//!   other two values join.
 //! - At the second level: with no `Flow` it is the source of, the next level
-//!   is asked. Otherwise it becomes the whole those relations go to, which
-//!   must be one whole.
-//! - At the last level it becomes a unit.
+//!   is asked. Otherwise it takes the value those relations go to, which
+//!   must be one value.
+//! - At the last level it takes a unit.
 //!
 //! Its rules read their first operand and record at their second.
 //! - `Idle` asks nothing and fires with no record. Its number tells such
@@ -61,12 +61,12 @@
 //!   that is a number, it fires with a new number and a `Flow` from it to
 //!   the second operand; where it is another category, with a `Cast` from
 //!   the first operand to the second; where there is none, it refuses.
-//! - `First` asks for the whole its first operand has become. Where that
-//!   whole has a part at 0, it fires with a `Flow` from that part to the
+//! - `First` asks for the value its first operand has taken. Where that
+//!   value has a part at 0, it fires with a `Flow` from that part to the
 //!   second operand; otherwise it refuses.
-//! - `Mirror` asks for the whole its first operand has become. It fires
-//!   with a new variable for every part of that whole, a new variable that
-//!   has become the same whole with those for parts, a `Flow` from it to
+//! - `Mirror` asks for the value its first operand has taken. It fires
+//!   with a new variable for every part of that value, a new variable that
+//!   has taken the same value with those for parts, a `Flow` from it to
 //!   the second operand, and for every position a further `Mirror` whose
 //!   first operand is the part of the first operand there and whose second
 //!   is the new variable for that position.
@@ -88,7 +88,7 @@
 
 use crate::domain::{
     Answer, Ask, Bond, Contracts, Declared, End, Fact, Handed, HandedDown, Input, Known, Last,
-    Named, Nature, Place, Record, Rules, Start, Step, Verdict, Wholes,
+    Named, Nature, Place, Record, Rules, Start, Step, Values, Verdict,
 };
 use crate::structure::pending::{Kinds, Table};
 
@@ -104,7 +104,7 @@ pub(crate) enum Mode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Whole {
+pub(crate) enum Value {
     Unit,
     Number,
     Pair,
@@ -173,16 +173,16 @@ impl Declared for Toy {
     }
 }
 
-/// How many parts `whole` has: at the positions below this number.
-fn positions(whole: &Whole) -> u8 {
-    match whole {
-        Whole::Unit | Whole::Number => 0,
-        Whole::Boxed | Whole::Reference(_) => 1,
-        Whole::Pair => 2,
+/// How many parts `value` has: at the positions below this number.
+fn positions(value: &Value) -> u8 {
+    match value {
+        Value::Unit | Value::Number => 0,
+        Value::Boxed | Value::Reference(_) => 1,
+        Value::Pair => 2,
     }
 }
 
-/// The bond between the parts at `position` of two wholes.
+/// The bond between the parts at `position` of two values.
 fn at(position: u8, bond: Bond<Label>) -> Handed<u8, Label> {
     Handed {
         source: position,
@@ -191,8 +191,8 @@ fn at(position: u8, bond: Bond<Label>) -> Handed<u8, Label> {
     }
 }
 
-impl Wholes for Toy {
-    type Whole = Whole;
+impl Values for Toy {
+    type Value = Value;
     type Position = u8;
     type Category = Category;
     /// A number to tell variables apart.
@@ -200,25 +200,25 @@ impl Wholes for Toy {
     type Origin = u32;
     type Refusal = String;
 
-    fn category(&self, whole: &Whole) -> Category {
-        match whole {
-            Whole::Unit => Category::Unit,
-            Whole::Number => Category::Number,
-            Whole::Pair => Category::Pair,
-            Whole::Boxed => Category::Boxed,
-            Whole::Reference(_) => Category::Reference,
+    fn category(&self, value: &Value) -> Category {
+        match value {
+            Value::Unit => Category::Unit,
+            Value::Number => Category::Number,
+            Value::Pair => Category::Pair,
+            Value::Boxed => Category::Boxed,
+            Value::Reference(_) => Category::Reference,
         }
     }
 
-    fn position(&self, whole: &Whole, position: &u8) -> Option<Place<u32>> {
-        if *position >= positions(whole) {
+    fn position(&self, value: &Value, position: &u8) -> Option<Place<u32>> {
+        if *position >= positions(value) {
             return None;
         }
         let (lower, upper, same) = (0, 1, 2);
-        let rest = match whole {
-            Whole::Unit | Whole::Number => unreachable!("a whole without a part was answered"),
+        let rest = match value {
+            Value::Unit | Value::Number => unreachable!("a value without a part was answered"),
             // A part of a pair is brought what the pair is brought.
-            Whole::Pair => Table::new(|kind| {
+            Value::Pair => Table::new(|kind| {
                 if kind <= same {
                     Kinds::only(kind)
                 } else {
@@ -226,10 +226,10 @@ impl Wholes for Toy {
                 }
             }),
             // Whatever a box is brought, its part is the same as another.
-            Whole::Boxed => Table::new(|kind| if kind <= same { SAME } else { Kinds::NONE }),
+            Value::Boxed => Table::new(|kind| if kind <= same { SAME } else { Kinds::NONE }),
             // A shared reference is the source only of a relation to a shared
             // reference, and the target only of relations between parts.
-            Whole::Reference(Mode::Shared) => Table::new(|kind| {
+            Value::Reference(Mode::Shared) => Table::new(|kind| {
                 if kind <= same {
                     Kinds::only(kind)
                 } else {
@@ -238,7 +238,7 @@ impl Wholes for Toy {
             }),
             // An exclusive reference as a source may meet a shared or an
             // exclusive one; as a target it meets only an exclusive one.
-            Whole::Reference(Mode::Exclusive) => Table::new(|kind| {
+            Value::Reference(Mode::Exclusive) => Table::new(|kind| {
                 if kind == upper {
                     UPPER.with(SAME)
                 } else if kind == lower || kind == same {
@@ -248,7 +248,7 @@ impl Wholes for Toy {
                 }
             }),
         };
-        // Whatever the whole, what a cast brings to it a cast brings to its
+        // Whatever the value, what a cast brings to it a cast brings to its
         // part.
         let cast = 3;
         let below = Table::new(|kind| if kind == cast { CAST } else { rest.gives(kind) });
@@ -258,16 +258,16 @@ impl Wholes for Toy {
         })
     }
 
-    fn hand_down(&self, bond: Bond<Label>, source: &Whole, target: &Whole) -> HandedDown<Self> {
+    fn hand_down(&self, bond: Bond<Label>, source: &Value, target: &Value) -> HandedDown<Self> {
         let flow = Bond::Relation(Flow);
         let alike = match bond {
             Bond::Relation(Flow) => {
                 return match (source, target) {
-                    (Whole::Unit, Whole::Unit) | (Whole::Number, Whole::Number) => Ok(Vec::new()),
-                    (Whole::Pair, Whole::Pair) => Ok(vec![at(0, flow), at(1, flow)]),
-                    (Whole::Boxed, Whole::Boxed) => Ok(vec![at(0, Bond::Same)]),
-                    (Whole::Reference(_), Whole::Reference(Mode::Shared)) => Ok(vec![at(0, flow)]),
-                    (Whole::Reference(Mode::Exclusive), Whole::Reference(Mode::Exclusive)) => {
+                    (Value::Unit, Value::Unit) | (Value::Number, Value::Number) => Ok(Vec::new()),
+                    (Value::Pair, Value::Pair) => Ok(vec![at(0, flow), at(1, flow)]),
+                    (Value::Boxed, Value::Boxed) => Ok(vec![at(0, Bond::Same)]),
+                    (Value::Reference(_), Value::Reference(Mode::Shared)) => Ok(vec![at(0, flow)]),
+                    (Value::Reference(Mode::Exclusive), Value::Reference(Mode::Exclusive)) => {
                         Ok(vec![at(0, Bond::Same)])
                     }
                     _ => Err(format!(
@@ -282,18 +282,18 @@ impl Wholes for Toy {
             return Err(format!("{source:?} is not {alike} {target:?}"));
         }
         Ok(match source {
-            Whole::Unit | Whole::Number => Vec::new(),
-            Whole::Pair => vec![at(0, bond), at(1, bond)],
-            Whole::Boxed | Whole::Reference(_) => vec![at(0, bond)],
+            Value::Unit | Value::Number => Vec::new(),
+            Value::Pair => vec![at(0, bond), at(1, bond)],
+            Value::Boxed | Value::Reference(_) => vec![at(0, bond)],
         })
     }
 }
 
-/// The join of two wholes, where they have one.
-fn join(left: Whole, right: Whole) -> Option<Whole> {
+/// The join of two values, where they have one.
+fn join(left: Value, right: Value) -> Option<Value> {
     match (left, right) {
         _ if left == right => Some(left),
-        (Whole::Reference(_), Whole::Reference(_)) => Some(Whole::Reference(Mode::Shared)),
+        (Value::Reference(_), Value::Reference(_)) => Some(Value::Reference(Mode::Shared)),
         _ => None,
     }
 }
@@ -304,42 +304,42 @@ impl Contracts for Toy {
         level: usize,
         _: &[u32],
         inputs: &[Input<'_, Self>],
-    ) -> Verdict<Whole, String> {
-        let of = |wanted: fn(&Input<'_, Self>) -> bool| -> Vec<Whole> {
+    ) -> Verdict<Value, String> {
+        let of = |wanted: fn(&Input<'_, Self>) -> bool| -> Vec<Value> {
             let wanted = inputs.iter().filter(|input| wanted(input));
-            wanted.map(|input| *input.whole).collect()
+            wanted.map(|input| *input.value).collect()
         };
         let lower = of(|input| matches!(input.bond, Bond::Relation(_)) && input.end == End::Target);
         let same = of(|input| matches!(input.bond, Bond::Same));
         let upper = of(|input| matches!(input.bond, Bond::Relation(_)) && input.end == End::Source);
         if level == 0 {
-            let mut joined: Option<Whole> = None;
-            for whole in lower {
-                let Some(next) = joined.map_or(Some(whole), |so_far| join(so_far, whole)) else {
-                    return Verdict::Refused(format!("{joined:?} and {whole:?} have no join"));
+            let mut joined: Option<Value> = None;
+            for value in lower {
+                let Some(next) = joined.map_or(Some(value), |so_far| join(so_far, value)) else {
+                    return Verdict::Refused(format!("{joined:?} and {value:?} have no join"));
                 };
                 joined = Some(next);
             }
-            for whole in same {
-                // What comes in must go where the whole it is the same as is.
-                if joined.is_some_and(|so_far| join(so_far, whole) != Some(whole)) {
-                    return Verdict::Refused(format!("{joined:?} is not the same as {whole:?}"));
+            for value in same {
+                // What comes in must go where the value it is the same as is.
+                if joined.is_some_and(|so_far| join(so_far, value) != Some(value)) {
+                    return Verdict::Refused(format!("{joined:?} is not the same as {value:?}"));
                 }
-                joined = Some(whole);
+                joined = Some(value);
             }
-            return joined.map_or(Verdict::Next, Verdict::Whole);
+            return joined.map_or(Verdict::Next, Verdict::Value);
         }
         let Some(&first) = upper.first() else {
             return Verdict::Next;
         };
-        if upper.iter().any(|&whole| whole != first) {
-            return Verdict::Refused("it goes where two different wholes are expected".to_string());
+        if upper.iter().any(|&value| value != first) {
+            return Verdict::Refused("it goes where two different values are expected".to_string());
         }
-        Verdict::Whole(first)
+        Verdict::Value(first)
     }
 
-    fn contract_last(&self, _: &[u32], _: &[Input<'_, Self>]) -> Last<Whole, String> {
-        Last::Whole(Whole::Unit)
+    fn contract_last(&self, _: &[u32], _: &[Input<'_, Self>]) -> Last<Value, String> {
+        Last::Value(Value::Unit)
     }
 }
 
@@ -404,7 +404,7 @@ impl Rules for Toy {
                 },
                 Some(Answer::Category(Category::Number)) => Step::Fire(vec![
                     Record::Born {
-                        whole: Whole::Number,
+                        value: Value::Number,
                         parts: Vec::new(),
                     },
                     Record::Relate {
@@ -420,7 +420,7 @@ impl Rules for Toy {
                     target: operand(1),
                     origin,
                 }]),
-                Some(Answer::NoPart | Answer::Whole(_)) => {
+                Some(Answer::NoPart | Answer::Value(_)) => {
                     unreachable!("a shared category was asked for")
                 }
             },
@@ -429,11 +429,11 @@ impl Rules for Toy {
                 Some(Answer::Withheld) => Step::Stuck {
                     origins: vec![origin],
                 },
-                Some(Answer::Whole(whole)) if positions(whole) == 0 => Step::Refuse {
+                Some(Answer::Value(value)) if positions(value) == 0 => Step::Refuse {
                     origins: vec![origin],
-                    refusal: format!("{whole:?} has no first part"),
+                    refusal: format!("{value:?} has no first part"),
                 },
-                Some(Answer::Whole(_)) => Step::Fire(vec![Record::Relate {
+                Some(Answer::Value(_)) => Step::Fire(vec![Record::Relate {
                     source: part_of_first(0),
                     label: Flow,
                     target: operand(1),
@@ -446,16 +446,16 @@ impl Rules for Toy {
                 Some(Answer::Withheld) => Step::Stuck {
                     origins: vec![origin],
                 },
-                Some(Answer::Whole(whole)) => {
-                    let whole: Whole = **whole;
-                    let count = positions(&whole);
+                Some(Answer::Value(value)) => {
+                    let value: Value = **value;
+                    let count = positions(&value);
                     // The first `count` variables made are the parts, and
-                    // the one after them is the whole.
+                    // the one after them is the value.
                     let mut records: Vec<Record<Self>> = (0..count)
                         .map(|position| Record::Open(200 + u32::from(position)))
                         .collect();
                     records.push(Record::Born {
-                        whole,
+                        value,
                         parts: (0..count)
                             .map(|position| (position, made(usize::from(position))))
                             .collect(),
@@ -487,32 +487,32 @@ impl Rules for Toy {
                 // The two ways: what the first and the third operand must
                 // be, and what is then recorded.
                 let ways = [
-                    (Category::Number, Category::Number, Whole::Number),
-                    (Category::Pair, Category::Unit, Whole::Pair),
+                    (Category::Number, Category::Number, Value::Number),
+                    (Category::Pair, Category::Unit, Value::Pair),
                 ];
                 let allows = |answer: &Answer<'_, Toy>, wanted: Category| match answer {
                     Answer::Category(category) => **category == wanted,
                     Answer::Withheld => true,
                     Answer::NoCategory => false,
-                    Answer::NoPart | Answer::Whole(_) => {
+                    Answer::NoPart | Answer::Value(_) => {
                         unreachable!("a shared category was asked for")
                     }
                 };
-                let allowed: Vec<Whole> = ways
+                let allowed: Vec<Value> = ways
                     .into_iter()
                     .filter(|&(of_first, of_third, _)| {
                         allows(first, of_first) && allows(third, of_third)
                     })
-                    .map(|(_, _, whole)| whole)
+                    .map(|(_, _, value)| value)
                     .collect();
                 match allowed.as_slice() {
                     [] => Step::Refuse {
                         origins: vec![origin],
                         refusal: "there is no way to pick".to_string(),
                     },
-                    [whole] => Step::Fire(vec![
+                    [value] => Step::Fire(vec![
                         Record::Born {
-                            whole: *whole,
+                            value: *value,
                             parts: Vec::new(),
                         },
                         Record::Relate {
@@ -533,35 +533,35 @@ impl Rules for Toy {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cast, Flow, Label, Mode, Toy, Whole};
-    use crate::domain::{Bond, Declared, End, Handed, Wholes};
+    use super::{Cast, Flow, Label, Mode, Toy, Value};
+    use crate::domain::{Bond, Declared, End, Handed, Values};
 
-    const WHOLES: [Whole; 6] = [
-        Whole::Unit,
-        Whole::Number,
-        Whole::Pair,
-        Whole::Boxed,
-        Whole::Reference(Mode::Exclusive),
-        Whole::Reference(Mode::Shared),
+    const VALUES: [Value; 6] = [
+        Value::Unit,
+        Value::Number,
+        Value::Pair,
+        Value::Boxed,
+        Value::Reference(Mode::Exclusive),
+        Value::Reference(Mode::Shared),
     ];
 
     /// What a bond handed down brings to each of the two parts is within
     /// what the table at the position gives for what the bond above brought
-    /// to each whole.
+    /// to each value.
     fn check(
         toy: &Toy,
         above: Bond<Label>,
-        source: &Whole,
-        target: &Whole,
+        source: &Value,
+        target: &Value,
         handed: &[Handed<u8, Label>],
     ) {
         for part in handed {
-            for (end, whole, position) in [
+            for (end, value, position) in [
                 (End::Source, source, part.source),
                 (End::Target, target, part.target),
             ] {
-                let place = toy.position(whole, &position);
-                let place = place.expect("a bond is handed down to a part the whole has");
+                let place = toy.position(value, &position);
+                let place = place.expect("a bond is handed down to a part the value has");
                 let allowed = place.below.image(Toy::brings(above, end));
                 let brought = Toy::brings(part.bond, end);
                 assert!(
@@ -576,8 +576,8 @@ mod tests {
     fn what_is_handed_down_is_within_what_the_table_at_the_position_gives() {
         let toy = Toy;
         let mut handed_down = 0;
-        for source in &WHOLES {
-            for target in &WHOLES {
+        for source in &VALUES {
+            for target in &VALUES {
                 for bond in [Bond::Relation(Flow), Bond::Relation(Cast), Bond::Same] {
                     if let Ok(handed) = toy.hand_down(bond, source, target) {
                         check(&toy, bond, source, target, &handed);
@@ -586,23 +586,23 @@ mod tests {
                 }
             }
         }
-        // Six pairs of equal wholes are the same and are cast, and a `Flow`
+        // Six pairs of equal values are the same and are cast, and a `Flow`
         // is handed down between those six and from an exclusive reference to
         // a shared one.
         assert_eq!(handed_down, 19);
     }
 
     #[test]
-    fn a_whole_has_a_part_at_the_positions_below_its_number_of_parts() {
+    fn a_value_has_a_part_at_the_positions_below_its_number_of_parts() {
         let toy = Toy;
-        let parts = |whole: &Whole| {
+        let parts = |value: &Value| {
             (0..4u8)
-                .filter(|at| toy.position(whole, at).is_some())
+                .filter(|at| toy.position(value, at).is_some())
                 .count()
         };
-        assert_eq!(WHOLES.map(|whole| parts(&whole)), [0, 0, 2, 1, 1, 1]);
+        assert_eq!(VALUES.map(|value| parts(&value)), [0, 0, 2, 1, 1, 1]);
         let place = toy
-            .position(&Whole::Pair, &1)
+            .position(&Value::Pair, &1)
             .expect("a pair has a part at 1");
         assert_eq!(place.content, 101);
     }

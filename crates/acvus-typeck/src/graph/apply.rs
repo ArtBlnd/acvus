@@ -2,13 +2,13 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It can have
-//!   *become a whole*; a whole has *parts*, each a variable at a position.
+//! - A *variable* is a place for one value. It can have
+//!   *taken a value*; a value has *parts*, each a variable at a position.
 //! - A *rule* is kept with a list of variables, its *operands*, until it
 //!   *fires*, which it does at most once. Its *firing* is the stretch from
 //!   when it begins to fire to when it has fired.
 //! - A *record* is one of: a new variable with a content; a new variable
-//!   that has become a whole, with named variables for parts; a relation
+//!   that has taken a value, with named variables for parts; a relation
 //!   between two named variables; two named variables being the same; a
 //!   further rule with named variables for operands. The first two *make* a
 //!   variable.
@@ -16,8 +16,8 @@
 //!   start is an operand of the rule that fires, by its index, or a
 //!   variable made by an earlier record of the same list, by how many
 //!   records that make a variable came before it. From the start, each
-//!   position in turn takes the part at that position of the whole the
-//!   variable reached so far has become.
+//!   position in turn takes the part at that position of the value the
+//!   variable reached so far has taken.
 //!
 //! # Operation
 //!
@@ -29,7 +29,7 @@
 //!    recorded and ended after the last.
 //! 2. Every record of the list was recorded once, in the order of the list,
 //!    by the operation that records that thing, with the variables it names
-//!    in place of their names. A part that a record names and that its whole
+//!    in place of their names. A part that a record names and that its value
 //!    has but that was not made yet is made.
 //! 3. Nothing else is changed.
 //!
@@ -40,8 +40,8 @@
 //!
 //! The rule is not deferred. A record names an operand the rule does not
 //! have, or a variable that no earlier record of the list made; or it takes
-//! a position from a variable that has not become a whole, or a position at
-//! which the whole has no part. And whatever the operations that record
+//! a position from a variable that has not taken a value, or a position at
+//! which the value has no part. And whatever the operations that record
 //! panic for.
 
 use crate::domain::{Domain, Named, Record, Start};
@@ -72,12 +72,12 @@ where
         for record in records {
             match record {
                 Record::Open(content) => starts.made.push(self.open(content)),
-                Record::Born { whole, parts } => {
+                Record::Born { value, parts } => {
                     let mut named = Vec::with_capacity(parts.len());
                     for (position, part) in parts {
                         named.push((position, self.named_by(domain, &starts, &part)));
                     }
-                    starts.made.push(self.born(domain, whole, named));
+                    starts.made.push(self.born(domain, value, named));
                 }
                 Record::Relate {
                     source,
@@ -123,11 +123,11 @@ where
         };
         for position in &named.path {
             assert!(
-                matches!(self.outcome(at), Some(Outcome::Whole(_))),
-                "a record takes a position from a variable that has become a whole"
+                matches!(self.outcome(at), Some(Outcome::Value(_))),
+                "a record takes a position from a variable that has taken a value"
             );
             let part = self.part(domain, at, position.clone());
-            at = part.expect("a record takes a position at which the whole has a part");
+            at = part.expect("a record takes a position at which the value has a part");
         }
         at
     }
@@ -138,7 +138,7 @@ mod tests {
     use crate::domain::{Named, Record, Start};
     use crate::graph::rule::Stage;
     use crate::graph::store::{BondId, Life, Outcome, RuleId, Store, Var};
-    use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Whole};
+    use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
     use crate::structure::states::State;
     use acvus_utils::LocalIdOps;
@@ -185,7 +185,7 @@ mod tests {
             vec![
                 Record::Open(5),
                 Record::Born {
-                    whole: Whole::Pair,
+                    value: Value::Pair,
                     parts: vec![(0, made(0)), (1, operand(1, &[]))],
                 },
                 relate(operand(0, &[]), made(1)),
@@ -205,10 +205,10 @@ mod tests {
         assert_eq!(store.bond_count(), before.1 + 2);
         let (opened, born) = (Var::from_raw(before.0), Var::from_raw(before.0 + 1));
         assert_eq!(store.state(opened), State::Open(&[5][..]));
-        let Some(Outcome::Whole(entry)) = store.outcome(born) else {
-            panic!("the second record made a whole");
+        let Some(Outcome::Value(entry)) = store.outcome(born) else {
+            panic!("the second record made a value");
         };
-        assert_eq!(*store.whole(entry), Whole::Pair);
+        assert_eq!(*store.value(entry), Value::Pair);
         assert_eq!(store.parts_of(entry), [(0, opened), (1, second)]);
         let relation = BondId::from_raw(before.1);
         assert_eq!(store.ends(relation), (first, born));
@@ -232,10 +232,10 @@ mod tests {
     }
 
     #[test]
-    fn a_record_reaches_a_part_through_a_whole_and_makes_it_where_it_was_not_made() {
+    fn a_record_reaches_a_part_through_a_value_and_makes_it_where_it_was_not_made() {
         let mut store = Store::<Toy>::new();
-        let inner = store.born(&Toy, Whole::Boxed, Vec::new());
-        let outer = store.born(&Toy, Whole::Pair, vec![(1, inner)]);
+        let inner = store.born(&Toy, Value::Boxed, Vec::new());
+        let outer = store.born(&Toy, Value::Pair, vec![(1, inner)]);
         let target = store.open(0);
         let rule = store.defer(Idle(1), vec![(outer, UPPER), (target, LOWER)]);
         store.apply(
@@ -243,8 +243,8 @@ mod tests {
             rule,
             vec![relate(operand(0, &[1, 0]), operand(1, &[]))],
         );
-        let Some(Outcome::Whole(entry)) = store.outcome(inner) else {
-            panic!("the inner variable was born a whole");
+        let Some(Outcome::Value(entry)) = store.outcome(inner) else {
+            panic!("the inner variable was born a value");
         };
         let [(0, part)] = *store.parts_of(entry) else {
             panic!("the part the record named was made");
@@ -278,17 +278,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a record takes a position from a variable that has become a whole")]
+    #[should_panic(expected = "a record takes a position from a variable that has taken a value")]
     fn a_record_does_not_take_a_position_from_an_open_variable() {
         let (mut store, _, _, rule) = two_operands();
         store.apply(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);
     }
 
     #[test]
-    #[should_panic(expected = "a record takes a position at which the whole has a part")]
-    fn a_record_does_not_take_a_position_the_whole_does_not_have() {
+    #[should_panic(expected = "a record takes a position at which the value has a part")]
+    fn a_record_does_not_take_a_position_the_value_does_not_have() {
         let mut store = Store::<Toy>::new();
-        let unit = store.born(&Toy, Whole::Unit, Vec::new());
+        let unit = store.born(&Toy, Value::Unit, Vec::new());
         let target = store.open(0);
         let rule = store.defer(Idle(1), vec![(unit, UPPER), (target, LOWER)]);
         store.apply(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);

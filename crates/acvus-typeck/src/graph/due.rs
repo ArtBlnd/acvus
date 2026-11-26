@@ -2,8 +2,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It can have
-//!   *become a whole*; a whole has *parts*, each a variable.
+//! - A *variable* is a place for one value. It can have
+//!   *taken a value*; a value has *parts*, each a variable.
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
 //!   *bond* between two variables, its *ends*, *brings* a kind set to each,
 //!   and is *recorded at* each.
@@ -11,26 +11,26 @@
 //!   it is released. Holds are placed for two things. For a rule that is
 //!   deferred or firing there is a live hold on each of its operands, with
 //!   the role of the rule there. For a bond exactly one end of which has
-//!   become a whole there is a live hold on that end, with the kinds the
+//!   taken a value there is a live hold on that end, with the kinds the
 //!   bond brings to it.
 //! - A *table* gives a kind set for every kind, and the *image* of a kind
 //!   set under it is the union of what it gives for its kinds. Every part
-//!   has the table the domain gave for its whole and its position.
+//!   has the table the domain gave for its value and its position.
 //! - The kinds *pending* at a variable are the kinds of the live holds on
 //!   it, together with, where it is a part, the image under its table of
-//!   the kinds pending at the variable that became its whole.
+//!   the kinds pending at the variable it is a part of.
 //! - The kinds *due* at a variable are the kinds of the live holds placed on
 //!   it for rules, together with, where it is a part, the image under its
-//!   table of the kinds pending at the variable that became its whole.
+//!   table of the kinds pending at the variable it is a part of.
 //!
 //! # Why the two differ
 //!
-//! The hold placed for a bond is on the end that has become a whole so that
-//! the parts of that whole have pending what the bond will bring them when
-//! it is handed down. Of the whole itself it says nothing: the bond is
+//! The hold placed for a bond is on the end that has taken a value so that
+//! the parts of that value have pending what the bond will bring them when
+//! it is handed down. Of the value itself it says nothing: the bond is
 //! recorded at it already and will not be recorded at it again. The pending
-//! kinds of the whole count that hold; its due kinds do not. At a variable
-//! that has not become a whole there is no such hold, and the two are the
+//! kinds of the value count that hold; its due kinds do not. At a variable
+//! that has not taken a value there is no such hold, and the two are the
 //! same.
 //!
 //! # Operation
@@ -48,8 +48,8 @@
 //!
 //! For some variable, the kinds pending at it are not the kinds due at it
 //! together with the kinds of the holds placed on it for bonds; or a bond
-//! for which a hold is placed does not have exactly one end that has become
-//! a whole.
+//! for which a hold is placed does not have exactly one end that has taken
+//! a value.
 
 use crate::domain::{Domain, End};
 use crate::graph::rule::Stage;
@@ -104,12 +104,12 @@ where
                 continue;
             }
             let (source, target) = self.ends(bond);
-            let (whole, end) = match (self.outcome(source), self.outcome(target)) {
-                (Some(Outcome::Whole(_)), None) => (source, End::Source),
-                (None, Some(Outcome::Whole(_))) => (target, End::Target),
-                _ => panic!("exactly one end of a bond a hold is placed for has become a whole"),
+            let (value, end) = match (self.outcome(source), self.outcome(target)) {
+                (Some(Outcome::Value(_)), None) => (source, End::Source),
+                (None, Some(Outcome::Value(_))) => (target, End::Target),
+                _ => panic!("exactly one end of a bond a hold is placed for has taken a value"),
             };
-            let at = self.named(whole).to_raw();
+            let at = self.named(value).to_raw();
             for_bonds[at] = for_bonds[at].with(D::brings(self.bond(bond).bond, end));
         }
 
@@ -134,7 +134,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::graph::store::Store;
-    use crate::graph::toy::{CAST, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Whole};
+    use crate::graph::toy::{CAST, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
 
     #[test]
@@ -155,10 +155,10 @@ mod tests {
     }
 
     #[test]
-    fn what_is_pending_at_a_whole_is_due_at_its_part_through_the_table() {
+    fn what_is_pending_at_a_value_is_due_at_its_part_through_the_table() {
         let mut store = Store::<Toy>::new();
         let part = store.open(0);
-        let exclusive = store.born(&Toy, Whole::Reference(Mode::Exclusive), vec![(0, part)]);
+        let exclusive = store.born(&Toy, Value::Reference(Mode::Exclusive), vec![(0, part)]);
         let target = store.open(0);
         // The relation waits at the reference for its target. To the
         // reference itself nothing more is to be recorded; to its part, what
@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(store.pending(exclusive), UPPER);
         assert_eq!(store.due().of(exclusive), Kinds::NONE);
         assert_eq!(store.due().of(part), UPPER.with(SAME));
-        // A rule at the whole is due at the whole and, through the table, at
+        // A rule at the value is due at the value and, through the table, at
         // the part.
         store.defer(Idle(1), vec![(exclusive, LOWER)]);
         assert_eq!(store.due().of(exclusive), LOWER);

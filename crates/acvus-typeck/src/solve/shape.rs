@@ -1,22 +1,22 @@
-//! Rings: variables whose types come from one another, and what becomes of
+//! Rings: variables whose values come from one another, and what becomes of
 //! them.
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*,
-//!   or it has *become a whole*, or it was *refused*. A whole has *parts*,
+//! - A *variable* is a place for one value. It is *open*,
+//!   or it has *taken a value*, or it was *refused*. A value has *parts*,
 //!   each a variable.
 //! - An open variable is *at* a level, and *reads* at it some of the bonds
 //!   it is an end of. A bond is *dropped* when it will never be handed down.
-//! - The type of an open variable *comes from* another variable when the
+//! - The value of an open variable *comes from* another variable when the
 //!   open variable reads, at the level it is at or a lower one, a bond that
 //!   is not dropped whose other end is that other variable. A bond an end of
 //!   which was refused is dropped. The bond *contracts* when every kind that it
 //!   brings to the open variable, and that is read at that level or a lower
 //!   one, is declared by the domain to contract.
-//! - There is an *arrow* from one variable to another when the type of the
-//!   second comes from the first, and when the first is a part of the whole
-//!   the second has become. The second kind is a *part arrow*.
+//! - There is an *arrow* from one variable to another when the value of the
+//!   second comes from the first, and when the first is a part of the value
+//!   the second has taken. The second kind is a *part arrow*.
 //! - A *ring* is a set of variables each of which is reached from each other
 //!   along arrows, to which no variable can be added with that still true,
 //!   and inside which there is at least one arrow.
@@ -45,11 +45,11 @@
 //!
 //! # Why a ring of the first kind is refused at once
 //!
-//! Give every variable a depth so that the type of a variable is no deeper
-//! than a variable it comes from, and a part is strictly less deep than its
-//! whole. Going once around a ring returns to the same variable, so the
+//! Give every variable a depth so that a variable is no deeper than a
+//! variable its value comes from, and a part is strictly less deep than the
+//! variable it is a part of. Going once around a ring returns to the same variable, so the
 //! depths met are equal all the way round; a part arrow inside the ring
-//! contradicts that. No depths exist, so no finite types do. Arrows are
+//! contradicts that. No such depths exist, so taking parts of parts would never end. Arrows are
 //! never removed while their ends stay unsettled, so waiting changes
 //! nothing; and settling one of the variables first would make parts for it
 //! that are in a ring of the same kind, without end.
@@ -85,7 +85,7 @@ where
         }
         match store.outcome(variable) {
             Some(Outcome::Refused) => {}
-            Some(Outcome::Whole(entry)) => {
+            Some(Outcome::Value(entry)) => {
                 for &(_, part) in store.parts_of(entry) {
                     arrows.push(Arrow {
                         from: store.named(part).to_raw(),
@@ -166,7 +166,7 @@ where
 mod tests {
     use super::shape;
     use crate::graph::store::{Cause, Outcome, Store};
-    use crate::graph::toy::{Cast, Flow, Toy, Whole};
+    use crate::graph::toy::{Cast, Flow, Toy, Value};
     use crate::solve::contract::attempt;
     use crate::solve::ready::Levels;
     use crate::structure::states::State;
@@ -198,7 +198,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let (lower, upper) = (store.open(0), store.open(0));
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, lower, Flow, upper, 0);
         store.relate(&toy, number, Flow, upper, 1);
         // The upper variable reads the lower one, the lower reads nothing yet.
@@ -210,10 +210,10 @@ mod tests {
         assert_eq!(store.named(lower), store.named(upper));
         assert_eq!(levels.at(store.named(lower)), 0);
         assert!(attempt(&mut store, &toy, &mut levels, lower));
-        let Some(Outcome::Whole(entry)) = store.outcome(lower) else {
-            panic!("the one variable has become a whole");
+        let Some(Outcome::Value(entry)) = store.outcome(lower) else {
+            panic!("the one variable has taken a value");
         };
-        assert_eq!(*store.whole(entry), Whole::Number);
+        assert_eq!(*store.value(entry), Value::Number);
     }
 
     #[test]
@@ -222,7 +222,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let (variable, part) = (store.open(0), store.open(0));
-        let boxed = store.born(&toy, Whole::Boxed, vec![(0, part)]);
+        let boxed = store.born(&toy, Value::Boxed, vec![(0, part)]);
         store.relate(&toy, variable, Flow, part, 1);
         store.relate(&toy, boxed, Flow, variable, 2);
         // A variable that goes into the ring and is not of it.
@@ -263,7 +263,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let (lower, upper) = (store.open(0), store.open(0));
-        let pair = store.born(&toy, Whole::Pair, vec![(0, lower)]);
+        let pair = store.born(&toy, Value::Pair, vec![(0, lower)]);
         store.relate(&toy, lower, Flow, upper, 0);
         store.relate(&toy, pair, Flow, upper, 1);
         assert!(!shape(&mut store, &mut levels));
@@ -283,8 +283,8 @@ mod tests {
         // Two variables of two categories; the relations between them clash
         // and are dropped as they are recorded.
         let (number, pair) = (store.open(0), store.open(0));
-        let a_number = store.born(&toy, Whole::Number, Vec::new());
-        let a_pair = store.born(&toy, Whole::Pair, Vec::new());
+        let a_number = store.born(&toy, Value::Number, Vec::new());
+        let a_pair = store.born(&toy, Value::Pair, Vec::new());
         store.relate(&toy, a_number, Flow, number, 2);
         store.relate(&toy, a_pair, Flow, pair, 3);
         store.relate(&toy, number, Flow, pair, 4);

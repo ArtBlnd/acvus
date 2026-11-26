@@ -1,15 +1,15 @@
-//! The parts of wholes, and the steps along which what may still be brought
-//! to a whole reaches its parts.
+//! The parts of values, and the steps along which what may still be brought
+//! to a value reaches its parts.
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known.
-//! - A *whole* is one type as far as it is known without its parts. A
-//!   variable can *become* a whole; it does so at most once and that whole
-//!   never changes. An *entry* is the record of the whole a variable has
-//!   become.
-//! - A whole has *parts*. A part is a variable, and it is the part of the
-//!   whole *at* a *position*, a value the domain compares.
+//! - A *variable* is a place for one value.
+//! - A *value* is what a variable takes, apart from its parts. A
+//!   variable can *take* a value; it does so at most once and that value
+//!   never changes. An *entry* is the record of the value a variable has
+//!   taken.
+//! - A value has *parts*. A part is a variable, and it is the part of the
+//!   value *at* a *position*, which the domain compares.
 //! - A *kind set* is a set of numbers in `0..16`; a *table* gives a kind set
 //!   for every such number. For every variable there is a kind set, kept
 //!   elsewhere, of what may still be brought to it.
@@ -19,25 +19,25 @@
 //!
 //! # Operations
 //!
-//! - `born` makes a variable that has become a whole from the start, and
-//!   gives that whole the listed variables as parts at the listed positions.
-//! - `part` gives the part of a variable that has become a whole at a
-//!   position. Where the whole has no part there yet, it asks the domain; if
-//!   the domain says the whole has a part at that position, it makes a new
+//! - `born` makes a variable that has taken a value from the start, and
+//!   gives that value the listed variables as parts at the listed positions.
+//! - `part` gives the part of a variable that has taken a value at a
+//!   position. Where the value has no part there yet, it asks the domain; if
+//!   the domain says the value has a part at that position, it makes a new
 //!   open variable with the content the domain gives and makes it that part.
-//! - `whole` and `parts_of` read an entry, and `steps` lists the steps.
+//! - `value` and `parts_of` read an entry, and `steps` lists the steps.
 //!
-//! There is no operation that makes an existing variable a part of a whole
+//! There is no operation that makes an existing variable a part of a value
 //! that already exists.
 //!
 //! # What holds
 //!
-//! 1. A whole has at most one part at a position, and the part it has at a
+//! 1. A value has at most one part at a position, and the part it has at a
 //!    position is the same variable after every later operation.
-//! 2. For every whole and every position at which it has a part there is
-//!    exactly one step from the variable that became the whole to the part,
+//! 2. For every value and every position at which it has a part there is
+//!    exactly one step from the variable that took the value to the part,
 //!    made when the part was given, and its table is the one the domain
-//!    answered for that whole and that position. Parts are given by no other
+//!    answered for that value and that position. Parts are given by no other
 //!    code than this module's.
 //! 3. No sequence of steps made by this module leads from a variable back to
 //!    itself.
@@ -55,8 +55,8 @@
 //! # Panics
 //!
 //! `born` is given two parts at one position, or a part at a position at
-//! which the domain says the whole has none; `part` is asked about a
-//! variable that has not become a whole.
+//! which the domain says the value has none; `part` is asked about a
+//! variable that has not taken a value.
 
 use crate::domain::Domain;
 use crate::graph::store::{EntryId, HoldId, Outcome, Shared, Store, Var};
@@ -68,7 +68,7 @@ pub struct Parts<D>
 where
     D: Domain,
 {
-    entries: Entries<EntryId, D::Whole, D::Position, Var>,
+    entries: Entries<EntryId, D::Value, D::Position, Var>,
 }
 
 impl<D> Parts<D>
@@ -81,14 +81,14 @@ where
         }
     }
 
-    /// Records `whole` as a new entry with no part.
-    pub(super) fn record(&mut self, whole: D::Whole) -> EntryId {
-        self.entries.add(whole)
+    /// Records `value` as a new entry with no part.
+    pub(super) fn record(&mut self, value: D::Value) -> EntryId {
+        self.entries.add(value)
     }
 
-    /// Makes `part` the part at `position` of the whole `above` has become,
+    /// Makes `part` the part at `position` of the value `above` has taken,
     /// and makes the step from `above` to `part` with `table`, the table the
-    /// domain answered for that whole and that position.
+    /// domain answered for that value and that position.
     fn give(
         &mut self,
         pending: &mut Pending<Var, HoldId>,
@@ -107,19 +107,19 @@ impl<D> Store<D>
 where
     D: Domain,
 {
-    /// Makes a variable that has become `whole`, with each listed variable
+    /// Makes a variable that has taken `value`, with each listed variable
     /// as its part at the listed position.
     ///
     /// # Panics
     /// Two of `parts` are at one position, or one is at a position at which
-    /// the domain says `whole` has no part.
-    pub fn born(&mut self, domain: &D, whole: D::Whole, parts: Vec<(D::Position, Var)>) -> Var {
-        let category = domain.category(&whole);
-        let entry = self.parts.record(whole);
-        let variable = self.settled(Outcome::Whole(entry), Shared::Has(category));
+    /// the domain says `value` has no part.
+    pub fn born(&mut self, domain: &D, value: D::Value, parts: Vec<(D::Position, Var)>) -> Var {
+        let category = domain.category(&value);
+        let entry = self.parts.record(value);
+        let variable = self.settled(Outcome::Value(entry), Shared::Has(category));
         for (position, part) in parts {
             let Some(place) = domain.position(self.parts.entries.head(entry), &position) else {
-                panic!("a part is named at a position at which the whole has one");
+                panic!("a part is named at a position at which the value has one");
             };
             self.parts.give(
                 &mut self.pending,
@@ -133,14 +133,14 @@ where
         variable
     }
 
-    /// The part at `position` of the whole `variable` has become, or nothing
-    /// when the domain says that whole has no part there.
+    /// The part at `position` of the value `variable` has taken, or nothing
+    /// when the domain says that value has no part there.
     ///
     /// # Panics
-    /// `variable` has not become a whole.
+    /// `variable` has not taken a value.
     pub fn part(&mut self, domain: &D, variable: Var, position: D::Position) -> Option<Var> {
-        let Some(Outcome::Whole(entry)) = self.outcome(variable) else {
-            panic!("a part is of a variable that has become a whole");
+        let Some(Outcome::Value(entry)) = self.outcome(variable) else {
+            panic!("a part is of a variable that has taken a value");
         };
         if let Some(&part) = self.parts.entries.part(entry, &position) {
             return Some(part);
@@ -158,8 +158,8 @@ where
         Some(part)
     }
 
-    /// The whole recorded as `entry`.
-    pub fn whole(&self, entry: EntryId) -> &D::Whole {
+    /// The value recorded as `entry`.
+    pub fn value(&self, entry: EntryId) -> &D::Value {
         self.parts.entries.head(entry)
     }
 
@@ -170,7 +170,7 @@ where
         self.pending.steps()
     }
 
-    /// The parts of the whole recorded as `entry`, in increasing order of
+    /// The parts of the value recorded as `entry`, in increasing order of
     /// position.
     pub fn parts_of(&self, entry: EntryId) -> &[(D::Position, Var)] {
         self.parts.entries.parts(entry)
@@ -179,22 +179,22 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::Wholes;
+    use crate::domain::Values;
     use crate::graph::store::{Outcome, Shared, Store, Var};
-    use crate::graph::toy::{Category, Mode, SAME, Toy, UPPER, Whole};
+    use crate::graph::toy::{Category, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::{Kinds, Table};
     use crate::structure::states::State;
     use acvus_utils::LocalIdOps;
     use std::collections::BTreeMap;
 
-    const WHOLES: [Whole; 6] = [
-        Whole::Unit,
-        Whole::Number,
-        Whole::Pair,
-        Whole::Boxed,
-        Whole::Reference(Mode::Exclusive),
-        Whole::Reference(Mode::Shared),
+    const VALUES: [Value; 6] = [
+        Value::Unit,
+        Value::Number,
+        Value::Pair,
+        Value::Boxed,
+        Value::Reference(Mode::Exclusive),
+        Value::Reference(Mode::Shared),
     ];
 
     /// A table as the kind sets it gives, to compare and order tables by.
@@ -205,41 +205,41 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_born_a_whole_has_that_whole_its_category_and_its_parts() {
+    fn a_variable_born_with_a_value_has_that_value_its_category_and_its_parts() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.open(1), store.open(2));
-        let pair = store.born(&toy, Whole::Pair, vec![(1, right), (0, left)]);
-        let Some(Outcome::Whole(entry)) = store.outcome(pair) else {
-            panic!("a variable born a whole has an entry for its outcome");
+        let pair = store.born(&toy, Value::Pair, vec![(1, right), (0, left)]);
+        let Some(Outcome::Value(entry)) = store.outcome(pair) else {
+            panic!("a variable born a value has an entry for its outcome");
         };
-        assert_eq!(store.state(pair), State::Settled(Outcome::Whole(entry)));
-        assert_eq!(*store.whole(entry), Whole::Pair);
+        assert_eq!(store.state(pair), State::Settled(Outcome::Value(entry)));
+        assert_eq!(*store.value(entry), Value::Pair);
         assert_eq!(store.shared(pair), Some(&Shared::Has(Category::Pair)));
         assert_eq!(store.parts_of(entry), [(0, left), (1, right)]);
         assert_eq!(store.part(&toy, pair, 0), Some(left));
     }
 
     #[test]
-    fn a_part_that_is_asked_for_is_made_once_and_only_where_the_whole_has_one() {
+    fn a_part_that_is_asked_for_is_made_once_and_only_where_the_value_has_one() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let boxed = store.born(&toy, Whole::Boxed, Vec::new());
+        let boxed = store.born(&toy, Value::Boxed, Vec::new());
         let part = store.part(&toy, boxed, 0).expect("a box has a part at 0");
         assert_eq!(store.state(part), State::Open(&[100][..]));
         assert_eq!(store.part(&toy, boxed, 0), Some(part));
         assert_eq!(store.part(&toy, boxed, 1), None);
-        let unit = store.born(&toy, Whole::Unit, Vec::new());
+        let unit = store.born(&toy, Value::Unit, Vec::new());
         assert_eq!(store.part(&toy, unit, 0), None);
     }
 
     #[test]
-    fn what_may_be_brought_to_a_whole_reaches_its_part_through_the_table() {
+    fn what_may_be_brought_to_a_value_reaches_its_part_through_the_table() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let target = store.open(0);
-        let exclusive = store.born(&toy, Whole::Reference(Mode::Exclusive), vec![(0, target)]);
-        let shared = store.born(&toy, Whole::Reference(Mode::Shared), vec![(0, target)]);
+        let exclusive = store.born(&toy, Value::Reference(Mode::Exclusive), vec![(0, target)]);
+        let shared = store.born(&toy, Value::Reference(Mode::Shared), vec![(0, target)]);
         assert_eq!(store.pending(target), Kinds::NONE);
         // What `UPPER` at a shared reference gives its part is `UPPER`.
         let on_shared = store.pending.hold(shared, UPPER);
@@ -261,18 +261,18 @@ mod tests {
             let mut sample = Sample::new(seed);
             let mut store = Store::<Toy>::new();
             let mut variables: Vec<Var> = Vec::new();
-            // Per variable that has become a whole: the whole, and its parts
+            // Per variable that has taken a value: the value, and its parts
             // as they were first given.
-            let mut wholes: BTreeMap<usize, (Whole, BTreeMap<u8, usize>)> = BTreeMap::new();
+            let mut values: BTreeMap<usize, (Value, BTreeMap<u8, usize>)> = BTreeMap::new();
             for _ in 0..40 {
                 let choice = sample.below(10);
                 if variables.is_empty() || choice <= 1 {
                     variables.push(store.open(0));
                 } else if choice <= 5 {
-                    let whole = WHOLES[sample.below(WHOLES.len())];
+                    let value = VALUES[sample.below(VALUES.len())];
                     let mut named: BTreeMap<u8, usize> = BTreeMap::new();
                     for position in 0..2u8 {
-                        if toy.position(&whole, &position).is_some() && sample.one_in(2) {
+                        if toy.position(&value, &position).is_some() && sample.one_in(2) {
                             named.insert(position, sample.below(variables.len()));
                         }
                     }
@@ -280,18 +280,18 @@ mod tests {
                         .iter()
                         .map(|(&position, &part)| (position, variables[part]))
                         .collect();
-                    let born = store.born(&toy, whole, parts);
-                    wholes.insert(variables.len(), (whole, named));
+                    let born = store.born(&toy, value, parts);
+                    values.insert(variables.len(), (value, named));
                     variables.push(born);
                 } else {
-                    let candidates: Vec<usize> = wholes.keys().copied().collect();
+                    let candidates: Vec<usize> = values.keys().copied().collect();
                     if candidates.is_empty() {
                         continue;
                     }
                     let at = candidates[sample.below(candidates.len())];
                     let position = u8::try_from(sample.below(3)).expect("a number below 3 is a u8");
-                    let (whole, named) = wholes.get_mut(&at).expect("a candidate is a whole");
-                    let has = toy.position(whole, &position).is_some();
+                    let (value, named) = values.get_mut(&at).expect("a candidate is a value");
+                    let has = toy.position(value, &position).is_some();
                     let part = store.part(&toy, variables[at], position);
                     assert_eq!(part.is_some(), has, "seed {seed}");
                     let Some(part) = part else { continue };
@@ -303,13 +303,13 @@ mod tests {
                 }
 
                 // Statement 2: the steps are those of the parts.
-                let mut expected: Vec<(usize, usize, Vec<Vec<usize>>)> = wholes
+                let mut expected: Vec<(usize, usize, Vec<Vec<usize>>)> = values
                     .iter()
-                    .flat_map(|(&above, (whole, named))| {
+                    .flat_map(|(&above, (value, named))| {
                         let toy = &toy;
                         named.iter().map(move |(position, &part)| {
-                            let place = toy.position(whole, position);
-                            let place = place.expect("a part is at a position the whole has");
+                            let place = toy.position(value, position);
+                            let place = place.expect("a part is at a position the value has");
                             (above, part, given(place.below))
                         })
                     })
@@ -344,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a part is of a variable that has become a whole")]
+    #[should_panic(expected = "a part is of a variable that has taken a value")]
     fn an_open_variable_has_no_part_to_ask_for() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
@@ -353,11 +353,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a part is named at a position at which the whole has one")]
-    fn a_whole_is_not_born_with_a_part_where_it_has_none() {
+    #[should_panic(expected = "a part is named at a position at which the value has one")]
+    fn a_value_is_not_born_with_a_part_where_it_has_none() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let open = store.open(0);
-        store.born(&toy, Whole::Boxed, vec![(1, open)]);
+        store.born(&toy, Value::Boxed, vec![(1, open)]);
     }
 }

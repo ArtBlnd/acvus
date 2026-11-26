@@ -2,8 +2,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known.
-//! - A *category* is a value the domain gives for a type. Every variable
+//! - A *variable* is a place for one value.
+//! - A *category* is what the domain gives for a value. Every variable
 //!   has a *shared category*: it is *unknown* until it becomes *known*, at
 //!   most once, and known it is one category or *absent*.
 //! - A *group* is a set of variables whose shared categories are kept as
@@ -16,8 +16,8 @@
 //!   two groups one group, and the shared category of the one group is that
 //!   of whichever of the two had a known one.
 //! - The kinds *due* at a variable are the kinds in the roles that the rules
-//!   still to act have at it, together with, where it is a part of a whole,
-//!   what the table for that part gives for the kinds pending at the whole.
+//!   still to act have at it, together with, where it is a part of a value,
+//!   what the table for that part gives for the kinds pending at the value.
 //! - For every variable there is the set of kinds that rules that *failed*
 //!   would have brought to it.
 //! - To *close* a group is to make its shared category known: as *failed*
@@ -54,8 +54,8 @@
 //! variables and bonds a solve starts with were made, bonds are recorded in
 //! two ways. A rule that fires records at a variable that was there before
 //! it fired; the kinds it brings there are due there. A bond between two
-//! wholes is handed down to their parts; the kinds brought to a part are
-//! within what its table gives for what was pending at its whole, so they
+//! values is handed down to their parts; the kinds brought to a part are
+//! within what its table gives for what was pending at its value, so they
 //! are due there. And no kind comes to be due at a variable that was there
 //! already: a firing is checked not to have made one pending, and
 //! everything else only releases what was held.
@@ -74,8 +74,8 @@
 //!    fired only kinds that are due there.
 //!
 //! Neither is checked here. The check made of a firing compares what it
-//! records with the pending kinds, which at a variable that has become a
-//! whole can be more than the due kinds. Where either statement fails, the
+//! records with the pending kinds, which at a variable that has taken a
+//! value can be more than the due kinds. Where either statement fails, the
 //! recording of a bond that shares a category at a member of a closed group
 //! panics.
 
@@ -131,7 +131,7 @@ mod tests {
     use super::absent;
     use crate::graph::ask::{Ask, Asked, Fact, Found};
     use crate::graph::store::{Shared, Store, Waiter};
-    use crate::graph::toy::{CAST, Category, Flow, Idle, LOWER, SAME, Toy, UPPER, Whole};
+    use crate::graph::toy::{CAST, Category, Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
         let variable = store.open(0);
         let rule = store.defer(Idle(1), vec![(variable, UPPER)]);
         store.begin(rule);
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, variable, Flow, number, 0);
         store.end();
         assert!(!absent(&mut store));
@@ -199,10 +199,10 @@ mod tests {
     }
 
     #[test]
-    fn a_part_waits_for_what_a_bond_at_its_whole_will_bring_it() {
+    fn a_part_waits_for_what_a_bond_at_its_value_will_bring_it() {
         let mut store = Store::<Toy>::new();
         let part = store.open(0);
-        let boxed = store.born(&Toy, Whole::Boxed, vec![(0, part)]);
+        let boxed = store.born(&Toy, Value::Boxed, vec![(0, part)]);
         let source = store.open(0);
         // The relation waits at the box for its source. Handed down, it
         // makes the part the same as a part of the source.
@@ -210,30 +210,30 @@ mod tests {
         assert_eq!(store.pending(part), SAME);
         assert!(!absent(&mut store));
         assert_eq!(store.shared(part), None);
-        store.become_whole(&Toy, source, Whole::Boxed);
+        store.give_value(&Toy, source, Value::Boxed);
         assert_eq!(store.pending(part), Kinds::NONE);
         assert!(absent(&mut store));
         assert_eq!(store.shared(part), Some(&Shared::Absent));
     }
 
     #[test]
-    fn a_bond_that_waits_at_a_member_that_became_a_whole_does_not_keep_its_group_open() {
+    fn a_bond_that_waits_at_a_member_that_took_a_value_does_not_keep_its_group_open() {
         let mut store = Store::<Toy>::new();
-        let (whole, open) = (store.open(0), store.open(0));
-        store.become_whole(&Toy, whole, Whole::Number);
-        store.relate(&Toy, open, Flow, whole, 0);
-        // The hold placed for the relation is on the whole, for the sake of
-        // its parts; nothing more is to be recorded at the whole itself.
-        assert_eq!(store.pending(whole), LOWER);
+        let (value, open) = (store.open(0), store.open(0));
+        store.give_value(&Toy, value, Value::Number);
+        store.relate(&Toy, open, Flow, value, 0);
+        // The hold placed for the relation is on the value, for the sake of
+        // its parts; nothing more is to be recorded at the value itself.
+        assert_eq!(store.pending(value), LOWER);
         assert!(absent(&mut store));
         assert_eq!(store.shared(open), Some(&Shared::Absent));
-        assert_eq!(store.shared(whole), Some(&Shared::Absent));
+        assert_eq!(store.shared(value), Some(&Shared::Absent));
     }
 
     #[test]
     fn a_group_whose_category_is_known_is_left_as_it_is() {
         let mut store = Store::<Toy>::new();
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         let open = store.open(0);
         store.relate(&Toy, number, Flow, open, 0);
         assert!(!absent(&mut store));
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn a_group_that_has_a_category_keeps_it_when_a_rule_fails() {
         let mut store = Store::<Toy>::new();
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         let open = store.open(0);
         store.relate(&Toy, number, Flow, open, 0);
         let rule = store.defer(Idle(1), vec![(open, LOWER)]);

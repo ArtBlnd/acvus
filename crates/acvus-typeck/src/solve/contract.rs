@@ -3,8 +3,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*
-//!   until it is *settled*: it *becomes a whole*, or it is *refused*.
+//! - A *variable* is a place for one value. It is *open*
+//!   until it is *settled*: it *takes a value*, or it is *refused*.
 //! - A *level* is a number below the number of levels there are: those at
 //!   which the domain declares a kind to be read, and one after them, the
 //!   *last*. An open variable is *at* a level, and *reads* at
@@ -31,7 +31,7 @@
 //!    domain is not asked.
 //! 3. Otherwise the domain is asked what the variable becomes at that level
 //!    from its contents and from what it reads there. If it answers a
-//!    whole, that is the answer. If it answers a refusal, the answer is that
+//!    value, that is the answer. If it answers a refusal, the answer is that
 //!    the variable is refused, with that refusal to be met with the origins
 //!    of the bonds that were read. If it answers that the next level is to
 //!    be asked, the variable is put at the next level and the same is tried
@@ -44,7 +44,7 @@
 //! 6. What `decide` answered for a variable stays what it would answer for
 //!    as long as the variable is open: nothing it read can change, and
 //!    nothing more that it reads can be brought to it.
-//! 7. `settle` makes the variable the whole, or refuses it and meets the
+//! 7. `settle` makes the variable the value, or refuses it and meets the
 //!    refusal there is to be met, once. `attempt` answers whether it
 //!    settled the variable.
 //!
@@ -63,7 +63,7 @@ pub enum Decision<D>
 where
     D: Domain,
 {
-    Whole(D::Whole),
+    Value(D::Value),
     /// It is refused; with the refusal to be met and its origins, where
     /// there is one.
     Refused(Option<(Vec<D::Origin>, D::Refusal)>),
@@ -95,14 +95,14 @@ where
                 };
                 let verdict = if level + 1 == level_count::<D>() {
                     match domain.contract_last(contents, &inputs) {
-                        Last::Whole(whole) => Verdict::Whole(whole),
+                        Last::Value(value) => Verdict::Value(value),
                         Last::Refused(refusal) => Verdict::Refused(refusal),
                     }
                 } else {
                     domain.contract(level, contents, &inputs)
                 };
                 match verdict {
-                    Verdict::Whole(whole) => return Some(Decision::Whole(whole)),
+                    Verdict::Value(value) => return Some(Decision::Value(value)),
                     Verdict::Refused(refusal) => {
                         return Some(Decision::Refused(Some((origins, refusal))));
                     }
@@ -123,8 +123,8 @@ where
     D: Domain,
 {
     match decision {
-        Decision::Whole(whole) => {
-            store.become_whole(domain, variable, whole);
+        Decision::Value(value) => {
+            store.give_value(domain, variable, value);
         }
         Decision::Refused(met) => {
             if let Some((origins, refusal)) = met {
@@ -154,7 +154,7 @@ where
 mod tests {
     use super::attempt;
     use crate::graph::store::{Outcome, Store, Var};
-    use crate::graph::toy::{Flow, Idle, LOWER, Mode, Toy, UPPER, Whole};
+    use crate::graph::toy::{Flow, Idle, LOWER, Mode, Toy, UPPER, Value};
     use crate::solve::ready::Levels;
 
     /// A store, an open variable in it, and the level every variable is at.
@@ -164,10 +164,10 @@ mod tests {
         (Toy, store, Levels::new(), open)
     }
 
-    /// The whole `variable` has become, when it has.
-    fn became(store: &Store<Toy>, variable: Var) -> Option<Whole> {
+    /// The value `variable` has taken, when it has.
+    fn taken(store: &Store<Toy>, variable: Var) -> Option<Value> {
         match store.outcome(variable)? {
-            Outcome::Whole(entry) => Some(*store.whole(entry)),
+            Outcome::Value(entry) => Some(*store.value(entry)),
             Outcome::Refused => None,
         }
     }
@@ -175,50 +175,50 @@ mod tests {
     #[test]
     fn a_variable_becomes_the_join_of_what_goes_into_it() {
         let (toy, mut store, mut levels, open) = one_open();
-        let exclusive = store.born(&toy, Whole::Reference(Mode::Exclusive), Vec::new());
-        let shared = store.born(&toy, Whole::Reference(Mode::Shared), Vec::new());
+        let exclusive = store.born(&toy, Value::Reference(Mode::Exclusive), Vec::new());
+        let shared = store.born(&toy, Value::Reference(Mode::Shared), Vec::new());
         store.relate(&toy, exclusive, Flow, open, 0);
         store.relate(&toy, shared, Flow, open, 1);
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Reference(Mode::Shared)));
+        assert_eq!(taken(&store, open), Some(Value::Reference(Mode::Shared)));
         assert!(store.take_refusals().is_empty());
     }
 
     #[test]
     fn a_variable_with_nothing_going_into_it_becomes_where_it_goes() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, open, Flow, number, 0);
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Number));
+        assert_eq!(taken(&store, open), Some(Value::Number));
     }
 
     #[test]
     fn a_variable_nothing_is_recorded_at_becomes_what_the_last_level_says() {
         let (toy, mut store, mut levels, open) = one_open();
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Unit));
+        assert_eq!(taken(&store, open), Some(Value::Unit));
     }
 
     #[test]
-    fn a_variable_the_same_as_a_whole_becomes_that_whole() {
+    fn a_variable_the_same_as_a_value_takes_that_value() {
         let (toy, mut store, mut levels, open) = one_open();
-        let pair = store.born(&toy, Whole::Pair, Vec::new());
+        let pair = store.born(&toy, Value::Pair, Vec::new());
         store.same(&toy, open, pair, 0);
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Pair));
+        assert_eq!(taken(&store, open), Some(Value::Pair));
     }
 
     #[test]
-    fn two_different_wholes_to_go_to_are_refused_with_both_origins() {
+    fn two_different_values_to_go_to_are_refused_with_both_origins() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        // Two open variables that are the same, each going to a whole of
-        // another mode: their categories agree, their wholes do not.
+        // Two open variables that are the same, each going to a value of
+        // another mode: their categories agree, their values do not.
         let (left, right) = (store.open(0), store.open(0));
-        let exclusive = store.born(&toy, Whole::Reference(Mode::Exclusive), Vec::new());
-        let shared = store.born(&toy, Whole::Reference(Mode::Shared), Vec::new());
+        let exclusive = store.born(&toy, Value::Reference(Mode::Exclusive), Vec::new());
+        let shared = store.born(&toy, Value::Reference(Mode::Shared), Vec::new());
         store.relate(&toy, left, Flow, exclusive, 3);
         store.relate(&toy, right, Flow, shared, 4);
         store.same(&toy, left, right, 5);
@@ -248,8 +248,8 @@ mod tests {
     #[test]
     fn a_relation_whose_ends_clashed_is_absorbed_without_a_second_refusal() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Whole::Number, Vec::new());
-        let pair = store.born(&toy, Whole::Pair, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
+        let pair = store.born(&toy, Value::Pair, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
         store.relate(&toy, pair, Flow, open, 1);
         assert_eq!(store.take_refusals().len(), 1);
@@ -261,19 +261,19 @@ mod tests {
     #[test]
     fn a_variable_does_not_wait_for_a_rule_that_can_only_bring_what_it_will_not_read() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
         // The rule may still bring where the variable goes; what goes into it
         // has arrived, and that is read first.
         store.defer(Idle(1), vec![(open, UPPER)]);
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Number));
+        assert_eq!(taken(&store, open), Some(Value::Number));
     }
 
     #[test]
     fn a_variable_waits_for_a_rule_that_can_bring_what_it_reads() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
         let rule = store.defer(Idle(1), vec![(open, LOWER)]);
         assert!(!attempt(&mut store, &toy, &mut levels, open));
@@ -292,22 +292,22 @@ mod tests {
         assert!(!attempt(&mut store, &toy, &mut levels, open));
         assert_eq!(levels.at(open), 1);
         store.begin(rule);
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, open, Flow, number, 0);
         store.end();
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Number));
+        assert_eq!(taken(&store, open), Some(Value::Number));
     }
 
     #[test]
     fn a_failed_rule_that_would_have_brought_what_is_not_read_changes_nothing() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
         let rule = store.defer(Idle(1), vec![(open, UPPER)]);
         store.fail(rule);
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Number));
+        assert_eq!(taken(&store, open), Some(Value::Number));
     }
 
     #[test]
@@ -316,11 +316,11 @@ mod tests {
         let lower = store.open(0);
         store.relate(&toy, lower, Flow, open, 0);
         assert!(!attempt(&mut store, &toy, &mut levels, open));
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, lower, 1);
         assert!(attempt(&mut store, &toy, &mut levels, lower));
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Number));
+        assert_eq!(taken(&store, open), Some(Value::Number));
     }
 
     #[test]
@@ -328,7 +328,7 @@ mod tests {
         let (toy, mut store, mut levels, open) = one_open();
         store.relate(&toy, open, Flow, open, 0);
         assert!(attempt(&mut store, &toy, &mut levels, open));
-        assert_eq!(became(&store, open), Some(Whole::Unit));
+        assert_eq!(taken(&store, open), Some(Value::Unit));
         // Such a relation asks nothing of the variable.
         assert!(store.take_refusals().is_empty());
     }

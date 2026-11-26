@@ -2,8 +2,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known.
-//! - A *rule* is a value the domain hands over to be kept, with a list of
+//! - A *variable* is a place for one value.
+//! - A *rule* is what the domain hands over to be kept, with a list of
 //!   variables, its *operands*, and for each operand a kind set, its *role*
 //!   at that operand: the kinds of what the rule may bring to it.
 //! - A *hold* says that something of some kinds may still be brought to a

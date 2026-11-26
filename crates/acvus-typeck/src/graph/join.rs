@@ -2,7 +2,7 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*
+//! - A *variable* is a place for one value. It is *open*
 //!   until it is settled, and has *contents* while it is open.
 //! - For every variable there are *records*: the block of variables it is
 //!   one with; its state, with its contents; the ends of bonds it holds; the

@@ -3,7 +3,7 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known.
+//! - A *variable* is a place for one value.
 //! - For every variable there is a kind set of what may still be brought to
 //!   it; a kind in it is *pending* at the variable.
 //! - A *bond* between two variables *brings* a kind set to each of them.
@@ -110,7 +110,7 @@ where
 mod tests {
     use crate::graph::rule::Stage;
     use crate::graph::store::{RuleId, Store, Var};
-    use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Whole};
+    use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
 
     /// Two open variables and a rule whose role is `UPPER` at the first.
@@ -149,7 +149,7 @@ mod tests {
         store.begin(rule);
         let made = store.open(0);
         store.relate(&toy, source, Flow, made, 0);
-        let boxed = store.born(&toy, Whole::Boxed, vec![(0, made)]);
+        let boxed = store.born(&toy, Value::Boxed, vec![(0, made)]);
         store.defer(Idle(2), vec![(made, LOWER.with(SAME)), (boxed, UPPER)]);
         store.end();
         assert_eq!(store.pending(made), LOWER.with(SAME));
@@ -170,15 +170,15 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let (left_part, right_part) = (store.open(0), store.open(0));
-        let exclusive = Whole::Reference(crate::graph::toy::Mode::Exclusive);
+        let exclusive = Value::Reference(crate::graph::toy::Mode::Exclusive);
         let left = store.born(&toy, exclusive, vec![(0, left_part)]);
         let right = store.born(&toy, exclusive, vec![(0, right_part)]);
         let rule = store.defer(Idle(1), vec![(left, UPPER), (right, LOWER)]);
-        // The roles reach the parts through the tables below the two wholes.
+        // The roles reach the parts through the tables below the two values.
         assert_eq!(store.pending(left_part), UPPER.with(SAME));
         assert_eq!(store.pending(right_part), SAME);
         store.begin(rule);
-        // Both ends are wholes, so the relation is handed down at once: the
+        // Both ends are values, so the relation is handed down at once: the
         // two old parts are recorded as the same, which was pending at both.
         store.relate(&toy, left, Flow, right, 0);
         store.end();
@@ -213,12 +213,12 @@ mod tests {
     #[should_panic(
         expected = "a firing makes nothing pending at a variable that was there before it"
     )]
-    fn a_hold_on_a_new_whole_that_reaches_an_old_part_is_caught_when_it_ends() {
+    fn a_hold_on_a_new_value_that_reaches_an_old_part_is_caught_when_it_ends() {
         let (toy, mut store, source, _, rule) = one_sided();
         store.begin(rule);
         // What `UPPER` at a box gives its part is `SAME`, which was not
         // pending at the old variable.
-        let boxed = store.born(&toy, Whole::Boxed, vec![(0, source)]);
+        let boxed = store.born(&toy, Value::Boxed, vec![(0, source)]);
         store.defer(Idle(2), vec![(boxed, UPPER)]);
         store.end();
     }

@@ -26,7 +26,7 @@
 //!   variable at that end reads at that level.
 //! - `asks_nothing_of_itself`: whether every kind a bond brings to either
 //!   end, and that is read at some level, contracts. A bond whose two ends
-//!   are one variable makes the type of that variable come from itself; it
+//!   are one variable makes the value of that variable come from itself; it
 //!   asks nothing exactly when that is so of every kind it brings.
 //! - `check`: nothing.
 //!
@@ -154,7 +154,7 @@ mod tests {
     };
     use crate::domain::{
         Bond, Contracts, Declared, End, HandedDown, Input, Known, Last, Nature, Place, Rules, Step,
-        Verdict, Wholes,
+        Values, Verdict,
     };
     use crate::graph::store::Store;
     use crate::graph::toy::{CAST, Cast, Flow, LOWER, SAME, Toy, UPPER};
@@ -239,8 +239,8 @@ mod tests {
         }
     }
 
-    impl<const N: u8> Wholes for Odd<N> {
-        type Whole = ();
+    impl<const N: u8> Values for Odd<N> {
+        type Value = ();
         type Position = ();
         type Category = ();
         type Content = ();
@@ -264,7 +264,7 @@ mod tests {
         }
 
         fn contract_last(&self, _: &[()], _: &[Input<'_, Self>]) -> Last<(), ()> {
-            Last::Whole(())
+            Last::Value(())
         }
     }
 

@@ -3,8 +3,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*,
-//!   or it has *become a whole*, or it was *refused*. An open variable is
+//! - A *variable* is a place for one value. It is *open*,
+//!   or it has *taken a value*, or it was *refused*. An open variable is
 //!   *at* a level and *reads* some of the bonds it is an end of.
 //! - A *group* is the variables whose shared categories are kept as one. Its
 //!   shared category is *unknown* until it is known.
@@ -25,10 +25,10 @@
 //!   - A rule waits for the open variable whose outcome it awaits, or for
 //!     the group whose shared category it awaits.
 //! - What *keeps a kind pending* at a variable is: a deferred rule whose
-//!   role there has the kind; and, where the variable is a part of a whole,
-//!   whatever keeps pending at that whole a kind for which the table of the
+//!   role there has the kind; and, where the variable is a part of a value,
+//!   whatever keeps pending at that value a kind for which the table of the
 //!   part gives the kind, together with the open variable at the other end
-//!   of a bond that waits at that whole and brings it such a kind. What
+//!   of a bond that waits at that value and brings it such a kind. What
 //!   *makes a kind due* is the same.
 //! - *Nothing can go on* when no open variable can be settled, no two
 //!   variables are to be made one, no group can be closed, and no deferred
@@ -55,10 +55,10 @@
 //! a item outside the knot waits for that item as well: the knots are
 //! found again with that, and nothing is done yet.
 //!
-//! | What the rules of the knot say                     | What is done                               |
-//! |----------------------------------------------------|--------------------------------------------|
-//! | some fire, are refused, or meet what failed        | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left |
-//! | all are stuck, or there is no rule                 | one refusal is met; every open variable of the knot is refused, every rule fails, and every group is closed as failed |
+//! | What the rules of the knot say              | What is done                                                                                                          |
+//! |---------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
+//! | some fire, are refused, or meet what failed | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left                          |
+//! | all are stuck, or there is no rule          | one refusal is met; every open variable of the knot is refused, every rule fails, and every group is closed as failed |
 //!
 //! The refusal carries nothing of the domain's. Its origins are those of the
 //! bonds through which items of the knot wait for items of the knot, and
@@ -154,10 +154,10 @@ struct Held {
     variables: usize,
     /// The deferred rules with a role at the variable, each with that role.
     roles: Vec<Vec<(RuleId, Kinds)>>,
-    /// The bonds that wait at the variable, which has become a whole: the
+    /// The bonds that wait at the variable, which has taken a value: the
     /// bond, the kinds it brings to the variable, and its other end.
     waiting: Vec<Vec<(BondId, Kinds, Var)>>,
-    /// The wholes the variable is a part of, each with the table of the
+    /// The values the variable is a part of, each with the table of the
     /// part.
     above: Vec<Vec<(Var, Table)>>,
 }
@@ -191,12 +191,12 @@ impl Held {
             let (source, target) = store.ends(bond);
             let (source, target) = (store.named(source), store.named(target));
             let brought = |end| D::brings(store.bond(bond).bond, end);
-            let (whole, kinds, other) = if store.outcome(source).is_some() {
+            let (value, kinds, other) = if store.outcome(source).is_some() {
                 (source, brought(crate::domain::End::Source), target)
             } else {
                 (target, brought(crate::domain::End::Target), source)
             };
-            held.waiting[whole.to_raw()].push((bond, kinds, other));
+            held.waiting[value.to_raw()].push((bond, kinds, other));
         }
         for (above, below, table) in store.steps() {
             held.above[below.to_raw()].push((above, table));
@@ -258,8 +258,8 @@ impl Held {
 /// A question a rule was asked with here: what was found for it, or nothing
 /// where the answer was withheld.
 type Looked<D> = (
-    Ask<<D as crate::domain::Wholes>::Position>,
-    Option<Found<<D as crate::domain::Wholes>::Category>>,
+    Ask<<D as crate::domain::Values>::Position>,
+    Option<Found<<D as crate::domain::Values>::Category>>,
 );
 
 /// What the rules of the knot that is the component with this index say.
@@ -539,7 +539,7 @@ mod tests {
     use super::stuck;
     use crate::graph::rule::Stage;
     use crate::graph::store::{Cause, Life, Outcome, Shared, Store, Var, Waiter};
-    use crate::graph::toy::{CAST, Cast, Choose, First, Flow, LOWER, Pick, Toy, UPPER, Whole};
+    use crate::graph::toy::{CAST, Cast, Choose, First, Flow, LOWER, Pick, Toy, UPPER, Value};
     use crate::solve::absent::absent;
     use crate::solve::contract::attempt;
     use crate::solve::poll::{Polled, poll};
@@ -592,9 +592,9 @@ mod tests {
         }
     }
 
-    fn became(store: &Store<Toy>, variable: Var) -> Option<Whole> {
+    fn taken(store: &Store<Toy>, variable: Var) -> Option<Value> {
         match store.outcome(variable)? {
-            Outcome::Whole(entry) => Some(*store.whole(entry)),
+            Outcome::Value(entry) => Some(*store.value(entry)),
             Outcome::Refused => None,
         }
     }
@@ -604,11 +604,11 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let open = store.open(0);
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, open, 0);
         settle(&mut store, &mut levels);
         assert!(!stuck(&mut store, &Toy, &levels));
-        assert_eq!(became(&store, open), Some(Whole::Number));
+        assert_eq!(taken(&store, open), Some(Value::Number));
     }
 
     #[test]
@@ -718,7 +718,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let (read, result) = (store.open(0), store.open(0));
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, result, Flow, read, 1);
         let roles = vec![(read, Kinds::NONE), (result, LOWER), (number, Kinds::NONE)];
         let rule = store.defer(Pick(7), roles);
@@ -728,8 +728,8 @@ mod tests {
         assert!(stuck(&mut store, &Toy, &levels));
         assert_eq!(store.stage(rule), Stage::Done);
         solve(&mut store, &mut levels);
-        assert_eq!(became(&store, result), Some(Whole::Number));
-        assert_eq!(became(&store, read), Some(Whole::Number));
+        assert_eq!(taken(&store, result), Some(Value::Number));
+        assert_eq!(taken(&store, read), Some(Value::Number));
         assert!(store.take_refusals().is_empty());
     }
 
@@ -738,7 +738,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let (read, result) = (store.open(0), store.open(0));
-        let boxed = store.born(&Toy, Whole::Boxed, Vec::new());
+        let boxed = store.born(&Toy, Value::Boxed, Vec::new());
         store.relate(&Toy, result, Flow, read, 1);
         let roles = vec![(read, Kinds::NONE), (result, LOWER), (boxed, Kinds::NONE)];
         let rule = store.defer(Pick(7), roles);

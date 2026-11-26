@@ -2,8 +2,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*,
-//!   or it has *become a whole*, or it was *refused*.
+//! - A *variable* is a place for one value. It is *open*,
+//!   or it has *taken a value*, or it was *refused*.
 //! - A *rule* is kept with a list of variables, its *operands*, and at each
 //!   a *role*: the kinds of what it may bring there. A rule is *deferred*
 //!   until it *fires* or *fails*; it does either at most once, and not
@@ -28,13 +28,13 @@
 //! The domain was asked what the rule does next, and again after each
 //! answer that was known, until one of the following, which `poll` answers.
 //!
-//! | What the domain said, and what was the case     | What was done                                 | Answer   |
-//! |-------------------------------------------------|-----------------------------------------------|----------|
-//! | the rule was not deferred                       | nothing; the domain was not asked             | not deferred |
-//! | a question whose answer is not known yet        | the rule waits                                | waiting  |
-//! | a question on the way to which a variable was refused | the rule failed; no refusal was met     | failed   |
-//! | it fires with a list of records                 | the rule fired with them                      | fired    |
-//! | it is refused                                   | the refusal was met once; the rule failed     | refused  |
+//! | What the domain said, and what was the case           | What was done                             | Answer       |
+//! |-------------------------------------------------------|-------------------------------------------|--------------|
+//! | the rule was not deferred                             | nothing; the domain was not asked         | not deferred |
+//! | a question whose answer is not known yet              | the rule waits                            | waiting      |
+//! | a question on the way to which a variable was refused | the rule failed; no refusal was met       | failed       |
+//! | it fires with a list of records                       | the rule fired with them                  | fired        |
+//! | it is refused                                         | the refusal was met once; the rule failed | refused      |
 //!
 //! 1. Whatever the rule records, it records by firing, once, with the list
 //!    the domain gave for the answers that were known.
@@ -119,7 +119,7 @@ mod tests {
     use crate::graph::rule::{Awaited, Stage};
     use crate::graph::store::{BondId, Cause, Outcome, RuleId, Store, Var, Waiter};
     use crate::graph::toy::{
-        CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Whole,
+        CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Value,
     };
     use crate::solve::absent::absent;
     use crate::solve::contract::attempt;
@@ -127,10 +127,10 @@ mod tests {
     use crate::structure::pending::Kinds;
     use acvus_utils::LocalIdOps;
 
-    /// The whole `variable` has become, when it has.
-    fn became(store: &Store<Toy>, variable: Var) -> Option<Whole> {
+    /// The value `variable` has taken, when it has.
+    fn taken(store: &Store<Toy>, variable: Var) -> Option<Value> {
         match store.outcome(variable)? {
-            Outcome::Whole(entry) => Some(*store.whole(entry)),
+            Outcome::Value(entry) => Some(*store.value(entry)),
             Outcome::Refused => None,
         }
     }
@@ -165,7 +165,7 @@ mod tests {
         assert_eq!(store.awaits(rule), Some(Awaited::Category(read)));
         assert_eq!(store.bond_count(), 0);
 
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, read, 0);
         assert!(store.take_woken().contains(&Waiter::Rule(rule)));
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
@@ -177,7 +177,7 @@ mod tests {
         assert_eq!(store.ends(recorded_by_rule).1, recorded);
         let mut levels = Levels::new();
         assert!(attempt(&mut store, &Toy, &mut levels, recorded));
-        assert_eq!(became(&store, recorded), Some(Whole::Number));
+        assert_eq!(taken(&store, recorded), Some(Value::Number));
     }
 
     #[test]
@@ -185,7 +185,7 @@ mod tests {
         let (mut store, read, recorded) = two_open();
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer(Choose(7), roles);
-        let pair = store.born(&Toy, Whole::Pair, Vec::new());
+        let pair = store.born(&Toy, Value::Pair, Vec::new());
         store.relate(&Toy, pair, Flow, read, 0);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
         // What it read goes, as a cast, to where it records.
@@ -235,7 +235,7 @@ mod tests {
     fn a_rule_records_at_a_part_of_what_it_read() {
         let mut store = Store::<Toy>::new();
         let part = store.open(0);
-        let pair = store.born(&Toy, Whole::Pair, vec![(0, part)]);
+        let pair = store.born(&Toy, Value::Pair, vec![(0, part)]);
         let recorded = store.open(0);
         let rule = store.defer(First(7), vec![(pair, UPPER), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn a_rule_is_refused_by_what_it_read() {
         let mut store = Store::<Toy>::new();
-        let unit = store.born(&Toy, Whole::Unit, Vec::new());
+        let unit = store.born(&Toy, Value::Unit, Vec::new());
         let recorded = store.open(0);
         let rule = store.defer(First(7), vec![(unit, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Refused);
@@ -266,13 +266,13 @@ mod tests {
         let mut levels = Levels::new();
         let rule = store.defer(Mirror(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
-        store.become_whole(&Toy, read, Whole::Reference(Mode::Shared));
+        store.give_value(&Toy, read, Value::Reference(Mode::Shared));
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
-        // The whole it read goes, written anew, to where it records.
+        // The value it read goes, written anew, to where it records.
         assert!(attempt(&mut store, &Toy, &mut levels, recorded));
         assert_eq!(
-            became(&store, recorded),
-            Some(Whole::Reference(Mode::Shared))
+            taken(&store, recorded),
+            Some(Value::Reference(Mode::Shared))
         );
         // One further rule, for the one part, waits for that part of what
         // the first rule read.
@@ -285,7 +285,7 @@ mod tests {
             .part(&Toy, recorded, 0)
             .expect("a reference has a part");
         assert!(!attempt(&mut store, &Toy, &mut levels, below_recorded));
-        store.become_whole(&Toy, below_read, Whole::Number);
+        store.give_value(&Toy, below_read, Value::Number);
         assert_eq!(poll(&mut store, &Toy, further), Polled::Fired);
         // A number has no part: no rule was deferred for one.
         assert_eq!(store.rule_count(), 2);
@@ -297,7 +297,7 @@ mod tests {
             .expect("a reference has a part");
         assert!(attempt(&mut store, &Toy, &mut levels, between));
         assert!(attempt(&mut store, &Toy, &mut levels, below_recorded));
-        assert_eq!(became(&store, below_recorded), Some(Whole::Number));
+        assert_eq!(taken(&store, below_recorded), Some(Value::Number));
         assert!(store.take_refusals().is_empty());
     }
 

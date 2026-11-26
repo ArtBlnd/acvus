@@ -3,9 +3,9 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*,
-//!   or it has *become a whole*, or it was *refused*.
-//! - A whole has *parts*, each a variable, each at a *position*.
+//! - A *variable* is a place for one value. It is *open*,
+//!   or it has *taken a value*, or it was *refused*.
+//! - A value has *parts*, each a variable, each at a *position*.
 //! - The *shared category* of a variable is unknown until it becomes known;
 //!   known, it is a category or that there is none.
 //! - A *rule* has a list of variables, its *operands*.
@@ -14,7 +14,7 @@
 //!   outcome.
 //! - The *end* of a question is the variable reached from the operand by
 //!   taking, for each position of the path in turn, the part at that
-//!   position of the whole the variable reached so far has become.
+//!   position of the value the variable reached so far has taken.
 //! - A rule *waits at* a variable when it is registered to be put among
 //!   those woken when something about that variable becomes known.
 //!
@@ -25,32 +25,32 @@
 //!   known, what the rule would come to await. It notes no answer and has
 //!   no rule wait.
 //! - `known` lists the questions a rule was answered, each with its answer
-//!   as the domain is given it: the shared category itself, or the whole
-//!   the end has become. It changes nothing.
+//!   as the domain is given it: the shared category itself, or the value
+//!   the end has taken. It changes nothing.
 //!
 //! # What holds
 //!
 //! The first line that applies, going along the path from the operand,
 //! decides the answer.
 //!
-//! | What is met                                                   | Answer            |
-//! |---------------------------------------------------------------|-------------------|
-//! | a variable on the way was refused                             | failed            |
-//! | a variable on the way is open and a position is still to take | waiting, there    |
-//! | the domain says a whole on the way has no part at the position| found: no part    |
-//! | the fact is the shared category, and it failed at the end     | failed            |
-//! | the fact is the shared category, and it is known at the end   | found: it         |
-//! | the fact is the shared category, and it is unknown at the end | waiting, there    |
-//! | the fact is the outcome, and the end has become a whole       | found: its entry  |
-//! | the fact is the outcome, and the end was refused              | failed            |
-//! | the fact is the outcome, and the end is open                  | waiting, there    |
+//! | What is met                                                    | Answer           |
+//! |----------------------------------------------------------------|------------------|
+//! | a variable on the way was refused                              | failed           |
+//! | a variable on the way is open and a position is still to take  | waiting, there   |
+//! | the domain says a value on the way has no part at the position | found: no part   |
+//! | the fact is the shared category, and it failed at the end      | failed           |
+//! | the fact is the shared category, and it is known at the end    | found: it        |
+//! | the fact is the shared category, and it is unknown at the end  | waiting, there   |
+//! | the fact is the outcome, and the end has taken a value         | found: its entry |
+//! | the fact is the outcome, and the end was refused               | failed           |
+//! | the fact is the outcome, and the end is open                   | waiting, there   |
 //!
 //! 1. When the answer is waiting, the rule waits at the variable named, for
 //!    its outcome, or, in the fifth line, for its shared category; and that
 //!    is noted as what the rule awaits.
 //! 2. When the answer is found, the question and the answer are noted for
 //!    the rule, after those noted before.
-//! 3. `ask` makes the parts along the path that the wholes have and that
+//! 3. `ask` makes the parts along the path that the values have and that
 //!    were not made yet. It changes nothing else.
 //! 4. `probe` answers found, failed or unknown exactly where `ask` would
 //!    answer found, failed or waiting. It makes the same parts and changes
@@ -69,17 +69,17 @@ use crate::graph::store::{EntryId, Outcome, RuleId, Shared, Store, Waiter};
 /// What a question was found to have for its answer.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Found<C> {
-    /// A whole on the way has no part at the position the path takes.
+    /// A value on the way has no part at the position the path takes.
     NoPart,
     SharedCategory(Shared<C>),
-    /// The entry of the whole the end has become.
-    Whole(EntryId),
+    /// The entry of the value the end has taken.
+    Value(EntryId),
 }
 
 /// A question with what it was found to have for its answer.
 pub type Answered<D> = (
-    Ask<<D as crate::domain::Wholes>::Position>,
-    Found<<D as crate::domain::Wholes>::Category>,
+    Ask<<D as crate::domain::Values>::Position>,
+    Found<<D as crate::domain::Values>::Category>,
 );
 
 /// What a question is found to have for its answer, when it is only looked
@@ -124,7 +124,7 @@ where
             match self.outcome(at) {
                 None => return Probed::Unknown(Awaited::Outcome(at)),
                 Some(Outcome::Refused) => return Probed::Failed,
-                Some(Outcome::Whole(_)) => {}
+                Some(Outcome::Value(_)) => {}
             }
             let Some(part) = self.part(domain, at, position.clone()) else {
                 return Probed::Found(Found::NoPart);
@@ -138,7 +138,7 @@ where
                 None => Probed::Unknown(Awaited::Category(at)),
             },
             Fact::Outcome => match self.outcome(at) {
-                Some(Outcome::Whole(entry)) => Probed::Found(Found::Whole(entry)),
+                Some(Outcome::Value(entry)) => Probed::Found(Found::Value(entry)),
                 Some(Outcome::Refused) => Probed::Failed,
                 None => Probed::Unknown(Awaited::Outcome(at)),
             },
@@ -178,7 +178,7 @@ where
             Found::SharedCategory(Shared::Failed) => {
                 unreachable!("a shared category that failed is not an answer")
             }
-            Found::Whole(entry) => Answer::Whole(self.whole(*entry)),
+            Found::Value(entry) => Answer::Value(self.value(*entry)),
         }
     }
 
@@ -196,7 +196,7 @@ where
 mod tests {
     use super::{Ask, Asked, Fact, Found};
     use crate::graph::store::{Outcome, Shared, Store, Waiter};
-    use crate::graph::toy::{Category, Flow, Idle, Toy, Whole};
+    use crate::graph::toy::{Category, Flow, Idle, Toy, Value};
     use crate::structure::pending::Kinds;
 
     fn ask(operand: usize, path: &[u8], fact: Fact) -> Ask<u8> {
@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
         assert_eq!(store.take_woken(), []);
 
-        let pair = store.born(&toy, Whole::Pair, Vec::new());
+        let pair = store.born(&toy, Value::Pair, Vec::new());
         store.relate(&toy, pair, Flow, open, 0);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         let found = Found::SharedCategory(Shared::Has(Category::Pair));
@@ -239,27 +239,27 @@ mod tests {
         let question = ask(0, &[0], Fact::Outcome);
         // The operand is open and a position is still to take.
         assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
-        store.become_whole(&toy, outer, Whole::Boxed);
+        store.give_value(&toy, outer, Value::Boxed);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         // Its part was made by asking, and is open.
         assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
         let part = store.part(&toy, outer, 0).expect("a box has a part at 0");
-        store.become_whole(&toy, part, Whole::Number);
+        store.give_value(&toy, part, Value::Number);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
-        let Some(Outcome::Whole(entry)) = store.outcome(part) else {
-            panic!("the part has become a whole");
+        let Some(Outcome::Value(entry)) = store.outcome(part) else {
+            panic!("the part has taken a value");
         };
         assert_eq!(
             store.ask(&toy, rule, &question),
-            Asked::Found(Found::Whole(entry))
+            Asked::Found(Found::Value(entry))
         );
     }
 
     #[test]
-    fn a_position_the_whole_has_no_part_at_is_answered_so() {
+    fn a_position_the_value_has_no_part_at_is_answered_so() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let unit = store.born(&toy, Whole::Unit, Vec::new());
+        let unit = store.born(&toy, Value::Unit, Vec::new());
         let rule = store.defer(Idle(1), vec![(unit, Kinds::NONE)]);
         let question = ask(0, &[0], Fact::SharedCategory);
         assert_eq!(
@@ -291,7 +291,7 @@ mod tests {
     fn a_question_that_was_answered_is_not_asked_again() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let number = store.born(&toy, Whole::Number, Vec::new());
+        let number = store.born(&toy, Value::Number, Vec::new());
         let rule = store.defer(Idle(1), vec![(number, Kinds::NONE)]);
         let question = ask(0, &[], Fact::Outcome);
         store.ask(&toy, rule, &question);
@@ -307,11 +307,11 @@ mod tests {
         let rule = store.defer(Idle(1), vec![(outer, Kinds::NONE)]);
         assert_eq!(store.awaits(rule), None);
         // A question along a path stops at the first variable that has not
-        // become a whole.
+        // taken a value.
         let below = ask(0, &[0], Fact::SharedCategory);
         assert_eq!(store.ask(&toy, rule, &below), Asked::Waiting);
         assert_eq!(store.awaits(rule), Some(Awaited::Outcome(outer)));
-        store.become_whole(&toy, outer, Whole::Boxed);
+        store.give_value(&toy, outer, Value::Boxed);
         assert_eq!(store.ask(&toy, rule, &below), Asked::Waiting);
         let part = store.part(&toy, outer, 0).expect("a box has a part");
         assert_eq!(store.awaits(rule), Some(Awaited::Category(part)));

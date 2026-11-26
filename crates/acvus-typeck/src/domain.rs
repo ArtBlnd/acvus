@@ -1,24 +1,25 @@
-//! What a domain tells the solver about its types.
+//! What a domain tells the solver about its values.
 //!
 //! # Terms
 //!
 //! - The *solver* is the code that uses the traits of this module. A
-//!   *domain* is a type that implements them. The solver holds values of the
-//!   types a domain names and passes them back to the domain; it does not
-//!   look inside them.
-//! - A *variable* stands for one type that is not yet known. With every
-//!   variable the solver keeps a *content*, a value of the type `Content`
+//!   *domain* is a type that implements them. The solver keeps what is of the
+//!   types a domain names and passes it back to the domain; it does not
+//!   look inside.
+//! - A *variable* is a place for one value. With every
+//!   variable the solver keeps a *content*, of the type `Content`,
 //!   that the domain gave when the variable was made.
-//! - A *whole* is one type as far as it is known without its parts: a value
-//!   of the type `Whole`. A variable *becomes* a whole at most once, and that
-//!   whole never changes.
-//! - A whole has *parts*, each at a *position*, a value of the type
-//!   `Position`. A part is a variable.
-//! - The *category* of a whole is a value of the type `Category` that the
-//!   domain gives for it.
+//! - A *value*, of the type `Value`, is what a variable takes, apart from
+//!   its parts. A variable *takes* a value at most once, and that value
+//!   never changes.
+//! - A value has *parts*, each at a *position*, of the type `Position`. A
+//!   part is a variable.
+//! - The *category* of a value, of the type `Category`, is what the domain
+//!   gives for it.
 //! - A *relation* goes from one variable, its *source*, to another, its
-//!   *target*, and carries a *label*, a value of the type `Label`.
-//! - Two variables can be said to be the *same*: they stand for one type.
+//!   *target*, and carries a *label*, of the type `Label`.
+//! - Two variables can be said to be the *same*: they are places for one and
+//!   the same value.
 //! - A *bond* between two variables, its *ends*, is either a relation
 //!   between them or their being the same. For being the same, either
 //!   variable may be taken as the source.
@@ -29,54 +30,54 @@
 //! - A kind has a *nature*: a *level*, a number, at which what is of that
 //!   kind is *read*, or none; whether what is of that kind *shares a
 //!   category*, which is to say that the two ends of a bond that brings it
-//!   must be wholes of one category; and whether it *contracts*, which is to
-//!   say that two variables, the type of each of which comes from the other
+//!   must be values of one category; and whether it *contracts*, which is to
+//!   say that two variables, the value of each of which comes from the other
 //!   only through what is of that kind, are one variable.
 //! - A *table* gives a kind set for every kind.
-//! - To *hand down* a bond between two wholes is to replace it by bonds
+//! - To *hand down* a bond between two values is to replace it by bonds
 //!   between parts of the one and parts of the other.
 //! - To *contract* a variable at a level is to say, from the contents kept
-//!   with it and from the wholes at the other ends of the bonds it reads at
-//!   that level or a lower one, what whole it becomes. The contents are
+//!   with it and from the values at the other ends of the bonds it reads at
+//!   that level or a lower one, what value it takes. The contents are
 //!   those of all the variables that were found to be one variable with it.
-//! - The *shared category* of a variable is the category of the wholes it
+//! - The *shared category* of a variable is the category of the values it
 //!   must have one category with, once one of them has one; or that there
 //!   is none; it is unknown until it is one of the two.
-//! - A *rule* is a value of the type `Rule` that the domain hands to the
-//!   solver to keep, with a list of variables, its *operands*. A rule
+//! - A *rule*, of the type `Rule`, is what the domain hands to the solver
+//!   to keep, with a list of variables, its *operands*. A rule
 //!   *fires* at most once.
 //! - A *question* of a rule names one of its operands, a list of positions,
 //!   and a *fact*. Taking, from the operand, the part at each position in
-//!   turn of the whole the variable reached so far has become, the question
+//!   turn of the value the variable reached so far has taken, the question
 //!   *ends* at a variable; the fact is the shared category of that
-//!   variable, or the whole it has become.
+//!   variable, or the value it has taken.
 //! - A *record* is one thing a rule that fires has the solver record: a new
-//!   variable, a new variable that has become a whole from the start, a
+//!   variable, a new variable that has taken a value from the start, a
 //!   bond, or a further rule. A record names a variable by an operand of the
 //!   rule, or by a variable an earlier record of the same list made, and a
 //!   list of positions to take from it.
-//! - An *origin* is a value of the type `Origin` that the solver is given
-//!   with everything it is told to record, and gives back with a refusal.
-//! - A *refusal* is a value of the type `Refusal`: the domain's account of
+//! - An *origin*, of the type `Origin`, is what the solver is given with
+//!   everything it is told to record, and gives back with a refusal.
+//! - A *refusal*, of the type `Refusal`, is the domain's account of
 //!   why something it was asked about is not accepted.
 //!
 //! # What the solver asks, and when
 //!
 //! - `brings` is asked about a bond and one of its ends, and `nature` about
 //!   a kind. Their answers depend on nothing else.
-//! - `category` is asked once for a whole, when a variable becomes it.
-//! - `position` is asked about a whole and a position: when a variable is
+//! - `category` is asked once for a value, when a variable takes it.
+//! - `position` is asked about a value and a position: when a variable is
 //!   named as the part there, when the part there is wanted and none was
 //!   named, and when a bond is handed down to the part there. Where the
-//!   whole has a part there, the answer gives the table for that part and
+//!   value has a part there, the answer gives the table for that part and
 //!   the content of a variable the solver makes to be that part.
-//! - `hand_down` is asked once for a bond, when both its ends have become
-//!   wholes.
+//! - `hand_down` is asked once for a bond, when both its ends have taken
+//!   values.
 //! - `contract` is asked about a variable at a level when nothing of a kind
 //!   read at that level or a lower one may still be brought to it, and every
-//!   bond it reads at that level or a lower one has a whole at its other
+//!   bond it reads at that level or a lower one has a value at its other
 //!   end. It is asked at the levels in increasing order, each at most once,
-//!   until it answers a whole or a refusal. After the highest level at which
+//!   until it answers a value or a refusal. After the highest level at which
 //!   a kind is read, `contract_last` is asked in its place; it must answer
 //!   one of the two.
 //! - `poll` is asked about a rule that has not fired, with every question
@@ -102,17 +103,17 @@
 //!    least one kind to each end, and every kind it brings contracts. A bond
 //!    that brings a kind that shares a category to one of its ends brings
 //!    such a kind to the other.
-//! 3. Let a bond between two wholes be handed down to a bond between the
+//! 3. Let a bond between two values be handed down to a bond between the
 //!    part of the one at position `p` and the part of the other at position
 //!    `q`. Then what the bond below brings to the part at `p` is contained
-//!    in the image, under the table the domain gives for the one whole at
-//!    `p`, of what the bond above brought to that whole; and likewise for
+//!    in the image, under the table the domain gives for the one value at
+//!    `p`, of what the bond above brought to that value; and likewise for
 //!    the part at `q`.
 //! 4. What `contract` and `contract_last` answer does not depend on the
 //!    order in which the contents, or the inputs, are given.
 //! 5. The records a rule fires with name only operands of the rule,
 //!    variables made by earlier records of the list, and parts of variables
-//!    that have become wholes. To a variable that was there before the rule
+//!    that have taken values. To a variable that was there before the rule
 //!    fired they bring only kinds that were pending at it, and they leave no
 //!    kind pending at such a variable that was not pending at it before.
 //! 6. A rule asks no question twice.
@@ -151,16 +152,16 @@ pub enum Bond<L> {
 pub struct Nature {
     /// The level at which what is of the kind is read, or none.
     pub level: Option<usize>,
-    /// Whether the two ends of a bond that brings the kind must be wholes
+    /// Whether the two ends of a bond that brings the kind must be values
     /// of one category.
     pub shares: bool,
-    /// Whether two variables whose types come from each other only through
+    /// Whether two variables whose values come from each other only through
     /// what is of the kind are one variable.
     pub contracts: bool,
 }
 
-/// A bond between the part of one whole at `source` and the part of another
-/// whole at `target`. For a relation, the first part is its source.
+/// A bond between the part of one value at `source` and the part of another
+/// value at `target`. For a relation, the first part is its source.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Handed<P, L> {
     pub source: P,
@@ -171,11 +172,11 @@ pub struct Handed<P, L> {
 /// What handing a bond down gives: the bonds between parts that replace it,
 /// or the refusal of it.
 pub type HandedDown<D> =
-    Result<Vec<Handed<<D as Wholes>::Position, <D as Declared>::Label>>, <D as Wholes>::Refusal>;
+    Result<Vec<Handed<<D as Values>::Position, <D as Declared>::Label>>, <D as Values>::Refusal>;
 
-/// What a whole has at a position where it has a part.
+/// What a value has at a position where it has a part.
 pub struct Place<C> {
-    /// For every kind of what may be brought to the whole, the kinds of
+    /// For every kind of what may be brought to the value, the kinds of
     /// what that may bring to its part at the position.
     pub below: Table,
     /// The content of a new variable made to be the part at the position.
@@ -193,22 +194,22 @@ pub trait Declared {
     fn nature(kind: usize) -> Nature;
 }
 
-/// Wholes, their parts, and how a bond between two wholes is handed down.
-pub trait Wholes: Declared {
-    type Whole;
+/// Values, their parts, and how a bond between two values is handed down.
+pub trait Values: Declared {
+    type Value;
     type Position: Clone + Ord;
     type Category: Clone + Eq;
     type Content;
     type Origin: Copy;
     type Refusal;
 
-    fn category(&self, whole: &Self::Whole) -> Self::Category;
+    fn category(&self, value: &Self::Value) -> Self::Category;
 
-    /// What `whole` has at `position`, or nothing when it has no part
+    /// What `value` has at `position`, or nothing when it has no part
     /// there.
     fn position(
         &self,
-        whole: &Self::Whole,
+        value: &Self::Value,
         position: &Self::Position,
     ) -> Option<Place<Self::Content>>;
 
@@ -217,27 +218,27 @@ pub trait Wholes: Declared {
     fn hand_down(
         &self,
         bond: Bond<Self::Label>,
-        source: &Self::Whole,
-        target: &Self::Whole,
+        source: &Self::Value,
+        target: &Self::Value,
     ) -> HandedDown<Self>;
 }
 
 /// One bond a variable reads, as it is given to `contract`: the bond, the
-/// end of it the variable is at, and the whole at its other end.
+/// end of it the variable is at, and the value at its other end.
 pub struct Input<'a, D>
 where
-    D: Wholes + ?Sized,
+    D: Values + ?Sized,
 {
     pub bond: Bond<D::Label>,
     pub end: End,
-    pub whole: &'a D::Whole,
+    pub value: &'a D::Value,
 }
 
 /// What contracting a variable answers before the last question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Verdict<W, R> {
-    /// The variable becomes this whole.
-    Whole(W),
+    /// The variable takes this value.
+    Value(W),
     /// The variable is refused, for this.
     Refused(R),
     /// What is read at this level does not say; the next level is to be
@@ -248,12 +249,12 @@ pub enum Verdict<W, R> {
 /// What contracting a variable answers to the last question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Last<W, R> {
-    Whole(W),
+    Value(W),
     Refused(R),
 }
 
 /// What a variable becomes from what was brought to it.
-pub trait Contracts: Wholes {
+pub trait Contracts: Values {
     /// What a variable becomes at `level` from `contents`, the contents
     /// kept with it, and `inputs`, the bonds it reads at that level or a
     /// lower one.
@@ -262,7 +263,7 @@ pub trait Contracts: Wholes {
         level: usize,
         contents: &[Self::Content],
         inputs: &[Input<'_, Self>],
-    ) -> Verdict<Self::Whole, Self::Refusal>;
+    ) -> Verdict<Self::Value, Self::Refusal>;
 
     /// What a variable becomes from `contents` and from `inputs`, every
     /// bond it reads, when no level said.
@@ -270,7 +271,7 @@ pub trait Contracts: Wholes {
         &self,
         contents: &[Self::Content],
         inputs: &[Input<'_, Self>],
-    ) -> Last<Self::Whole, Self::Refusal>;
+    ) -> Last<Self::Value, Self::Refusal>;
 }
 
 /// What a question asks about the variable it ends at.
@@ -292,23 +293,23 @@ pub struct Ask<P> {
 /// The answer to a question.
 pub enum Answer<'a, D>
 where
-    D: Wholes + ?Sized,
+    D: Values + ?Sized,
 {
-    /// A whole on the way has no part at the position the question takes.
+    /// A value on the way has no part at the position the question takes.
     NoPart,
     /// The shared category of the variable the question ends at.
     Category(&'a D::Category),
     /// The variable the question ends at has no shared category.
     NoCategory,
-    /// The whole the variable the question ends at has become.
-    Whole(&'a D::Whole),
+    /// The value the variable the question ends at has taken.
+    Value(&'a D::Value),
     /// The answer is not known, and will not be before the rule, or a rule
     /// that is stuck with it, fires or fails.
     Withheld,
 }
 
 /// A question a rule asked, with the answer it was given.
-pub type Known<'a, D> = (&'a Ask<<D as Wholes>::Position>, Answer<'a, D>);
+pub type Known<'a, D> = (&'a Ask<<D as Values>::Position>, Answer<'a, D>);
 
 /// What a record starts from to name a variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -321,8 +322,8 @@ pub enum Start {
 }
 
 /// A variable as a record names it: where to start, and the positions to
-/// take from there, each the part at that position of the whole the
-/// variable reached so far has become.
+/// take from there, each the part at that position of the value the
+/// variable reached so far has taken.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Named<P> {
     pub start: Start,
@@ -336,10 +337,10 @@ where
 {
     /// A new variable with this content. It makes a variable.
     Open(D::Content),
-    /// A new variable that has become `whole`, with each named variable as
+    /// A new variable that has taken `value`, with each named variable as
     /// its part at the listed position. It makes a variable.
     Born {
-        whole: D::Whole,
+        value: D::Value,
         parts: Vec<(D::Position, Named<D::Position>)>,
     },
     /// A relation with `label` from `source` to `target`.
@@ -383,7 +384,7 @@ where
 }
 
 /// What the domain has the solver keep until it is to act.
-pub trait Rules: Wholes {
+pub trait Rules: Values {
     type Rule;
 
     /// What `rule` does next, given every question it asked so far with
@@ -392,6 +393,6 @@ pub trait Rules: Wholes {
 }
 
 /// Everything a domain tells the solver.
-pub trait Domain: Wholes + Contracts + Rules {}
+pub trait Domain: Values + Contracts + Rules {}
 
-impl<D> Domain for D where D: Wholes + Contracts + Rules {}
+impl<D> Domain for D where D: Values + Contracts + Rules {}

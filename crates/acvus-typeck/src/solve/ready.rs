@@ -2,8 +2,8 @@
 //!
 //! # Terms
 //!
-//! - A *variable* stands for one type that is not yet known. It is *open*,
-//!   or it has *become a whole*, or it was *refused*.
+//! - A *variable* is a place for one value. It is *open*,
+//!   or it has *taken a value*, or it was *refused*.
 //! - A *bond* between two variables, its *ends*, *brings* a kind set to
 //!   each. A bond is *dropped* when it will never be handed down.
 //! - A *level* is a number. Every kind is *read at* one level or at none,
@@ -27,17 +27,17 @@
 //! The first line that applies decides. "Below" means at the level asked
 //! about or a lower one.
 //!
-//! | What is the case                                                     | Answer   |
-//! |----------------------------------------------------------------------|----------|
-//! | a kind read below may still be brought to the variable               | not yet  |
-//! | a bond it reads below, not dropped, has an open variable at its other end | not yet |
-//! | a rule that failed would have brought it a kind read below           | absorbed |
-//! | a bond it reads below has a refused variable at its other end        | absorbed |
-//! | a bond it reads below was dropped                                    | absorbed |
-//! | otherwise                                                            | inputs   |
+//! | What is the case                                                          | Answer   |
+//! |---------------------------------------------------------------------------|----------|
+//! | a kind read below may still be brought to the variable                    | not yet  |
+//! | a bond it reads below, not dropped, has an open variable at its other end | not yet  |
+//! | a rule that failed would have brought it a kind read below                | absorbed |
+//! | a bond it reads below has a refused variable at its other end             | absorbed |
+//! | a bond it reads below was dropped                                         | absorbed |
+//! | otherwise                                                                 | inputs   |
 //!
 //! With `inputs` it gives, for every bond the variable reads below: the
-//! bond, the end the variable is at, and the whole at the other end; and
+//! bond, the end the variable is at, and the value at the other end; and
 //! the origins those bonds were recorded with.
 //!
 //! A dropped bond whose two ends are this one variable is not read: it
@@ -125,12 +125,12 @@ where
         match store.outcome(other) {
             None if !dropped => return Ready::NotYet,
             None | Some(Outcome::Refused) => absorbed = true,
-            Some(Outcome::Whole(_)) if dropped => absorbed = true,
-            Some(Outcome::Whole(entry)) => {
+            Some(Outcome::Value(_)) if dropped => absorbed = true,
+            Some(Outcome::Value(entry)) => {
                 inputs.push(Input {
                     bond: label,
                     end,
-                    whole: store.whole(entry),
+                    value: store.value(entry),
                 });
                 origins.push(recorded.origin);
             }

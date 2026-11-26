@@ -2,7 +2,7 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is *open* until it is *settled*: it becomes a whole or is
+//! - A *variable* is *open* until it is *settled*: it takes a value or is
 //!   refused. A *rule* is *deferred* until it fires or fails. A *group* is
 //!   the variables whose shared categories are kept as one; its shared
 //!   category is unknown until it is known.
@@ -11,7 +11,7 @@
 //! - *Recording goes on* while a deferred rule has been woken and not yet
 //!   been asked what it does next. Recording *is at rest* when no rule has.
 //! - A *judgment* is one of four: of the rings, that their variables are one
-//!   variable or cannot be types; of the open variables whose inputs have
+//!   variable or cannot take values; of the open variables whose inputs have
 //!   arrived, what each becomes; of the groups to which no category can
 //!   come, that they have none; of the knots, that a rule of them goes on
 //!   with less or that they are refused. Each is made of everything it
@@ -51,7 +51,7 @@
 //!
 //! # What is not kept
 //!
-//! That rounds come to an end. A variable that becomes a whole has parts,
+//! That rounds come to an end. A variable that takes a value has parts,
 //! which are new variables, and a rule that fires may defer a rule; neither
 //! is bounded here. `run` is given a number of rounds and answers that it
 //! did not finish when it has made that many.
@@ -208,7 +208,7 @@ mod tests {
     use super::{Order, Ran, run, run_in};
     use crate::graph::store::{Outcome, Store, Var};
     use crate::graph::toy::{
-        CAST, Cast, Choose, Flow, LOWER, Mirror, Mode, Pick, Toy, UPPER, Whole,
+        CAST, Cast, Choose, Flow, LOWER, Mirror, Mode, Pick, Toy, UPPER, Value,
     };
     use crate::sample::Sample;
     use crate::solve::ready::Levels;
@@ -232,7 +232,7 @@ mod tests {
     fn seen(store: &mut Store<Toy>, variables: usize) -> (Vec<String>, Vec<String>) {
         let outcomes = (0..variables)
             .map(|index| match store.outcome(Var::from_raw(index)) {
-                Some(Outcome::Whole(entry)) => format!("{:?}", store.whole(entry)),
+                Some(Outcome::Value(entry)) => format!("{:?}", store.value(entry)),
                 Some(Outcome::Refused) => "refused".to_string(),
                 None => "open".to_string(),
             })
@@ -258,8 +258,8 @@ mod tests {
     const PROGRAMS: [(&str, Program); 9] = [
         ("what goes in decides", |store| {
             let (first, second) = (store.open(0), store.open(0));
-            let exclusive = store.born(&Toy, Whole::Reference(Mode::Exclusive), Vec::new());
-            let shared = store.born(&Toy, Whole::Reference(Mode::Shared), Vec::new());
+            let exclusive = store.born(&Toy, Value::Reference(Mode::Exclusive), Vec::new());
+            let shared = store.born(&Toy, Value::Reference(Mode::Shared), Vec::new());
             store.relate(&Toy, exclusive, Flow, first, 0);
             store.relate(&Toy, shared, Flow, first, 1);
             store.relate(&Toy, first, Flow, second, 2);
@@ -267,7 +267,7 @@ mod tests {
         }),
         ("two that go into each other", |store| {
             let (left, right, lower) = (store.open(0), store.open(0), store.open(0));
-            let number = store.born(&Toy, Whole::Number, Vec::new());
+            let number = store.born(&Toy, Value::Number, Vec::new());
             store.relate(&Toy, left, Flow, right, 0);
             store.relate(&Toy, right, Flow, left, 1);
             store.relate(&Toy, lower, Flow, left, 2);
@@ -276,7 +276,7 @@ mod tests {
         }),
         ("a variable inside what goes into it", |store| {
             let (variable, part) = (store.open(0), store.open(0));
-            let boxed = store.born(&Toy, Whole::Boxed, vec![(0, part)]);
+            let boxed = store.born(&Toy, Value::Boxed, vec![(0, part)]);
             store.relate(&Toy, variable, Flow, part, 1);
             store.relate(&Toy, boxed, Flow, variable, 2);
             3
@@ -296,16 +296,16 @@ mod tests {
         }),
         ("a rule that goes on without one answer", |store| {
             let (read, result) = (store.open(0), store.open(0));
-            let number = store.born(&Toy, Whole::Number, Vec::new());
+            let number = store.born(&Toy, Value::Number, Vec::new());
             store.relate(&Toy, result, Flow, read, 1);
             let roles = vec![(read, Kinds::NONE), (result, LOWER), (number, Kinds::NONE)];
             store.defer(Pick(7), roles);
             3
         }),
-        ("a whole written anew, part by part", |store| {
+        ("a value written anew, part by part", |store| {
             let (read, result, inner) = (store.open(0), store.open(0), store.open(0));
-            let number = store.born(&Toy, Whole::Number, Vec::new());
-            let outer = store.born(&Toy, Whole::Reference(Mode::Shared), vec![(0, inner)]);
+            let number = store.born(&Toy, Value::Number, Vec::new());
+            let outer = store.born(&Toy, Value::Reference(Mode::Shared), vec![(0, inner)]);
             store.relate(&Toy, number, Flow, inner, 1);
             store.relate(&Toy, outer, Flow, read, 2);
             store.defer(Mirror(7), vec![(read, Kinds::NONE), (result, LOWER)]);
@@ -315,9 +315,9 @@ mod tests {
             "two ready variables and a ring one of them closes",
             |store| {
                 let p = store.open(0);
-                let m = store.born(&Toy, Whole::Pair, vec![(0, p)]);
+                let m = store.born(&Toy, Value::Pair, vec![(0, p)]);
                 let q = store.open(0);
-                let k = store.born(&Toy, Whole::Pair, vec![(0, q)]);
+                let k = store.born(&Toy, Value::Pair, vec![(0, q)]);
                 let (a, b) = (store.open(0), store.open(0));
                 store.relate(&Toy, m, Flow, b, 1);
                 store.relate(&Toy, b, Flow, q, 2);
@@ -390,13 +390,13 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_written_anew_into_its_own_part_does_not_come_to_an_end() {
+    fn a_value_written_anew_into_its_own_part_does_not_come_to_an_end() {
         // What is read is a reference; the rule writes it anew, and what it
         // wrote goes into the part of what was read.
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let part = store.open(0);
-        let outer = store.born(&Toy, Whole::Reference(Mode::Shared), vec![(0, part)]);
+        let outer = store.born(&Toy, Value::Reference(Mode::Shared), vec![(0, part)]);
         let (read, written) = (store.open(0), store.open(0));
         store.relate(&Toy, outer, Flow, read, 1);
         store.relate(&Toy, written, Flow, part, 2);
@@ -418,9 +418,9 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let open = store.open(0);
-        let number = store.born(&Toy, Whole::Number, Vec::new());
-        let exclusive = store.born(&Toy, Whole::Reference(Mode::Exclusive), Vec::new());
-        let shared = store.born(&Toy, Whole::Reference(Mode::Shared), Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
+        let exclusive = store.born(&Toy, Value::Reference(Mode::Exclusive), Vec::new());
+        let shared = store.born(&Toy, Value::Reference(Mode::Shared), Vec::new());
         let (left, right) = (store.open(0), store.open(0));
         store.relate(&Toy, number, Flow, open, 0);
         store.relate(&Toy, left, Flow, exclusive, 3);
@@ -449,16 +449,16 @@ mod tests {
             } else {
                 (other, one)
             };
-            let number = store.born(&Toy, Whole::Number, Vec::new());
+            let number = store.born(&Toy, Value::Number, Vec::new());
             store.relate(&Toy, number, Flow, first, 0);
             store.relate(&Toy, first, Flow, second, 1);
             // One round: what goes into the second variable had not arrived
             // when the round came to rest.
             assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);
-            assert!(matches!(store.outcome(first), Some(Outcome::Whole(_))));
+            assert!(matches!(store.outcome(first), Some(Outcome::Value(_))));
             assert_eq!(store.outcome(second), None);
             assert_eq!(run(&mut store, &Toy, &mut levels, 10), Ran::Finished);
-            assert!(matches!(store.outcome(second), Some(Outcome::Whole(_))));
+            assert!(matches!(store.outcome(second), Some(Outcome::Value(_))));
         }
     }
 
@@ -469,7 +469,7 @@ mod tests {
         // A variable whose inputs have arrived, and a rule that fires as
         // soon as it is asked.
         let open = store.open(0);
-        let number = store.born(&Toy, Whole::Number, Vec::new());
+        let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, open, 0);
         let elsewhere = store.open(0);
         let rule = store.defer(crate::graph::toy::Idle(1), vec![(elsewhere, UPPER)]);
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(store.stage(rule), crate::graph::rule::Stage::Done);
         assert_eq!(store.outcome(open), None);
         assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);
-        assert!(matches!(store.outcome(open), Some(Outcome::Whole(_))));
+        assert!(matches!(store.outcome(open), Some(Outcome::Value(_))));
         assert_eq!(run(&mut store, &Toy, &mut levels, 10), Ran::Finished);
     }
 }
