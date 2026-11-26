@@ -129,7 +129,7 @@ mod tests {
         let rule = store.defer_rule(Idle(1), vec![(source, UPPER), (target, LOWER)]);
         assert_eq!(store.begin_firing(rule), Idle(1));
         assert_eq!(store.stage(rule), Stage::Firing);
-        store.relate(&toy, source, Flow, target, 0);
+        store.relate(&toy, source, Flow, target);
         // The holds are live until the firing ends.
         assert_eq!(
             (store.pending(source), store.pending(target)),
@@ -148,7 +148,7 @@ mod tests {
         let (toy, mut store, source, _, rule) = one_sided();
         store.begin_firing(rule);
         let made = store.add_vertex(0);
-        store.relate(&toy, source, Flow, made, 0);
+        store.relate(&toy, source, Flow, made);
         let boxed = store.add_valued_vertex(&toy, Value::Boxed, vec![(0, made)]);
         store.defer_rule(Idle(2), vec![(made, LOWER.with(SAME)), (boxed, UPPER)]);
         store.end_firing();
@@ -180,7 +180,7 @@ mod tests {
         store.begin_firing(rule);
         // Both ends are values, so the labelled relation is handed down at once: the
         // two old parts are recorded as the same, which was pending at both.
-        store.relate(&toy, left, Flow, right, 0);
+        store.relate(&toy, left, Flow, right);
         store.end_firing();
         assert_eq!(store.take_sames().len(), 1);
         assert_eq!(
@@ -195,7 +195,7 @@ mod tests {
         let (toy, mut store, source, target, rule) = one_sided();
         store.begin_firing(rule);
         // Nothing is pending at the target: the rule has no role there.
-        store.relate(&toy, source, Flow, target, 0);
+        store.relate(&toy, source, Flow, target);
     }
 
     #[test]

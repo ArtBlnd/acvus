@@ -33,14 +33,15 @@
 //!   only through what is of that kind, are one vertex.
 //! - A *table* gives a kind set for every kind.
 //! - To *hand down* a relation between two values is to replace it by relations
-//!   between parts of the one and parts of the other.
+//!   between parts of the one and parts of the other, and by new vertices
+//!   that have each taken a value from the start.
 //! - To *decide* a vertex at a level is to say, from the contents kept
 //!   with it and from the values at the other ends of the relations it reads at
 //!   that level or a lower one, what value it takes. The contents are
 //!   those of all the vertices that were found to be one vertex with it.
-//! - The *shared constructor* of a vertex is the constructor of the values it
-//!   must have one constructor with, once one of them has one; or that there
-//!   is none; it is unknown until it is one of the two.
+//! - The *shared constructor* of a vertex is the constructor of a value it
+//!   was told to have one constructor with, once one of them has one; or
+//!   that there is none; it is unknown until it is one of the two.
 //! - A *rule*, of the type `Rule`, is what the domain hands to the solver
 //!   to keep, with a list of vertices, its *operands*. A rule
 //!   *fires* at most once.
@@ -54,10 +55,6 @@
 //!   relation, or a further rule. A record names a vertex by an operand of the
 //!   rule, or by a vertex an earlier record of the same list made, and a
 //!   list of positions to take from it.
-//! - An *origin*, of the type `Origin`, is what the solver is given with
-//!   everything it is told to record, and gives back with a refusal.
-//! - A *refusal*, of the type `Refusal`, is the domain's account of
-//!   why something it was asked about is not accepted.
 //!
 //! # What the solver asks, and when
 //!
@@ -75,23 +72,32 @@
 //!   read at that level or a lower one may still be brought to it, and every
 //!   relation it reads at that level or a lower one has a value at its other
 //!   end. It is asked at the levels in increasing order, each at most once,
-//!   until it answers a value or a refusal. After the highest level at which
-//!   a kind is read, `decide_vertex_at_last` is asked in its place; it must answer
-//!   one of the two.
+//!   until it answers a value. After the highest level at which a kind is
+//!   read, `decide_vertex_at_last` is asked in its place; it answers a value.
 //! - `poll` is asked about a rule that has not fired, with every question
 //!   the rule asked so far and the answer it was given. It answers with a
-//!   further question, with the records the rule fires with, or with the
-//!   refusal of the rule. It is asked again, with one more answer, when the
-//!   answer to the question it asked is known.
+//!   further question, or with the records the rule fires with. It is asked
+//!   again, with one more answer, when the answer to the question it asked
+//!   is known.
 //! - `poll` is also asked with an answer *withheld*: the answer is not
 //!   known, and will not be before the rule, or a rule that is stuck with
-//!   it, fires or fails. That is done only where the rule cannot go on
-//!   otherwise. It may then also answer that it is stuck: without the
-//!   answers that were withheld it can neither fire nor be refused.
+//!   it, fires. That is done only where the rule cannot go on otherwise. It
+//!   may then also answer that it is stuck: without the answers that were
+//!   withheld it cannot fire.
 //!
-//! What the solver finds by itself not to be acceptable it does not ask the
-//! domain about: it reports that in its own words, beside the refusals the
-//! domain gave.
+//! # What the solver does not know
+//!
+//! The solver knows no value that is an error, and none of its records says
+//! of a vertex, a class, a relation or a rule that it failed. Whatever a
+//! domain does not accept it answers as it answers anything else: with a
+//! value, or with records. Whether a value says that something is wrong,
+//! where, and for what, is the domain's to put into its values, its
+//! contents and its labels, and to read back from them.
+//!
+//! The solver stops, with nothing more decided, in one case that it finds
+//! by itself: where what is recorded has no answer, because a value would
+//! hold itself as a part, or because nothing of some vertices, classes and
+//! rules can be decided, known or fired before another of them is.
 //!
 //! # What the solver relies on
 //!
@@ -106,7 +112,7 @@
 //!    `q`. Then what the relation below brings to the part at `p` is contained
 //!    in the image, under the table the domain gives for the one value at
 //!    `p`, of what the relation above brought to that value; and likewise for
-//!    the part at `q`.
+//!    the part at `q`. A value handed down as a new vertex has no part.
 //! 4. What `decide_vertex` and `decide_vertex_at_last` answer does not depend on the
 //!    order in which the contents, or the inputs, are given.
 //! 5. The records a rule fires with name only operands of the rule,
@@ -117,14 +123,18 @@
 //! 6. A rule asks no question twice.
 //! 7. What `poll` answers with an answer withheld is not undone by that
 //!    answer: asked again with any answer in its place, it fires with the
-//!    same records, or it is refused. And it answers that it is stuck only
-//!    when an answer was withheld.
+//!    same records. And it answers that it is stuck only when an answer was
+//!    withheld.
+//! 8. Two vertices that were told to have one constructor may come to be
+//!    told so of two different ones. The shared constructor of each is then
+//!    one of the two, and which is not said. Nothing the domain answers may
+//!    come to differ by which it is.
 //!
 //! The solver checks the first two sentences of statement 2 once, before
 //! anything is recorded, the third each time a relation is recorded, statement
 //! 3 each time it hands a relation down, and statements 5 and 6 as a rule asks
-//! and fires; it panics where one fails. It does not check statements 1
-//! and 4, nor the first sentence of statement 7. What `decide_vertex` answers
+//! and fires; it panics where one fails. It does not check statements 1,
+//! 4 and 8, nor the first sentence of statement 7. What `decide_vertex` answers
 //! can depend on nothing that is read at a higher level, because it is
 //! given nothing of it.
 
@@ -158,19 +168,24 @@ pub struct Nature {
     pub contracts: bool,
 }
 
-/// A relation between the part of one value at `source` and the part of another
-/// value at `target`. For a labelled relation, the first part is its source.
+/// One thing that replaces a relation between two values.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Handed<P, L> {
-    pub source: P,
-    pub target: P,
-    pub relation: Relation<L>,
+pub enum Handed<P, L, V> {
+    /// A relation between the part of the one value at `source` and the
+    /// part of the other at `target`. Where it is labelled, the first part
+    /// is its source.
+    Between {
+        source: P,
+        target: P,
+        relation: Relation<L>,
+    },
+    /// A new vertex that has taken this value from the start, with no part.
+    Made(V),
 }
 
-/// What handing a relation down gives: the relations between parts that replace it,
-/// or the refusal of it.
+/// What handing a relation down gives: what replaces it.
 pub type HandedDown<D> =
-    Result<Vec<Handed<<D as Values>::Position, <D as Declared>::Label>>, <D as Values>::Refusal>;
+    Vec<Handed<<D as Values>::Position, <D as Declared>::Label, <D as Values>::Value>>;
 
 /// What a value has at a position where it has a part.
 pub struct Place<C> {
@@ -198,8 +213,6 @@ pub trait Values: Declared {
     type Position: Clone + Ord;
     type Constructor: Clone + Eq;
     type Content;
-    type Origin: Copy;
-    type Refusal;
 
     fn constructor(&self, value: &Self::Value) -> Self::Constructor;
 
@@ -211,8 +224,7 @@ pub trait Values: Declared {
         position: &Self::Position,
     ) -> Option<Place<Self::Content>>;
 
-    /// The relations between parts that replace `relation` from `source` to
-    /// `target`, or the refusal of it.
+    /// What replaces `relation` from `source` to `target`.
     fn hand_down(
         &self,
         relation: Relation<Self::Label>,
@@ -234,21 +246,12 @@ where
 
 /// What deciding a vertex answers before the last question.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Verdict<W, R> {
+pub enum Verdict<V> {
     /// The vertex takes this value.
-    Value(W),
-    /// The vertex is refused, for this.
-    Refused(R),
+    Value(V),
     /// What is read at this level does not say; the next level is to be
     /// asked.
     Next,
-}
-
-/// What deciding a vertex answers to the last question.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Last<W, R> {
-    Value(W),
-    Refused(R),
 }
 
 /// Deciding a vertex from what was brought to it.
@@ -261,7 +264,7 @@ pub trait Decides: Values {
         level: usize,
         contents: &[Self::Content],
         inputs: &[Input<'_, Self>],
-    ) -> Verdict<Self::Value, Self::Refusal>;
+    ) -> Verdict<Self::Value>;
 
     /// Decides a vertex from `contents` and from `inputs`, every
     /// relation it reads, when no level said.
@@ -269,7 +272,7 @@ pub trait Decides: Values {
         &self,
         contents: &[Self::Content],
         inputs: &[Input<'_, Self>],
-    ) -> Last<Self::Value, Self::Refusal>;
+    ) -> Self::Value;
 }
 
 /// What a question asks about the vertex it ends at.
@@ -302,7 +305,7 @@ where
     /// The value the vertex the question ends at has taken.
     Value(&'a D::Value),
     /// The answer is not known, and will not be before the rule, or a rule
-    /// that is stuck with it, fires or fails.
+    /// that is stuck with it, fires.
     Withheld,
 }
 
@@ -346,13 +349,11 @@ where
         source: Named<D::Position>,
         label: D::Label,
         target: Named<D::Position>,
-        origin: D::Origin,
     },
     /// `left` and `right` being the same.
     Same {
         left: Named<D::Position>,
         right: Named<D::Position>,
-        origin: D::Origin,
     },
     /// A further rule, with each named vertex as an operand and the
     /// listed kind set as its role there.
@@ -371,14 +372,8 @@ where
     Ask(Ask<D::Position>),
     /// It fires, with these records, in this order.
     Fire(Vec<Record<D>>),
-    /// It cannot fire: nothing it could record is accepted.
-    Refuse {
-        origins: Vec<D::Origin>,
-        refusal: D::Refusal,
-    },
-    /// Without the answers that were withheld it can neither fire nor be
-    /// refused. The origins are those of the rule.
-    Stuck { origins: Vec<D::Origin> },
+    /// Without the answers that were withheld it cannot fire.
+    Stuck,
 }
 
 /// What the domain has the solver keep until it is to act.

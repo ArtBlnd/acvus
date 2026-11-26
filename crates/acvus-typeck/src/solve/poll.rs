@@ -2,22 +2,18 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *undecided*,
-//!   or it has *taken a value*, or it was *refused*.
+//! - A *vertex* is a place for one value. It is *undecided*, or it
+//!   has *taken a value*.
 //! - A *rule* is kept with a list of vertices, its *operands*, and at each
 //!   a *role*: the kinds of what it may bring there. A rule is *deferred*
-//!   until it *fires* or *fails*; it does either at most once, and not
-//!   both.
+//!   until it *fires*, which it does at most once.
 //! - A *question* of a rule asks for a fact about a vertex reached from
-//!   one of its operands. The answer is *known*, or it is not known yet, or
-//!   a vertex on the way to it was refused.
+//!   one of its operands. The answer is *known*, or it is not known yet.
 //! - The domain says what a rule does *next*, given the questions it asked
 //!   so far and their answers: it asks a further question, or it fires with
-//!   a list of records, or it is refused.
+//!   a list of records.
 //! - A rule *waits* when it is registered to be put among those woken once
 //!   the answer to the question it asked becomes known.
-//! - A refusal is *met* when it is put, with the origins that led to it,
-//!   among the refusals that are kept until they are taken.
 //!
 //! # Operation
 //!
@@ -26,29 +22,30 @@
 //! # What holds when `poll_rule` returns
 //!
 //! The domain was asked what the rule does next, and again after each
-//! answer that was known, until one of the following, which `poll_rule` answers.
+//! answer that was known, until one of the following, which `poll_rule`
+//! answers.
 //!
-//! | What the domain said, and what was the case         | What was done                             | Answer       |
-//! |-----------------------------------------------------|-------------------------------------------|--------------|
-//! | the rule was not deferred                           | nothing; the domain was not asked         | not deferred |
-//! | a question whose answer is not known yet            | the rule waits                            | waiting      |
-//! | a question on the way to which a vertex was refused | the rule failed; no refusal was met       | failed       |
-//! | it fires with a list of records                     | the rule fired with them                  | fired        |
-//! | it is refused                                       | the refusal was met once; the rule failed | refused      |
+//! | What the domain said, and what was the case | What was done                     | Answer       |
+//! |---------------------------------------------|-----------------------------------|--------------|
+//! | the rule was not deferred                   | nothing; the domain was not asked | not deferred |
+//! | a question whose answer is not known yet    | the rule waits                    | waiting      |
+//! | it fires with a list of records             | the rule fired with them          | fired        |
 //!
 //! 1. Whatever the rule records, it records by firing, once, with the list
 //!    the domain gave for the answers that were known.
 //! 2. A rule that is deferred when `poll_rule` returns waits.
 //! 3. Nothing is changed but what the table says, the answers noted for the
 //!    rule, and the parts made on the way to them.
+//! 4. A rule is never given up: where the domain finds nothing it accepts,
+//!    it has the rule fire with records that say so in its own values.
 //!
 //! # Why the order of polling does not matter
 //!
 //! What the domain says depends on the rule and on the answers it is given.
 //! An answer, once known, does not change. So the questions a rule asks,
-//! and the list it fires with or its refusal, are the same in whatever
-//! order rules are polled and whatever else has happened in between; only
-//! the moment differs.
+//! and the list it fires with, are the same in whatever order rules are
+//! polled and whatever else has happened in between; only the moment
+//! differs.
 //!
 //! # Why a rule that can go on does
 //!
@@ -68,16 +65,14 @@
 use crate::domain::{Domain, Step};
 use crate::graph::ask::Asked;
 use crate::graph::rule::Stage;
-use crate::graph::store::{Cause, RuleId, Store};
+use crate::graph::store::{RuleId, Store};
 
 /// How far `poll_rule` took a rule.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Polled {
     NotDeferred,
     Waiting,
-    Failed,
     Fired,
-    Refused,
 }
 
 /// Takes `rule` as far as what is known lets it go.
@@ -94,21 +89,12 @@ where
             Step::Ask(ask) => match store.answer_or_wait(domain, rule, &ask) {
                 Asked::Found(_) => {}
                 Asked::Waiting => return Polled::Waiting,
-                Asked::Failed => {
-                    store.fail_rule(rule);
-                    return Polled::Failed;
-                }
             },
             Step::Fire(records) => {
                 store.fire_rule(domain, rule, records);
                 return Polled::Fired;
             }
-            Step::Refuse { origins, refusal } => {
-                store.meet_refusal(origins, Cause::Domain(refusal));
-                store.fail_rule(rule);
-                return Polled::Refused;
-            }
-            Step::Stuck { .. } => panic!("a rule is stuck only when an answer was withheld"),
+            Step::Stuck => panic!("a rule is stuck only when an answer was withheld"),
         }
     }
 }
@@ -117,7 +103,7 @@ where
 mod tests {
     use super::{Polled, poll_rule};
     use crate::graph::rule::{Awaited, Stage};
-    use crate::graph::store::{Cause, Decision, RelationId, RuleId, Store, Vertex, Waiter};
+    use crate::graph::store::{RelationId, RuleId, Store, Vertex, Waiter};
     use crate::graph::toy::{
         CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Value,
     };
@@ -129,10 +115,7 @@ mod tests {
 
     /// The value `vertex` has taken, when it has.
     fn taken(store: &Store<Toy>, vertex: Vertex) -> Option<Value> {
-        match store.decision(vertex)? {
-            Decision::Value(entry) => Some(*store.value(entry)),
-            Decision::Refused => None,
-        }
+        store.decision(vertex).map(|entry| *store.value(entry))
     }
 
     /// A store with two undecided vertices: what a rule reads, and where it
@@ -166,14 +149,13 @@ mod tests {
         assert_eq!(store.relation_count(), 0);
 
         let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
-        store.relate(&Toy, number, Flow, read, 0);
+        store.relate(&Toy, number, Flow, read);
         assert!(store.take_woken().contains(&Waiter::Rule(rule)));
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.awaits(rule), None);
-        // A new number goes to where the rule records, with its origin.
+        // A new number goes to where the rule records.
         let recorded_by_rule = RelationId::from_raw(1);
-        assert_eq!(store.relation(recorded_by_rule).origin, 7);
         assert_eq!(store.ends(recorded_by_rule).1, recorded);
         let mut levels = Levels::new();
         assert!(judge_and_record_vertex(
@@ -191,31 +173,24 @@ mod tests {
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer_rule(Choose(7), roles);
         let pair = store.add_valued_vertex(&Toy, Value::Pair, Vec::new());
-        store.relate(&Toy, pair, Flow, read, 0);
+        store.relate(&Toy, pair, Flow, read);
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         // What it read goes, as a cast, to where it records.
         assert_eq!(store.ends(RelationId::from_raw(1)), (read, recorded));
     }
 
     #[test]
-    fn a_refused_rule_meets_its_refusal_once_and_fails() {
+    fn a_rule_that_finds_nothing_to_choose_by_fires_with_what_the_domain_says_of_it() {
         let (mut store, read, recorded) = two_open();
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer_rule(Choose(7), roles);
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
         // Nothing can give what it reads a constructor.
         assert!(close_classes(&mut store));
-        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Refused);
-        assert_eq!(store.stage(rule), Stage::Failed);
-        let met = store.take_refusals();
-        let [refused] = met.as_slice() else {
-            panic!("one refusal is met");
-        };
-        assert_eq!(refused.origins, [7]);
-        let refusal = "there is no constructor to choose by".to_string();
-        assert_eq!(refused.cause, Cause::Domain(refusal));
-        // What waited for the rule is refused with it, without a refusal.
-        assert_eq!(store.failed(recorded), LOWER.with(CAST));
+        // The rule fires all the same: the domain has it record the wrong
+        // value where it records.
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
+        assert_eq!(store.stage(rule), Stage::Done);
         let mut levels = Levels::new();
         assert!(judge_and_record_vertex(
             &mut store,
@@ -223,22 +198,8 @@ mod tests {
             &mut levels,
             recorded
         ));
-        assert_eq!(store.decision(recorded), Some(Decision::Refused));
-        assert!(store.take_refusals().is_empty());
+        assert_eq!(taken(&store, recorded), Some(Value::Wrong));
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::NotDeferred);
-    }
-
-    #[test]
-    fn a_rule_fails_without_a_refusal_when_what_it_reads_was_refused() {
-        let (mut store, read, recorded) = two_open();
-        let rule = store.defer_rule(First(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
-        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
-        store.record_refused(read);
-        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Failed);
-        assert_eq!(store.stage(rule), Stage::Failed);
-        assert!(store.take_refusals().is_empty());
-        assert_eq!(store.failed(recorded), LOWER);
-        assert_eq!(store.relation_count(), 0);
     }
 
     #[test]
@@ -253,21 +214,22 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_is_refused_by_what_it_read() {
+    fn a_rule_fires_with_what_the_domain_says_of_what_it_read() {
         let mut store = Store::<Toy>::new();
         let unit = store.add_valued_vertex(&Toy, Value::Unit, Vec::new());
         let recorded = store.add_vertex(0);
         let rule = store.defer_rule(First(7), vec![(unit, Kinds::NONE), (recorded, LOWER)]);
-        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Refused);
-        let met = store.take_refusals();
-        let [refused] = met.as_slice() else {
-            panic!("one refusal is met");
-        };
-        assert_eq!(refused.origins, [7]);
-        assert_eq!(
-            refused.cause,
-            Cause::Domain("Unit has no first part".to_string())
-        );
+        // A unit has no first part: the domain has the rule record the wrong
+        // value.
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
+        let mut levels = Levels::new();
+        assert!(judge_and_record_vertex(
+            &mut store,
+            &Toy,
+            &mut levels,
+            recorded
+        ));
+        assert_eq!(taken(&store, recorded), Some(Value::Wrong));
     }
 
     #[test]
@@ -328,21 +290,5 @@ mod tests {
             below_recorded
         ));
         assert_eq!(taken(&store, below_recorded), Some(Value::Number));
-        assert!(store.take_refusals().is_empty());
-    }
-
-    #[test]
-    fn a_rule_fails_without_a_refusal_when_the_constructor_it_reads_failed() {
-        let (mut store, read, recorded) = two_open();
-        // A rule that might have given what is read a constructor fails.
-        let lost = store.defer_rule(Idle(1), vec![(read, LOWER)]);
-        let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
-        let rule = store.defer_rule(Choose(7), roles);
-        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
-        store.fail_rule(lost);
-        assert!(close_classes(&mut store));
-        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Failed);
-        assert_eq!(store.stage(rule), Stage::Failed);
-        assert!(store.take_refusals().is_empty());
     }
 }

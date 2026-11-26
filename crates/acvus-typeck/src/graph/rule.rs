@@ -9,10 +9,7 @@
 //! - A *hold* says that something of some kinds may still be brought to a
 //!   vertex.
 //! - The *stage* of a rule is one of: *deferred*, from when it is handed
-//!   over; *firing*, while the domain acts on it; *done*, after that; or
-//!   *failed*, when it is given up before it fired.
-//! - For every vertex there is a kind set of what *failed rules would have
-//!   brought* to it.
+//!   over; *firing*, while the domain acts on it; *done*, after that.
 //! - A deferred rule *awaits* at most one thing: the decision of a vertex,
 //!   or the shared constructor of a vertex. It is what the question the rule
 //!   last asked, and was not answered, stopped at.
@@ -20,33 +17,32 @@
 //! # Operations
 //!
 //! - `defer_rule` takes a rule, its operands and its roles.
-//! - `fail_rule` gives up a deferred rule.
-//! - `start_rule` and `finish_rule` take a rule from deferred to firing and from
-//!   firing to done; they are used by the code that brackets a firing.
+//! - `start_rule` and `finish_rule` take a rule from deferred to firing and
+//!   from firing to done; they are used by the code that brackets a firing.
 //! - The rest read a rule.
+//!
+//! There is no operation that gives a rule up: a rule leaves being deferred
+//! only by firing.
 //!
 //! # What holds
 //!
-//! 1. A stage never goes back: from deferred to firing or to failed, from
-//!    firing to done, and from done and from failed nowhere.
+//! 1. A stage never goes back: from deferred to firing, from firing to
+//!    done, and from done nowhere.
 //! 2. While a rule is deferred or firing, there is for each of its operands
 //!    one live hold on that operand with the role of the rule there. Once it
-//!    is done or failed, no hold placed for it is live. No other hold is
-//!    placed for a rule.
+//!    is done, no hold placed for it is live. No other hold is placed for a
+//!    rule.
 //! 3. What the domain handed over can be read, unchanged, while the rule is
-//!    deferred. It is given back exactly once, by `start_rule`, unchanged. A rule
-//!    that fails is never given back.
-//! 4. When a rule fails, its role at each operand is added to what failed
-//!    rules would have brought to that operand. That kind set only grows.
-//! 5. A rule is put among those woken once when it is deferred.
-//! 6. A rule awaits nothing when it is deferred, after it was answered a
-//!    question, and once it is firing, done or failed. What it awaits is
-//!    set only by the code that answers its questions.
+//!    deferred. It is given back exactly once, by `start_rule`, unchanged.
+//! 4. A rule is put among those woken once when it is deferred.
+//! 5. A rule awaits nothing when it is deferred, after it was answered a
+//!    question, and once it is firing or done. What it awaits is set only by
+//!    the code that answers its questions.
 //!
 //! # Panics
 //!
-//! `fail_rule`, `start_rule` or `handed_over` is applied to a rule that is not
-//! deferred, or `finish_rule` to one that is not firing.
+//! `start_rule` or `handed_over` is applied to a rule that is not deferred,
+//! or `finish_rule` to one that is not firing.
 
 use crate::domain::Domain;
 use crate::graph::ask::{Answered, Ask, Found};
@@ -59,7 +55,6 @@ pub enum Stage {
     Deferred,
     Firing,
     Done,
-    Failed,
 }
 
 /// What a deferred rule awaits.
@@ -171,28 +166,6 @@ where
         }
     }
 
-    /// Gives up the deferred rule `rule`.
-    ///
-    /// # Panics
-    /// `rule` is not deferred.
-    pub fn fail_rule(&mut self, rule: RuleId) {
-        let kept = &mut self.rules.rules[rule];
-        assert!(
-            kept.stage == Stage::Deferred,
-            "a rule that fails is deferred"
-        );
-        kept.stage = Stage::Failed;
-        kept.kept = None;
-        kept.awaits = None;
-        self.release_holds(rule);
-        for at in 0..self.rules.rules[rule].operands.len() {
-            let Operand { vertex, role, .. } = self.rules.rules[rule].operands[at];
-            let vertex = self.blocks.representative(vertex);
-            self.failed[vertex] = self.failed[vertex].with(role);
-            self.touched.push(vertex);
-        }
-    }
-
     /// Takes `rule` from deferred to firing and gives back what the domain
     /// handed over.
     ///
@@ -266,11 +239,6 @@ where
     pub fn answered(&self, rule: RuleId) -> &[Answered<D>] {
         &self.rules.rules[rule].answered
     }
-
-    /// The kinds of what rules that failed would have brought to `vertex`.
-    pub fn failed(&self, vertex: Vertex) -> Kinds {
-        self.failed[self.states.named(vertex)]
-    }
 }
 
 #[cfg(test)]
@@ -281,42 +249,30 @@ mod tests {
     use crate::structure::pending::Kinds;
 
     #[test]
-    fn a_deferred_rule_holds_its_roles_until_it_fails_and_leaves_them_as_failed() {
+    fn a_deferred_rule_holds_its_roles_until_it_has_fired() {
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.add_vertex(0), store.add_vertex(0));
-        let rule = store.defer_rule(Idle(7), vec![(left, UPPER), (right, LOWER)]);
-        assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
+        let rule = store.defer_rule(Idle(1), vec![(left, UPPER), (right, LOWER)]);
         assert_eq!(store.stage(rule), Stage::Deferred);
+        assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         assert_eq!((store.pending(left), store.pending(right)), (UPPER, LOWER));
-        assert_eq!(
-            (store.failed(left), store.failed(right)),
-            (Kinds::NONE, Kinds::NONE)
-        );
-
-        store.fail_rule(rule);
-        assert_eq!(store.stage(rule), Stage::Failed);
-        assert_eq!(
-            (store.pending(left), store.pending(right)),
-            (Kinds::NONE, Kinds::NONE)
-        );
-        assert_eq!((store.failed(left), store.failed(right)), (UPPER, LOWER));
-    }
-
-    #[test]
-    #[should_panic(expected = "a rule that fails is deferred")]
-    fn a_rule_does_not_fail_twice() {
-        let mut store = Store::<Toy>::new();
-        let rule = store.defer_rule(Idle(7), Vec::new());
-        store.fail_rule(rule);
-        store.fail_rule(rule);
+        assert_eq!(*store.handed_over(rule), Idle(1));
+        store.begin_firing(rule);
+        assert_eq!(store.stage(rule), Stage::Firing);
+        assert_eq!((store.pending(left), store.pending(right)), (UPPER, LOWER));
+        store.end_firing();
+        assert_eq!(store.stage(rule), Stage::Done);
+        let nothing = (Kinds::NONE, Kinds::NONE);
+        assert_eq!((store.pending(left), store.pending(right)), nothing);
     }
 
     #[test]
     #[should_panic(expected = "a rule that fires is deferred")]
-    fn a_rule_that_failed_does_not_fire() {
+    fn a_rule_does_not_fire_twice() {
         let mut store = Store::<Toy>::new();
-        let rule = store.defer_rule(Idle(7), Vec::new());
-        store.fail_rule(rule);
+        let rule = store.defer_rule(Idle(1), Vec::new());
+        store.begin_firing(rule);
+        store.end_firing();
         store.begin_firing(rule);
     }
 }

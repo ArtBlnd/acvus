@@ -153,8 +153,8 @@ mod tests {
         asks_nothing_of_itself, check, contracts, levels, lowest, read_below, shares, some_shares,
     };
     use crate::domain::{
-        Decides, Declared, End, HandedDown, Input, Known, Last, Nature, Place, Relation, Rules,
-        Step, Values, Verdict,
+        Decides, Declared, End, HandedDown, Input, Known, Nature, Place, Relation, Rules, Step,
+        Values, Verdict,
     };
     use crate::graph::store::Store;
     use crate::graph::toy::{CAST, Cast, Flow, LOWER, SAME, Toy, UPPER};
@@ -244,8 +244,6 @@ mod tests {
         type Position = ();
         type Constructor = ();
         type Content = ();
-        type Origin = ();
-        type Refusal = ();
 
         fn constructor(&self, (): &()) {}
 
@@ -254,18 +252,16 @@ mod tests {
         }
 
         fn hand_down(&self, _: Relation<()>, (): &(), (): &()) -> HandedDown<Self> {
-            Ok(Vec::new())
+            Vec::new()
         }
     }
 
     impl<const N: u8> Decides for Odd<N> {
-        fn decide_vertex(&self, _: usize, _: &[()], _: &[Input<'_, Self>]) -> Verdict<(), ()> {
+        fn decide_vertex(&self, _: usize, _: &[()], _: &[Input<'_, Self>]) -> Verdict<()> {
             Verdict::Next
         }
 
-        fn decide_vertex_at_last(&self, _: &[()], _: &[Input<'_, Self>]) -> Last<(), ()> {
-            Last::Value(())
-        }
+        fn decide_vertex_at_last(&self, _: &[()], _: &[Input<'_, Self>]) {}
     }
 
     impl<const N: u8> Rules for Odd<N> {

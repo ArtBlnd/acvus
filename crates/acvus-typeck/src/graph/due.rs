@@ -53,7 +53,7 @@
 
 use crate::domain::{Domain, End};
 use crate::graph::rule::Stage;
-use crate::graph::store::{Decision, Life, RelationId, RuleId, Store, Vertex};
+use crate::graph::store::{Life, RelationId, RuleId, Store, Vertex};
 use crate::structure::pending::Kinds;
 use acvus_utils::LocalIdOps;
 
@@ -105,13 +105,12 @@ where
             }
             let (source, target) = self.ends(relation);
             let (value, end) = match (self.decision(source), self.decision(target)) {
-                (Some(Decision::Value(_)), None) => (source, End::Source),
-                (None, Some(Decision::Value(_))) => (target, End::Target),
+                (Some(_), None) => (source, End::Source),
+                (None, Some(_)) => (target, End::Target),
                 _ => panic!("exactly one end of a relation a hold is placed for has taken a value"),
             };
             let at = self.named(value).to_raw();
-            for_relations[at] =
-                for_relations[at].with(D::brings(self.relation(relation).relation, end));
+            for_relations[at] = for_relations[at].with(D::brings(self.relation(relation), end));
         }
 
         for index in 0..count {
@@ -146,7 +145,7 @@ mod tests {
         let second = store.defer_rule(Idle(2), vec![(vertex, UPPER)]);
         assert_eq!(store.due().of(vertex), LOWER.with(UPPER));
         assert_eq!(store.due().of(other), CAST);
-        store.fail_rule(first);
+        store.fire_rule(&Toy, first, Vec::new());
         assert_eq!(store.due().of(vertex), UPPER);
         assert_eq!(store.due().of(other), Kinds::NONE);
         store.begin_firing(second);
@@ -165,7 +164,7 @@ mod tests {
         // The labelled relation waits at the reference for its target. To the
         // reference itself nothing more is to be recorded; to its part, what
         // the table gives for what the labelled relation brought.
-        store.relate(&Toy, exclusive, Flow, target, 0);
+        store.relate(&Toy, exclusive, Flow, target);
         assert_eq!(store.pending(exclusive), UPPER);
         assert_eq!(store.due().of(exclusive), Kinds::NONE);
         assert_eq!(store.due().of(part), UPPER.with(SAME));
@@ -180,7 +179,7 @@ mod tests {
     fn two_vertices_that_are_one_have_the_same_due() {
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.add_vertex(0), store.add_vertex(0));
-        store.relate_same(&Toy, left, right, 0);
+        store.relate_same(&Toy, left, right);
         store.defer_rule(Idle(1), vec![(right, LOWER)]);
         store.merge_vertices(left, right);
         assert_eq!(store.due().of(left), LOWER);

@@ -6,30 +6,23 @@
 //!   the type `Vertex`.
 //! - An *entry* is a value as it was recorded, under a key of the type
 //!   `EntryId`.
-//! - The *decision* of a vertex is either the entry of the value it has taken, or that
-//!   it was refused. A vertex that has a decision is *decided*; a vertex
-//!   that has none is *undecided*, and has *contents*: what the domain gave
-//!   for the vertices that have become one with it.
+//! - The *decision* of a vertex is the entry of the value it has taken. A
+//!   vertex that has a decision is *decided*; a vertex that has none is
+//!   *undecided*, and has *contents*: what the domain gave for the vertices
+//!   that have become one with it.
 //! - A *relation* between two vertices is *labelled*, going from one to the
 //!   other and carrying a label, or says that the two are the same. A
-//!   relation is recorded under a
-//!   key of the type `RelationId`, with the *origin* it was recorded with. Its
-//!   *life* says how far it has come: it is *recorded*; or a hold was placed
-//!   for it; or it was handed down; or it was dropped.
+//!   relation is recorded under a key of the type `RelationId`. Its *life*
+//!   says how far it has come: it is *recorded*; or a hold was placed for
+//!   it; or it was handed down; or it is *trivial*, its two ends having
+//!   become one vertex of which it asks nothing.
 //! - The *shared constructor* of a vertex is, once it is known, a constructor,
-//!   or that there is none, or that there is none because what could have
-//!   given it one failed.
-//! - A *refusal* is the *cause* for which something is not accepted, with
-//!   the origins of what was recorded that led to it. A cause is what the
-//!   domain answered, or one of three things found without asking it: two
-//!   constructors where there must be one; a vertex that would be a part of
-//!   itself; vertices and rules none of which can go on before another of
-//!   them does.
-//! - For every vertex this module keeps seven *records*: the block of
+//!   or that there is none.
+//! - For every vertex this module keeps six *records*: the block of
 //!   vertices it is one with; its state; the relations it is an end of; the
 //!   kinds of what may still be brought to it; its shared constructor, once
-//!   known; its decision, once it has one, together with those who wait for
-//!   it; and the kinds of what rules that failed would have brought to it.
+//!   known; and its decision, once it has one, together with those who wait
+//!   for it.
 //!
 //! # Operations
 //!
@@ -39,8 +32,6 @@
 //!   decision and a shared constructor it is given.
 //! - `take_woken` gives, and forgets, those who waited for a decision or a
 //!   shared constructor that has become known since it was last called.
-//! - `take_refusals` gives, and forgets, the refusals met while recording
-//!   since it was last called; `meet_refusal` adds one to them.
 //! - `take_sames` gives, and forgets, the relations of being the same recorded
 //!   between two undecided vertices since it was last called.
 //! - `take_touched` gives, and forgets, vertices about which something
@@ -67,7 +58,7 @@
 //! for it, a key other than the one the other records issue.
 
 use crate::declared;
-use crate::domain::{Domain, Relation, Values};
+use crate::domain::{Domain, Relation};
 use crate::graph::firing::Firing;
 use crate::graph::part::Parts;
 use crate::graph::rule::Rules;
@@ -85,69 +76,24 @@ acvus_utils::declare_local_id!(pub RelationId);
 acvus_utils::declare_local_id!(pub HoldId);
 acvus_utils::declare_local_id!(pub RuleId);
 
-/// What a decided vertex is decided as.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Decision {
-    Value(EntryId),
-    Refused,
-}
-
 /// The shared constructor of a vertex, once it is known.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Shared<C> {
     /// It is this constructor.
     Has(C),
-    /// There is none, and nothing could have given it one.
+    /// There is none.
     Absent,
-    /// There is none, and something that could have given it one failed.
-    Failed,
-}
-
-/// What a relation was recorded with. It never changes.
-pub struct Recorded<D>
-where
-    D: Domain,
-{
-    pub relation: Relation<D::Label>,
-    pub origin: D::Origin,
 }
 
 /// How far a relation has come.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Life {
     Recorded,
-    /// A hold was placed for it on the one end of it that is a value.
+    /// A hold was placed for it on the one end of it that has taken a value.
     Holding(HoldId),
     HandedDown,
-    Dropped,
-}
-
-/// Why something is not accepted.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Cause<R, C> {
-    /// The domain refused it, with this.
-    Domain(R),
-    /// The two ends of a relation that shares a constructor have these two
-    /// constructors.
-    Clash(C, C),
-    /// A vertex would be a part of itself.
-    Endless,
-    /// None of some vertices and rules can go on before another of them
-    /// does.
-    Deadlock,
-}
-
-/// A cause, in the types of the domain `D`.
-pub type CauseOf<D> = Cause<<D as Values>::Refusal, <D as Values>::Constructor>;
-
-/// A refusal: its cause, with the origins of what was recorded that led to
-/// it.
-pub struct Refused<D>
-where
-    D: Domain,
-{
-    pub origins: Vec<D::Origin>,
-    pub cause: CauseOf<D>,
+    /// Its two ends have become one vertex, of which it asks nothing.
+    Trivial,
 }
 
 /// One who waits for a vertex to have a decision or a shared constructor.
@@ -162,23 +108,17 @@ where
     D: Domain,
 {
     pub(super) blocks: Partition<Vertex>,
-    pub(super) states: States<Vertex, Vec<D::Content>, Decision>,
-    pub(super) relations: Relations<Vertex, RelationId, Recorded<D>>,
+    pub(super) states: States<Vertex, Vec<D::Content>, EntryId>,
+    pub(super) relations: Relations<Vertex, RelationId, Relation<D::Label>>,
     pub(super) lives: LocalVec<RelationId, Life>,
     pub(super) pending: Pending<Vertex, HoldId>,
     pub(super) shared: Once<Vertex, Shared<D::Constructor>, Waiter>,
     pub(super) sharers: Sharers,
-    pub(super) decisions: Once<Vertex, Decision, Waiter>,
+    pub(super) decisions: Once<Vertex, EntryId, Waiter>,
     pub(super) parts: Parts<D>,
     pub(super) rules: Rules<D>,
-    /// For every vertex, the kinds of what rules that failed would have
-    /// brought to it.
-    pub(super) failed: LocalVec<Vertex, Kinds>,
     /// The firing that is under way, if one is.
     pub(super) firing: Option<Firing>,
-    /// The refusals met while recording, in the order they were met, until
-    /// they are taken.
-    pub(super) refusals: Vec<Refused<D>>,
     /// Those who waited for something that has since become known, in the
     /// order they were given back, until they are taken.
     pub(super) woken: Vec<Waiter>,
@@ -221,9 +161,7 @@ where
             decisions: Once::new(),
             parts: Parts::new(),
             rules: Rules::new(),
-            failed: LocalFactory::new().build_vec(|| unreachable!("no vertex was made")),
             firing: None,
-            refusals: Vec::new(),
             woken: Vec::new(),
             sames: Vec::new(),
             touched: Vec::new(),
@@ -241,7 +179,6 @@ where
             self.shared.fresh(),
             self.sharers.fresh(),
             self.decisions.fresh(),
-            self.failed.push(Kinds::NONE),
         ];
         assert!(
             issued.iter().all(|&key| key == vertex),
@@ -256,32 +193,33 @@ where
         vertex
     }
 
-    /// Makes a vertex that is decided with `decision` and whose shared
-    /// constructor is known to be `shared`.
+    /// Makes a vertex that has taken the value recorded as `entry` and whose
+    /// shared constructor is known to be `shared`.
     pub(super) fn add_decided_vertex(
         &mut self,
-        decision: Decision,
+        entry: EntryId,
         shared: Shared<D::Constructor>,
     ) -> Vertex {
-        let vertex = self.states.settled(decision);
+        let vertex = self.states.settled(entry);
         self.issue(vertex);
         // A vertex just made has no waiter, so setting gives back none.
         self.shared.set(vertex, shared);
-        self.decisions.set(vertex, decision);
+        self.decisions.set(vertex, entry);
         vertex
     }
 
     /// The state of `vertex`: its contents while it is undecided, its decision
     /// once it is decided.
-    pub fn state(&self, vertex: Vertex) -> State<&[D::Content], Decision> {
+    pub fn state(&self, vertex: Vertex) -> State<&[D::Content], EntryId> {
         match self.states.get(vertex) {
             State::Open(contents) => State::Open(contents.as_slice()),
-            State::Settled(&decision) => State::Settled(decision),
+            State::Settled(&entry) => State::Settled(entry),
         }
     }
 
-    /// The decision of `vertex`, once it has one.
-    pub fn decision(&self, vertex: Vertex) -> Option<Decision> {
+    /// The decision of `vertex`, once it has one: the entry of the value it
+    /// has taken.
+    pub fn decision(&self, vertex: Vertex) -> Option<EntryId> {
         self.decisions.get(vertex).copied()
     }
 
@@ -305,16 +243,6 @@ where
     /// they were last taken.
     pub fn take_woken(&mut self) -> Vec<Waiter> {
         std::mem::take(&mut self.woken)
-    }
-
-    /// Takes the refusals met since they were last taken.
-    pub fn take_refusals(&mut self) -> Vec<Refused<D>> {
-        std::mem::take(&mut self.refusals)
-    }
-
-    /// Adds a refusal to those to be taken.
-    pub fn meet_refusal(&mut self, origins: Vec<D::Origin>, cause: CauseOf<D>) {
-        self.refusals.push(Refused { origins, cause });
     }
 
     /// The key every record keeps `vertex` under. It is the vertex that
@@ -366,9 +294,9 @@ where
         (kept.source, kept.target)
     }
 
-    /// What `relation` was recorded with.
-    pub fn relation(&self, relation: RelationId) -> &Recorded<D> {
-        &self.relations.get(relation).payload
+    /// What `relation` is: labelled, or the two being the same.
+    pub fn relation(&self, relation: RelationId) -> Relation<D::Label> {
+        self.relations.get(relation).payload
     }
 
     /// How far `relation` has come.

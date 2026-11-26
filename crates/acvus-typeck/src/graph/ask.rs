@@ -3,8 +3,8 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *undecided*,
-//!   or it has *taken a value*, or it was *refused*.
+//! - A *vertex* is a place for one value. It is *undecided*, or it
+//!   has *taken a value*.
 //! - A value has *parts*, each a vertex, each at a *position*.
 //! - The *shared constructor* of a vertex is unknown until it becomes known;
 //!   known, it is a constructor or that there is none.
@@ -35,26 +35,25 @@
 //!
 //! | What is met                                                      | Answer           |
 //! |------------------------------------------------------------------|------------------|
-//! | a vertex on the way was refused                                  | failed           |
 //! | a vertex on the way is undecided and a position is still to take | waiting, there   |
 //! | the domain says a value on the way has no part at the position   | found: no part   |
-//! | the fact is the shared constructor, and it failed at the end     | failed           |
 //! | the fact is the shared constructor, and it is known at the end   | found: it        |
 //! | the fact is the shared constructor, and it is unknown at the end | waiting, there   |
 //! | the fact is the decision, and the end has taken a value          | found: its entry |
-//! | the fact is the decision, and the end was refused                | failed           |
 //! | the fact is the decision, and the end is undecided               | waiting, there   |
 //!
 //! 1. When the answer is waiting, the rule waits at the vertex named, for
-//!    its decision, or, in the fifth line, for its shared constructor; and that
+//!    its decision, or, in the fourth line, for its shared constructor; and that
 //!    is noted as what the rule awaits.
 //! 2. When the answer is found, the question and the answer are noted for
 //!    the rule, after those noted before.
 //! 3. `answer_or_wait` makes the parts along the path that the values have and that
 //!    were not made yet. It changes nothing else.
-//! 4. `look_up` answers found, failed or unknown exactly where `answer_or_wait` would
-//!    answer found, failed or waiting. It makes the same parts and changes
+//! 4. `look_up` answers found or unknown exactly where `answer_or_wait`
+//!    would answer found or waiting. It makes the same parts and changes
 //!    nothing else.
+//! 5. A question always has one of those two answers. There is none that
+//!    says that what was asked for cannot be had.
 //!
 //! # Panics
 //!
@@ -64,7 +63,7 @@
 use crate::domain::{Answer, Domain, Known};
 pub use crate::domain::{Ask, Fact};
 use crate::graph::rule::Awaited;
-use crate::graph::store::{Decision, EntryId, RuleId, Shared, Store, Waiter};
+use crate::graph::store::{EntryId, RuleId, Shared, Store, Waiter};
 
 /// What a question was found to have for its answer.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -89,9 +88,6 @@ pub enum Probed<C> {
     Found(Found<C>),
     /// The answer is not known: it is what this stands for.
     Unknown(Awaited),
-    /// A vertex the answer depends on was refused, or the shared constructor
-    /// asked for failed.
-    Failed,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -99,8 +95,6 @@ pub enum Asked<C> {
     Found(Found<C>),
     /// The rule waits where the answer will become known.
     Waiting,
-    /// A vertex the answer depends on was refused.
-    Failed,
 }
 
 impl<D> Store<D>
@@ -121,10 +115,8 @@ where
         let operand = self.operands(rule).nth(ask.operand);
         let (mut at, _, _) = operand.expect("a question names an operand of its rule");
         for position in &ask.path {
-            match self.decision(at) {
-                None => return Probed::Unknown(Awaited::Decision(at)),
-                Some(Decision::Refused) => return Probed::Failed,
-                Some(Decision::Value(_)) => {}
+            if self.decision(at).is_none() {
+                return Probed::Unknown(Awaited::Decision(at));
             }
             let Some(part) = self.part(domain, at, position.clone()) else {
                 return Probed::Found(Found::NoPart);
@@ -133,13 +125,11 @@ where
         }
         match ask.fact {
             Fact::SharedConstructor => match self.shared.get(at).cloned() {
-                Some(Shared::Failed) => Probed::Failed,
                 Some(shared) => Probed::Found(Found::SharedConstructor(shared)),
                 None => Probed::Unknown(Awaited::Constructor(at)),
             },
             Fact::Decision => match self.decision(at) {
-                Some(Decision::Value(entry)) => Probed::Found(Found::Value(entry)),
-                Some(Decision::Refused) => Probed::Failed,
+                Some(entry) => Probed::Found(Found::Value(entry)),
                 None => Probed::Unknown(Awaited::Decision(at)),
             },
         }
@@ -160,7 +150,6 @@ where
                 self.rules.note(rule, ask.clone(), found.clone());
                 Asked::Found(found)
             }
-            Probed::Failed => Asked::Failed,
             Probed::Unknown(awaited) => {
                 let waiter = Waiter::Rule(rule);
                 let known = match awaited {
@@ -180,9 +169,6 @@ where
             Found::NoPart => Answer::NoPart,
             Found::SharedConstructor(Shared::Has(constructor)) => Answer::Constructor(constructor),
             Found::SharedConstructor(Shared::Absent) => Answer::NoConstructor,
-            Found::SharedConstructor(Shared::Failed) => {
-                unreachable!("a shared constructor that failed is not an answer")
-            }
             Found::Value(entry) => Answer::Value(self.value(*entry)),
         }
     }
@@ -200,7 +186,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::{Ask, Asked, Fact, Found};
-    use crate::graph::store::{Decision, Shared, Store, Waiter};
+    use crate::graph::store::{Shared, Store, Waiter};
     use crate::graph::toy::{Constructor, Flow, Idle, Toy, Value};
     use crate::structure::pending::Kinds;
 
@@ -224,7 +210,7 @@ mod tests {
         assert_eq!(store.take_woken(), []);
 
         let pair = store.add_valued_vertex(&toy, Value::Pair, Vec::new());
-        store.relate(&toy, pair, Flow, open, 0);
+        store.relate(&toy, pair, Flow, open);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         let found = Found::SharedConstructor(Shared::Has(Constructor::Pair));
         assert_eq!(
@@ -251,7 +237,7 @@ mod tests {
         let part = store.part(&toy, outer, 0).expect("a box has a part at 0");
         store.record_value(&toy, part, Value::Number);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
-        let Some(Decision::Value(entry)) = store.decision(part) else {
+        let Some(entry) = store.decision(part) else {
             panic!("the part has taken a value");
         };
         assert_eq!(
@@ -271,24 +257,6 @@ mod tests {
             store.answer_or_wait(&toy, rule, &question),
             Asked::Found(Found::NoPart)
         );
-    }
-
-    #[test]
-    fn a_refused_vertex_on_the_way_or_at_the_end_fails_the_question() {
-        let toy = Toy;
-        let mut store = Store::<Toy>::new();
-        let refused = store.add_vertex(0);
-        store.record_refused(refused);
-        let rule = store.defer_rule(Idle(1), vec![(refused, Kinds::NONE)]);
-        assert_eq!(
-            store.answer_or_wait(&toy, rule, &ask(0, &[], Fact::Decision)),
-            Asked::Failed
-        );
-        assert_eq!(
-            store.answer_or_wait(&toy, rule, &ask(0, &[0], Fact::SharedConstructor)),
-            Asked::Failed
-        );
-        assert_eq!(store.answered(rule), []);
     }
 
     #[test]
@@ -333,8 +301,6 @@ mod tests {
             Asked::Waiting
         );
         assert_eq!(store.awaits(rule), Some(Awaited::Decision(part)));
-        store.fail_rule(rule);
-        assert_eq!(store.awaits(rule), None);
     }
 
     #[test]

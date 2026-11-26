@@ -25,9 +25,8 @@
 //!    one vertex in one record are one vertex in every record.
 //! 2. The contents of the one vertex are those of the two, in an order
 //!    that is not specified. Every end of a relation that either held, everything that
-//!    might still be brought to either, everyone who waited for either, and
-//!    everything rules that failed would have brought to either, is the one
-//!    vertex's.
+//!    might still be brought to either, and everyone who waited for either,
+//!    is the one vertex's.
 //! 3. Every relation whose two ends have thereby become one vertex is placed
 //!    again before `merge_vertices` returns.
 //! 4. `merge_vertices` of two vertices that are one vertex already changes nothing
@@ -35,10 +34,13 @@
 //!
 //! # Panics
 //!
-//! Either vertex is decided. Or the two neither keep their shared
-//! constructors as one nor have the same known shared constructor: vertices are
-//! merged because a relation says they are the same or must be, and such a relation
-//! told them to have one constructor when it was recorded.
+//! Either vertex is decided.
+//!
+//! # What is not kept
+//!
+//! `merge_vertices` leaves shared constructors as they are. Where the two
+//! had two different known ones, which of them the one vertex is then said
+//! to have is not said here.
 
 use crate::domain::Domain;
 use crate::graph::store::{RelationId, Store, Vertex};
@@ -63,16 +65,6 @@ where
                 "only undecided vertices are merged"
             );
         }
-        let as_one = self.shared.named(left) == self.shared.named(right);
-        let same_known = matches!(
-            (self.shared.get(left), self.shared.get(right)),
-            (Some(of_left), Some(of_right)) if of_left == of_right
-        );
-        assert!(
-            as_one || same_known,
-            "vertices that are merged were told to have one constructor"
-        );
-
         let Union { kept, absorbed } = self.blocks.unite(left, right)?;
         // The relations an end of which the absorbed vertex holds are the only
         // ones whose two ends can have become one vertex.
@@ -88,7 +80,6 @@ where
             });
         self.relations.transfer(absorbed, kept);
         self.pending.absorb(kept, absorbed);
-        self.failed[kept] = self.failed[kept].with(self.failed[absorbed]);
         let released = self.decisions.join(kept, absorbed);
         debug_assert!(
             released.is_empty(),

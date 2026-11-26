@@ -1,9 +1,9 @@
 //! A small domain for tests.
 //!
-//! Its values are a unit, a number, a pair, a box and a reference. A pair
-//! has parts at positions 0 and 1; a box and a reference have one part, at
-//! position 0; a unit and a number have none. A reference is either
-//! exclusive or shared. The content of a part the solver makes is 100 plus
+//! Its values are a unit, a number, a pair, a box, a reference, and one
+//! more that says that something is wrong. A pair has parts at positions 0
+//! and 1; a box and a reference have one part, at position 0; the others
+//! have none. A reference is either exclusive or shared. The content of a part the solver makes is 100 plus
 //! its position.
 //!
 //! It has two labels. A labelled relation with `Flow` says that the value of its
@@ -35,23 +35,29 @@
 //!   parts.
 //! - Between two exclusive references: their parts are the same.
 //! - From a shared reference to an exclusive one, and between two values of
-//!   different constructors: refused.
+//!   different constructors: as a new vertex that has taken the wrong
+//!   value.
 //!
 //! A `Cast` between two equal values is handed down as a `Cast` between
 //! their parts at every position, and two values being the same as their
-//! parts at every position being the same; both are refused between two
-//! values that are not equal.
+//! parts at every position being the same; between two values that are not
+//! equal, both are handed down as a new vertex that has taken the wrong
+//! value.
+//!
+//! Where one of the two values is the wrong value, any relation is handed
+//! down as nothing: what is wrong was said where it arose.
 //!
 //! A vertex is decided as follows. Its contents are not looked at.
 //! - At the first level: with nothing to read, the next level is asked.
 //!   Otherwise it takes the join of the values it is the target of
 //!   labelled relations from, of either label, which must be the value it is the same
 //!   as where it is the same as one. Two equal values join to that value, an
-//!   exclusive and a shared reference join to a shared reference, and no
-//!   other two values join.
+//!   exclusive and a shared reference join to a shared reference, the wrong
+//!   value and any value join to the wrong value, and no other two values
+//!   join: where they do not, it takes the wrong value.
 //! - At the second level: with no `Flow` it is the source of, the next level
-//!   is asked. Otherwise it takes the value those labelled relations go to, which
-//!   must be one value.
+//!   is asked. Otherwise it takes the value those labelled relations go to,
+//!   or the wrong value where they go to two different ones.
 //! - At the last level it takes a unit.
 //!
 //! Its rules read their first operand and record at their second.
@@ -60,10 +66,12 @@
 //! - `Choose` asks for the shared constructor of its first operand. Where
 //!   that is a number, it fires with a new number and a `Flow` from it to
 //!   the second operand; where it is another constructor, with a `Cast` from
-//!   the first operand to the second; where there is none, it refuses.
+//!   the first operand to the second; where there is none, with a new wrong
+//!   value and a `Flow` from it to the second operand.
 //! - `First` asks for the value its first operand has taken. Where that
 //!   value has a part at 0, it fires with a `Flow` from that part to the
-//!   second operand; otherwise it refuses.
+//!   second operand; otherwise with a new wrong value and a `Flow` from it to
+//!   the second operand.
 //! - `Mirror` asks for the value its first operand has taken. It fires
 //!   with a new vertex for every part of that value, a new vertex that
 //!   has taken the same value with those for parts, a `Flow` from it to
@@ -75,20 +83,19 @@
 //!   and third operands both have the constructor of a number, with a new
 //!   number and a `Flow` from it to the second operand; where they have
 //!   those of a pair and of a unit, with a new pair instead. It asks for the
-//!   two shared constructors and fires in the one way they allow, or refuses
-//!   where they allow none.
+//!   two shared constructors and fires in the one way they allow, or with a
+//!   new wrong value in place of the number where they allow none.
 //!
 //! With an answer withheld, `Choose`, `First` and `Mirror` are stuck. `Pick`
 //! takes a withheld answer as allowing either way: it fires where the
-//! answers it has leave one way, refuses where they leave none, and is stuck
-//! where they leave both.
+//! answers it has leave one way, with the wrong value where they leave none,
+//! and is stuck where they leave both.
 //!
-//! The number of `Choose`, `First`, `Mirror` and `Pick` is the origin of
-//! what they record, of their refusal, and what they give when stuck.
+//! The number of a rule tells it apart from the others of its name.
 
 use crate::domain::{
-    Answer, Ask, Decides, Declared, End, Fact, Handed, HandedDown, Input, Known, Last, Named,
-    Nature, Place, Record, Relation, Rules, Start, Step, Values, Verdict,
+    Answer, Ask, Decides, Declared, End, Fact, Handed, HandedDown, Input, Known, Named, Nature,
+    Place, Record, Relation, Rules, Start, Step, Values, Verdict,
 };
 use crate::structure::pending::{Kinds, Table};
 
@@ -110,6 +117,8 @@ pub(crate) enum Value {
     Pair,
     Boxed,
     Reference(Mode),
+    /// Something is wrong.
+    Wrong,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,6 +128,7 @@ pub(crate) enum Constructor {
     Pair,
     Boxed,
     Reference,
+    Wrong,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -176,15 +186,15 @@ impl Declared for Toy {
 /// How many parts `value` has: at the positions below this number.
 fn positions(value: &Value) -> u8 {
     match value {
-        Value::Unit | Value::Number => 0,
+        Value::Unit | Value::Number | Value::Wrong => 0,
         Value::Boxed | Value::Reference(_) => 1,
         Value::Pair => 2,
     }
 }
 
 /// The relation between the parts at `position` of two values.
-fn at(position: u8, relation: Relation<Label>) -> Handed<u8, Label> {
-    Handed {
+fn at(position: u8, relation: Relation<Label>) -> Handed<u8, Label, Value> {
+    Handed::Between {
         source: position,
         target: position,
         relation,
@@ -197,8 +207,6 @@ impl Values for Toy {
     type Constructor = Constructor;
     /// A number to tell vertices apart.
     type Content = u32;
-    type Origin = u32;
-    type Refusal = String;
 
     fn constructor(&self, value: &Value) -> Constructor {
         match value {
@@ -207,6 +215,7 @@ impl Values for Toy {
             Value::Pair => Constructor::Pair,
             Value::Boxed => Constructor::Boxed,
             Value::Reference(_) => Constructor::Reference,
+            Value::Wrong => Constructor::Wrong,
         }
     }
 
@@ -216,7 +225,9 @@ impl Values for Toy {
         }
         let (lower, upper, same) = (0, 1, 2);
         let rest = match value {
-            Value::Unit | Value::Number => unreachable!("a value without a part was answered"),
+            Value::Unit | Value::Number | Value::Wrong => {
+                unreachable!("a value without a part was answered")
+            }
             // A part of a pair is brought what the pair is brought.
             Value::Pair => Table::new(|kind| {
                 if kind <= same {
@@ -264,39 +275,38 @@ impl Values for Toy {
         source: &Value,
         target: &Value,
     ) -> HandedDown<Self> {
-        let flow = Relation::Labelled(Flow);
-        let alike = match relation {
-            Relation::Labelled(Flow) => {
-                return match (source, target) {
-                    (Value::Unit, Value::Unit) | (Value::Number, Value::Number) => Ok(Vec::new()),
-                    (Value::Pair, Value::Pair) => Ok(vec![at(0, flow), at(1, flow)]),
-                    (Value::Boxed, Value::Boxed) => Ok(vec![at(0, Relation::Same)]),
-                    (Value::Reference(_), Value::Reference(Mode::Shared)) => Ok(vec![at(0, flow)]),
-                    (Value::Reference(Mode::Exclusive), Value::Reference(Mode::Exclusive)) => {
-                        Ok(vec![at(0, Relation::Same)])
-                    }
-                    _ => Err(format!(
-                        "{source:?} does not go where {target:?} is expected"
-                    )),
-                };
-            }
-            Relation::Labelled(Cast) => "cast to",
-            Relation::Same => "the same as",
-        };
-        if source != target {
-            return Err(format!("{source:?} is not {alike} {target:?}"));
+        if *source == Value::Wrong || *target == Value::Wrong {
+            return Vec::new();
         }
-        Ok(match source {
-            Value::Unit | Value::Number => Vec::new(),
+        let flow = Relation::Labelled(Flow);
+        let wrong = vec![Handed::Made(Value::Wrong)];
+        if relation == flow {
+            return match (source, target) {
+                (Value::Unit, Value::Unit) | (Value::Number, Value::Number) => Vec::new(),
+                (Value::Pair, Value::Pair) => vec![at(0, flow), at(1, flow)],
+                (Value::Boxed, Value::Boxed) => vec![at(0, Relation::Same)],
+                (Value::Reference(_), Value::Reference(Mode::Shared)) => vec![at(0, flow)],
+                (Value::Reference(Mode::Exclusive), Value::Reference(Mode::Exclusive)) => {
+                    vec![at(0, Relation::Same)]
+                }
+                _ => wrong,
+            };
+        }
+        if source != target {
+            return wrong;
+        }
+        match source {
+            Value::Unit | Value::Number | Value::Wrong => Vec::new(),
             Value::Pair => vec![at(0, relation), at(1, relation)],
             Value::Boxed | Value::Reference(_) => vec![at(0, relation)],
-        })
+        }
     }
 }
 
 /// The join of two values, where they have one.
 fn join(left: Value, right: Value) -> Option<Value> {
     match (left, right) {
+        (Value::Wrong, _) | (_, Value::Wrong) => Some(Value::Wrong),
         _ if left == right => Some(left),
         (Value::Reference(_), Value::Reference(_)) => Some(Value::Reference(Mode::Shared)),
         _ => None,
@@ -304,12 +314,7 @@ fn join(left: Value, right: Value) -> Option<Value> {
 }
 
 impl Decides for Toy {
-    fn decide_vertex(
-        &self,
-        level: usize,
-        _: &[u32],
-        inputs: &[Input<'_, Self>],
-    ) -> Verdict<Value, String> {
+    fn decide_vertex(&self, level: usize, _: &[u32], inputs: &[Input<'_, Self>]) -> Verdict<Value> {
         let of = |wanted: fn(&Input<'_, Self>) -> bool| -> Vec<Value> {
             let wanted = inputs.iter().filter(|input| wanted(input));
             wanted.map(|input| *input.value).collect()
@@ -323,16 +328,14 @@ impl Decides for Toy {
             let mut joined: Option<Value> = None;
             for value in lower {
                 let Some(next) = joined.map_or(Some(value), |so_far| join(so_far, value)) else {
-                    return Verdict::Refused(format!("{joined:?} and {value:?} have no join"));
+                    return Verdict::Value(Value::Wrong);
                 };
                 joined = Some(next);
             }
             for value in same {
                 // What comes in must go where the value it is the same as is.
-                if joined.is_some_and(|so_far| join(so_far, value) != Some(value)) {
-                    return Verdict::Refused(format!("{joined:?} is not the same as {value:?}"));
-                }
-                joined = Some(value);
+                let fits = joined.is_none_or(|so_far| join(so_far, value) == Some(value));
+                joined = Some(if fits { value } else { Value::Wrong });
             }
             return joined.map_or(Verdict::Next, Verdict::Value);
         }
@@ -340,17 +343,17 @@ impl Decides for Toy {
             return Verdict::Next;
         };
         if upper.iter().any(|&value| value != first) {
-            return Verdict::Refused("it goes where two different values are expected".to_string());
+            return Verdict::Value(Value::Wrong);
         }
         Verdict::Value(first)
     }
 
-    fn decide_vertex_at_last(&self, _: &[u32], _: &[Input<'_, Self>]) -> Last<Value, String> {
-        Last::Value(Value::Unit)
+    fn decide_vertex_at_last(&self, _: &[u32], _: &[Input<'_, Self>]) -> Value {
+        Value::Unit
     }
 }
 
-/// The answer `known_answers` has to the question about operand `index` itself that
+/// The answer `known` has to the question about operand `index` itself that
 /// asks for `fact`.
 fn answered<'a>(
     known: &'a [Known<'a, Toy>],
@@ -370,6 +373,22 @@ fn about(index: usize, fact: Fact) -> Step<Toy> {
         path: Vec::new(),
         fact,
     })
+}
+
+/// A new vertex that has taken `value`, and a `Flow` from it to the second
+/// operand.
+fn into_second(value: Value) -> Step<Toy> {
+    Step::Fire(vec![
+        Record::AddValuedVertex {
+            value,
+            parts: Vec::new(),
+        },
+        Record::Relate {
+            source: made(0),
+            label: Flow,
+            target: operand(1),
+        },
+    ])
 }
 
 fn operand(index: usize) -> Named<u8> {
@@ -400,15 +419,10 @@ impl Rules for Toy {
     fn poll(&self, rule: &Rule, known: &[Known<'_, Self>]) -> Step<Self> {
         match *rule {
             Idle(_) => Step::Fire(Vec::new()),
-            Choose(origin) => match answered(known, 0, Fact::SharedConstructor) {
+            Choose(_) => match answered(known, 0, Fact::SharedConstructor) {
                 None => about(0, Fact::SharedConstructor),
-                Some(Answer::Withheld) => Step::Stuck {
-                    origins: vec![origin],
-                },
-                Some(Answer::NoConstructor) => Step::Refuse {
-                    origins: vec![origin],
-                    refusal: "there is no constructor to choose by".to_string(),
-                },
+                Some(Answer::Withheld) => Step::Stuck,
+                Some(Answer::NoConstructor) => into_second(Value::Wrong),
                 Some(Answer::Constructor(Constructor::Number)) => Step::Fire(vec![
                     Record::AddValuedVertex {
                         value: Value::Number,
@@ -418,41 +432,31 @@ impl Rules for Toy {
                         source: made(0),
                         label: Flow,
                         target: operand(1),
-                        origin,
                     },
                 ]),
                 Some(Answer::Constructor(_)) => Step::Fire(vec![Record::Relate {
                     source: operand(0),
                     label: Cast,
                     target: operand(1),
-                    origin,
                 }]),
                 Some(Answer::NoPart | Answer::Value(_)) => {
                     unreachable!("a shared constructor was asked for")
                 }
             },
-            First(origin) => match answered(known, 0, Fact::Decision) {
+            First(_) => match answered(known, 0, Fact::Decision) {
                 None => about(0, Fact::Decision),
-                Some(Answer::Withheld) => Step::Stuck {
-                    origins: vec![origin],
-                },
-                Some(Answer::Value(value)) if positions(value) == 0 => Step::Refuse {
-                    origins: vec![origin],
-                    refusal: format!("{value:?} has no first part"),
-                },
+                Some(Answer::Withheld) => Step::Stuck,
+                Some(Answer::Value(value)) if positions(value) == 0 => into_second(Value::Wrong),
                 Some(Answer::Value(_)) => Step::Fire(vec![Record::Relate {
                     source: part_of_first(0),
                     label: Flow,
                     target: operand(1),
-                    origin,
                 }]),
                 Some(_) => unreachable!("a decision was asked for"),
             },
-            Mirror(origin) => match answered(known, 0, Fact::Decision) {
+            Mirror(number) => match answered(known, 0, Fact::Decision) {
                 None => about(0, Fact::Decision),
-                Some(Answer::Withheld) => Step::Stuck {
-                    origins: vec![origin],
-                },
+                Some(Answer::Withheld) => Step::Stuck,
                 Some(Answer::Value(value)) => {
                     let value: Value = **value;
                     let count = positions(&value);
@@ -471,10 +475,9 @@ impl Rules for Toy {
                         source: made(usize::from(count)),
                         label: Flow,
                         target: operand(1),
-                        origin,
                     });
                     records.extend((0..count).map(|position| Record::Defer {
-                        rule: Mirror(origin),
+                        rule: Mirror(number),
                         operands: vec![
                             (part_of_first(position), Kinds::NONE),
                             (made(usize::from(position)), LOWER),
@@ -484,7 +487,7 @@ impl Rules for Toy {
                 }
                 Some(_) => unreachable!("a decision was asked for"),
             },
-            Pick(origin) => {
+            Pick(_) => {
                 let Some(first) = answered(known, 0, Fact::SharedConstructor) else {
                     return about(0, Fact::SharedConstructor);
                 };
@@ -513,10 +516,7 @@ impl Rules for Toy {
                     .map(|(_, _, value)| value)
                     .collect();
                 match allowed.as_slice() {
-                    [] => Step::Refuse {
-                        origins: vec![origin],
-                        refusal: "there is no way to pick".to_string(),
-                    },
+                    [] => into_second(Value::Wrong),
                     [value] => Step::Fire(vec![
                         Record::AddValuedVertex {
                             value: *value,
@@ -526,12 +526,9 @@ impl Rules for Toy {
                             source: made(0),
                             label: Flow,
                             target: operand(1),
-                            origin,
                         },
                     ]),
-                    _ => Step::Stuck {
-                        origins: vec![origin],
-                    },
+                    _ => Step::Stuck,
                 }
             }
         }
@@ -560,17 +557,25 @@ mod tests {
         above: Relation<Label>,
         source: &Value,
         target: &Value,
-        handed: &[Handed<u8, Label>],
+        handed: &[Handed<u8, Label, Value>],
     ) {
         for part in handed {
+            let Handed::Between {
+                source: at_source,
+                target: at_target,
+                relation: below,
+            } = part
+            else {
+                continue;
+            };
             for (end, value, position) in [
-                (End::Source, source, part.source),
-                (End::Target, target, part.target),
+                (End::Source, source, *at_source),
+                (End::Target, target, *at_target),
             ] {
                 let place = toy.position(value, &position);
                 let place = place.expect("a relation is handed down to a part the value has");
                 let allowed = place.below.image(Toy::brings(above, end));
-                let brought = Toy::brings(part.relation, end);
+                let brought = Toy::brings(*below, end);
                 assert!(
                     brought.without(allowed).is_empty(),
                     "{above:?} from {source:?} to {target:?}, at {position} of the {end:?}"
@@ -590,8 +595,10 @@ mod tests {
                     Relation::Labelled(Cast),
                     Relation::Same,
                 ] {
-                    if let Ok(handed) = toy.hand_down(relation, source, target) {
-                        check(&toy, relation, source, target, &handed);
+                    let handed = toy.hand_down(relation, source, target);
+                    let wrong = handed == [Handed::Made(Value::Wrong)];
+                    check(&toy, relation, source, target, &handed);
+                    if !wrong {
                         handed_down += 1;
                     }
                 }

@@ -59,7 +59,7 @@
 //! vertex that has not taken a value.
 
 use crate::domain::Domain;
-use crate::graph::store::{Decision, EntryId, HoldId, Shared, Store, Vertex};
+use crate::graph::store::{EntryId, HoldId, Shared, Store, Vertex};
 use crate::structure::entries::Entries;
 use crate::structure::pending::{Pending, Table};
 
@@ -121,7 +121,7 @@ where
     ) -> Vertex {
         let constructor = domain.constructor(&value);
         let entry = self.parts.record(value);
-        let vertex = self.add_decided_vertex(Decision::Value(entry), Shared::Has(constructor));
+        let vertex = self.add_decided_vertex(entry, Shared::Has(constructor));
         for (position, part) in parts {
             let Some(place) = domain.position(self.parts.entries.head(entry), &position) else {
                 panic!("a part is named at a position at which the value has one");
@@ -144,7 +144,7 @@ where
     /// # Panics
     /// `vertex` has not taken a value.
     pub fn part(&mut self, domain: &D, vertex: Vertex, position: D::Position) -> Option<Vertex> {
-        let Some(Decision::Value(entry)) = self.decision(vertex) else {
+        let Some(entry) = self.decision(vertex) else {
             panic!("a part is of a vertex that has taken a value");
         };
         if let Some(&part) = self.parts.entries.part(entry, &position) {
@@ -185,7 +185,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::domain::Values;
-    use crate::graph::store::{Decision, Shared, Store, Vertex};
+    use crate::graph::store::{Shared, Store, Vertex};
     use crate::graph::toy::{Constructor, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::{Kinds, Table};
@@ -215,10 +215,10 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.add_vertex(1), store.add_vertex(2));
         let pair = store.add_valued_vertex(&toy, Value::Pair, vec![(1, right), (0, left)]);
-        let Some(Decision::Value(entry)) = store.decision(pair) else {
+        let Some(entry) = store.decision(pair) else {
             panic!("a vertex born a value has an entry for its decision");
         };
-        assert_eq!(store.state(pair), State::Settled(Decision::Value(entry)));
+        assert_eq!(store.state(pair), State::Settled(entry));
         assert_eq!(*store.value(entry), Value::Pair);
         assert_eq!(
             store.shared_constructor(pair),

@@ -45,7 +45,7 @@
 //! panic for.
 
 use crate::domain::{Domain, Named, Record, Start};
-use crate::graph::store::{Decision, RuleId, Store, Vertex};
+use crate::graph::store::{RuleId, Store, Vertex};
 
 /// The vertices the records of one list can start from.
 struct Starts {
@@ -85,20 +85,15 @@ where
                     source,
                     label,
                     target,
-                    origin,
                 } => {
                     let source = self.named_by(domain, &starts, &source);
                     let target = self.named_by(domain, &starts, &target);
-                    self.relate(domain, source, label, target, origin);
+                    self.relate(domain, source, label, target);
                 }
-                Record::Same {
-                    left,
-                    right,
-                    origin,
-                } => {
+                Record::Same { left, right } => {
                     let left = self.named_by(domain, &starts, &left);
                     let right = self.named_by(domain, &starts, &right);
-                    self.relate_same(domain, left, right, origin);
+                    self.relate_same(domain, left, right);
                 }
                 Record::Defer { rule, operands } => {
                     let mut named = Vec::with_capacity(operands.len());
@@ -125,7 +120,7 @@ where
         };
         for position in &named.path {
             assert!(
-                matches!(self.decision(at), Some(Decision::Value(_))),
+                self.decision(at).is_some(),
                 "a record takes a position from a vertex that has taken a value"
             );
             let part = self.part(domain, at, position.clone());
@@ -139,7 +134,7 @@ where
 mod tests {
     use crate::domain::{Named, Record, Start};
     use crate::graph::rule::Stage;
-    use crate::graph::store::{Decision, Life, RelationId, RuleId, Store, Vertex};
+    use crate::graph::store::{Life, RelationId, RuleId, Store, Vertex};
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
     use crate::structure::states::State;
@@ -164,7 +159,6 @@ mod tests {
             source,
             label: Flow,
             target,
-            origin: 3,
         }
     }
 
@@ -194,7 +188,6 @@ mod tests {
                 Record::Same {
                     left: made(0),
                     right: operand(1, &[]),
-                    origin: 4,
                 },
                 Record::Defer {
                     rule: Idle(2),
@@ -207,18 +200,16 @@ mod tests {
         assert_eq!(store.relation_count(), before.1 + 2);
         let (opened, born) = (Vertex::from_raw(before.0), Vertex::from_raw(before.0 + 1));
         assert_eq!(store.state(opened), State::Open(&[5][..]));
-        let Some(Decision::Value(entry)) = store.decision(born) else {
+        let Some(entry) = store.decision(born) else {
             panic!("the second record made a value");
         };
         assert_eq!(*store.value(entry), Value::Pair);
         assert_eq!(store.parts_of(entry), [(0, opened), (1, second)]);
         let relation = RelationId::from_raw(before.1);
         assert_eq!(store.ends(relation), (first, born));
-        assert_eq!(store.relation(relation).origin, 3);
         assert!(matches!(store.life(relation), Life::Holding(_)));
         let same = RelationId::from_raw(before.1 + 1);
         assert_eq!(store.ends(same), (opened, second));
-        assert_eq!(store.relation(same).origin, 4);
         // The further rule holds its roles; the rule that fired holds none.
         let further = RuleId::from_raw(1);
         assert_eq!(store.stage(further), Stage::Deferred);
@@ -245,7 +236,7 @@ mod tests {
             rule,
             vec![relate(operand(0, &[1, 0]), operand(1, &[]))],
         );
-        let Some(Decision::Value(entry)) = store.decision(inner) else {
+        let Some(entry) = store.decision(inner) else {
             panic!("the inner vertex was born a value");
         };
         let [(0, part)] = *store.parts_of(entry) else {

@@ -18,11 +18,8 @@
 //! - The kinds *due* at a vertex are the kinds in the roles that the rules
 //!   still to act have at it, together with, where it is a part of a value,
 //!   what the table for that part gives for the kinds pending at the value.
-//! - For every vertex there is the set of kinds that rules that *failed*
-//!   would have brought to it.
-//! - To *close* a class is to make its shared constructor known: as *failed*
-//!   where a rule that failed would have brought a member a kind that
-//!   shares a constructor, and as *absent* otherwise.
+//! - To *close* a class is to make its shared constructor known to be
+//!   absent.
 //!
 //! # Operation
 //!
@@ -39,14 +36,6 @@
 //! 3. Nothing else is changed, and the domain is asked nothing. `close_classes`
 //!    answers whether it closed a class.
 //!
-//! # Why a class is closed as failed
-//!
-//! A rule that failed might have given the class a constructor. To say the
-//! class has none would let those who read its shared constructor go on as if
-//! that were so; told that it failed, they fail with the rule, and no
-//! refusal is met for them. A class that has a constructor already is not
-//! touched: what it was given does not depend on the rule that failed.
-//!
 //! # Why a closed class never comes to have a constructor
 //!
 //! A class comes to have a constructor only when a relation that brings a kind
@@ -56,7 +45,8 @@
 //! it fired; the kinds it brings there are due there. A relation between two
 //! values is handed down to their parts; the kinds brought to a part are
 //! within what its table gives for what was pending at its value, so they
-//! are due there. And no kind comes to be due at a vertex that was there
+//! are due there. A vertex that handing down makes is new, and is a member
+//! of no class that was there. And no kind comes to be due at a vertex that was there
 //! already: a firing is checked not to have made one pending, and
 //! everything else only releases what was held.
 //!
@@ -81,7 +71,6 @@
 
 use crate::declared::some_shares;
 use crate::domain::Domain;
-use crate::graph::share::Closed;
 use crate::graph::store::{Store, Vertex};
 use acvus_utils::LocalIdOps;
 
@@ -113,15 +102,7 @@ where
             store.class_of(class) == class && store.shared_constructor(class).is_none(),
             "closing one class changes no other class"
         );
-        let failed = store
-            .class_members(class)
-            .any(|member| some_shares::<D>(store.failed(member)));
-        let closed = if failed {
-            Closed::Failed
-        } else {
-            Closed::Absent
-        };
-        store.close_class(class, closed);
+        store.close_class(class);
     }
     !to_close.is_empty()
 }
@@ -142,7 +123,7 @@ mod tests {
             store.add_vertex(0),
             store.add_vertex(0),
         );
-        store.relate(&Toy, left, Flow, right, 0);
+        store.relate(&Toy, left, Flow, right);
         assert!(close_classes(&mut store));
         for vertex in [left, right, alone] {
             assert_eq!(store.shared_constructor(vertex), Some(&Shared::Absent));
@@ -156,17 +137,17 @@ mod tests {
         for at in 0..2 {
             let mut store = Store::<Toy>::new();
             let members = [store.add_vertex(0), store.add_vertex(0)];
-            store.relate(&Toy, members[0], Flow, members[1], 0);
+            store.relate(&Toy, members[0], Flow, members[1]);
             let rule = store.defer_rule(Idle(1), vec![(members[at], LOWER)]);
             assert!(!close_classes(&mut store));
             assert_eq!(store.shared_constructor(members[0]), None);
             assert_eq!(store.shared_constructor(members[1]), None);
-            // The rule might have given the class a constructor.
-            store.fail_rule(rule);
+            // The rule fires and brings nothing.
+            store.fire_rule(&Toy, rule, Vec::new());
             assert!(close_classes(&mut store));
             assert_eq!(
                 store.shared_constructor(members[1 - at]),
-                Some(&Shared::Failed)
+                Some(&Shared::Absent)
             );
         }
     }
@@ -190,7 +171,7 @@ mod tests {
         let rule = store.defer_rule(Idle(1), vec![(vertex, UPPER)]);
         store.begin_firing(rule);
         let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
-        store.relate(&Toy, vertex, Flow, number, 0);
+        store.relate(&Toy, vertex, Flow, number);
         store.end_firing();
         assert!(!close_classes(&mut store));
         assert_eq!(
@@ -216,7 +197,7 @@ mod tests {
         let source = store.add_vertex(0);
         // The labelled relation waits at the box for its source. Handed down, it
         // makes the part the same as a part of the source.
-        store.relate(&Toy, source, Flow, boxed, 0);
+        store.relate(&Toy, source, Flow, boxed);
         assert_eq!(store.pending(part), SAME);
         assert!(!close_classes(&mut store));
         assert_eq!(store.shared_constructor(part), None);
@@ -231,7 +212,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let (value, open) = (store.add_vertex(0), store.add_vertex(0));
         store.record_value(&Toy, value, Value::Number);
-        store.relate(&Toy, open, Flow, value, 0);
+        store.relate(&Toy, open, Flow, value);
         // The hold placed for the labelled relation is on the value, for the sake of
         // its parts; nothing more is to be recorded at the value itself.
         assert_eq!(store.pending(value), LOWER);
@@ -245,7 +226,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         let open = store.add_vertex(0);
-        store.relate(&Toy, number, Flow, open, 0);
+        store.relate(&Toy, number, Flow, open);
         assert!(!close_classes(&mut store));
         assert_eq!(
             store.shared_constructor(open),
@@ -257,13 +238,13 @@ mod tests {
     fn what_is_due_at_a_vertex_keeps_the_vertex_it_became_one_with_open() {
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.add_vertex(0), store.add_vertex(0));
-        store.relate_same(&Toy, left, right, 0);
+        store.relate_same(&Toy, left, right);
         let rule = store.defer_rule(Idle(1), vec![(right, LOWER)]);
         store.merge_vertices(left, right);
         assert!(!close_classes(&mut store));
-        store.fail_rule(rule);
+        store.fire_rule(&Toy, rule, Vec::new());
         assert!(close_classes(&mut store));
-        assert_eq!(store.shared_constructor(left), Some(&Shared::Failed));
+        assert_eq!(store.shared_constructor(left), Some(&Shared::Absent));
     }
 
     #[test]
@@ -283,53 +264,5 @@ mod tests {
         let rule = store.defer_rule(Idle(2), vec![(vertex, Kinds::NONE)]);
         let found = Asked::Found(Found::SharedConstructor(Shared::Absent));
         assert_eq!(store.answer_or_wait(&Toy, rule, &question), found);
-    }
-
-    #[test]
-    fn a_failed_rule_that_could_bring_only_what_shares_no_constructor_leaves_the_class_absent() {
-        let mut store = Store::<Toy>::new();
-        let vertex = store.add_vertex(0);
-        let rule = store.defer_rule(Idle(1), vec![(vertex, CAST)]);
-        store.fail_rule(rule);
-        assert!(close_classes(&mut store));
-        assert_eq!(store.shared_constructor(vertex), Some(&Shared::Absent));
-    }
-
-    #[test]
-    fn a_class_that_has_a_constructor_keeps_it_when_a_rule_fails() {
-        let mut store = Store::<Toy>::new();
-        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
-        let open = store.add_vertex(0);
-        store.relate(&Toy, number, Flow, open, 0);
-        let rule = store.defer_rule(Idle(1), vec![(open, LOWER)]);
-        store.fail_rule(rule);
-        assert!(!close_classes(&mut store));
-        assert_eq!(
-            store.shared_constructor(open),
-            Some(&Shared::Has(Constructor::Number))
-        );
-    }
-
-    #[test]
-    fn those_who_ask_for_the_constructor_of_a_class_that_failed_fail() {
-        let mut store = Store::<Toy>::new();
-        let vertex = store.add_vertex(0);
-        let failing = store.defer_rule(Idle(1), vec![(vertex, LOWER)]);
-        let asking = store.defer_rule(Idle(2), vec![(vertex, Kinds::NONE)]);
-        let question = Ask {
-            operand: 0,
-            path: Vec::new(),
-            fact: Fact::SharedConstructor,
-        };
-        assert_eq!(
-            store.answer_or_wait(&Toy, asking, &question),
-            Asked::Waiting
-        );
-        store.take_woken();
-        store.fail_rule(failing);
-        assert!(close_classes(&mut store));
-        assert_eq!(store.take_woken(), [Waiter::Rule(asking)]);
-        assert_eq!(store.answer_or_wait(&Toy, asking, &question), Asked::Failed);
-        assert!(store.answered(asking).is_empty());
     }
 }
