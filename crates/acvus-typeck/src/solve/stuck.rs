@@ -6,24 +6,24 @@
 //! - A *vertex* is a place for one value. It is *open*,
 //!   or it has *taken a value*, or it was *refused*. An open vertex is
 //!   *at* a level and *reads* some of the bonds it is an end of.
-//! - A *group* is the vertices whose shared constructors are kept as one. Its
+//! - A *class* is the vertices whose shared constructors are kept as one. Its
 //!   shared constructor is *unknown* until it is known.
 //! - A *rule* is *deferred* until it fires or fails. A deferred rule that
 //!   asked a question whose answer was not known *awaits* the outcome of a
-//!   vertex, or the shared constructor of a group.
+//!   vertex, or the shared constructor of a class.
 //! - An *unresolved item* is one of three: the outcome of an open vertex;
-//!   the shared constructor of a group, while it is unknown; a deferred rule.
+//!   the shared constructor of a class, while it is unknown; a deferred rule.
 //!   Below, an *item* is an unresolved item, and an item is said to be the
-//!   vertex, the group or the rule it is of.
+//!   vertex, the class or the rule it is of.
 //! - One item *waits for* another in these cases, and in no other.
 //!   - An open vertex waits for the open vertex at the other end of a
 //!     bond it reads at its level or a lower one and that was not dropped.
 //!   - An open vertex waits for whatever keeps pending at it a kind it
 //!     reads at its level or a lower one.
-//!   - A group waits for whatever makes due, at one of its members, a kind
+//!   - A class waits for whatever makes due, at one of its members, a kind
 //!     that shares a constructor.
 //!   - A rule waits for the open vertex whose outcome it awaits, or for
-//!     the group whose shared constructor it awaits.
+//!     the class whose shared constructor it awaits.
 //! - What *keeps a kind pending* at a vertex is: a deferred rule whose
 //!   role there has the kind; and, where the vertex is a part of a value,
 //!   whatever keeps pending at that value a kind for which the table of the
@@ -31,7 +31,7 @@
 //!   of a bond that waits at that value and brings it such a kind. What
 //!   *makes a kind due* is the same.
 //! - *Nothing can go on* when no open vertex can be settled, no two
-//!   vertices are to be made one, no group can be closed, and no deferred
+//!   vertices are to be made one, no class can be closed, and no deferred
 //!   rule has an answer it has not been given.
 //! - A *knot* is a set of items each of which waits, directly or through
 //!   others, for each of the others, to which no item can be added with
@@ -58,7 +58,7 @@
 //! | What the rules of the knot say              | What is done                                                                                                        |
 //! |---------------------------------------------|---------------------------------------------------------------------------------------------------------------------|
 //! | some fire, are refused, or meet what failed | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left                        |
-//! | all are stuck, or there is no rule          | one refusal is met; every open vertex of the knot is refused, every rule fails, and every group is closed as failed |
+//! | all are stuck, or there is no rule          | one refusal is met; every open vertex of the knot is refused, every rule fails, and every class is closed as failed |
 //!
 //! The refusal carries nothing of the domain's. Its origins are those of the
 //! bonds through which items of the knot wait for items of the knot, and
@@ -71,7 +71,7 @@
 //! # Why a knot cannot come undone by itself
 //!
 //! A item stops waiting for another only when that other goes on: a
-//! vertex is settled, a group gets its shared constructor, a rule fires or
+//! vertex is settled, a class gets its shared constructor, a rule fires or
 //! fails. Nothing done elsewhere takes such a wait away. Each item of a
 //! knot waits for a item of the knot, so none of them goes on first, and
 //! so none ever does, unless a rule of the knot fires or fails without the
@@ -102,7 +102,7 @@
 //!
 //! # Panics
 //!
-//! `stuck` is called while something can go on: an open vertex, a group
+//! `stuck` is called while something can go on: an open vertex, a class
 //! or a deferred rule waits for nothing, a rule is firing, or what a rule
 //! awaits is known. Or the domain says a rule is stuck from which no answer
 //! was withheld, or has a rule ask a question twice.
@@ -123,7 +123,7 @@ use acvus_utils::LocalIdOps;
 enum Unresolved {
     /// The outcome of this open vertex.
     Outcome(Vertex),
-    /// The shared constructor of the group whose shared constructor is kept
+    /// The shared constructor of the class whose shared constructor is kept
     /// under this vertex.
     Constructor(Vertex),
     /// This deferred rule.
@@ -411,7 +411,7 @@ where
         waiting[held.index(from)] = true;
         assert!(
             present[held.index(to)],
-            "what is waited for is an open vertex, a group that is not closed, or a deferred rule"
+            "what is waited for is an open vertex, a class that is not closed, or a deferred rule"
         );
     }
     assert!(
@@ -525,7 +525,7 @@ where
                     Unresolved::Outcome(vertex) => {
                         store.refuse(vertex);
                     }
-                    Unresolved::Constructor(group) => store.close(group, Closed::Failed),
+                    Unresolved::Constructor(class) => store.close(class, Closed::Failed),
                     Unresolved::Rule(rule) => store.fail(rule),
                 }
             }
@@ -655,7 +655,7 @@ mod tests {
 
     #[test]
     fn a_rule_and_the_constructor_it_would_give_wait_for_each_other_and_are_refused() {
-        // Once with the group kept under the vertex the rule records at,
+        // Once with the class kept under the vertex the rule records at,
         // and once with it kept under a third vertex.
         for with_third in [false, true] {
             let mut store = Store::<Toy>::new();

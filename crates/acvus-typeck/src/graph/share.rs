@@ -212,32 +212,32 @@ mod tests {
     /// One cell as the list sees it: its constructor once known, and how many
     /// wait for it.
     #[derive(Default)]
-    struct Group {
+    struct Class {
         constructor: Option<Constructor>,
         waiting: usize,
     }
 
     #[test]
-    fn shared_constructors_are_those_of_a_list_of_groups_after_every_operation() {
+    fn shared_constructors_are_those_of_a_list_of_classes_after_every_operation() {
         for seed in 0..300 {
             let mut sample = Sample::new(seed);
             let toy = Toy;
             let mut store = Store::<Toy>::new();
             let mut vertices: Vec<Vertex> = Vec::new();
-            let mut group_of: Vec<usize> = Vec::new();
-            let mut groups: Vec<Group> = Vec::new();
+            let mut class_of: Vec<usize> = Vec::new();
+            let mut classes: Vec<Class> = Vec::new();
             let mut clashes: Vec<u32> = Vec::new();
             for step in 0..60u32 {
                 let choice = sample.below(10);
                 if vertices.is_empty() || choice <= 2 {
                     vertices.push(store.open(0));
-                    group_of.push(groups.len());
-                    groups.push(Group::default());
+                    class_of.push(classes.len());
+                    classes.push(Class::default());
                 } else if choice <= 4 {
                     let value = VALUES[sample.below(VALUES.len())];
                     vertices.push(store.born(&toy, value, Vec::new()));
-                    group_of.push(groups.len());
-                    groups.push(Group {
+                    class_of.push(classes.len());
+                    classes.push(Class {
                         constructor: Some(toy.constructor(&value)),
                         waiting: 0,
                     });
@@ -246,16 +246,16 @@ mod tests {
                     let at = sample.below(vertices.len());
                     let waiter = Waiter::Bond(BondId::from_raw(0));
                     if store.shared.wait(vertices[at], waiter).is_none() {
-                        groups[group_of[at]].waiting += 1;
+                        classes[class_of[at]].waiting += 1;
                     }
                 } else {
                     let (left, right) =
                         (sample.below(vertices.len()), sample.below(vertices.len()));
                     store.share(vertices[left], vertices[right], step);
-                    let (into, from) = (group_of[left], group_of[right]);
+                    let (into, from) = (class_of[left], class_of[right]);
                     let mut woken = 0;
                     if into != from {
-                        match (groups[into].constructor, groups[from].constructor) {
+                        match (classes[into].constructor, classes[from].constructor) {
                             (Some(one), Some(other)) => {
                                 if one != other {
                                     clashes.push(step);
@@ -263,20 +263,20 @@ mod tests {
                             }
                             (one, other) => {
                                 woken = match (one, other) {
-                                    (Some(_), None) => groups[from].waiting,
-                                    (None, Some(_)) => groups[into].waiting,
+                                    (Some(_), None) => classes[from].waiting,
+                                    (None, Some(_)) => classes[into].waiting,
                                     _ => 0,
                                 };
-                                let moved = std::mem::take(&mut groups[from]);
-                                groups[into].constructor = one.or(other);
-                                groups[into].waiting = if groups[into].constructor.is_some() {
+                                let moved = std::mem::take(&mut classes[from]);
+                                classes[into].constructor = one.or(other);
+                                classes[into].waiting = if classes[into].constructor.is_some() {
                                     0
                                 } else {
-                                    groups[into].waiting + moved.waiting
+                                    classes[into].waiting + moved.waiting
                                 };
-                                for group in &mut group_of {
-                                    if *group == from {
-                                        *group = into;
+                                for class in &mut class_of {
+                                    if *class == from {
+                                        *class = into;
                                     }
                                 }
                             }
@@ -289,10 +289,10 @@ mod tests {
                         store.sharers(vertex).map(Vertex::to_raw).collect();
                     listed.sort_unstable();
                     let together: Vec<usize> = (0..vertices.len())
-                        .filter(|&other| group_of[other] == group_of[at])
+                        .filter(|&other| class_of[other] == class_of[at])
                         .collect();
                     assert_eq!(listed, together, "seed {seed}");
-                    let expected = groups[group_of[at]].constructor.map(Shared::Has);
+                    let expected = classes[class_of[at]].constructor.map(Shared::Has);
                     assert_eq!(store.shared(vertex), expected.as_ref(), "seed {seed}");
                 }
                 let told: Vec<u32> = store.refusals.iter().map(|met| met.origins[0]).collect();

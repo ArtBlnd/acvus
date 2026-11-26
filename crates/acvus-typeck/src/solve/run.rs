@@ -3,16 +3,16 @@
 //! # Terms
 //!
 //! - A *vertex* is *open* until it is *settled*: it takes a value or is
-//!   refused. A *rule* is *deferred* until it fires or fails. A *group* is
+//!   refused. A *rule* is *deferred* until it fires or fails. A *class* is
 //!   the vertices whose shared constructors are kept as one; its shared
 //!   constructor is unknown until it is known.
 //! - Something is *left* while a vertex is open, a rule is deferred, or
-//!   the shared constructor of a group is unknown.
+//!   the shared constructor of a class is unknown.
 //! - *Recording goes on* while a deferred rule has been woken and not yet
 //!   been asked what it does next. Recording *is at rest* when no rule has.
 //! - A *judgment* is one of four: of the rings, that their vertices are one
 //!   vertex or cannot take values; of the open vertices whose inputs have
-//!   arrived, what each becomes; of the groups to which no constructor can
+//!   arrived, what each becomes; of the classes to which no constructor can
 //!   come, that they have none; of the knots, that a rule of them goes on
 //!   with less or that they are refused. Each is made of everything it
 //!   applies to at once.
@@ -29,7 +29,7 @@
 //! 1. A judgment is made only of a state in which recording is at rest, and
 //!    what it settles, makes one, closes or refuses is applied before
 //!    recording goes on. No vertex is settled, no two are made one, and no
-//!    group is closed, in any other way.
+//!    class is closed, in any other way.
 //! 2. What a vertex becomes is said of the state the round came to rest
 //!    in: all the open vertices whose inputs had arrived in that state are
 //!    settled in that round, and no other.
@@ -40,7 +40,7 @@
 //! 4. `run` answers that it finished only when nothing is left.
 //! 5. Every round but the last makes a rule fire or fail, settles a
 //!    vertex, makes two vertices one, raises the level a vertex is at,
-//!    or closes a group.
+//!    or closes a class.
 //!
 //! # Why a round that changes nothing leaves nothing
 //!

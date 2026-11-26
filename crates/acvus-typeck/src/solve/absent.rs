@@ -6,50 +6,50 @@
 //! - A *constructor* is what the domain gives for a value. Every vertex
 //!   has a *shared constructor*: it is *unknown* until it becomes *known*, at
 //!   most once, and known it is one constructor or *absent*.
-//! - A *group* is a set of vertices whose shared constructors are kept as
+//! - A *class* is a set of vertices whose shared constructors are kept as
 //!   one, with no vertex outside it whose shared constructor is kept as one
-//!   with theirs. Every vertex is a *member* of exactly one group.
+//!   with theirs. Every vertex is a *member* of exactly one class.
 //! - A *kind* is a number in `0..16`. A *bond* between two vertices
 //!   *brings* a set of kinds to each of them and is *recorded at* each. The
 //!   domain declares of every kind whether it *shares a constructor*. A bond
 //!   that brings such a kind to its ends makes, when it is recorded, their
-//!   two groups one group, and the shared constructor of the one group is that
+//!   two classes one class, and the shared constructor of the one class is that
 //!   of whichever of the two had a known one.
 //! - The kinds *due* at a vertex are the kinds in the roles that the rules
 //!   still to act have at it, together with, where it is a part of a value,
 //!   what the table for that part gives for the kinds pending at the value.
 //! - For every vertex there is the set of kinds that rules that *failed*
 //!   would have brought to it.
-//! - To *close* a group is to make its shared constructor known: as *failed*
+//! - To *close* a class is to make its shared constructor known: as *failed*
 //!   where a rule that failed would have brought a member a kind that
 //!   shares a constructor, and as *absent* otherwise.
 //!
 //! # Operation
 //!
-//! `absent` closes every group whose shared constructor is unknown and at no
+//! `absent` closes every class whose shared constructor is unknown and at no
 //! member of which a kind that shares a constructor is due.
 //!
 //! # What holds when `absent` returns
 //!
-//! 1. Every group whose shared constructor was unknown, and at no member of
+//! 1. Every class whose shared constructor was unknown, and at no member of
 //!    which a kind that shares a constructor was due, is closed, and those who
 //!    waited for its shared constructor were put, once, among those woken.
-//! 2. Every other group is as it was: a group whose shared constructor was
-//!    known, and a group at a member of which such a kind was due.
+//! 2. Every other class is as it was: a class whose shared constructor was
+//!    known, and a class at a member of which such a kind was due.
 //! 3. Nothing else is changed, and the domain is asked nothing. `absent`
-//!    answers whether it closed a group.
+//!    answers whether it closed a class.
 //!
-//! # Why a group is closed as failed
+//! # Why a class is closed as failed
 //!
-//! A rule that failed might have given the group a constructor. To say the
-//! group has none would let those who read its shared constructor go on as if
+//! A rule that failed might have given the class a constructor. To say the
+//! class has none would let those who read its shared constructor go on as if
 //! that were so; told that it failed, they fail with the rule, and no
-//! refusal is met for them. A group that has a constructor already is not
+//! refusal is met for them. A class that has a constructor already is not
 //! touched: what it was given does not depend on the rule that failed.
 //!
-//! # Why a closed group never comes to have a constructor
+//! # Why a closed class never comes to have a constructor
 //!
-//! A group comes to have a constructor only when a bond that brings a kind
+//! A class comes to have a constructor only when a bond that brings a kind
 //! that shares a constructor is recorded at one of its members. After the
 //! vertices and bonds a solve starts with were made, bonds are recorded in
 //! two ways. A rule that fires records at a vertex that was there before
@@ -60,11 +60,11 @@
 //! already: a firing is checked not to have made one pending, and
 //! everything else only releases what was held.
 //!
-//! So where no kind that shares a constructor is due at any member of a group,
+//! So where no kind that shares a constructor is due at any member of a class,
 //! none ever will be, and no such bond will be recorded at a member. The
-//! group can be closed at that moment, whatever else is still to happen,
-//! and the order in which groups are closed and rules fire does not change
-//! which groups are closed.
+//! class can be closed at that moment, whatever else is still to happen,
+//! and the order in which classes are closed and rules fire does not change
+//! which classes are closed.
 //!
 //! # What is relied on
 //!
@@ -76,7 +76,7 @@
 //! Neither is checked here. The check made of a firing compares what it
 //! records with the pending kinds, which at a vertex that has taken a
 //! value can be more than the due kinds. Where either statement fails, the
-//! recording of a bond that shares a constructor at a member of a closed group
+//! recording of a bond that shares a constructor at a member of a closed class
 //! panics.
 
 use crate::declared::some_shares;
@@ -85,7 +85,7 @@ use crate::graph::share::Closed;
 use crate::graph::store::{Store, Vertex};
 use acvus_utils::LocalIdOps;
 
-/// Closes every group whose shared constructor is unknown and at no member of
+/// Closes every class whose shared constructor is unknown and at no member of
 /// which a kind that shares a constructor is due. Answers whether it closed
 /// one.
 pub fn absent<D>(store: &mut Store<D>) -> bool
@@ -96,7 +96,7 @@ where
     let mut to_close: Vec<Vertex> = Vec::new();
     for index in 0..store.vertex_count() {
         let vertex = Vertex::from_raw(index);
-        // Each group is looked at once, at the vertex its shared constructor
+        // Each class is looked at once, at the vertex its shared constructor
         // is kept under.
         if store.cell(vertex) != vertex || store.shared(vertex).is_some() {
             continue;
@@ -108,20 +108,20 @@ where
             to_close.push(vertex);
         }
     }
-    for &group in &to_close {
+    for &class in &to_close {
         assert!(
-            store.cell(group) == group && store.shared(group).is_none(),
-            "closing one group changes no other group"
+            store.cell(class) == class && store.shared(class).is_none(),
+            "closing one class changes no other class"
         );
         let failed = store
-            .sharers(group)
+            .sharers(class)
             .any(|member| some_shares::<D>(store.failed(member)));
         let closed = if failed {
             Closed::Failed
         } else {
             Closed::Absent
         };
-        store.close(group, closed);
+        store.close(class, closed);
     }
     !to_close.is_empty()
 }
@@ -135,7 +135,7 @@ mod tests {
     use crate::structure::pending::Kinds;
 
     #[test]
-    fn a_group_at_which_nothing_is_due_is_closed_once() {
+    fn a_class_at_which_nothing_is_due_is_closed_once() {
         let mut store = Store::<Toy>::new();
         let (left, right, alone) = (store.open(0), store.open(0), store.open(0));
         store.relate(&Toy, left, Flow, right, 0);
@@ -147,8 +147,8 @@ mod tests {
     }
 
     #[test]
-    fn a_group_waits_for_a_rule_that_may_bring_any_member_what_shares_a_constructor() {
-        // The rule is at the member the group is kept under, then at the other.
+    fn a_class_waits_for_a_rule_that_may_bring_any_member_what_shares_a_constructor() {
+        // The rule is at the member the class is kept under, then at the other.
         for at in 0..2 {
             let mut store = Store::<Toy>::new();
             let members = [store.open(0), store.open(0)];
@@ -157,7 +157,7 @@ mod tests {
             assert!(!absent(&mut store));
             assert_eq!(store.shared(members[0]), None);
             assert_eq!(store.shared(members[1]), None);
-            // The rule might have given the group a constructor.
+            // The rule might have given the class a constructor.
             store.fail(rule);
             assert!(absent(&mut store));
             assert_eq!(store.shared(members[1 - at]), Some(&Shared::Failed));
@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_is_closed_after_the_rule_it_waited_for_fired_and_brought_nothing() {
+    fn a_class_is_closed_after_the_rule_it_waited_for_fired_and_brought_nothing() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let rule = store.defer(Idle(1), vec![(vertex, UPPER)]);
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_the_rule_gave_a_constructor_is_left_with_it() {
+    fn a_class_the_rule_gave_a_constructor_is_left_with_it() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let rule = store.defer(Idle(1), vec![(vertex, UPPER)]);
@@ -220,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bond_that_waits_at_a_member_that_took_a_value_does_not_keep_its_group_open() {
+    fn a_bond_that_waits_at_a_member_that_took_a_value_does_not_keep_its_class_open() {
         let mut store = Store::<Toy>::new();
         let (value, open) = (store.open(0), store.open(0));
         store.give_value(&Toy, value, Value::Number);
@@ -234,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_whose_constructor_is_known_is_left_as_it_is() {
+    fn a_class_whose_constructor_is_known_is_left_as_it_is() {
         let mut store = Store::<Toy>::new();
         let number = store.born(&Toy, Value::Number, Vec::new());
         let open = store.open(0);
@@ -257,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn those_who_waited_for_the_constructor_of_a_closed_group_are_woken() {
+    fn those_who_waited_for_the_constructor_of_a_closed_class_are_woken() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let rule = store.defer(Idle(1), vec![(vertex, Kinds::NONE)]);
@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_rule_that_could_bring_only_what_shares_no_constructor_leaves_the_group_absent() {
+    fn a_failed_rule_that_could_bring_only_what_shares_no_constructor_leaves_the_class_absent() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let rule = store.defer(Idle(1), vec![(vertex, CAST)]);
@@ -286,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_that_has_a_constructor_keeps_it_when_a_rule_fails() {
+    fn a_class_that_has_a_constructor_keeps_it_when_a_rule_fails() {
         let mut store = Store::<Toy>::new();
         let number = store.born(&Toy, Value::Number, Vec::new());
         let open = store.open(0);
@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn those_who_ask_for_the_constructor_of_a_group_that_failed_fail() {
+    fn those_who_ask_for_the_constructor_of_a_class_that_failed_fail() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let failing = store.defer(Idle(1), vec![(vertex, LOWER)]);
