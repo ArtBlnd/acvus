@@ -219,8 +219,9 @@ mod tests {
             .collect();
         assert_eq!(operands, [(opened, SAME), (first, UPPER)]);
         // What is still pending at the second operand is what the labelled relation
-        // that waits at the pair will bring its part.
-        assert_eq!(store.pending(second), LOWER);
+        // that waits at the pair will bring its part, and what being the same
+        // as the new vertex brings it while that vertex is undecided.
+        assert_eq!(store.pending(second), LOWER.with(SAME));
     }
 
     #[test]

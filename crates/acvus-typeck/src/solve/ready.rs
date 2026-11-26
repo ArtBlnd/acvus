@@ -52,6 +52,13 @@
 //! 3. There is no third answer: nothing a vertex reads can have failed, so
 //!    a vertex whose inputs have arrived is always given to the domain.
 //! 4. A level kept by `Levels` changes only when it is set.
+//!
+//! # Panics
+//!
+//! `readiness` panics when the second line of the table applies and the
+//! first does not. What a relation brings to a vertex is pending there while
+//! the vertex at its other end is undecided, so the first line applies
+//! wherever the second does.
 
 use crate::declared::read_below;
 use crate::domain::{Domain, End, Input, Relation};
@@ -124,7 +131,9 @@ where
     } in relations_read(store, vertex, level)
     {
         let Some(entry) = store.decision(other) else {
-            return Ready::NotYet;
+            panic!(
+                "what a relation brings to a vertex is pending there while its other end is undecided"
+            );
         };
         inputs.push(Input {
             relation: store.relation(relation),

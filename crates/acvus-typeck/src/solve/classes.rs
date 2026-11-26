@@ -64,10 +64,11 @@
 //!    fired only kinds that are due there.
 //!
 //! Neither is checked here. The check made of a firing compares what it
-//! records with the pending kinds, which at a vertex that has taken a
-//! value can be more than the due kinds. Where either statement fails, the
-//! recording of a relation that shares a constructor at a member of a closed class
-//! panics.
+//! records with the pending kinds, which can be more than the due kinds:
+//! they have, besides, what the relations recorded at the vertex bring it
+//! while the values at their other ends have not come. Where either
+//! statement fails, the recording of a relation that shares a constructor
+//! at a member of a closed class panics.
 
 use crate::declared::some_shares;
 use crate::domain::Domain;
@@ -202,7 +203,11 @@ mod tests {
         assert!(!close_classes(&mut store));
         assert_eq!(store.shared_constructor(part), None);
         store.record_value(&Toy, source, Value::Boxed);
-        assert_eq!(store.pending(part), Kinds::NONE);
+        // The relation was handed down. What is pending at the part is what
+        // being the same as a part of the source brings it while that part
+        // is undecided; nothing is due at it any more.
+        assert_eq!(store.pending(part), SAME);
+        assert_eq!(store.due().of(part), Kinds::NONE);
         assert!(close_classes(&mut store));
         assert_eq!(store.shared_constructor(part), Some(&Shared::Absent));
     }

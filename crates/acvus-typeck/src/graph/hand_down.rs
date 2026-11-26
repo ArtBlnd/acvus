@@ -32,8 +32,8 @@
 //!    does not have yet is made.
 //! 3. For every value that the domain answers, one vertex is made that has
 //!    taken it, with no part and no relation.
-//! 4. The hold placed for a relation is released after what replaces it was
-//!    recorded.
+//! 4. The hold a relation still has when it comes to be handed down is
+//!    released after what replaces the relation was recorded.
 //!
 //! # What is checked of the domain
 //!

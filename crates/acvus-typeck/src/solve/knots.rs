@@ -24,7 +24,8 @@
 //!     that shares a constructor.
 //!   - A rule waits for the undecided vertex whose decision it awaits, or for
 //!     the class whose shared constructor it awaits.
-//! - What *keeps a kind pending* at a vertex is: a deferred rule whose
+//! - What *keeps a kind pending* at a vertex, apart from the relations
+//!   recorded at the vertex itself, is: a deferred rule whose
 //!   role there has the kind; and, where the vertex is a part of a value,
 //!   whatever keeps pending at that value a kind for which the table of the
 //!   part gives the kind, together with the undecided vertex at the other end

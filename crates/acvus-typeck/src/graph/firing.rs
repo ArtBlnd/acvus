@@ -137,10 +137,14 @@ mod tests {
         );
         store.end_firing();
         assert_eq!(store.stage(rule), Stage::Done);
+        // What stays pending is what the relation brings each end while the
+        // other is undecided; the holds of the rule are released.
         assert_eq!(
             (store.pending(source), store.pending(target)),
-            (Kinds::NONE, Kinds::NONE)
+            (UPPER, LOWER)
         );
+        store.record_value(&toy, target, Value::Number);
+        assert_eq!(store.pending(source), Kinds::NONE);
     }
 
     #[test]
@@ -183,9 +187,11 @@ mod tests {
         store.relate(&toy, left, Flow, right);
         store.end_firing();
         assert_eq!(store.take_sames().len(), 1);
+        // What stays pending at each part is what being the same as the
+        // other brings it while the other is undecided.
         assert_eq!(
             (store.pending(left_part), store.pending(right_part)),
-            (Kinds::NONE, Kinds::NONE)
+            (SAME, SAME)
         );
     }
 

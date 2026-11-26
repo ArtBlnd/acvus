@@ -19,19 +19,21 @@
 //!   kind it brings to either end, and that is read at some level,
 //!   contracts.
 //! - A *hold* says that something of some kinds may still be brought to a
-//!   vertex.
+//!   vertex. What a relation brings to one of its ends has not all been
+//!   brought there while its other end is undecided: the value that end
+//!   will take has not come.
 //! - To *hand down* a relation between two values is to replace it by what
 //!   the domain answers for it.
-//! - The *life* of a relation is one of: *recorded*; *holding*, with one
-//!   hold; *handed down*; *trivial*.
+//! - The *life* of a relation is one of: *recorded*, with two holds;
+//!   *holding*, with one hold; *handed down*; *trivial*.
 //!
 //! # Operations
 //!
 //! - `relate` records a labelled relation, and `relate_same` records two
 //!   vertices being the same.
 //! - `place_relation` moves one relation to where the table below puts it.
-//!   It is called when a relation is recorded, when one of its ends takes a
-//!   value, and when its ends become one vertex.
+//!   It is called when one of its ends takes a value and when its ends
+//!   become one vertex. A relation that is recorded is put there at once.
 //!
 //! # Where a relation is put
 //!
@@ -55,10 +57,14 @@
 //!    handed down or trivial, and from those two nowhere.
 //! 3. When an operation of this folder returns, the life of every relation
 //!    is the one the table puts it at.
-//! 4. A holding relation has one live hold, placed on its end that has taken
-//!    a value, with the kinds the relation brings to that end. No other hold
-//!    is placed for a relation, and the hold of a relation is released when
-//!    the relation leaves holding.
+//! 4. When an operation of this folder returns, a relation has a live hold
+//!    on one of its ends exactly when it is not trivial and its other end is
+//!    undecided, and that hold has the kinds the relation brings to the end
+//!    it is on. So a recorded relation has two live holds, a holding relation
+//!    one, on its end that has taken a value, and a relation that was handed
+//!    down or is trivial none. The hold of a holding relation that was
+//!    recorded before is the one it had on that end while it was recorded.
+//!    No other hold is placed for a relation.
 //! 5. Recording a relation cannot fail, and no relation is ever given up:
 //!    every relation that is recorded is handed down once both its ends
 //!    have taken values, unless it has become trivial. Whether the values
@@ -121,8 +127,6 @@ where
         self.check_recorded(source, D::brings(relation, End::Source));
         self.check_recorded(target, D::brings(relation, End::Target));
         let id = self.relations.relate(source, target, relation);
-        let life = self.lives.push(Life::Recorded);
-        assert!(life == id, "a relation and its life have one key");
 
         if declared::shares::<D>(relation) {
             self.share_constructor(source, target);
@@ -135,11 +139,46 @@ where
         if matches!(relation, Relation::Same) && both_undecided && source != target {
             self.sames.push(id);
         }
-        self.place_relation(id);
+        let life = self.first_life(id, source, target, relation);
+        let key = self.lives.push(life);
+        assert!(key == id, "a relation and its life have one key");
         id
     }
 
-    /// Releases the hold of a relation that leaves holding, and notes the
+    /// Where the states of its ends put `relation`, which was just recorded
+    /// as `id` between `source` and `target` and has no hold yet. Places the
+    /// holds it has there.
+    fn first_life(
+        &mut self,
+        id: RelationId,
+        source: Vertex,
+        target: Vertex,
+        relation: Relation<D::Label>,
+    ) -> Life {
+        if source == target && declared::asks_nothing_of_itself::<D>(relation) {
+            return Life::Trivial;
+        }
+        let on_source = D::brings(relation, End::Source);
+        let on_target = D::brings(relation, End::Target);
+        let decided = (
+            self.decision(source).is_some(),
+            self.decision(target).is_some(),
+        );
+        match decided {
+            (true, true) => {
+                self.to_hand_down.push((id, None));
+                Life::HandedDown
+            }
+            (true, false) => Life::Holding(self.pending.hold(source, on_source)),
+            (false, true) => Life::Holding(self.pending.hold(target, on_target)),
+            (false, false) => Life::Recorded {
+                source: self.pending.hold(source, on_source),
+                target: self.pending.hold(target, on_target),
+            },
+        }
+    }
+
+    /// Releases a hold placed for a relation, if one is given, and notes the
     /// vertices that have less that may be brought to them.
     pub(super) fn release_hold(&mut self, held: Option<HoldId>) {
         let Some(hold) = held else {
@@ -153,11 +192,10 @@ where
 
     /// Moves `relation` to where the states of its ends put it.
     pub(super) fn place_relation(&mut self, relation: RelationId) {
-        let held = match self.lives[relation] {
-            Life::HandedDown | Life::Trivial => return,
-            Life::Holding(hold) => Some(hold),
-            Life::Recorded => None,
-        };
+        let life = self.lives[relation];
+        if matches!(life, Life::HandedDown | Life::Trivial) {
+            return;
+        }
         let kept = self.relations.get(relation);
         let recorded = kept.payload;
         let (source, target) = (kept.source, kept.target);
@@ -165,29 +203,77 @@ where
         let target = self.named(target);
 
         if source == target && declared::asks_nothing_of_itself::<D>(recorded) {
-            self.release_hold(held);
+            match life {
+                Life::Recorded {
+                    source: on_source,
+                    target: on_target,
+                } => {
+                    self.release_hold(Some(on_source));
+                    self.release_hold(Some(on_target));
+                }
+                Life::Holding(hold) => self.release_hold(Some(hold)),
+                Life::HandedDown | Life::Trivial => {
+                    unreachable!("a relation that was handed down or is trivial is left as it is")
+                }
+            }
             self.lives[relation] = Life::Trivial;
             return;
         }
-        match (self.decision(source), self.decision(target)) {
-            (Some(_), Some(_)) => {
-                self.lives[relation] = Life::HandedDown;
-                self.to_hand_down.push((relation, held));
+        let decided = (
+            self.decision(source).is_some(),
+            self.decision(target).is_some(),
+        );
+        let next = match (life, decided) {
+            (Life::Recorded { .. }, (false, false))
+            | (Life::Holding(_), (true, false) | (false, true)) => return,
+            // The value at one end has come: what the relation brings to the
+            // other end is no longer held there, and the hold on the end
+            // that took the value stays, for the sake of its parts.
+            (
+                Life::Recorded {
+                    source: on_source,
+                    target: on_target,
+                },
+                (true, false),
+            ) => {
+                self.release_hold(Some(on_target));
+                Life::Holding(on_source)
             }
-            (Some(_), None) | (None, Some(_)) => {
-                if held.is_some() {
-                    return;
-                }
-                let (value, end) = if self.decision(source).is_some() {
-                    (source, End::Source)
-                } else {
-                    (target, End::Target)
-                };
-                let hold = self.pending.hold(value, D::brings(recorded, end));
-                self.lives[relation] = Life::Holding(hold);
+            (
+                Life::Recorded {
+                    source: on_source,
+                    target: on_target,
+                },
+                (false, true),
+            ) => {
+                self.release_hold(Some(on_source));
+                Life::Holding(on_target)
             }
-            (None, None) => {}
-        }
+            // Both ends took a value at once: they are one vertex.
+            (
+                Life::Recorded {
+                    source: on_source,
+                    target: on_target,
+                },
+                (true, true),
+            ) => {
+                self.release_hold(Some(on_source));
+                self.release_hold(Some(on_target));
+                self.to_hand_down.push((relation, None));
+                Life::HandedDown
+            }
+            (Life::Holding(hold), (true, true)) => {
+                self.to_hand_down.push((relation, Some(hold)));
+                Life::HandedDown
+            }
+            (Life::Holding(_), (false, false)) => {
+                unreachable!("a vertex that has taken a value keeps it")
+            }
+            (Life::HandedDown | Life::Trivial, _) => {
+                unreachable!("a relation that was handed down or is trivial is left as it is")
+            }
+        };
+        self.lives[relation] = next;
     }
 }
 
@@ -212,11 +298,13 @@ mod tests {
         Value::Reference(Mode::Shared),
     ];
 
-    /// Where the table puts a relation; for holding, the end that has taken a
-    /// value and the kinds the relation brings to it.
+    /// Where the table puts a relation, with the holds it has there, each as
+    /// the vertex it is on and its kinds: for recorded, the one on its source
+    /// and the one on its target; for holding, the one on the end that has
+    /// taken a value.
     #[derive(PartialEq, Debug)]
     enum Put {
-        Recorded,
+        Recorded((Vertex, Kinds), (Vertex, Kinds)),
         Holding(Vertex, Kinds),
         HandedDown,
         Trivial,
@@ -233,7 +321,10 @@ mod tests {
             (Some(_), Some(_)) => Put::HandedDown,
             (Some(_), None) => Put::Holding(source, Toy::brings(recorded, End::Source)),
             (None, Some(_)) => Put::Holding(target, Toy::brings(recorded, End::Target)),
-            (None, None) => Put::Recorded,
+            (None, None) => Put::Recorded(
+                (source, Toy::brings(recorded, End::Source)),
+                (target, Toy::brings(recorded, End::Target)),
+            ),
         }
     }
 
@@ -253,32 +344,57 @@ mod tests {
             assert_eq!(store.decision(vertex).is_none(), undecided, "seed {seed}");
         }
 
-        // What is due at a vertex that has not taken a value is what is
-        // pending at it; computing it checks the rest.
+        // What is pending at a vertex that has not taken a value is what is
+        // due at it together with what the recorded relations bring it;
+        // computing what is due checks the rest.
         let due = store.due();
+        let mut of_recorded = vec![Kinds::NONE; store.vertex_count()];
+        for index in 0..store.relation_count() {
+            let Put::Recorded(on_source, on_target) = put(store, RelationId::from_raw(index))
+            else {
+                continue;
+            };
+            for (vertex, kinds) in [on_source, on_target] {
+                of_recorded[vertex.to_raw()] = of_recorded[vertex.to_raw()].with(kinds);
+            }
+        }
         for &vertex in vertices {
-            if !store.decision(vertex).is_some() {
-                assert_eq!(due.of(vertex), store.pending(vertex), "seed {seed}");
+            if store.decision(vertex).is_none() {
+                let brought = of_recorded[store.named(vertex).to_raw()];
+                assert_eq!(
+                    due.of(vertex).with(brought),
+                    store.pending(vertex),
+                    "seed {seed}"
+                );
             }
         }
 
         // Every relation is where the table puts it, and the holds are those of
-        // the holding relations.
+        // the recorded and the holding relations.
         let live: Vec<(usize, Vertex, Kinds)> = store
             .pending
             .holds()
             .map(|(hold, vertex, kinds)| (hold.to_raw(), vertex, kinds))
             .collect();
-        let mut holding = 0;
+        let mut of_relations = 0;
         for index in 0..store.relation_count() {
             let relation = RelationId::from_raw(index);
             let expected = put(store, relation);
             match (store.life(relation), &expected) {
-                (Life::Recorded, Put::Recorded)
-                | (Life::HandedDown, Put::HandedDown)
-                | (Life::Trivial, Put::Trivial) => {}
+                (Life::HandedDown, Put::HandedDown) | (Life::Trivial, Put::Trivial) => {}
+                (Life::Recorded { source, target }, Put::Recorded(on_source, on_target)) => {
+                    of_relations += 2;
+                    for (hold, on_end) in [(source, on_source), (target, on_target)] {
+                        let placed = live.iter().find(|held| held.0 == hold.to_raw());
+                        assert_eq!(
+                            placed.map(|held| (held.1, held.2)),
+                            Some(*on_end),
+                            "seed {seed}"
+                        );
+                    }
+                }
                 (Life::Holding(hold), Put::Holding(value, kinds)) => {
-                    holding += 1;
+                    of_relations += 1;
                     let placed = live.iter().find(|held| held.0 == hold.to_raw());
                     assert_eq!(
                         placed.map(|held| (held.1, held.2)),
@@ -309,7 +425,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(live.len(), holding + of_rules, "seed {seed}");
+        assert_eq!(live.len(), of_relations + of_rules, "seed {seed}");
 
         // What a handed-down relation was replaced by is recorded.
         for index in 0..store.relation_count() {
@@ -427,7 +543,7 @@ mod tests {
                         let (left, right) = store.ends(relation);
                         let open =
                             store.decision(left).is_none() && store.decision(right).is_none();
-                        if open && store.life(relation) == Life::Recorded {
+                        if open && matches!(store.life(relation), Life::Recorded { .. }) {
                             store.merge_vertices(left, right);
                         }
                     }
@@ -570,7 +686,7 @@ mod tests {
         store.relate_same(&toy, vertex, cast);
         store.merge_vertices(vertex, cast);
         assert_eq!(store.life(asks_nothing), Life::Trivial);
-        assert_eq!(store.life(asks_something), Life::Recorded);
+        assert!(matches!(store.life(asks_something), Life::Recorded { .. }));
         // It goes where the state of its one end puts it.
         store.record_value(&toy, vertex, Value::Number);
         assert_eq!(store.life(asks_something), Life::HandedDown);
@@ -584,6 +700,6 @@ mod tests {
         let asks_nothing = store.relate(&toy, vertex, Flow, vertex);
         let asks_something = store.relate(&toy, vertex, Cast, vertex);
         assert_eq!(store.life(asks_nothing), Life::Trivial);
-        assert_eq!(store.life(asks_something), Life::Recorded);
+        assert!(matches!(store.life(asks_something), Life::Recorded { .. }));
     }
 }

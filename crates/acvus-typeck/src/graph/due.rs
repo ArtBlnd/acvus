@@ -10,9 +10,10 @@
 //! - A *hold* is placed on one vertex with one kind set, and is live until
 //!   it is released. Holds are placed for two things. For a rule that is
 //!   deferred or firing there is a live hold on each of its operands, with
-//!   the role of the rule there. For a relation exactly one end of which has
-//!   taken a value there is a live hold on that end, with the kinds the
-//!   relation brings to it.
+//!   the role of the rule there. For a relation there is a live hold on
+//!   each end of it whose other end has not taken a value, with the kinds
+//!   the relation brings to the end the hold is on; but none where the two
+//!   ends have become one vertex of which the relation asks nothing.
 //! - A *table* gives a kind set for every kind, and the *image* of a kind
 //!   set under it is the union of what it gives for its kinds. Every part
 //!   has the table the domain gave for its value and its position.
@@ -25,13 +26,15 @@
 //!
 //! # Why the two differ
 //!
-//! The hold placed for a relation is on the end that has taken a value so that
-//! the parts of that value have pending what the relation will bring them when
-//! it is handed down. Of the value itself it says nothing: the relation is
-//! recorded at it already and will not be recorded at it again. The pending
-//! kinds of the value count that hold; its due kinds do not. At a vertex
-//! that has not taken a value there is no such hold, and the two are the
-//! same.
+//! A hold placed for a relation says that the value at the other end of the
+//! relation has not come. It does not say that anything more will be recorded
+//! at the vertex it is on: the relation is recorded there already and will
+//! not be recorded there again. On an end that has taken a value it is
+//! there so that the parts of that value have pending what the relation will
+//! bring them when it is handed down. On an end that has not, it is there so
+//! that the vertex is not decided before the value it is to read has come.
+//! The pending kinds of a vertex count the holds placed on it for
+//! relations; its due kinds do not.
 //!
 //! # Operation
 //!
@@ -47,9 +50,10 @@
 //! # Panics
 //!
 //! For some vertex, the kinds pending at it are not the kinds due at it
-//! together with the kinds of the holds placed on it for relations; or a relation
-//! for which a hold is placed does not have exactly one end that has taken
-//! a value.
+//! together with the kinds of the holds placed on it for relations; or a
+//! relation that is recorded has an end that has taken a value; or a
+//! relation that is holding does not have exactly one end that has taken a
+//! value.
 
 use crate::domain::{Domain, End};
 use crate::graph::rule::Stage;
@@ -100,17 +104,32 @@ where
         let mut for_relations = vec![Kinds::NONE; count];
         for index in 0..self.relation_count() {
             let relation = RelationId::from_raw(index);
-            if !matches!(self.life(relation), Life::Holding(_)) {
-                continue;
-            }
             let (source, target) = self.ends(relation);
-            let (value, end) = match (self.decision(source), self.decision(target)) {
-                (Some(_), None) => (source, End::Source),
-                (None, Some(_)) => (target, End::Target),
-                _ => panic!("exactly one end of a relation a hold is placed for has taken a value"),
+            let decided = (
+                self.decision(source).is_some(),
+                self.decision(target).is_some(),
+            );
+            // The ends of the relation a hold is placed on for it.
+            let held: &[End] = match (self.life(relation), decided) {
+                (Life::HandedDown | Life::Trivial, _) => continue,
+                (Life::Recorded { .. }, (false, false)) => &[End::Source, End::Target],
+                (Life::Holding(_), (true, false)) => &[End::Source],
+                (Life::Holding(_), (false, true)) => &[End::Target],
+                (Life::Recorded { .. }, _) => {
+                    panic!("no end of a relation that is recorded has taken a value")
+                }
+                (Life::Holding(_), _) => {
+                    panic!("exactly one end of a relation that is holding has taken a value")
+                }
             };
-            let at = self.named(value).to_raw();
-            for_relations[at] = for_relations[at].with(D::brings(self.relation(relation), end));
+            for &end in held {
+                let vertex = match end {
+                    End::Source => source,
+                    End::Target => target,
+                };
+                let at = self.named(vertex).to_raw();
+                for_relations[at] = for_relations[at].with(D::brings(self.relation(relation), end));
+            }
         }
 
         for index in 0..count {

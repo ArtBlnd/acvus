@@ -13,9 +13,10 @@
 //! - A *relation* between two vertices is *labelled*, going from one to the
 //!   other and carrying a label, or says that the two are the same. A
 //!   relation is recorded under a key of the type `RelationId`. Its *life*
-//!   says how far it has come: it is *recorded*; or a hold was placed for
-//!   it; or it was handed down; or it is *trivial*, its two ends having
-//!   become one vertex of which it asks nothing.
+//!   says how far it has come: it is *recorded*, with a hold placed for it
+//!   on each of its ends; or *holding*, with a hold on the one end of it
+//!   that has taken a value; or it was handed down; or it is *trivial*, its
+//!   two ends having become one vertex of which it asks nothing.
 //! - The *shared constructor* of a vertex is, once it is known, a constructor,
 //!   or that there is none.
 //! - This module keeps four *records* of the vertices. The first holds
@@ -100,8 +101,14 @@ pub struct Undecided<C> {
 /// How far a relation has come.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Life {
-    Recorded,
-    /// A hold was placed for it on the one end of it that has taken a value.
+    /// Both its ends are undecided. A hold is on each, placed for it with
+    /// what it brings to that end.
+    Recorded {
+        source: HoldId,
+        target: HoldId,
+    },
+    /// A hold is on the one end of it that has taken a value, placed for it
+    /// with what it brings to that end.
     Holding(HoldId),
     HandedDown,
     /// Its two ends have become one vertex, of which it asks nothing.
