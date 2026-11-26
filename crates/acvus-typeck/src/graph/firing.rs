@@ -3,13 +3,13 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value.
-//! - For every variable there is a kind set of what may still be brought to
-//!   it; a kind in it is *pending* at the variable.
-//! - A *bond* between two variables *brings* a kind set to each of them.
+//! - A *vertex* is a place for one value.
+//! - For every vertex there is a kind set of what may still be brought to
+//!   it; a kind in it is *pending* at the vertex.
+//! - A *bond* between two vertices *brings* a kind set to each of them.
 //! - A *rule* is *fired* once: its firing *begins*, the domain records what
 //!   it will, and the firing *ends*. At most one firing is under way.
-//! - A variable is *old* in a firing when it was made before the firing
+//! - A vertex is *old* in a firing when it was made before the firing
 //!   began, and *new* when it was made during it.
 //!
 //! # Operations
@@ -21,10 +21,10 @@
 //!
 //! # What holds
 //!
-//! 1. While a firing is under way, a bond is recorded at an old variable
-//!    only if every kind it brings to that variable is pending there at that
+//! 1. While a firing is under way, a bond is recorded at an old vertex
+//!    only if every kind it brings to that vertex is pending there at that
 //!    moment.
-//! 2. When a firing ends, no kind has become pending at an old variable
+//! 2. When a firing ends, no kind has become pending at an old vertex
 //!    since it began.
 //! 3. The holds placed for the rule are live throughout its firing and are
 //!    released when it ends, after statement 2 was checked.
@@ -40,15 +40,15 @@
 //! is.
 
 use crate::domain::Domain;
-use crate::graph::store::{RuleId, Store, Var};
+use crate::graph::store::{RuleId, Store, Vertex};
 use crate::structure::pending::Kinds;
 use acvus_utils::LocalIdOps;
 
-/// The firing under way: its rule, and how many variables there were when it
-/// began. A variable is old exactly when its index is below that number.
+/// The firing under way: its rule, and how many vertices there were when it
+/// began. A vertex is old exactly when its index is below that number.
 pub(super) struct Firing {
     rule: RuleId,
-    variables_before: usize,
+    vertices_before: usize,
 }
 
 impl<D> Store<D>
@@ -65,7 +65,7 @@ where
         let handed_over = self.start(rule);
         self.firing = Some(Firing {
             rule,
-            variables_before: self.variable_count(),
+            vertices_before: self.vertex_count(),
         });
         self.pending.watch();
         handed_over
@@ -74,34 +74,34 @@ where
     /// Ends the firing that is under way.
     ///
     /// # Panics
-    /// No firing is under way, or a kind became pending at an old variable
+    /// No firing is under way, or a kind became pending at an old vertex
     /// during it.
     pub fn end(&mut self) {
         let Firing {
             rule,
-            variables_before,
+            vertices_before,
         } = self.firing.take().expect("a firing that ends began");
-        for (variable, _) in self.pending.watched() {
+        for (vertex, _) in self.pending.watched() {
             assert!(
-                variable.to_raw() >= variables_before,
-                "a firing makes nothing pending at a variable that was there before it"
+                vertex.to_raw() >= vertices_before,
+                "a firing makes nothing pending at a vertex that was there before it"
             );
         }
         self.finish(rule);
     }
 
-    /// Checks, when a firing is under way and `variable` is old in it, that
-    /// every kind of `brought` is pending at `variable`.
-    pub(super) fn check_recorded(&self, variable: Var, brought: Kinds) {
+    /// Checks, when a firing is under way and `vertex` is old in it, that
+    /// every kind of `brought` is pending at `vertex`.
+    pub(super) fn check_recorded(&self, vertex: Vertex, brought: Kinds) {
         let Some(firing) = &self.firing else {
             return;
         };
-        if variable.to_raw() >= firing.variables_before {
+        if vertex.to_raw() >= firing.vertices_before {
             return;
         }
         assert!(
-            brought.without(self.pending.of(variable)).is_empty(),
-            "a firing records at a variable only what was pending there"
+            brought.without(self.pending.of(vertex)).is_empty(),
+            "a firing records at a vertex only what was pending there"
         );
     }
 }
@@ -109,12 +109,12 @@ where
 #[cfg(test)]
 mod tests {
     use crate::graph::rule::Stage;
-    use crate::graph::store::{RuleId, Store, Var};
+    use crate::graph::store::{RuleId, Store, Vertex};
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
 
-    /// Two open variables and a rule whose role is `UPPER` at the first.
-    fn one_sided() -> (Toy, Store<Toy>, Var, Var, RuleId) {
+    /// Two open vertices and a rule whose role is `UPPER` at the first.
+    fn one_sided() -> (Toy, Store<Toy>, Vertex, Vertex, RuleId) {
         let mut store = Store::<Toy>::new();
         let (source, target) = (store.open(0), store.open(0));
         let rule = store.defer(Idle(1), vec![(source, UPPER)]);
@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_firing_does_as_it_will_with_variables_it_makes() {
+    fn a_firing_does_as_it_will_with_vertices_it_makes() {
         let (toy, mut store, source, _, rule) = one_sided();
         store.begin(rule);
         let made = store.open(0);
@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a firing records at a variable only what was pending there")]
+    #[should_panic(expected = "a firing records at a vertex only what was pending there")]
     fn a_bond_outside_the_roles_of_the_firing_is_caught_when_it_is_recorded() {
         let (toy, mut store, source, target, rule) = one_sided();
         store.begin(rule);
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "a firing makes nothing pending at a variable that was there before it"
+        expected = "a firing makes nothing pending at a vertex that was there before it"
     )]
     fn a_rule_deferred_with_more_than_the_role_of_the_firing_is_caught_when_it_ends() {
         let (_, mut store, source, _, rule) = one_sided();
@@ -211,13 +211,13 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "a firing makes nothing pending at a variable that was there before it"
+        expected = "a firing makes nothing pending at a vertex that was there before it"
     )]
     fn a_hold_on_a_new_value_that_reaches_an_old_part_is_caught_when_it_ends() {
         let (toy, mut store, source, _, rule) = one_sided();
         store.begin(rule);
         // What `UPPER` at a box gives its part is `SAME`, which was not
-        // pending at the old variable.
+        // pending at the old vertex.
         let boxed = store.born(&toy, Value::Boxed, vec![(0, source)]);
         store.defer(Idle(2), vec![(boxed, UPPER)]);
         store.end();

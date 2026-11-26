@@ -8,7 +8,7 @@
 //!
 //! It has two labels. A relation with `Flow` says that the value of its
 //! source goes where the value of its target is expected. A relation with
-//! `Cast` says that its target is a new variable with the value of its
+//! `Cast` says that its target is a new vertex with the value of its
 //! source.
 //!
 //! It uses four kinds.
@@ -22,10 +22,10 @@
 //!
 //! A `Cast` brings nothing to its source.
 //!
-//! So there are three levels, the third being the last; variables whose
-//! values come from one another along `Flow` are one variable, and along
-//! `Cast` they are not; and a `Flow` from a variable to itself asks nothing,
-//! while a `Cast` from a variable to itself is not accepted.
+//! So there are three levels, the third being the last; vertices whose
+//! values come from one another along `Flow` are one vertex, and along
+//! `Cast` they are not; and a `Flow` from a vertex to itself asks nothing,
+//! while a `Cast` from a vertex to itself is not accepted.
 //!
 //! A `Flow` between two values is handed down as follows.
 //! - Between two pairs: a relation between their parts at 0, and one between
@@ -42,7 +42,7 @@
 //! parts at every position being the same; both are refused between two
 //! values that are not equal.
 //!
-//! A variable is contracted as follows. Its contents are not looked at.
+//! A vertex is contracted as follows. Its contents are not looked at.
 //! - At the first level: with nothing to read, the next level is asked.
 //!   Otherwise it takes the join of the values it is the target of
 //!   relations from, of either label, which must be the value it is the same
@@ -65,11 +65,11 @@
 //!   value has a part at 0, it fires with a `Flow` from that part to the
 //!   second operand; otherwise it refuses.
 //! - `Mirror` asks for the value its first operand has taken. It fires
-//!   with a new variable for every part of that value, a new variable that
+//!   with a new vertex for every part of that value, a new vertex that
 //!   has taken the same value with those for parts, a `Flow` from it to
 //!   the second operand, and for every position a further `Mirror` whose
 //!   first operand is the part of the first operand there and whose second
-//!   is the new variable for that position.
+//!   is the new vertex for that position.
 //!
 //! - `Pick` has a third operand, and can fire in two ways: where its first
 //!   and third operands both have the category of a number, with a new
@@ -195,7 +195,7 @@ impl Values for Toy {
     type Value = Value;
     type Position = u8;
     type Category = Category;
-    /// A number to tell variables apart.
+    /// A number to tell vertices apart.
     type Content = u32;
     type Origin = u32;
     type Refusal = String;
@@ -449,7 +449,7 @@ impl Rules for Toy {
                 Some(Answer::Value(value)) => {
                     let value: Value = **value;
                     let count = positions(&value);
-                    // The first `count` variables made are the parts, and
+                    // The first `count` vertices made are the parts, and
                     // the one after them is the value.
                     let mut records: Vec<Record<Self>> = (0..count)
                         .map(|position| Record::Open(200 + u32::from(position)))

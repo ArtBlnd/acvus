@@ -2,16 +2,16 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is *open* until it is *settled*: it takes a value or is
+//! - A *vertex* is *open* until it is *settled*: it takes a value or is
 //!   refused. A *rule* is *deferred* until it fires or fails. A *group* is
-//!   the variables whose shared categories are kept as one; its shared
+//!   the vertices whose shared categories are kept as one; its shared
 //!   category is unknown until it is known.
-//! - Something is *left* while a variable is open, a rule is deferred, or
+//! - Something is *left* while a vertex is open, a rule is deferred, or
 //!   the shared category of a group is unknown.
 //! - *Recording goes on* while a deferred rule has been woken and not yet
 //!   been asked what it does next. Recording *is at rest* when no rule has.
-//! - A *judgment* is one of four: of the rings, that their variables are one
-//!   variable or cannot take values; of the open variables whose inputs have
+//! - A *judgment* is one of four: of the rings, that their vertices are one
+//!   vertex or cannot take values; of the open vertices whose inputs have
 //!   arrived, what each becomes; of the groups to which no category can
 //!   come, that they have none; of the knots, that a rule of them goes on
 //!   with less or that they are refused. Each is made of everything it
@@ -28,18 +28,18 @@
 //!
 //! 1. A judgment is made only of a state in which recording is at rest, and
 //!    what it settles, makes one, closes or refuses is applied before
-//!    recording goes on. No variable is settled, no two are made one, and no
+//!    recording goes on. No vertex is settled, no two are made one, and no
 //!    group is closed, in any other way.
-//! 2. What a variable becomes is said of the state the round came to rest
-//!    in: all the open variables whose inputs had arrived in that state are
+//! 2. What a vertex becomes is said of the state the round came to rest
+//!    in: all the open vertices whose inputs had arrived in that state are
 //!    settled in that round, and no other.
 //! 3. A judgment is made only where each one before it, in the order above,
-//!    changes nothing in that state: variables are settled only when there
+//!    changes nothing in that state: vertices are settled only when there
 //!    is no ring to deal with, and knots are dealt with only when nothing
 //!    else can go on.
 //! 4. `run` answers that it finished only when nothing is left.
 //! 5. Every round but the last makes a rule fire or fail, settles a
-//!    variable, makes two variables one, raises the level a variable is at,
+//!    vertex, makes two vertices one, raises the level a vertex is at,
 //!    or closes a group.
 //!
 //! # Why a round that changes nothing leaves nothing
@@ -51,8 +51,8 @@
 //!
 //! # What is not kept
 //!
-//! That rounds come to an end. A variable that takes a value has parts,
-//! which are new variables, and a rule that fires may defer a rule; neither
+//! That rounds come to an end. A vertex that takes a value has parts,
+//! which are new vertices, and a rule that fires may defer a rule; neither
 //! is bounded here. `run` is given a number of rounds and answers that it
 //! did not finish when it has made that many.
 //!
@@ -62,7 +62,7 @@
 
 use crate::domain::Domain;
 use crate::graph::rule::Stage;
-use crate::graph::store::{RuleId, Store, Var, Waiter};
+use crate::graph::store::{RuleId, Store, Vertex, Waiter};
 use crate::solve::absent::absent;
 use crate::solve::contract::{decide, settle};
 use crate::solve::poll::{Polled, poll};
@@ -119,8 +119,8 @@ where
     went_on
 }
 
-/// Settles every open variable whose inputs have arrived. Answers whether a
-/// variable was settled or the level of one was raised.
+/// Settles every open vertex whose inputs have arrived. Answers whether a
+/// vertex was settled or the level of one was raised.
 fn contract<D, O>(store: &mut Store<D>, domain: &D, levels: &mut Levels, order: &mut O) -> bool
 where
     D: Domain,
@@ -128,25 +128,25 @@ where
 {
     let mut decided = Vec::new();
     let mut raised = false;
-    for index in 0..store.variable_count() {
-        let variable = Var::from_raw(index);
-        if store.named(variable) != variable || store.outcome(variable).is_some() {
+    for index in 0..store.vertex_count() {
+        let vertex = Vertex::from_raw(index);
+        if store.named(vertex) != vertex || store.outcome(vertex).is_some() {
             continue;
         }
-        let level = levels.at(variable);
-        match decide(store, domain, levels, variable) {
-            Some(decision) => decided.push((variable, decision)),
-            None => raised |= levels.at(variable) != level,
+        let level = levels.at(vertex);
+        match decide(store, domain, levels, vertex) {
+            Some(decision) => decided.push((vertex, decision)),
+            None => raised |= levels.at(vertex) != level,
         }
     }
     order.arrange(&mut decided);
     let went_on = raised || !decided.is_empty();
-    for (variable, decision) in decided {
+    for (vertex, decision) in decided {
         assert!(
-            store.named(variable) == variable && store.outcome(variable).is_none(),
-            "settling one variable settles no other of the same round"
+            store.named(vertex) == vertex && store.outcome(vertex).is_none(),
+            "settling one vertex settles no other of the same round"
         );
-        settle(store, domain, variable, decision);
+        settle(store, domain, vertex, decision);
     }
     went_on
 }
@@ -156,11 +156,11 @@ fn left<D>(store: &Store<D>) -> bool
 where
     D: Domain,
 {
-    let variables = (0..store.variable_count()).map(Var::from_raw);
+    let vertices = (0..store.vertex_count()).map(Vertex::from_raw);
     let rules = (0..store.rule_count()).map(RuleId::from_raw);
-    variables
+    vertices
         .clone()
-        .any(|variable| store.outcome(variable).is_none() || store.shared(variable).is_none())
+        .any(|vertex| store.outcome(vertex).is_none() || store.shared(vertex).is_none())
         || rules
             .clone()
             .any(|rule| store.stage(rule) == Stage::Deferred)
@@ -206,7 +206,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::{Order, Ran, run, run_in};
-    use crate::graph::store::{Outcome, Store, Var};
+    use crate::graph::store::{Outcome, Store, Vertex};
     use crate::graph::toy::{
         CAST, Cast, Choose, Flow, LOWER, Mirror, Mode, Pick, Toy, UPPER, Value,
     };
@@ -226,12 +226,12 @@ mod tests {
         }
     }
 
-    /// What is left to see of a run: what each of the first `variables`
-    /// variables is, and the refusals that were met, each as its cause and
+    /// What is left to see of a run: what each of the first `vertices`
+    /// vertices is, and the refusals that were met, each as its cause and
     /// its origins in order, in order.
-    fn seen(store: &mut Store<Toy>, variables: usize) -> (Vec<String>, Vec<String>) {
-        let outcomes = (0..variables)
-            .map(|index| match store.outcome(Var::from_raw(index)) {
+    fn seen(store: &mut Store<Toy>, vertices: usize) -> (Vec<String>, Vec<String>) {
+        let outcomes = (0..vertices)
+            .map(|index| match store.outcome(Vertex::from_raw(index)) {
                 Some(Outcome::Value(entry)) => format!("{:?}", store.value(entry)),
                 Some(Outcome::Refused) => "refused".to_string(),
                 None => "open".to_string(),
@@ -251,7 +251,7 @@ mod tests {
     }
 
     /// Records a small program into a new store, and answers how many
-    /// variables it made itself.
+    /// vertices it made itself.
     type Program = fn(&mut Store<Toy>) -> usize;
 
     /// The small programs the tests run.
@@ -274,17 +274,17 @@ mod tests {
             store.relate(&Toy, number, Flow, right, 3);
             4
         }),
-        ("a variable inside what goes into it", |store| {
-            let (variable, part) = (store.open(0), store.open(0));
+        ("a vertex inside what goes into it", |store| {
+            let (vertex, part) = (store.open(0), store.open(0));
             let boxed = store.born(&Toy, Value::Boxed, vec![(0, part)]);
-            store.relate(&Toy, variable, Flow, part, 1);
-            store.relate(&Toy, boxed, Flow, variable, 2);
+            store.relate(&Toy, vertex, Flow, part, 1);
+            store.relate(&Toy, boxed, Flow, vertex, 2);
             3
         }),
-        ("a variable that waits for itself", |store| {
-            let (variable, behind) = (store.open(0), store.open(0));
-            store.relate(&Toy, variable, Cast, variable, 4);
-            store.relate(&Toy, variable, Flow, behind, 5);
+        ("a vertex that waits for itself", |store| {
+            let (vertex, behind) = (store.open(0), store.open(0));
+            store.relate(&Toy, vertex, Cast, vertex, 4);
+            store.relate(&Toy, vertex, Flow, behind, 5);
             2
         }),
         ("a rule that reads what its result goes into", |store| {
@@ -312,7 +312,7 @@ mod tests {
             5
         }),
         (
-            "two ready variables and a ring one of them closes",
+            "two ready vertices and a ring one of them closes",
             |store| {
                 let p = store.open(0);
                 let m = store.born(&Toy, Value::Pair, vec![(0, p)]);
@@ -327,9 +327,9 @@ mod tests {
             },
         ),
         ("a rule behind a knot", |store| {
-            let (variable, recorded) = (store.open(0), store.open(0));
-            store.relate(&Toy, variable, Cast, variable, 4);
-            let roles = vec![(variable, UPPER), (recorded, LOWER)];
+            let (vertex, recorded) = (store.open(0), store.open(0));
+            store.relate(&Toy, vertex, Cast, vertex, 4);
+            let roles = vec![(vertex, UPPER), (recorded, LOWER)];
             store.defer(crate::graph::toy::First(9), roles);
             2
         }),
@@ -337,10 +337,10 @@ mod tests {
 
     fn ran(program: Program) -> (Vec<String>, Vec<String>) {
         let mut store = Store::<Toy>::new();
-        let variables = program(&mut store);
+        let vertices = program(&mut store);
         let mut levels = Levels::new();
         assert_eq!(run(&mut store, &Toy, &mut levels, 200), Ran::Finished);
-        seen(&mut store, variables)
+        seen(&mut store, vertices)
     }
 
     fn all(outcomes: &[&str]) -> Vec<String> {
@@ -379,12 +379,12 @@ mod tests {
             let in_order = ran(program);
             for seed in 0..200 {
                 let mut store = Store::<Toy>::new();
-                let variables = program(&mut store);
+                let vertices = program(&mut store);
                 let mut levels = Levels::new();
                 let mut order = Shuffled(Sample::new(seed));
                 let ended = run_in(&mut store, &Toy, &mut levels, 200, &mut order);
                 assert_eq!(ended, Ran::Finished, "{name}, seed {seed}");
-                assert_eq!(seen(&mut store, variables), in_order, "{name}, seed {seed}");
+                assert_eq!(seen(&mut store, vertices), in_order, "{name}, seed {seed}");
             }
         }
     }
@@ -403,7 +403,7 @@ mod tests {
         store.defer(Mirror(7), vec![(read, Kinds::NONE), (written, LOWER)]);
         assert_eq!(run(&mut store, &Toy, &mut levels, 300), Ran::OutOfRounds);
         assert!(store.take_refusals().is_empty());
-        assert!(store.variable_count() > 100);
+        assert!(store.vertex_count() > 100);
     }
 
     #[test]
@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_of_the_domain_is_met_where_the_variable_is_settled() {
+    fn a_refusal_of_the_domain_is_met_where_the_vertex_is_settled() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let open = store.open(0);
@@ -438,7 +438,7 @@ mod tests {
 
     #[test]
     fn a_round_settles_what_had_arrived_when_it_came_to_rest_and_no_more() {
-        // Once with the variable that is settled first made first, and once
+        // Once with the vertex that is settled first made first, and once
         // with it made second.
         for first_made_first in [true, false] {
             let mut store = Store::<Toy>::new();
@@ -452,7 +452,7 @@ mod tests {
             let number = store.born(&Toy, Value::Number, Vec::new());
             store.relate(&Toy, number, Flow, first, 0);
             store.relate(&Toy, first, Flow, second, 1);
-            // One round: what goes into the second variable had not arrived
+            // One round: what goes into the second vertex had not arrived
             // when the round came to rest.
             assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);
             assert!(matches!(store.outcome(first), Some(Outcome::Value(_))));
@@ -463,17 +463,17 @@ mod tests {
     }
 
     #[test]
-    fn no_variable_is_settled_in_a_round_in_which_a_rule_went_on() {
+    fn no_vertex_is_settled_in_a_round_in_which_a_rule_went_on() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        // A variable whose inputs have arrived, and a rule that fires as
+        // A vertex whose inputs have arrived, and a rule that fires as
         // soon as it is asked.
         let open = store.open(0);
         let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, open, 0);
         let elsewhere = store.open(0);
         let rule = store.defer(crate::graph::toy::Idle(1), vec![(elsewhere, UPPER)]);
-        // The first round is the rule going on; the variable is settled in
+        // The first round is the rule going on; the vertex is settled in
         // the next, when recording is at rest.
         assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);
         assert_eq!(store.stage(rule), crate::graph::rule::Stage::Done);

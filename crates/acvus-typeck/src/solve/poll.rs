@@ -2,15 +2,15 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It is *open*,
+//! - A *vertex* is a place for one value. It is *open*,
 //!   or it has *taken a value*, or it was *refused*.
-//! - A *rule* is kept with a list of variables, its *operands*, and at each
+//! - A *rule* is kept with a list of vertices, its *operands*, and at each
 //!   a *role*: the kinds of what it may bring there. A rule is *deferred*
 //!   until it *fires* or *fails*; it does either at most once, and not
 //!   both.
-//! - A *question* of a rule asks for a fact about a variable reached from
+//! - A *question* of a rule asks for a fact about a vertex reached from
 //!   one of its operands. The answer is *known*, or it is not known yet, or
-//!   a variable on the way to it was refused.
+//!   a vertex on the way to it was refused.
 //! - The domain says what a rule does *next*, given the questions it asked
 //!   so far and their answers: it asks a further question, or it fires with
 //!   a list of records, or it is refused.
@@ -32,7 +32,7 @@
 //! |-------------------------------------------------------|-------------------------------------------|--------------|
 //! | the rule was not deferred                             | nothing; the domain was not asked         | not deferred |
 //! | a question whose answer is not known yet              | the rule waits                            | waiting      |
-//! | a question on the way to which a variable was refused | the rule failed; no refusal was met       | failed       |
+//! | a question on the way to which a vertex was refused | the rule failed; no refusal was met       | failed       |
 //! | it fires with a list of records                       | the rule fired with them                  | fired        |
 //! | it is refused                                         | the refusal was met once; the rule failed | refused      |
 //!
@@ -52,7 +52,7 @@
 //!
 //! # Why a rule that can go on does
 //!
-//! A rule waits at the variable where the answer to its question will
+//! A rule waits at the vertex where the answer to its question will
 //! become known, and is woken when it does. Polled then, it is asked the
 //! same question by the domain, the answer is known, and it goes on.
 //!
@@ -117,7 +117,7 @@ where
 mod tests {
     use super::{Polled, poll};
     use crate::graph::rule::{Awaited, Stage};
-    use crate::graph::store::{BondId, Cause, Outcome, RuleId, Store, Var, Waiter};
+    use crate::graph::store::{BondId, Cause, Outcome, RuleId, Store, Vertex, Waiter};
     use crate::graph::toy::{
         CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Value,
     };
@@ -127,17 +127,17 @@ mod tests {
     use crate::structure::pending::Kinds;
     use acvus_utils::LocalIdOps;
 
-    /// The value `variable` has taken, when it has.
-    fn taken(store: &Store<Toy>, variable: Var) -> Option<Value> {
-        match store.outcome(variable)? {
+    /// The value `vertex` has taken, when it has.
+    fn taken(store: &Store<Toy>, vertex: Vertex) -> Option<Value> {
+        match store.outcome(vertex)? {
             Outcome::Value(entry) => Some(*store.value(entry)),
             Outcome::Refused => None,
         }
     }
 
-    /// A store with two open variables: what a rule reads, and where it
+    /// A store with two open vertices: what a rule reads, and where it
     /// records.
-    fn two_open() -> (Store<Toy>, Var, Var) {
+    fn two_open() -> (Store<Toy>, Vertex, Vertex) {
         let mut store = Store::<Toy>::new();
         let (read, recorded) = (store.open(0), store.open(0));
         (store, read, recorded)

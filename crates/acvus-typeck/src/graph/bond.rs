@@ -3,10 +3,10 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It is *open*,
-//!   or it has *taken a value*, or it was *refused*. Two open variables can
-//!   become *one variable*.
-//! - A *bond* between two variables, its *ends*, is a relation from one to
+//! - A *vertex* is a place for one value. It is *open*,
+//!   or it has *taken a value*, or it was *refused*. Two open vertices can
+//!   become *one vertex*.
+//! - A *bond* between two vertices, its *ends*, is a relation from one to
 //!   the other that carries a label, or the two being the same. It is
 //!   recorded with an *origin*.
 //! - A bond *brings* to each of its ends the kinds the domain gives for it
@@ -16,11 +16,11 @@
 //! - A bond *shares a category* when it brings to its ends a kind that
 //!   does. The ends of such a bond must have one category; they *clash* when
 //!   they are known to have two.
-//! - A bond *asks nothing of* a variable that is both its ends when every
+//! - A bond *asks nothing of* a vertex that is both its ends when every
 //!   kind it brings to either end, and that is read at some level,
 //!   contracts.
 //! - A *hold* says that something of some kinds may still be brought to a
-//!   variable.
+//!   vertex.
 //! - A refusal is *met* when it is put, with the origins that led to it,
 //!   among the refusals that are kept until they are taken.
 //! - To *hand down* a bond between two values is to replace it by bonds
@@ -30,11 +30,11 @@
 //!
 //! # Operations
 //!
-//! - `relate` records a relation, and `same` records two variables being the
+//! - `relate` records a relation, and `same` records two vertices being the
 //!   same.
 //! - `place` moves one bond to where the table below puts it. It is called
 //!   when a bond is recorded, when one of its ends takes a value or is
-//!   refused, and when its ends become one variable.
+//!   refused, and when its ends become one vertex.
 //!
 //! # Where a bond is put
 //!
@@ -43,18 +43,18 @@
 //! | The ends                                   | Life        |
 //! |--------------------------------------------|-------------|
 //! | clashed when the bond was recorded         | dropped     |
-//! | are one variable, of which it asks nothing | dropped     |
+//! | are one vertex, of which it asks nothing | dropped     |
 //! | one of them was refused                    | dropped     |
 //! | both have taken values                     | handed down |
 //! | exactly one has taken a value              | holding     |
 //! | both are open                              | recorded    |
 //!
-//! In the last four lines the two ends may be one variable.
+//! In the last four lines the two ends may be one vertex.
 //!
 //! # What holds
 //!
 //! 1. What a bond was recorded with never changes. Its ends are recorded as
-//!    the variables that stood for their blocks when it was recorded.
+//!    the vertices that stood for their blocks when it was recorded.
 //! 2. A life never goes back: from recorded to any other, from holding to
 //!    handed down or dropped, and from those two nowhere.
 //! 3. When an operation of this folder returns, the life of every bond is
@@ -66,10 +66,10 @@
 //! 5. For every bond that shares a category, the two ends were told to have
 //!    one category when it was recorded. A bond whose ends clashed then is
 //!    dropped, and the refusal of the clash was met once.
-//! 6. A bond whose ends are one variable, and that asks something of it,
-//!    is not dropped for that: the variable goes on reading a bond whose
+//! 6. A bond whose ends are one vertex, and that asks something of it,
+//!    is not dropped for that: the vertex goes on reading a bond whose
 //!    other end is itself. No refusal is met for it here.
-//! 7. A bond of being the same that is recorded between two open variables
+//! 7. A bond of being the same that is recorded between two open vertices
 //!    is put, once, among those to be taken.
 //!
 //! # Panics
@@ -84,7 +84,7 @@
 use crate::declared;
 use crate::domain::{Bond, Domain, End};
 use crate::graph::share::Sharing;
-use crate::graph::store::{BondId, HoldId, Life, Outcome, Recorded, Store, Var, Waiter};
+use crate::graph::store::{BondId, HoldId, Life, Outcome, Recorded, Store, Vertex, Waiter};
 
 impl<D> Store<D>
 where
@@ -94,9 +94,9 @@ where
     pub fn relate(
         &mut self,
         domain: &D,
-        source: Var,
+        source: Vertex,
         label: D::Label,
-        target: Var,
+        target: Vertex,
         origin: D::Origin,
     ) -> BondId {
         let bond = self.record(source, target, Bond::Relation(label), origin);
@@ -105,7 +105,7 @@ where
     }
 
     /// Records `left` and `right` being the same.
-    pub fn same(&mut self, domain: &D, left: Var, right: Var, origin: D::Origin) -> BondId {
+    pub fn same(&mut self, domain: &D, left: Vertex, right: Vertex, origin: D::Origin) -> BondId {
         let bond = self.record(left, right, Bond::Same, origin);
         self.hand_down_all(domain);
         bond
@@ -115,8 +115,8 @@ where
     /// nothing down.
     pub(super) fn record(
         &mut self,
-        source: Var,
-        target: Var,
+        source: Vertex,
+        target: Vertex,
         bond: Bond<D::Label>,
         origin: D::Origin,
     ) -> BondId {
@@ -146,7 +146,7 @@ where
     }
 
     /// Releases the hold of a bond that leaves holding, and notes the
-    /// variables that have less that may be brought to them.
+    /// vertices that have less that may be brought to them.
     pub(super) fn unhold(&mut self, held: Option<HoldId>) {
         let Some(hold) = held else {
             return;
@@ -154,7 +154,7 @@ where
         let mut no_longer = Vec::new();
         self.pending.release(hold, &mut no_longer);
         self.touched
-            .extend(no_longer.into_iter().map(|(variable, _)| variable));
+            .extend(no_longer.into_iter().map(|(vertex, _)| vertex));
     }
 
     /// Moves `bond` to where the states of its ends put it.
@@ -207,7 +207,9 @@ mod tests {
     use crate::domain::{Declared, End, Values};
     use crate::graph::ask::{Ask, Asked, Fact};
     use crate::graph::rule::Stage;
-    use crate::graph::store::{BondId, Cause, HoldId, Life, Outcome, RuleId, Shared, Store, Var};
+    use crate::graph::store::{
+        BondId, Cause, HoldId, Life, Outcome, RuleId, Shared, Store, Vertex,
+    };
     use crate::graph::toy::{Cast, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::Kinds;
@@ -228,7 +230,7 @@ mod tests {
     #[derive(PartialEq, Debug)]
     enum Put {
         Recorded,
-        Holding(Var, Kinds),
+        Holding(Vertex, Kinds),
         HandedDown,
         Dropped,
     }
@@ -262,40 +264,40 @@ mod tests {
 
     /// Checks, of everything recorded so far, what this folder's modules say
     /// holds when an operation returns.
-    fn check(store: &mut Store<Toy>, toy: &Toy, variables: &[Var], seed: u64) {
-        // Every record keeps a variable under one and the same key.
-        for &variable in variables {
-            let block = store.block(variable);
-            assert_eq!(store.states.named(variable), block, "seed {seed}");
-            assert_eq!(store.outcomes.named(variable), block, "seed {seed}");
-            assert_eq!(store.pending.named(variable), block, "seed {seed}");
-            if variable != block {
-                assert_eq!(store.bonds.outgoing(variable).count(), 0, "seed {seed}");
-                assert_eq!(store.bonds.incoming(variable).count(), 0, "seed {seed}");
+    fn check(store: &mut Store<Toy>, toy: &Toy, vertices: &[Vertex], seed: u64) {
+        // Every record keeps a vertex under one and the same key.
+        for &vertex in vertices {
+            let block = store.block(vertex);
+            assert_eq!(store.states.named(vertex), block, "seed {seed}");
+            assert_eq!(store.outcomes.named(vertex), block, "seed {seed}");
+            assert_eq!(store.pending.named(vertex), block, "seed {seed}");
+            if vertex != block {
+                assert_eq!(store.bonds.outgoing(vertex).count(), 0, "seed {seed}");
+                assert_eq!(store.bonds.incoming(vertex).count(), 0, "seed {seed}");
             }
             // The state and the record of outcomes say the same.
-            let settled = match store.state(variable) {
+            let settled = match store.state(vertex) {
                 State::Open(_) => None,
                 State::Settled(outcome) => Some(outcome),
             };
-            assert_eq!(store.outcome(variable), settled, "seed {seed}");
+            assert_eq!(store.outcome(vertex), settled, "seed {seed}");
         }
 
-        // What is due at a variable that has not taken a value is what is
+        // What is due at a vertex that has not taken a value is what is
         // pending at it; computing it checks the rest.
         let due = store.due();
-        for &variable in variables {
-            if !matches!(store.outcome(variable), Some(Outcome::Value(_))) {
-                assert_eq!(due.of(variable), store.pending(variable), "seed {seed}");
+        for &vertex in vertices {
+            if !matches!(store.outcome(vertex), Some(Outcome::Value(_))) {
+                assert_eq!(due.of(vertex), store.pending(vertex), "seed {seed}");
             }
         }
 
         // Every bond is where the table puts it, and the holds are those of
         // the holding bonds.
-        let live: Vec<(usize, Var, Kinds)> = store
+        let live: Vec<(usize, Vertex, Kinds)> = store
             .pending
             .holds()
-            .map(|(hold, variable, kinds)| (hold.to_raw(), variable, kinds))
+            .map(|(hold, vertex, kinds)| (hold.to_raw(), vertex, kinds))
             .collect();
         let mut holding = 0;
         for index in 0..store.bond_count() {
@@ -322,14 +324,14 @@ mod tests {
         let mut of_rules = 0;
         for index in 0..store.rule_count() {
             let rule = RuleId::from_raw(index);
-            let operands: Vec<(Var, Kinds, HoldId)> = store.operands(rule).collect();
+            let operands: Vec<(Vertex, Kinds, HoldId)> = store.operands(rule).collect();
             let acts = matches!(store.stage(rule), Stage::Deferred | Stage::Firing);
-            for (variable, role, hold) in operands {
+            for (vertex, role, hold) in operands {
                 let placed = live.iter().find(|held| held.0 == hold.to_raw());
                 let placed = placed.map(|held| (held.1, held.2));
                 if acts {
                     of_rules += 1;
-                    assert_eq!(placed, Some((store.block(variable), role)), "seed {seed}");
+                    assert_eq!(placed, Some((store.block(vertex), role)), "seed {seed}");
                 } else {
                     assert_eq!(placed, None, "seed {seed}");
                 }
@@ -337,24 +339,24 @@ mod tests {
         }
         assert_eq!(live.len(), holding + of_rules, "seed {seed}");
 
-        // What failed rules would have brought to a variable is the union of
-        // their roles at the operands that are that variable.
-        for &variable in variables {
-            let block = store.block(variable);
+        // What failed rules would have brought to a vertex is the union of
+        // their roles at the operands that are that vertex.
+        for &vertex in vertices {
+            let block = store.block(vertex);
             let mut expected = Kinds::NONE;
             for index in 0..store.rule_count() {
                 let rule = RuleId::from_raw(index);
                 if store.stage(rule) != Stage::Failed {
                     continue;
                 }
-                let operands: Vec<(Var, Kinds, HoldId)> = store.operands(rule).collect();
+                let operands: Vec<(Vertex, Kinds, HoldId)> = store.operands(rule).collect();
                 for (operand, role, _) in operands {
                     if store.block(operand) == block {
                         expected = expected.with(role);
                     }
                 }
             }
-            assert_eq!(store.failed(variable), expected, "seed {seed}");
+            assert_eq!(store.failed(vertex), expected, "seed {seed}");
         }
 
         // What a handed-down bond was replaced by is recorded, or its
@@ -407,21 +409,21 @@ mod tests {
             }
         }
 
-        // No sequence of steps returns to the variable it left.
-        let steps: Vec<(Var, Var)> = store
+        // No sequence of steps returns to the vertex it left.
+        let steps: Vec<(Vertex, Vertex)> = store
             .pending
             .steps()
             .map(|(above, below, _)| (above, below))
             .collect();
         for &(start, _) in &steps {
-            let mut seen: Vec<Var> = Vec::new();
-            let mut work: Vec<Var> = vec![start];
+            let mut seen: Vec<Vertex> = Vec::new();
+            let mut work: Vec<Vertex> = vec![start];
             while let Some(at) = work.pop() {
                 for &(above, below) in &steps {
                     if above != at {
                         continue;
                     }
-                    assert_ne!(below, start, "seed {seed}: steps return to a variable");
+                    assert_ne!(below, start, "seed {seed}: steps return to a vertex");
                     if !seen.contains(&below) {
                         seen.push(below);
                         work.push(below);
@@ -437,47 +439,47 @@ mod tests {
             let mut sample = Sample::new(seed);
             let toy = Toy;
             let mut store = Store::<Toy>::new();
-            let mut variables: Vec<Var> = Vec::new();
+            let mut vertices: Vec<Vertex> = Vec::new();
             for step in 0..50u32 {
                 let choice = sample.below(15);
-                if variables.is_empty() || choice <= 1 {
-                    variables.push(store.open(step));
+                if vertices.is_empty() || choice <= 1 {
+                    vertices.push(store.open(step));
                 } else if choice <= 3 {
                     let value = VALUES[sample.below(VALUES.len())];
                     let mut parts = Vec::new();
                     for position in 0..2u8 {
                         if toy.position(&value, &position).is_some() && sample.one_in(2) {
-                            parts.push((position, variables[sample.below(variables.len())]));
+                            parts.push((position, vertices[sample.below(vertices.len())]));
                         }
                     }
-                    variables.push(store.born(&toy, value, parts));
+                    vertices.push(store.born(&toy, value, parts));
                 } else if choice <= 5 {
                     let (source, target) =
-                        (sample.below(variables.len()), sample.below(variables.len()));
+                        (sample.below(vertices.len()), sample.below(vertices.len()));
                     let label = if sample.one_in(4) { Cast } else { Flow };
-                    store.relate(&toy, variables[source], label, variables[target], step);
+                    store.relate(&toy, vertices[source], label, vertices[target], step);
                 } else if choice == 6 {
                     let (left, right) =
-                        (sample.below(variables.len()), sample.below(variables.len()));
-                    store.same(&toy, variables[left], variables[right], step);
+                        (sample.below(vertices.len()), sample.below(vertices.len()));
+                    store.same(&toy, vertices[left], vertices[right], step);
                 } else if choice <= 8 {
-                    let variable = variables[sample.below(variables.len())];
-                    if store.outcome(variable).is_some() {
+                    let vertex = vertices[sample.below(vertices.len())];
+                    if store.outcome(vertex).is_some() {
                         continue;
                     }
                     if sample.one_in(4) {
-                        store.refuse(variable);
+                        store.refuse(vertex);
                     } else {
                         // A value of the shared category, where that is known.
                         let fitting: Vec<Value> = VALUES
                             .into_iter()
-                            .filter(|value| match store.shared(variable) {
+                            .filter(|value| match store.shared(vertex) {
                                 Some(Shared::Has(category)) => toy.category(value) == *category,
                                 _ => true,
                             })
                             .collect();
                         let value = fitting[sample.below(fitting.len())];
-                        store.give_value(&toy, variable, value);
+                        store.give_value(&toy, vertex, value);
                     }
                 } else if choice == 9 {
                     for bond in store.take_sames() {
@@ -488,10 +490,10 @@ mod tests {
                         }
                     }
                 } else if choice == 10 {
-                    let variable = variables[sample.below(variables.len())];
+                    let vertex = vertices[sample.below(vertices.len())];
                     let position = u8::try_from(sample.below(2)).expect("a number below 2 is a u8");
-                    if matches!(store.outcome(variable), Some(Outcome::Value(_))) {
-                        store.part(&toy, variable, position);
+                    if matches!(store.outcome(vertex), Some(Outcome::Value(_))) {
+                        store.part(&toy, vertex, position);
                     }
                 } else if choice == 11 {
                     let operands = (0..1 + sample.below(2))
@@ -500,7 +502,7 @@ mod tests {
                                 .into_iter()
                                 .filter(|_| sample.one_in(2))
                                 .fold(Kinds::NONE, Kinds::with);
-                            (variables[sample.below(variables.len())], role)
+                            (vertices[sample.below(vertices.len())], role)
                         })
                         .collect();
                     store.defer(Idle(step), operands);
@@ -513,9 +515,9 @@ mod tests {
                         continue;
                     }
                     let rule = deferred[sample.below(deferred.len())];
-                    let operands: Vec<(Var, Kinds)> = store
+                    let operands: Vec<(Vertex, Kinds)> = store
                         .operands(rule)
-                        .map(|(variable, role, _)| (variable, role))
+                        .map(|(vertex, role, _)| (vertex, role))
                         .collect();
                     let has = |role: Kinds, kinds: Kinds| kinds.without(role).is_empty();
                     if choice == 12 {
@@ -523,7 +525,7 @@ mod tests {
                     } else if choice == 13 {
                         // A firing that keeps within its roles: relations between
                         // operands whose roles allow them, a relation with a new
-                        // variable, and a rule deferred with no more than its roles.
+                        // vertex, and a rule deferred with no more than its roles.
                         store.begin(rule);
                         for &(source, source_role) in &operands {
                             for &(target, target_role) in &operands {
@@ -545,8 +547,8 @@ mod tests {
                         if sample.one_in(2) {
                             let handed_on = operands
                                 .iter()
-                                .map(|&(variable, role)| {
-                                    (variable, if sample.one_in(2) { role } else { Kinds::NONE })
+                                .map(|&(vertex, role)| {
+                                    (vertex, if sample.one_in(2) { role } else { Kinds::NONE })
                                 })
                                 .collect();
                             store.defer(Idle(step), handed_on);
@@ -580,11 +582,11 @@ mod tests {
                         }
                     }
                 }
-                // Parts made while handing down and asking are variables too.
-                while variables.len() < store.variable_count() {
-                    variables.push(Var::from_raw(variables.len()));
+                // Parts made while handing down and asking are vertices too.
+                while vertices.len() < store.vertex_count() {
+                    vertices.push(Vertex::from_raw(vertices.len()));
                 }
-                check(&mut store, &toy, &variables, seed);
+                check(&mut store, &toy, &vertices, seed);
             }
         }
     }
@@ -607,7 +609,7 @@ mod tests {
         assert_eq!(store.bond(*below).origin, 7);
         let kept = store.join(left_part, right_part).expect("the two were two");
         let State::Open(contents) = store.state(kept) else {
-            panic!("two open variables are one open variable");
+            panic!("two open vertices are one open vertex");
         };
         let mut contents = contents.to_vec();
         contents.sort_unstable();
@@ -616,29 +618,29 @@ mod tests {
     }
 
     #[test]
-    fn a_relation_that_asks_something_of_the_one_variable_its_ends_became_stays() {
+    fn a_relation_that_asks_something_of_the_one_vertex_its_ends_became_stays() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let (variable, cast) = (store.open(0), store.open(0));
-        let asks_something = store.relate(&toy, variable, Cast, cast, 4);
-        let asks_nothing = store.relate(&toy, variable, Flow, cast, 5);
-        store.same(&toy, variable, cast, 6);
-        store.join(variable, cast);
+        let (vertex, cast) = (store.open(0), store.open(0));
+        let asks_something = store.relate(&toy, vertex, Cast, cast, 4);
+        let asks_nothing = store.relate(&toy, vertex, Flow, cast, 5);
+        store.same(&toy, vertex, cast, 6);
+        store.join(vertex, cast);
         assert_eq!(store.life(asks_nothing), Life::Dropped);
         assert_eq!(store.life(asks_something), Life::Recorded);
         assert!(store.take_refusals().is_empty());
         // It goes where the state of its one end puts it.
-        store.refuse(variable);
+        store.refuse(vertex);
         assert_eq!(store.life(asks_something), Life::Dropped);
     }
 
     #[test]
-    fn a_relation_recorded_from_a_variable_to_itself_is_dropped_only_if_it_asks_nothing() {
+    fn a_relation_recorded_from_a_vertex_to_itself_is_dropped_only_if_it_asks_nothing() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let variable = store.open(0);
-        let asks_nothing = store.relate(&toy, variable, Flow, variable, 0);
-        let asks_something = store.relate(&toy, variable, Cast, variable, 1);
+        let vertex = store.open(0);
+        let asks_nothing = store.relate(&toy, vertex, Flow, vertex, 0);
+        let asks_something = store.relate(&toy, vertex, Cast, vertex, 1);
         assert_eq!(store.life(asks_nothing), Life::Dropped);
         assert_eq!(store.life(asks_something), Life::Recorded);
     }

@@ -1,24 +1,24 @@
-//! Closing: saying of variables that no category will come to them.
+//! Closing: saying of vertices that no category will come to them.
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value.
-//! - A *category* is what the domain gives for a value. Every variable
+//! - A *vertex* is a place for one value.
+//! - A *category* is what the domain gives for a value. Every vertex
 //!   has a *shared category*: it is *unknown* until it becomes *known*, at
 //!   most once, and known it is one category or *absent*.
-//! - A *group* is a set of variables whose shared categories are kept as
-//!   one, with no variable outside it whose shared category is kept as one
-//!   with theirs. Every variable is a *member* of exactly one group.
-//! - A *kind* is a number in `0..16`. A *bond* between two variables
+//! - A *group* is a set of vertices whose shared categories are kept as
+//!   one, with no vertex outside it whose shared category is kept as one
+//!   with theirs. Every vertex is a *member* of exactly one group.
+//! - A *kind* is a number in `0..16`. A *bond* between two vertices
 //!   *brings* a set of kinds to each of them and is *recorded at* each. The
 //!   domain declares of every kind whether it *shares a category*. A bond
 //!   that brings such a kind to its ends makes, when it is recorded, their
 //!   two groups one group, and the shared category of the one group is that
 //!   of whichever of the two had a known one.
-//! - The kinds *due* at a variable are the kinds in the roles that the rules
+//! - The kinds *due* at a vertex are the kinds in the roles that the rules
 //!   still to act have at it, together with, where it is a part of a value,
 //!   what the table for that part gives for the kinds pending at the value.
-//! - For every variable there is the set of kinds that rules that *failed*
+//! - For every vertex there is the set of kinds that rules that *failed*
 //!   would have brought to it.
 //! - To *close* a group is to make its shared category known: as *failed*
 //!   where a rule that failed would have brought a member a kind that
@@ -51,12 +51,12 @@
 //!
 //! A group comes to have a category only when a bond that brings a kind
 //! that shares a category is recorded at one of its members. After the
-//! variables and bonds a solve starts with were made, bonds are recorded in
-//! two ways. A rule that fires records at a variable that was there before
+//! vertices and bonds a solve starts with were made, bonds are recorded in
+//! two ways. A rule that fires records at a vertex that was there before
 //! it fired; the kinds it brings there are due there. A bond between two
 //! values is handed down to their parts; the kinds brought to a part are
 //! within what its table gives for what was pending at its value, so they
-//! are due there. And no kind comes to be due at a variable that was there
+//! are due there. And no kind comes to be due at a vertex that was there
 //! already: a firing is checked not to have made one pending, and
 //! everything else only releases what was held.
 //!
@@ -70,11 +70,11 @@
 //!
 //! 1. Once `absent` has been called, bonds are recorded only by rules that
 //!    fire and by handing down.
-//! 2. A rule that fires records at a variable that was there before it
+//! 2. A rule that fires records at a vertex that was there before it
 //!    fired only kinds that are due there.
 //!
 //! Neither is checked here. The check made of a firing compares what it
-//! records with the pending kinds, which at a variable that has taken a
+//! records with the pending kinds, which at a vertex that has taken a
 //! value can be more than the due kinds. Where either statement fails, the
 //! recording of a bond that shares a category at a member of a closed group
 //! panics.
@@ -82,7 +82,7 @@
 use crate::declared::some_shares;
 use crate::domain::Domain;
 use crate::graph::share::Closed;
-use crate::graph::store::{Store, Var};
+use crate::graph::store::{Store, Vertex};
 use acvus_utils::LocalIdOps;
 
 /// Closes every group whose shared category is unknown and at no member of
@@ -93,19 +93,19 @@ where
     D: Domain,
 {
     let due = store.due();
-    let mut to_close: Vec<Var> = Vec::new();
-    for index in 0..store.variable_count() {
-        let variable = Var::from_raw(index);
-        // Each group is looked at once, at the variable its shared category
+    let mut to_close: Vec<Vertex> = Vec::new();
+    for index in 0..store.vertex_count() {
+        let vertex = Vertex::from_raw(index);
+        // Each group is looked at once, at the vertex its shared category
         // is kept under.
-        if store.cell(variable) != variable || store.shared(variable).is_some() {
+        if store.cell(vertex) != vertex || store.shared(vertex).is_some() {
             continue;
         }
         let awaited = store
-            .sharers(variable)
+            .sharers(vertex)
             .any(|member| some_shares::<D>(due.of(member)));
         if !awaited {
-            to_close.push(variable);
+            to_close.push(vertex);
         }
     }
     for &group in &to_close {
@@ -140,8 +140,8 @@ mod tests {
         let (left, right, alone) = (store.open(0), store.open(0), store.open(0));
         store.relate(&Toy, left, Flow, right, 0);
         assert!(absent(&mut store));
-        for variable in [left, right, alone] {
-            assert_eq!(store.shared(variable), Some(&Shared::Absent));
+        for vertex in [left, right, alone] {
+            assert_eq!(store.shared(vertex), Some(&Shared::Absent));
         }
         assert!(!absent(&mut store));
     }
@@ -167,35 +167,35 @@ mod tests {
     #[test]
     fn a_group_is_closed_after_the_rule_it_waited_for_fired_and_brought_nothing() {
         let mut store = Store::<Toy>::new();
-        let variable = store.open(0);
-        let rule = store.defer(Idle(1), vec![(variable, UPPER)]);
+        let vertex = store.open(0);
+        let rule = store.defer(Idle(1), vec![(vertex, UPPER)]);
         assert!(!absent(&mut store));
         store.begin(rule);
         store.end();
         assert!(absent(&mut store));
-        assert_eq!(store.shared(variable), Some(&Shared::Absent));
+        assert_eq!(store.shared(vertex), Some(&Shared::Absent));
     }
 
     #[test]
     fn a_group_the_rule_gave_a_category_is_left_with_it() {
         let mut store = Store::<Toy>::new();
-        let variable = store.open(0);
-        let rule = store.defer(Idle(1), vec![(variable, UPPER)]);
+        let vertex = store.open(0);
+        let rule = store.defer(Idle(1), vec![(vertex, UPPER)]);
         store.begin(rule);
         let number = store.born(&Toy, Value::Number, Vec::new());
-        store.relate(&Toy, variable, Flow, number, 0);
+        store.relate(&Toy, vertex, Flow, number, 0);
         store.end();
         assert!(!absent(&mut store));
-        assert_eq!(store.shared(variable), Some(&Shared::Has(Category::Number)));
+        assert_eq!(store.shared(vertex), Some(&Shared::Has(Category::Number)));
     }
 
     #[test]
     fn a_rule_that_can_bring_only_what_shares_no_category_is_not_waited_for() {
         let mut store = Store::<Toy>::new();
-        let variable = store.open(0);
-        store.defer(Idle(1), vec![(variable, CAST)]);
+        let vertex = store.open(0);
+        store.defer(Idle(1), vec![(vertex, CAST)]);
         assert!(absent(&mut store));
-        assert_eq!(store.shared(variable), Some(&Shared::Absent));
+        assert_eq!(store.shared(vertex), Some(&Shared::Absent));
     }
 
     #[test]
@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_due_at_a_variable_keeps_the_variable_it_became_one_with_open() {
+    fn what_is_due_at_a_vertex_keeps_the_vertex_it_became_one_with_open() {
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.open(0), store.open(0));
         store.same(&Toy, left, right, 0);
@@ -256,8 +256,8 @@ mod tests {
     #[test]
     fn those_who_waited_for_the_category_of_a_closed_group_are_woken() {
         let mut store = Store::<Toy>::new();
-        let variable = store.open(0);
-        let rule = store.defer(Idle(1), vec![(variable, Kinds::NONE)]);
+        let vertex = store.open(0);
+        let rule = store.defer(Idle(1), vec![(vertex, Kinds::NONE)]);
         let question = Ask {
             operand: 0,
             path: Vec::new(),
@@ -267,7 +267,7 @@ mod tests {
         store.take_woken();
         assert!(absent(&mut store));
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
-        let rule = store.defer(Idle(2), vec![(variable, Kinds::NONE)]);
+        let rule = store.defer(Idle(2), vec![(vertex, Kinds::NONE)]);
         let found = Asked::Found(Found::SharedCategory(Shared::Absent));
         assert_eq!(store.ask(&Toy, rule, &question), found);
     }
@@ -275,11 +275,11 @@ mod tests {
     #[test]
     fn a_failed_rule_that_could_bring_only_what_shares_no_category_leaves_the_group_absent() {
         let mut store = Store::<Toy>::new();
-        let variable = store.open(0);
-        let rule = store.defer(Idle(1), vec![(variable, CAST)]);
+        let vertex = store.open(0);
+        let rule = store.defer(Idle(1), vec![(vertex, CAST)]);
         store.fail(rule);
         assert!(absent(&mut store));
-        assert_eq!(store.shared(variable), Some(&Shared::Absent));
+        assert_eq!(store.shared(vertex), Some(&Shared::Absent));
     }
 
     #[test]
@@ -297,9 +297,9 @@ mod tests {
     #[test]
     fn those_who_ask_for_the_category_of_a_group_that_failed_fail() {
         let mut store = Store::<Toy>::new();
-        let variable = store.open(0);
-        let failing = store.defer(Idle(1), vec![(variable, LOWER)]);
-        let asking = store.defer(Idle(2), vec![(variable, Kinds::NONE)]);
+        let vertex = store.open(0);
+        let failing = store.defer(Idle(1), vec![(vertex, LOWER)]);
+        let asking = store.defer(Idle(2), vec![(vertex, Kinds::NONE)]);
         let question = Ask {
             operand: 0,
             path: Vec::new(),

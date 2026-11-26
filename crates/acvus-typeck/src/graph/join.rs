@@ -1,47 +1,47 @@
-//! Joining: making two open variables one variable.
+//! Joining: making two open vertices one vertex.
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It is *open*
+//! - A *vertex* is a place for one value. It is *open*
 //!   until it is settled, and has *contents* while it is open.
-//! - For every variable there are *records*: the block of variables it is
+//! - For every vertex there are *records*: the block of vertices it is
 //!   one with; its state, with its contents; the ends of bonds it holds; the
 //!   kinds of what may still be brought to it; and its outcome, once it has
 //!   one, with those who wait for it.
-//! - Two variables are *one variable* in a record when that record keeps
+//! - Two vertices are *one vertex* in a record when that record keeps
 //!   what it has for both under one key.
-//! - The *shared category* of a variable is, once known, either a category
+//! - The *shared category* of a vertex is, once known, either a category
 //!   or that there is none.
 //!
 //! # Operation
 //!
-//! `join` makes two open variables one variable. It does not decide that
+//! `join` makes two open vertices one vertex. It does not decide that
 //! they are: the caller does. It asks the domain nothing.
 //!
 //! # What holds
 //!
-//! 1. After `join` the two are one variable in every record, and the key
-//!    every record keeps them under is the same key. Two variables that are
-//!    one variable in one record are one variable in every record.
-//! 2. The contents of the one variable are those of the two, in an order
+//! 1. After `join` the two are one vertex in every record, and the key
+//!    every record keeps them under is the same key. Two vertices that are
+//!    one vertex in one record are one vertex in every record.
+//! 2. The contents of the one vertex are those of the two, in an order
 //!    that is not specified. Every end of a bond that either held, everything that
 //!    might still be brought to either, everyone who waited for either, and
 //!    everything rules that failed would have brought to either, is the one
-//!    variable's.
-//! 3. Every bond whose two ends have thereby become one variable is placed
+//!    vertex's.
+//! 3. Every bond whose two ends have thereby become one vertex is placed
 //!    again before `join` returns.
-//! 4. `join` of two variables that are one variable already changes nothing
+//! 4. `join` of two vertices that are one vertex already changes nothing
 //!    and answers nothing.
 //!
 //! # Panics
 //!
-//! Either variable is settled. Or the two neither keep their shared
-//! categories as one nor have the same known shared category: variables are
+//! Either vertex is settled. Or the two neither keep their shared
+//! categories as one nor have the same known shared category: vertices are
 //! joined because a bond says they are the same or must be, and such a bond
 //! told them to have one category when it was recorded.
 
 use crate::domain::Domain;
-use crate::graph::store::{BondId, Store, Var};
+use crate::graph::store::{BondId, Store, Vertex};
 use crate::structure::partition::Union;
 use crate::structure::states::State;
 
@@ -49,18 +49,18 @@ impl<D> Store<D>
 where
     D: Domain,
 {
-    /// Makes the open variables `left` and `right` one variable, and gives
+    /// Makes the open vertices `left` and `right` one vertex, and gives
     /// the key every record now keeps it under. Gives nothing when they
-    /// were one variable already.
+    /// were one vertex already.
     ///
     /// # Panics
     /// Either is settled, or their shared categories are neither kept as one
     /// nor known to be the same.
-    pub fn join(&mut self, left: Var, right: Var) -> Option<Var> {
-        for variable in [left, right] {
+    pub fn join(&mut self, left: Vertex, right: Vertex) -> Option<Vertex> {
+        for vertex in [left, right] {
             assert!(
-                matches!(self.state(variable), State::Open(_)),
-                "only open variables are joined"
+                matches!(self.state(vertex), State::Open(_)),
+                "only open vertices are joined"
             );
         }
         let as_one = self.shared.named(left) == self.shared.named(right);
@@ -70,12 +70,12 @@ where
         );
         assert!(
             as_one || same_known,
-            "variables that are joined were told to have one category"
+            "vertices that are joined were told to have one category"
         );
 
         let Union { kept, absorbed } = self.blocks.unite(left, right)?;
-        // The bonds an end of which the absorbed variable holds are the only
-        // ones whose two ends can have become one variable.
+        // The bonds an end of which the absorbed vertex holds are the only
+        // ones whose two ends can have become one vertex.
         let held: Vec<BondId> = self
             .bonds
             .outgoing(absorbed)
@@ -92,7 +92,7 @@ where
         let released = self.outcomes.join(kept, absorbed);
         debug_assert!(
             released.is_empty(),
-            "neither of two open variables has an outcome"
+            "neither of two open vertices has an outcome"
         );
         for bond in held {
             self.place(bond);

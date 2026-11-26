@@ -2,19 +2,19 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value.
+//! - A *vertex* is a place for one value.
 //! - A *rule* is what the domain hands over to be kept, with a list of
-//!   variables, its *operands*, and for each operand a kind set, its *role*
+//!   vertices, its *operands*, and for each operand a kind set, its *role*
 //!   at that operand: the kinds of what the rule may bring to it.
 //! - A *hold* says that something of some kinds may still be brought to a
-//!   variable.
+//!   vertex.
 //! - The *stage* of a rule is one of: *deferred*, from when it is handed
 //!   over; *firing*, while the domain acts on it; *done*, after that; or
 //!   *failed*, when it is given up before it fired.
-//! - For every variable there is a kind set of what *failed rules would have
+//! - For every vertex there is a kind set of what *failed rules would have
 //!   brought* to it.
-//! - A deferred rule *awaits* at most one thing: the outcome of a variable,
-//!   or the shared category of a variable. It is what the question the rule
+//! - A deferred rule *awaits* at most one thing: the outcome of a vertex,
+//!   or the shared category of a vertex. It is what the question the rule
 //!   last asked, and was not answered, stopped at.
 //!
 //! # Operations
@@ -50,7 +50,7 @@
 
 use crate::domain::Domain;
 use crate::graph::ask::{Answered, Ask, Found};
-use crate::graph::store::{HoldId, RuleId, Store, Var, Waiter};
+use crate::graph::store::{HoldId, RuleId, Store, Vertex, Waiter};
 use crate::structure::pending::Kinds;
 use acvus_utils::{LocalFactory, LocalVec};
 
@@ -65,15 +65,15 @@ pub enum Stage {
 /// What a deferred rule awaits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Awaited {
-    /// The outcome of this variable.
-    Outcome(Var),
-    /// The shared category of this variable.
-    Category(Var),
+    /// The outcome of this vertex.
+    Outcome(Vertex),
+    /// The shared category of this vertex.
+    Category(Vertex),
 }
 
 #[derive(Clone, Copy)]
 struct Operand {
-    variable: Var,
+    vertex: Vertex,
     role: Kinds,
     hold: HoldId,
 }
@@ -138,18 +138,14 @@ impl<D> Store<D>
 where
     D: Domain,
 {
-    /// Keeps `rule` with each listed variable as an operand and the listed
+    /// Keeps `rule` with each listed vertex as an operand and the listed
     /// kind set as its role there.
-    pub fn defer(&mut self, rule: D::Rule, operands: Vec<(Var, Kinds)>) -> RuleId {
+    pub fn defer(&mut self, rule: D::Rule, operands: Vec<(Vertex, Kinds)>) -> RuleId {
         let mut held = Vec::with_capacity(operands.len());
-        for (variable, role) in operands {
-            let variable = self.blocks.representative(variable);
-            let hold = self.pending.hold(variable, role);
-            held.push(Operand {
-                variable,
-                role,
-                hold,
-            });
+        for (vertex, role) in operands {
+            let vertex = self.blocks.representative(vertex);
+            let hold = self.pending.hold(vertex, role);
+            held.push(Operand { vertex, role, hold });
         }
         let id = self.rules.rules.push(Rule {
             kept: Some(rule),
@@ -185,10 +181,10 @@ where
         kept.awaits = None;
         self.release_holds(rule);
         for at in 0..self.rules.rules[rule].operands.len() {
-            let Operand { variable, role, .. } = self.rules.rules[rule].operands[at];
-            let variable = self.blocks.representative(variable);
-            self.failed[variable] = self.failed[variable].with(role);
-            self.touched.push(variable);
+            let Operand { vertex, role, .. } = self.rules.rules[rule].operands[at];
+            let vertex = self.blocks.representative(vertex);
+            self.failed[vertex] = self.failed[vertex].with(role);
+            self.touched.push(vertex);
         }
     }
 
@@ -250,13 +246,13 @@ where
 
     /// The operands of `rule`, each with the role of the rule there and the
     /// hold placed for it.
-    pub fn operands(&self, rule: RuleId) -> impl Iterator<Item = (Var, Kinds, HoldId)> + '_ {
+    pub fn operands(&self, rule: RuleId) -> impl Iterator<Item = (Vertex, Kinds, HoldId)> + '_ {
         let operands = self.rules.rules[rule].operands.iter();
-        operands.map(|operand| (operand.variable, operand.role, operand.hold))
+        operands.map(|operand| (operand.vertex, operand.role, operand.hold))
     }
 
     /// What the deferred rule `rule` awaits, if it awaits something. The
-    /// variable is the one it was when the rule came to await it.
+    /// vertex is the one it was when the rule came to await it.
     pub fn awaits(&self, rule: RuleId) -> Option<Awaited> {
         self.rules.rules[rule].awaits
     }
@@ -266,9 +262,9 @@ where
         &self.rules.rules[rule].answered
     }
 
-    /// The kinds of what rules that failed would have brought to `variable`.
-    pub fn failed(&self, variable: Var) -> Kinds {
-        self.failed[self.states.named(variable)]
+    /// The kinds of what rules that failed would have brought to `vertex`.
+    pub fn failed(&self, vertex: Vertex) -> Kinds {
+        self.failed[self.states.named(vertex)]
     }
 }
 

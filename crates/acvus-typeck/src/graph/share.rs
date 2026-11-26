@@ -1,35 +1,35 @@
-//! The shared category of variables that must have one category.
+//! The shared category of vertices that must have one category.
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value.
+//! - A *vertex* is a place for one value.
 //! - A *category* is what the domain gives for a value.
-//! - Every variable has a *shared category*. It is *unknown* until it
+//! - Every vertex has a *shared category*. It is *unknown* until it
 //!   becomes *known*, and it becomes known at most once. A known shared
-//!   category is one category; or *absent*: the variable is known to share
+//!   category is one category; or *absent*: the vertex is known to share
 //!   a category with nothing that has one; or *failed*: it is absent, and
 //!   something that could have given it a category failed. A shared
 //!   category that is absent or failed is *closed*.
-//! - Two variables *share one cell* when their shared categories are kept as
+//! - Two vertices *share one cell* when their shared categories are kept as
 //!   one: both are unknown, or both are known and the same, now and after
 //!   every later operation.
-//! - A *waiter* waits for the shared category of a variable from when it is
+//! - A *waiter* waits for the shared category of a vertex from when it is
 //!   registered, while that shared category is unknown, until it becomes
 //!   known.
 //!
 //! # Operations
 //!
-//! - `share` is told that two variables must have one category, with the
+//! - `share` is told that two vertices must have one category, with the
 //!   *origin* of what says so.
-//! - `sharers` lists the variables that share one cell with a variable, and
+//! - `sharers` lists the vertices that share one cell with a vertex, and
 //!   `cell` gives the key their cell is kept under.
-//! - `close` makes the shared category of a variable, which is unknown,
+//! - `close` makes the shared category of a vertex, which is unknown,
 //!   known to be absent or to have failed, as it is told. It does not
 //!   decide which, nor that it is either: the caller does.
 //!
 //! # What holds
 //!
-//! After `share` of two variables, exactly one of the following is true.
+//! After `share` of two vertices, exactly one of the following is true.
 //!
 //! 1. The two share one cell. If the shared category of one of them was
 //!    known and the other's was not, the other's is now known and is the
@@ -45,65 +45,65 @@
 //! `share` answers `Clash` in the third case and `One` in the other two.
 //! `share` never changes a shared category that is known.
 //!
-//! `sharers` of a variable yields every variable that shares one cell with
-//! it, that variable among them, each exactly once, and yields no other.
-//! `cell` gives the same key for two variables exactly when they share one
+//! `sharers` of a vertex yields every vertex that shares one cell with
+//! it, that vertex among them, each exactly once, and yields no other.
+//! `cell` gives the same key for two vertices exactly when they share one
 //! cell.
 //!
-//! After `close` of a variable, the shared category of every variable that
+//! After `close` of a vertex, the shared category of every vertex that
 //! shares one cell with it is known to be what `close` was told, and every
 //! waiter that waited for it was put, once, among those woken. Nothing else
 //! changed.
 //!
 //! # How it is held
 //!
-//! The variables that share one cell form a chain. The variable under whose
+//! The vertices that share one cell form a chain. The vertex under whose
 //! key the cell is kept has the first and the last of the chain, and every
-//! variable has the one after it. When two cells become one, the chain of
+//! vertex has the one after it. When two cells become one, the chain of
 //! the one is joined to the end of the chain of the other.
 //!
 //! # Panics
 //!
-//! `close` is given a variable whose shared category is known.
+//! `close` is given a vertex whose shared category is known.
 //!
-//! `share` panics when the shared category of either variable is closed. It was
-//! made known as absent because nothing could say any more that the variable
+//! `share` panics when the shared category of either vertex is closed. It was
+//! made known as absent because nothing could say any more that the vertex
 //! must share a category with another; `share` being told so shows that to
 //! have been wrong.
 
 use crate::domain::Domain;
-use crate::graph::store::{Cause, Shared, Store, Var};
+use crate::graph::store::{Cause, Shared, Store, Vertex};
 use acvus_utils::{LocalFactory, LocalVec};
 
-/// For every variable, its place in the chain of the variables it shares
+/// For every vertex, its place in the chain of the vertices it shares
 /// one cell with.
 pub struct Sharers {
-    /// The variable after this one in its chain.
-    next: LocalVec<Var, Option<Var>>,
-    /// The first and the last of the chain, kept at the variable under whose
+    /// The vertex after this one in its chain.
+    next: LocalVec<Vertex, Option<Vertex>>,
+    /// The first and the last of the chain, kept at the vertex under whose
     /// key the cell is kept.
-    ends: LocalVec<Var, (Var, Var)>,
+    ends: LocalVec<Vertex, (Vertex, Vertex)>,
 }
 
 impl Sharers {
     pub(super) fn new() -> Self {
         Self {
-            next: LocalFactory::new().build_vec(|| unreachable!("no variable was made")),
-            ends: LocalFactory::new().build_vec(|| unreachable!("no variable was made")),
+            next: LocalFactory::new().build_vec(|| unreachable!("no vertex was made")),
+            ends: LocalFactory::new().build_vec(|| unreachable!("no vertex was made")),
         }
     }
 
-    /// Issues the key of a new variable, alone in its chain.
-    pub(super) fn fresh(&mut self) -> Var {
-        let variable = self.next.push(None);
-        let ends = self.ends.push((variable, variable));
-        assert!(ends == variable, "a variable has one key in its chain");
-        variable
+    /// Issues the key of a new vertex, alone in its chain.
+    pub(super) fn fresh(&mut self) -> Vertex {
+        let vertex = self.next.push(None);
+        let ends = self.ends.push((vertex, vertex));
+        assert!(ends == vertex, "a vertex has one key in its chain");
+        vertex
     }
 
     /// Joins the chain kept at `absorbed` to the end of the chain kept at
     /// `kept`.
-    fn join(&mut self, kept: Var, absorbed: Var) {
+    fn join(&mut self, kept: Vertex, absorbed: Vertex) {
         let (first, last) = self.ends[absorbed];
         let (_, kept_last) = self.ends[kept];
         self.next[kept_last] = Some(first);
@@ -118,7 +118,7 @@ pub enum Closed {
     Failed,
 }
 
-/// Whether two variables told to have one category can.
+/// Whether two vertices told to have one category can.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sharing {
     One,
@@ -134,14 +134,14 @@ where
     ///
     /// # Panics
     /// The shared category of `left` or of `right` is known to be absent.
-    pub fn share(&mut self, left: Var, right: Var, origin: D::Origin) -> Sharing {
+    pub fn share(&mut self, left: Vertex, right: Vertex, origin: D::Origin) -> Sharing {
         if self.shared.named(left) == self.shared.named(right) {
             return Sharing::One;
         }
         let known = |shared: Option<&Shared<D::Category>>| match shared {
             Some(Shared::Has(category)) => Some(category.clone()),
             Some(Shared::Absent | Shared::Failed) => {
-                panic!("a variable whose shared category is closed shares a category with none")
+                panic!("a vertex whose shared category is closed shares a category with none")
             }
             None => None,
         };
@@ -162,32 +162,32 @@ where
         Sharing::One
     }
 
-    /// The key the cell of `variable` is kept under.
-    pub fn cell(&self, variable: Var) -> Var {
-        self.shared.named(variable)
+    /// The key the cell of `vertex` is kept under.
+    pub fn cell(&self, vertex: Vertex) -> Vertex {
+        self.shared.named(vertex)
     }
 
-    /// Makes the unknown shared category of `variable` known to be absent,
+    /// Makes the unknown shared category of `vertex` known to be absent,
     /// or to have failed, as `closed` says.
     ///
     /// # Panics
-    /// The shared category of `variable` is known.
-    pub fn close(&mut self, variable: Var, closed: Closed) {
+    /// The shared category of `vertex` is known.
+    pub fn close(&mut self, vertex: Vertex, closed: Closed) {
         assert!(
-            self.shared.get(variable).is_none(),
+            self.shared.get(vertex).is_none(),
             "only an unknown shared category is closed"
         );
         let shared = match closed {
             Closed::Absent => Shared::Absent,
             Closed::Failed => Shared::Failed,
         };
-        let woken = self.shared.set(variable, shared);
+        let woken = self.shared.set(vertex, shared);
         self.woken.extend(woken);
     }
 
-    /// The variables that share one cell with `variable`.
-    pub fn sharers(&self, variable: Var) -> impl Iterator<Item = Var> + '_ {
-        let (first, _) = self.sharers.ends[self.shared.named(variable)];
+    /// The vertices that share one cell with `vertex`.
+    pub fn sharers(&self, vertex: Vertex) -> impl Iterator<Item = Vertex> + '_ {
+        let (first, _) = self.sharers.ends[self.shared.named(vertex)];
         std::iter::successors(Some(first), |&at| self.sharers.next[at])
     }
 }
@@ -195,7 +195,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::domain::Values;
-    use crate::graph::store::{BondId, Shared, Store, Var, Waiter};
+    use crate::graph::store::{BondId, Shared, Store, Vertex, Waiter};
     use crate::graph::toy::{Category, Mode, Toy, Value};
     use crate::sample::Sample;
     use acvus_utils::LocalIdOps;
@@ -223,19 +223,19 @@ mod tests {
             let mut sample = Sample::new(seed);
             let toy = Toy;
             let mut store = Store::<Toy>::new();
-            let mut variables: Vec<Var> = Vec::new();
+            let mut vertices: Vec<Vertex> = Vec::new();
             let mut group_of: Vec<usize> = Vec::new();
             let mut groups: Vec<Group> = Vec::new();
             let mut clashes: Vec<u32> = Vec::new();
             for step in 0..60u32 {
                 let choice = sample.below(10);
-                if variables.is_empty() || choice <= 2 {
-                    variables.push(store.open(0));
+                if vertices.is_empty() || choice <= 2 {
+                    vertices.push(store.open(0));
                     group_of.push(groups.len());
                     groups.push(Group::default());
                 } else if choice <= 4 {
                     let value = VALUES[sample.below(VALUES.len())];
-                    variables.push(store.born(&toy, value, Vec::new()));
+                    vertices.push(store.born(&toy, value, Vec::new()));
                     group_of.push(groups.len());
                     groups.push(Group {
                         category: Some(toy.category(&value)),
@@ -243,15 +243,15 @@ mod tests {
                     });
                 } else if choice == 5 {
                     // A waiter is registered where the shared category is unknown.
-                    let at = sample.below(variables.len());
+                    let at = sample.below(vertices.len());
                     let waiter = Waiter::Bond(BondId::from_raw(0));
-                    if store.shared.wait(variables[at], waiter).is_none() {
+                    if store.shared.wait(vertices[at], waiter).is_none() {
                         groups[group_of[at]].waiting += 1;
                     }
                 } else {
                     let (left, right) =
-                        (sample.below(variables.len()), sample.below(variables.len()));
-                    store.share(variables[left], variables[right], step);
+                        (sample.below(vertices.len()), sample.below(vertices.len()));
+                    store.share(vertices[left], vertices[right], step);
                     let (into, from) = (group_of[left], group_of[right]);
                     let mut woken = 0;
                     if into != from {
@@ -284,15 +284,16 @@ mod tests {
                     }
                     assert_eq!(store.take_woken().len(), woken, "seed {seed}");
                 }
-                for (at, &variable) in variables.iter().enumerate() {
-                    let mut listed: Vec<usize> = store.sharers(variable).map(Var::to_raw).collect();
+                for (at, &vertex) in vertices.iter().enumerate() {
+                    let mut listed: Vec<usize> =
+                        store.sharers(vertex).map(Vertex::to_raw).collect();
                     listed.sort_unstable();
-                    let together: Vec<usize> = (0..variables.len())
+                    let together: Vec<usize> = (0..vertices.len())
                         .filter(|&other| group_of[other] == group_of[at])
                         .collect();
                     assert_eq!(listed, together, "seed {seed}");
                     let expected = groups[group_of[at]].category.map(Shared::Has);
-                    assert_eq!(store.shared(variable), expected.as_ref(), "seed {seed}");
+                    assert_eq!(store.shared(vertex), expected.as_ref(), "seed {seed}");
                 }
                 let told: Vec<u32> = store.refusals.iter().map(|met| met.origins[0]).collect();
                 assert_eq!(told, clashes, "seed {seed}");
@@ -302,9 +303,9 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "a variable whose shared category is closed shares a category with none"
+        expected = "a vertex whose shared category is closed shares a category with none"
     )]
-    fn a_variable_known_to_share_with_none_is_not_made_to_share() {
+    fn a_vertex_known_to_share_with_none_is_not_made_to_share() {
         let mut store = Store::<Toy>::new();
         let (absent, other) = (store.open(0), store.open(0));
         store.shared.set(absent, Shared::Absent);
@@ -321,9 +322,9 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "a variable whose shared category is closed shares a category with none"
+        expected = "a vertex whose shared category is closed shares a category with none"
     )]
-    fn a_variable_whose_shared_category_failed_is_not_made_to_share() {
+    fn a_vertex_whose_shared_category_failed_is_not_made_to_share() {
         let mut store = Store::<Toy>::new();
         let (failed, other) = (store.open(0), store.open(0));
         store.close(failed, super::Closed::Failed);

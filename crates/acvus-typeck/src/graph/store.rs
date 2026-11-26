@@ -1,60 +1,60 @@
-//! The records kept for every variable, and the making of a variable.
+//! The records kept for every vertex, and the making of a vertex.
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It is a key of
-//!   the type `Var`.
+//! - A *vertex* is a place for one value. It is a key of
+//!   the type `Vertex`.
 //! - An *entry* is a value as it was recorded, under a key of the type
 //!   `EntryId`.
-//! - The *outcome* of a variable is either the entry of the value it has taken, or that
-//!   it was refused. A variable that has an outcome is *settled*; a variable
+//! - The *outcome* of a vertex is either the entry of the value it has taken, or that
+//!   it was refused. A vertex that has an outcome is *settled*; a vertex
 //!   that has none is *open*, and has *contents*: what the domain gave
-//!   for the variables that have become one with it.
-//! - A *bond* between two variables is a relation from one to the other that
+//!   for the vertices that have become one with it.
+//! - A *bond* between two vertices is a relation from one to the other that
 //!   carries a label, or the two being the same. A bond is recorded under a
 //!   key of the type `BondId`, with the *origin* it was recorded with. Its
 //!   *life* says how far it has come: it is *recorded*; or a hold was placed
 //!   for it; or it was handed down; or it was dropped.
-//! - The *shared category* of a variable is, once it is known, a category,
+//! - The *shared category* of a vertex is, once it is known, a category,
 //!   or that there is none, or that there is none because what could have
 //!   given it one failed.
 //! - A *refusal* is the *cause* for which something is not accepted, with
 //!   the origins of what was recorded that led to it. A cause is what the
 //!   domain answered, or one of three things found without asking it: two
-//!   categories where there must be one; a variable that would be a part of
-//!   itself; variables and rules none of which can go on before another of
+//!   categories where there must be one; a vertex that would be a part of
+//!   itself; vertices and rules none of which can go on before another of
 //!   them does.
-//! - For every variable this module keeps seven *records*: the block of
-//!   variables it is one with; its state; the bonds it is an end of; the
+//! - For every vertex this module keeps seven *records*: the block of
+//!   vertices it is one with; its state; the bonds it is an end of; the
 //!   kinds of what may still be brought to it; its shared category, once
 //!   known; its outcome, once it has one, together with those who wait for
 //!   it; and the kinds of what rules that failed would have brought to it.
 //!
 //! # Operations
 //!
-//! - `new` makes the records, with no variable in them.
-//! - `open` makes an open variable with one content.
-//! - `settled` makes a variable that is settled from the start, with an
+//! - `new` makes the records, with no vertex in them.
+//! - `open` makes an open vertex with one content.
+//! - `settled` makes a vertex that is settled from the start, with an
 //!   outcome and a shared category it is given.
 //! - `take_woken` gives, and forgets, those who waited for an outcome or a
 //!   shared category that has become known since it was last called.
 //! - `take_refusals` gives, and forgets, the refusals met while recording
 //!   since it was last called; `refused` adds one to them.
 //! - `take_sames` gives, and forgets, the bonds of being the same recorded
-//!   between two open variables since it was last called.
-//! - `take_touched` gives, and forgets, variables about which something
+//!   between two open vertices since it was last called.
+//! - `take_touched` gives, and forgets, vertices about which something
 //!   changed since it was last called. It is a hint: it may leave out a
-//!   variable about which something changed.
-//! - The remaining operations read one record of a variable.
+//!   vertex about which something changed.
+//! - The remaining operations read one record of a vertex.
 //!
 //! # What holds
 //!
-//! 1. Every record has every variable under the same key.
-//! 2. A variable made by `open` is open with the one content it was made with,
+//! 1. Every record has every vertex under the same key.
+//! 2. A vertex made by `open` is open with the one content it was made with,
 //!    is alone in its block, is an end of no bond, has nothing that may
 //!    still be brought to it, has no shared category known, and has no
 //!    outcome.
-//! 3. A variable made by `settled` is settled with the outcome it was made
+//! 3. A vertex made by `settled` is settled with the outcome it was made
 //!    with, and its shared category is known and is the one it was made
 //!    with. It is alone in its block, is an end of no bond, and has nothing
 //!    that may still be brought to it.
@@ -62,7 +62,7 @@
 //! # Panics
 //!
 //! `new` panics when the natures the domain declares for its kinds fail
-//! what is checked of them. Making a variable panics when a record issues,
+//! what is checked of them. Making a vertex panics when a record issues,
 //! for it, a key other than the one the other records issue.
 
 use crate::declared;
@@ -78,20 +78,20 @@ use crate::structure::relations::Relations;
 use crate::structure::states::{State, States};
 use acvus_utils::{LocalFactory, LocalVec};
 
-acvus_utils::declare_local_id!(pub Var);
+acvus_utils::declare_local_id!(pub Vertex);
 acvus_utils::declare_local_id!(pub EntryId);
 acvus_utils::declare_local_id!(pub BondId);
 acvus_utils::declare_local_id!(pub HoldId);
 acvus_utils::declare_local_id!(pub RuleId);
 
-/// What a settled variable is settled as.
+/// What a settled vertex is settled as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Value(EntryId),
     Refused,
 }
 
-/// The shared category of a variable, once it is known.
+/// The shared category of a vertex, once it is known.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Shared<C> {
     /// It is this category.
@@ -129,9 +129,9 @@ pub enum Cause<R, C> {
     /// The two ends of a bond that shares a category have these two
     /// categories.
     Clash(C, C),
-    /// A variable would be a part of itself.
+    /// A vertex would be a part of itself.
     Endless,
-    /// None of some variables and rules can go on before another of them
+    /// None of some vertices and rules can go on before another of them
     /// does.
     Deadlock,
 }
@@ -149,7 +149,7 @@ where
     pub cause: CauseOf<D>,
 }
 
-/// One who waits for a variable to have an outcome or a shared category.
+/// One who waits for a vertex to have an outcome or a shared category.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Waiter {
     Bond(BondId),
@@ -160,19 +160,19 @@ pub struct Store<D>
 where
     D: Domain,
 {
-    pub(super) blocks: Partition<Var>,
-    pub(super) states: States<Var, Vec<D::Content>, Outcome>,
-    pub(super) bonds: Relations<Var, BondId, Recorded<D>>,
+    pub(super) blocks: Partition<Vertex>,
+    pub(super) states: States<Vertex, Vec<D::Content>, Outcome>,
+    pub(super) bonds: Relations<Vertex, BondId, Recorded<D>>,
     pub(super) lives: LocalVec<BondId, Life>,
-    pub(super) pending: Pending<Var, HoldId>,
-    pub(super) shared: Once<Var, Shared<D::Category>, Waiter>,
+    pub(super) pending: Pending<Vertex, HoldId>,
+    pub(super) shared: Once<Vertex, Shared<D::Category>, Waiter>,
     pub(super) sharers: Sharers,
-    pub(super) outcomes: Once<Var, Outcome, Waiter>,
+    pub(super) outcomes: Once<Vertex, Outcome, Waiter>,
     pub(super) parts: Parts<D>,
     pub(super) rules: Rules<D>,
-    /// For every variable, the kinds of what rules that failed would have
+    /// For every vertex, the kinds of what rules that failed would have
     /// brought to it.
-    pub(super) failed: LocalVec<Var, Kinds>,
+    pub(super) failed: LocalVec<Vertex, Kinds>,
     /// The firing that is under way, if one is.
     pub(super) firing: Option<Firing>,
     /// The refusals met while recording, in the order they were met, until
@@ -182,11 +182,11 @@ where
     /// order they were given back, until they are taken.
     pub(super) woken: Vec<Waiter>,
     /// The bonds of being the same that were recorded between two open
-    /// variables, until they are taken.
+    /// vertices, until they are taken.
     pub(super) sames: Vec<BondId>,
-    /// Variables about which something changed since they were last taken.
-    /// A hint: a variable about which something changed may be missing.
-    pub(super) touched: Vec<Var>,
+    /// Vertices about which something changed since they were last taken.
+    /// A hint: a vertex about which something changed may be missing.
+    pub(super) touched: Vec<Vertex>,
     /// The bonds whose two ends have taken values and that are yet to be
     /// handed down, each with the hold that was placed for it.
     pub(super) to_hand_down: Vec<(BondId, Option<HoldId>)>,
@@ -220,7 +220,7 @@ where
             outcomes: Once::new(),
             parts: Parts::new(),
             rules: Rules::new(),
-            failed: LocalFactory::new().build_vec(|| unreachable!("no variable was made")),
+            failed: LocalFactory::new().build_vec(|| unreachable!("no vertex was made")),
             firing: None,
             refusals: Vec::new(),
             woken: Vec::new(),
@@ -231,8 +231,8 @@ where
     }
 
     /// Issues, in every record but the state, the key the state issued for a
-    /// new variable.
-    fn issue(&mut self, variable: Var) {
+    /// new vertex.
+    fn issue(&mut self, vertex: Vertex) {
         let issued = [
             self.blocks.fresh(),
             self.bonds.fresh(),
@@ -243,57 +243,57 @@ where
             self.failed.push(Kinds::NONE),
         ];
         assert!(
-            issued.iter().all(|&key| key == variable),
-            "every record has a variable under the same key"
+            issued.iter().all(|&key| key == vertex),
+            "every record has a vertex under the same key"
         );
     }
 
-    /// Makes an open variable with the one content `content`.
-    pub fn open(&mut self, content: D::Content) -> Var {
-        let variable = self.states.open(vec![content]);
-        self.issue(variable);
-        variable
+    /// Makes an open vertex with the one content `content`.
+    pub fn open(&mut self, content: D::Content) -> Vertex {
+        let vertex = self.states.open(vec![content]);
+        self.issue(vertex);
+        vertex
     }
 
-    /// Makes a variable that is settled with `outcome` and whose shared
+    /// Makes a vertex that is settled with `outcome` and whose shared
     /// category is known to be `shared`.
-    pub(super) fn settled(&mut self, outcome: Outcome, shared: Shared<D::Category>) -> Var {
-        let variable = self.states.settled(outcome);
-        self.issue(variable);
-        // A variable just made has no waiter, so setting gives back none.
-        self.shared.set(variable, shared);
-        self.outcomes.set(variable, outcome);
-        variable
+    pub(super) fn settled(&mut self, outcome: Outcome, shared: Shared<D::Category>) -> Vertex {
+        let vertex = self.states.settled(outcome);
+        self.issue(vertex);
+        // A vertex just made has no waiter, so setting gives back none.
+        self.shared.set(vertex, shared);
+        self.outcomes.set(vertex, outcome);
+        vertex
     }
 
-    /// The state of `variable`: its contents while it is open, its outcome
+    /// The state of `vertex`: its contents while it is open, its outcome
     /// once it is settled.
-    pub fn state(&self, variable: Var) -> State<&[D::Content], Outcome> {
-        match self.states.get(variable) {
+    pub fn state(&self, vertex: Vertex) -> State<&[D::Content], Outcome> {
+        match self.states.get(vertex) {
             State::Open(contents) => State::Open(contents.as_slice()),
             State::Settled(&outcome) => State::Settled(outcome),
         }
     }
 
-    /// The outcome of `variable`, once it has one.
-    pub fn outcome(&self, variable: Var) -> Option<Outcome> {
-        self.outcomes.get(variable).copied()
+    /// The outcome of `vertex`, once it has one.
+    pub fn outcome(&self, vertex: Vertex) -> Option<Outcome> {
+        self.outcomes.get(vertex).copied()
     }
 
-    /// The shared category of `variable`, once it is known.
-    pub fn shared(&self, variable: Var) -> Option<&Shared<D::Category>> {
-        self.shared.get(variable)
+    /// The shared category of `vertex`, once it is known.
+    pub fn shared(&self, vertex: Vertex) -> Option<&Shared<D::Category>> {
+        self.shared.get(vertex)
     }
 
-    /// The kinds of what may still be brought to `variable`.
-    pub fn pending(&self, variable: Var) -> Kinds {
-        self.pending.of(variable)
+    /// The kinds of what may still be brought to `vertex`.
+    pub fn pending(&self, vertex: Vertex) -> Kinds {
+        self.pending.of(vertex)
     }
 
-    /// The variable that stands, in every record, for the block `variable`
+    /// The vertex that stands, in every record, for the block `vertex`
     /// is in.
-    pub fn block(&mut self, variable: Var) -> Var {
-        self.blocks.representative(variable)
+    pub fn block(&mut self, vertex: Vertex) -> Vertex {
+        self.blocks.representative(vertex)
     }
 
     /// Takes those who waited for something that has become known since
@@ -312,26 +312,26 @@ where
         self.refusals.push(Refused { origins, cause });
     }
 
-    /// The key every record keeps `variable` under. It is the variable that
+    /// The key every record keeps `vertex` under. It is the vertex that
     /// stands for its block.
-    pub fn named(&self, variable: Var) -> Var {
-        self.states.named(variable)
+    pub fn named(&self, vertex: Vertex) -> Vertex {
+        self.states.named(vertex)
     }
 
     /// Takes the bonds of being the same that were recorded between two open
-    /// variables since they were last taken.
+    /// vertices since they were last taken.
     pub fn take_sames(&mut self) -> Vec<BondId> {
         std::mem::take(&mut self.sames)
     }
 
-    /// Takes the variables about which something changed since they were
+    /// Takes the vertices about which something changed since they were
     /// last taken. Some may be missing.
-    pub fn take_touched(&mut self) -> Vec<Var> {
+    pub fn take_touched(&mut self) -> Vec<Vertex> {
         std::mem::take(&mut self.touched)
     }
 
-    /// How many variables were made. Their keys have the indices below it.
-    pub fn variable_count(&self) -> usize {
+    /// How many vertices were made. Their keys have the indices below it.
+    pub fn vertex_count(&self) -> usize {
         self.blocks.len()
     }
 
@@ -340,23 +340,23 @@ where
         self.lives.len()
     }
 
-    /// The bonds an end of which `variable` holds, each with which end: every
-    /// bond recorded at it or at a variable that has become one with it.
+    /// The bonds an end of which `vertex` holds, each with which end: every
+    /// bond recorded at it or at a vertex that has become one with it.
     pub fn bonds_of(
         &self,
-        variable: Var,
+        vertex: Vertex,
     ) -> impl Iterator<Item = (BondId, crate::domain::End)> + '_ {
-        let variable = self.named(variable);
-        let outgoing = self.bonds.outgoing(variable);
-        let incoming = self.bonds.incoming(variable);
+        let vertex = self.named(vertex);
+        let outgoing = self.bonds.outgoing(vertex);
+        let incoming = self.bonds.incoming(vertex);
         outgoing
             .map(|bond| (bond, crate::domain::End::Source))
             .chain(incoming.map(|bond| (bond, crate::domain::End::Target)))
     }
 
-    /// The two variables `bond` was recorded between: for a relation, its
+    /// The two vertices `bond` was recorded between: for a relation, its
     /// source and then its target.
-    pub fn ends(&self, bond: BondId) -> (Var, Var) {
+    pub fn ends(&self, bond: BondId) -> (Vertex, Vertex) {
         let relation = self.bonds.get(bond);
         (relation.source, relation.target)
     }
@@ -381,14 +381,14 @@ mod tests {
     use acvus_utils::LocalIdOps;
 
     #[test]
-    fn an_open_variable_has_its_content_and_nothing_else() {
+    fn an_open_vertex_has_its_content_and_nothing_else() {
         let mut store = Store::<Toy>::new();
-        let variable = store.open(7);
-        assert_eq!(variable.to_raw(), 0);
-        assert_eq!(store.state(variable), State::Open(&[7][..]));
-        assert_eq!(store.outcome(variable), None);
-        assert_eq!(store.shared(variable), None);
-        assert_eq!(store.pending(variable), Kinds::NONE);
-        assert_eq!(store.block(variable), variable);
+        let vertex = store.open(7);
+        assert_eq!(vertex.to_raw(), 0);
+        assert_eq!(store.state(vertex), State::Open(&[7][..]));
+        assert_eq!(store.outcome(vertex), None);
+        assert_eq!(store.shared(vertex), None);
+        assert_eq!(store.pending(vertex), Kinds::NONE);
+        assert_eq!(store.block(vertex), vertex);
     }
 }

@@ -1,13 +1,13 @@
-//! What may still be recorded at a variable.
+//! What may still be recorded at a vertex.
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It can have
-//!   *taken a value*; a value has *parts*, each a variable.
+//! - A *vertex* is a place for one value. It can have
+//!   *taken a value*; a value has *parts*, each a vertex.
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
-//!   *bond* between two variables, its *ends*, *brings* a kind set to each,
+//!   *bond* between two vertices, its *ends*, *brings* a kind set to each,
 //!   and is *recorded at* each.
-//! - A *hold* is placed on one variable with one kind set, and is live until
+//! - A *hold* is placed on one vertex with one kind set, and is live until
 //!   it is released. Holds are placed for two things. For a rule that is
 //!   deferred or firing there is a live hold on each of its operands, with
 //!   the role of the rule there. For a bond exactly one end of which has
@@ -16,12 +16,12 @@
 //! - A *table* gives a kind set for every kind, and the *image* of a kind
 //!   set under it is the union of what it gives for its kinds. Every part
 //!   has the table the domain gave for its value and its position.
-//! - The kinds *pending* at a variable are the kinds of the live holds on
+//! - The kinds *pending* at a vertex are the kinds of the live holds on
 //!   it, together with, where it is a part, the image under its table of
-//!   the kinds pending at the variable it is a part of.
-//! - The kinds *due* at a variable are the kinds of the live holds placed on
+//!   the kinds pending at the vertex it is a part of.
+//! - The kinds *due* at a vertex are the kinds of the live holds placed on
 //!   it for rules, together with, where it is a part, the image under its
-//!   table of the kinds pending at the variable it is a part of.
+//!   table of the kinds pending at the vertex it is a part of.
 //!
 //! # Why the two differ
 //!
@@ -29,44 +29,44 @@
 //! the parts of that value have pending what the bond will bring them when
 //! it is handed down. Of the value itself it says nothing: the bond is
 //! recorded at it already and will not be recorded at it again. The pending
-//! kinds of the value count that hold; its due kinds do not. At a variable
+//! kinds of the value count that hold; its due kinds do not. At a vertex
 //! that has not taken a value there is no such hold, and the two are the
 //! same.
 //!
 //! # Operation
 //!
-//! `due` computes the kinds due at every variable.
+//! `due` computes the kinds due at every vertex.
 //!
 //! # What holds
 //!
-//! 1. `of` of what `due` returns gives, for a variable, the kinds that were
-//!    due at it when `due` was called. Two variables that had become one
-//!    variable have the same.
+//! 1. `of` of what `due` returns gives, for a vertex, the kinds that were
+//!    due at it when `due` was called. Two vertices that had become one
+//!    vertex have the same.
 //! 2. `due` changes nothing.
 //!
 //! # Panics
 //!
-//! For some variable, the kinds pending at it are not the kinds due at it
+//! For some vertex, the kinds pending at it are not the kinds due at it
 //! together with the kinds of the holds placed on it for bonds; or a bond
 //! for which a hold is placed does not have exactly one end that has taken
 //! a value.
 
 use crate::domain::{Domain, End};
 use crate::graph::rule::Stage;
-use crate::graph::store::{BondId, Life, Outcome, RuleId, Store, Var};
+use crate::graph::store::{BondId, Life, Outcome, RuleId, Store, Vertex};
 use crate::structure::pending::Kinds;
 use acvus_utils::LocalIdOps;
 
-/// The kinds due at every variable, as they were when `due` was called.
+/// The kinds due at every vertex, as they were when `due` was called.
 pub struct Due {
-    /// By the index of the variable.
+    /// By the index of the vertex.
     kinds: Vec<Kinds>,
 }
 
 impl Due {
-    /// The kinds that were due at `variable`.
-    pub fn of(&self, variable: Var) -> Kinds {
-        self.kinds[variable.to_raw()]
+    /// The kinds that were due at `vertex`.
+    pub fn of(&self, vertex: Vertex) -> Kinds {
+        self.kinds[vertex.to_raw()]
     }
 }
 
@@ -74,13 +74,13 @@ impl<D> Store<D>
 where
     D: Domain,
 {
-    /// The kinds due at every variable.
+    /// The kinds due at every vertex.
     ///
     /// # Panics
-    /// The kinds pending at a variable are not those due at it together
+    /// The kinds pending at a vertex are not those due at it together
     /// with those of the holds placed on it for bonds.
     pub fn due(&self) -> Due {
-        let count = self.variable_count();
+        let count = self.vertex_count();
         let mut due = vec![Kinds::NONE; count];
         for index in 0..self.rule_count() {
             let rule = RuleId::from_raw(index);
@@ -114,17 +114,17 @@ where
         }
 
         for index in 0..count {
-            let variable = Var::from_raw(index);
-            let named = self.named(variable);
-            if named == variable {
+            let vertex = Vertex::from_raw(index);
+            let named = self.named(vertex);
+            if named == vertex {
                 assert!(
-                    self.pending(variable) == due[index].with(for_bonds[index]),
-                    "what is pending at a variable is what is due at it and what bonds hold at it"
+                    self.pending(vertex) == due[index].with(for_bonds[index]),
+                    "what is pending at a vertex is what is due at it and what bonds hold at it"
                 );
             }
         }
         for index in 0..count {
-            let named = self.named(Var::from_raw(index));
+            let named = self.named(Vertex::from_raw(index));
             due[index] = due[named.to_raw()];
         }
         Due { kinds: due }
@@ -140,18 +140,18 @@ mod tests {
     #[test]
     fn the_roles_of_the_rules_that_are_still_to_act_are_due() {
         let mut store = Store::<Toy>::new();
-        let (variable, other) = (store.open(0), store.open(0));
-        let first = store.defer(Idle(1), vec![(variable, LOWER), (other, CAST)]);
-        let second = store.defer(Idle(2), vec![(variable, UPPER)]);
-        assert_eq!(store.due().of(variable), LOWER.with(UPPER));
+        let (vertex, other) = (store.open(0), store.open(0));
+        let first = store.defer(Idle(1), vec![(vertex, LOWER), (other, CAST)]);
+        let second = store.defer(Idle(2), vec![(vertex, UPPER)]);
+        assert_eq!(store.due().of(vertex), LOWER.with(UPPER));
         assert_eq!(store.due().of(other), CAST);
         store.fail(first);
-        assert_eq!(store.due().of(variable), UPPER);
+        assert_eq!(store.due().of(vertex), UPPER);
         assert_eq!(store.due().of(other), Kinds::NONE);
         store.begin(second);
-        assert_eq!(store.due().of(variable), UPPER);
+        assert_eq!(store.due().of(vertex), UPPER);
         store.end();
-        assert_eq!(store.due().of(variable), Kinds::NONE);
+        assert_eq!(store.due().of(vertex), Kinds::NONE);
     }
 
     #[test]
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn two_variables_that_are_one_have_the_same_due() {
+    fn two_vertices_that_are_one_have_the_same_due() {
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.open(0), store.open(0));
         store.same(&Toy, left, right, 0);

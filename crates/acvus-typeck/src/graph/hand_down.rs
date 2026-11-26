@@ -3,9 +3,9 @@
 //!
 //! # Terms
 //!
-//! - A *value* is what a variable *takes*, apart from its parts. A value
-//!   has *parts*, each a variable, each at a *position*.
-//! - A *bond* between two variables, its *ends*, is a relation from one to
+//! - A *value* is what a vertex *takes*, apart from its parts. A value
+//!   has *parts*, each a vertex, each at a *position*.
+//! - A *bond* between two vertices, its *ends*, is a relation from one to
 //!   the other that carries a label, or the two being the same. A bond
 //!   *brings* a kind set to each of its ends, as the domain says.
 //! - A *table* gives a kind set for every kind. The domain gives, for a

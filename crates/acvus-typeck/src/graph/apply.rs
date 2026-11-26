@@ -2,22 +2,22 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It can have
-//!   *taken a value*; a value has *parts*, each a variable at a position.
-//! - A *rule* is kept with a list of variables, its *operands*, until it
+//! - A *vertex* is a place for one value. It can have
+//!   *taken a value*; a value has *parts*, each a vertex at a position.
+//! - A *rule* is kept with a list of vertices, its *operands*, until it
 //!   *fires*, which it does at most once. Its *firing* is the stretch from
 //!   when it begins to fire to when it has fired.
-//! - A *record* is one of: a new variable with a content; a new variable
-//!   that has taken a value, with named variables for parts; a relation
-//!   between two named variables; two named variables being the same; a
-//!   further rule with named variables for operands. The first two *make* a
-//!   variable.
-//! - A record *names* a variable by a start and a list of positions. The
+//! - A *record* is one of: a new vertex with a content; a new vertex
+//!   that has taken a value, with named vertices for parts; a relation
+//!   between two named vertices; two named vertices being the same; a
+//!   further rule with named vertices for operands. The first two *make* a
+//!   vertex.
+//! - A record *names* a vertex by a start and a list of positions. The
 //!   start is an operand of the rule that fires, by its index, or a
-//!   variable made by an earlier record of the same list, by how many
-//!   records that make a variable came before it. From the start, each
+//!   vertex made by an earlier record of the same list, by how many
+//!   records that make a vertex came before it. From the start, each
 //!   position in turn takes the part at that position of the value the
-//!   variable reached so far has taken.
+//!   vertex reached so far has taken.
 //!
 //! # Operation
 //!
@@ -28,7 +28,7 @@
 //! 1. The rule has fired: its firing began before the first record was
 //!    recorded and ended after the last.
 //! 2. Every record of the list was recorded once, in the order of the list,
-//!    by the operation that records that thing, with the variables it names
+//!    by the operation that records that thing, with the vertices it names
 //!    in place of their names. A part that a record names and that its value
 //!    has but that was not made yet is made.
 //! 3. Nothing else is changed.
@@ -39,18 +39,18 @@
 //! # Panics
 //!
 //! The rule is not deferred. A record names an operand the rule does not
-//! have, or a variable that no earlier record of the list made; or it takes
-//! a position from a variable that has not taken a value, or a position at
+//! have, or a vertex that no earlier record of the list made; or it takes
+//! a position from a vertex that has not taken a value, or a position at
 //! which the value has no part. And whatever the operations that record
 //! panic for.
 
 use crate::domain::{Domain, Named, Record, Start};
-use crate::graph::store::{Outcome, RuleId, Store, Var};
+use crate::graph::store::{Outcome, RuleId, Store, Vertex};
 
-/// The variables the records of one list can start from.
+/// The vertices the records of one list can start from.
 struct Starts {
-    operands: Vec<Var>,
-    made: Vec<Var>,
+    operands: Vec<Vertex>,
+    made: Vec<Vertex>,
 }
 
 impl<D> Store<D>
@@ -110,8 +110,8 @@ where
         self.end();
     }
 
-    /// The variable `named` names, given what the records can start from.
-    fn named_by(&mut self, domain: &D, starts: &Starts, named: &Named<D::Position>) -> Var {
+    /// The vertex `named` names, given what the records can start from.
+    fn named_by(&mut self, domain: &D, starts: &Starts, named: &Named<D::Position>) -> Vertex {
         let start = match named.start {
             Start::Operand(index) => starts.operands.get(index).copied(),
             Start::Made(index) => starts.made.get(index).copied(),
@@ -119,12 +119,12 @@ where
         let mut at = match (start, named.start) {
             (Some(start), _) => start,
             (None, Start::Operand(_)) => panic!("a record names an operand of the rule that fires"),
-            (None, Start::Made(_)) => panic!("a record names a variable an earlier record made"),
+            (None, Start::Made(_)) => panic!("a record names a vertex an earlier record made"),
         };
         for position in &named.path {
             assert!(
                 matches!(self.outcome(at), Some(Outcome::Value(_))),
-                "a record takes a position from a variable that has taken a value"
+                "a record takes a position from a vertex that has taken a value"
             );
             let part = self.part(domain, at, position.clone());
             at = part.expect("a record takes a position at which the value has a part");
@@ -137,7 +137,7 @@ where
 mod tests {
     use crate::domain::{Named, Record, Start};
     use crate::graph::rule::Stage;
-    use crate::graph::store::{BondId, Life, Outcome, RuleId, Store, Var};
+    use crate::graph::store::{BondId, Life, Outcome, RuleId, Store, Vertex};
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
     use crate::structure::states::State;
@@ -166,9 +166,9 @@ mod tests {
         }
     }
 
-    /// Two open variables and a rule with the roles `UPPER` at the first and
+    /// Two open vertices and a rule with the roles `UPPER` at the first and
     /// `LOWER` and `SAME` at the second.
-    fn two_operands() -> (Store<Toy>, Var, Var, RuleId) {
+    fn two_operands() -> (Store<Toy>, Vertex, Vertex, RuleId) {
         let mut store = Store::<Toy>::new();
         let (first, second) = (store.open(0), store.open(0));
         let rule = store.defer(Idle(1), vec![(first, UPPER), (second, LOWER.with(SAME))]);
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn every_record_is_recorded_in_one_firing_with_what_it_names() {
         let (mut store, first, second, rule) = two_operands();
-        let before = (store.variable_count(), store.bond_count());
+        let before = (store.vertex_count(), store.bond_count());
         store.apply(
             &Toy,
             rule,
@@ -201,9 +201,9 @@ mod tests {
             ],
         );
         assert_eq!(store.stage(rule), Stage::Done);
-        assert_eq!(store.variable_count(), before.0 + 2);
+        assert_eq!(store.vertex_count(), before.0 + 2);
         assert_eq!(store.bond_count(), before.1 + 2);
-        let (opened, born) = (Var::from_raw(before.0), Var::from_raw(before.0 + 1));
+        let (opened, born) = (Vertex::from_raw(before.0), Vertex::from_raw(before.0 + 1));
         assert_eq!(store.state(opened), State::Open(&[5][..]));
         let Some(Outcome::Value(entry)) = store.outcome(born) else {
             panic!("the second record made a value");
@@ -221,9 +221,9 @@ mod tests {
         let further = RuleId::from_raw(1);
         assert_eq!(store.stage(further), Stage::Deferred);
         assert_eq!(*store.handed_over(further), Idle(2));
-        let operands: Vec<(Var, Kinds)> = store
+        let operands: Vec<(Vertex, Kinds)> = store
             .operands(further)
-            .map(|(variable, role, _)| (variable, role))
+            .map(|(vertex, role, _)| (vertex, role))
             .collect();
         assert_eq!(operands, [(opened, SAME), (first, UPPER)]);
         // What is still pending at the second operand is what the relation
@@ -244,7 +244,7 @@ mod tests {
             vec![relate(operand(0, &[1, 0]), operand(1, &[]))],
         );
         let Some(Outcome::Value(entry)) = store.outcome(inner) else {
-            panic!("the inner variable was born a value");
+            panic!("the inner vertex was born a value");
         };
         let [(0, part)] = *store.parts_of(entry) else {
             panic!("the part the record named was made");
@@ -270,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a record names a variable an earlier record made")]
+    #[should_panic(expected = "a record names a vertex an earlier record made")]
     fn a_record_does_not_name_what_a_later_record_makes() {
         let (mut store, _, _, rule) = two_operands();
         let records = vec![relate(made(0), operand(1, &[])), Record::Open(0)];
@@ -278,8 +278,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a record takes a position from a variable that has taken a value")]
-    fn a_record_does_not_take_a_position_from_an_open_variable() {
+    #[should_panic(expected = "a record takes a position from a vertex that has taken a value")]
+    fn a_record_does_not_take_a_position_from_an_open_vertex() {
         let (mut store, _, _, rule) = two_operands();
         store.apply(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);
     }
@@ -295,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a firing records at a variable only what was pending there")]
+    #[should_panic(expected = "a firing records at a vertex only what was pending there")]
     fn what_is_checked_of_a_firing_is_checked_of_the_records() {
         let mut store = Store::<Toy>::new();
         let (first, second) = (store.open(0), store.open(0));

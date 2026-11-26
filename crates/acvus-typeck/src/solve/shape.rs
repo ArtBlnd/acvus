@@ -1,24 +1,24 @@
-//! Rings: variables whose values come from one another, and what becomes of
+//! Rings: vertices whose values come from one another, and what becomes of
 //! them.
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It is *open*,
+//! - A *vertex* is a place for one value. It is *open*,
 //!   or it has *taken a value*, or it was *refused*. A value has *parts*,
-//!   each a variable.
-//! - An open variable is *at* a level, and *reads* at it some of the bonds
+//!   each a vertex.
+//! - An open vertex is *at* a level, and *reads* at it some of the bonds
 //!   it is an end of. A bond is *dropped* when it will never be handed down.
-//! - The value of an open variable *comes from* another variable when the
-//!   open variable reads, at the level it is at or a lower one, a bond that
-//!   is not dropped whose other end is that other variable. A bond an end of
+//! - The value of an open vertex *comes from* another vertex when the
+//!   open vertex reads, at the level it is at or a lower one, a bond that
+//!   is not dropped whose other end is that other vertex. A bond an end of
 //!   which was refused is dropped. The bond *contracts* when every kind that it
-//!   brings to the open variable, and that is read at that level or a lower
+//!   brings to the open vertex, and that is read at that level or a lower
 //!   one, is declared by the domain to contract.
-//! - There is an *arrow* from one variable to another when the value of the
+//! - There is an *arrow* from one vertex to another when the value of the
 //!   second comes from the first, and when the first is a part of the value
 //!   the second has taken. The second kind is a *part arrow*.
-//! - A *ring* is a set of variables each of which is reached from each other
-//!   along arrows, to which no variable can be added with that still true,
+//! - A *ring* is a set of vertices each of which is reached from each other
+//!   along arrows, to which no vertex can be added with that still true,
 //!   and inside which there is at least one arrow.
 //! - A refusal is *met* when it is put, with the origins that led to it,
 //!   among the refusals that are kept until they are taken.
@@ -32,11 +32,11 @@
 //!
 //! For each ring there was when it was called:
 //!
-//! 1. If a part arrow was inside it, every open variable of it is refused,
-//!    and a refusal that says that a variable would be a part of itself is
+//! 1. If a part arrow was inside it, every open vertex of it is refused,
+//!    and a refusal that says that a vertex would be a part of itself is
 //!    met once, with the origins of the bonds whose arrows were inside it.
 //! 2. Otherwise, if every arrow inside it was of a bond that contracts, its
-//!    variables, which are all open, are one variable, and that variable is
+//!    vertices, which are all open, are one vertex, and that vertex is
 //!    at level 0.
 //! 3. Otherwise nothing is done to it.
 //!
@@ -45,18 +45,18 @@
 //!
 //! # Why a ring of the first kind is refused at once
 //!
-//! Give every variable a depth so that a variable is no deeper than a
-//! variable its value comes from, and a part is strictly less deep than the
-//! variable it is a part of. Going once around a ring returns to the same variable, so the
+//! Give every vertex a depth so that a vertex is no deeper than a
+//! vertex its value comes from, and a part is strictly less deep than the
+//! vertex it is a part of. Going once around a ring returns to the same vertex, so the
 //! depths met are equal all the way round; a part arrow inside the ring
 //! contradicts that. No such depths exist, so taking parts of parts would never end. Arrows are
 //! never removed while their ends stay unsettled, so waiting changes
-//! nothing; and settling one of the variables first would make parts for it
+//! nothing; and settling one of the vertices first would make parts for it
 //! that are in a ring of the same kind, without end.
 
 use crate::declared;
 use crate::domain::Domain;
-use crate::graph::store::{BondId, Cause, Life, Outcome, Store, Var};
+use crate::graph::store::{BondId, Cause, Life, Outcome, Store, Vertex};
 use crate::solve::ready::{Levels, reads};
 use crate::structure::components::{Arrow, Marks, components};
 use acvus_utils::LocalIdOps;
@@ -74,16 +74,16 @@ pub fn shape<D>(store: &mut Store<D>, levels: &mut Levels) -> bool
 where
     D: Domain,
 {
-    let count = store.variable_count();
+    let count = store.vertex_count();
     let mut arrows: Vec<Arrow> = Vec::new();
     // For each arrow, the bond it is of; a part arrow is of none.
     let mut of_bond: Vec<Option<BondId>> = Vec::new();
     for index in 0..count {
-        let variable = Var::from_raw(index);
-        if store.named(variable) != variable {
+        let vertex = Vertex::from_raw(index);
+        if store.named(vertex) != vertex {
             continue;
         }
-        match store.outcome(variable) {
+        match store.outcome(vertex) {
             Some(Outcome::Refused) => {}
             Some(Outcome::Value(entry)) => {
                 for &(_, part) in store.parts_of(entry) {
@@ -96,8 +96,8 @@ where
                 }
             }
             None => {
-                let level = levels.at(variable);
-                for read in reads(store, variable, level) {
+                let level = levels.at(vertex);
+                for read in reads(store, vertex, level) {
                     // A bond an end of which was refused is dropped.
                     if store.life(read.bond) == Life::Dropped {
                         continue;
@@ -130,7 +130,7 @@ where
         let members = component
             .members
             .iter()
-            .map(|&member| Var::from_raw(member));
+            .map(|&member| Vertex::from_raw(member));
         if inside.has(PART) {
             let within = |arrow: &Arrow| ring_of[arrow.from] == ring && ring_of[arrow.to] == ring;
             let origins = arrows
@@ -147,14 +147,14 @@ where
             }
             changed = true;
         } else if !inside.has(HOLDS) {
-            let mut one: Option<Var> = None;
+            let mut one: Option<Vertex> = None;
             for member in members {
                 one = Some(match one {
                     None => member,
                     Some(so_far) => store.join(so_far, member).unwrap_or(so_far),
                 });
             }
-            let one = one.expect("a ring has a variable");
+            let one = one.expect("a ring has a vertex");
             levels.set(store.named(one), 0);
             changed = true;
         }
@@ -172,7 +172,7 @@ mod tests {
     use crate::structure::states::State;
 
     #[test]
-    fn two_variables_that_go_into_each_other_are_one_variable() {
+    fn two_vertices_that_go_into_each_other_are_one_vertex() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
@@ -182,7 +182,7 @@ mod tests {
         assert!(shape(&mut store, &mut levels));
         assert_eq!(store.named(left), store.named(right));
         let State::Open(contents) = store.state(left) else {
-            panic!("two open variables are one open variable");
+            panic!("two open vertices are one open vertex");
         };
         let mut contents = contents.to_vec();
         contents.sort_unstable();
@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_with_nothing_going_in_is_one_with_where_it_goes_once_it_reads_that() {
+    fn a_vertex_with_nothing_going_in_is_one_with_where_it_goes_once_it_reads_that() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
@@ -201,9 +201,9 @@ mod tests {
         let number = store.born(&toy, Value::Number, Vec::new());
         store.relate(&toy, lower, Flow, upper, 0);
         store.relate(&toy, number, Flow, upper, 1);
-        // The upper variable reads the lower one, the lower reads nothing yet.
+        // The upper vertex reads the lower one, the lower reads nothing yet.
         assert!(!shape(&mut store, &mut levels));
-        // With nothing going in, the lower variable goes on to read where it goes.
+        // With nothing going in, the lower vertex goes on to read where it goes.
         assert!(!attempt(&mut store, &toy, &mut levels, lower));
         assert_eq!(levels.at(lower), 1);
         assert!(shape(&mut store, &mut levels));
@@ -211,26 +211,26 @@ mod tests {
         assert_eq!(levels.at(store.named(lower)), 0);
         assert!(attempt(&mut store, &toy, &mut levels, lower));
         let Some(Outcome::Value(entry)) = store.outcome(lower) else {
-            panic!("the one variable has taken a value");
+            panic!("the one vertex has taken a value");
         };
         assert_eq!(*store.value(entry), Value::Number);
     }
 
     #[test]
-    fn a_variable_that_goes_into_a_part_of_what_goes_into_it_is_refused_with_its_ring() {
+    fn a_vertex_that_goes_into_a_part_of_what_goes_into_it_is_refused_with_its_ring() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (variable, part) = (store.open(0), store.open(0));
+        let (vertex, part) = (store.open(0), store.open(0));
         let boxed = store.born(&toy, Value::Boxed, vec![(0, part)]);
-        store.relate(&toy, variable, Flow, part, 1);
-        store.relate(&toy, boxed, Flow, variable, 2);
-        // A variable that goes into the ring and is not of it.
+        store.relate(&toy, vertex, Flow, part, 1);
+        store.relate(&toy, boxed, Flow, vertex, 2);
+        // A vertex that goes into the ring and is not of it.
         let outside = store.open(0);
-        store.relate(&toy, outside, Flow, variable, 9);
+        store.relate(&toy, outside, Flow, vertex, 9);
         assert!(shape(&mut store, &mut levels));
         assert_eq!(store.outcome(outside), None);
-        assert_eq!(store.outcome(variable), Some(Outcome::Refused));
+        assert_eq!(store.outcome(vertex), Some(Outcome::Refused));
         assert_eq!(store.outcome(part), Some(Outcome::Refused));
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
@@ -248,17 +248,17 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (variable, cast) = (store.open(0), store.open(0));
-        store.relate(&toy, variable, Cast, cast, 0);
-        store.relate(&toy, cast, Flow, variable, 1);
+        let (vertex, cast) = (store.open(0), store.open(0));
+        store.relate(&toy, vertex, Cast, cast, 0);
+        store.relate(&toy, cast, Flow, vertex, 1);
         assert!(!shape(&mut store, &mut levels));
-        assert_ne!(store.named(variable), store.named(cast));
-        assert_eq!(store.outcome(variable), None);
+        assert_ne!(store.named(vertex), store.named(cast));
+        assert_eq!(store.outcome(vertex), None);
         assert!(store.take_refusals().is_empty());
     }
 
     #[test]
-    fn variables_that_are_in_no_ring_are_left_alone() {
+    fn vertices_that_are_in_no_ring_are_left_alone() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
@@ -271,16 +271,16 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_variable_and_a_dropped_bond_make_no_ring() {
+    fn a_refused_vertex_and_a_dropped_bond_make_no_ring() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        // Two variables that go into each other, one of them refused.
+        // Two vertices that go into each other, one of them refused.
         let (left, right) = (store.open(0), store.open(0));
         store.relate(&toy, left, Flow, right, 0);
         store.relate(&toy, right, Flow, left, 1);
         store.refuse(right);
-        // Two variables of two categories; the relations between them clash
+        // Two vertices of two categories; the relations between them clash
         // and are dropped as they are recorded.
         let (number, pair) = (store.open(0), store.open(0));
         let a_number = store.born(&toy, Value::Number, Vec::new());
@@ -296,19 +296,19 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_that_reads_a_bond_from_itself_is_left_alone() {
+    fn a_vertex_that_reads_a_bond_from_itself_is_left_alone() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let variable = store.open(0);
-        store.relate(&toy, variable, Cast, variable, 0);
+        let vertex = store.open(0);
+        store.relate(&toy, vertex, Cast, vertex, 0);
         assert!(!shape(&mut store, &mut levels));
-        assert_eq!(store.outcome(variable), None);
+        assert_eq!(store.outcome(vertex), None);
         assert!(store.take_refusals().is_empty());
     }
 
     #[test]
-    fn two_variables_told_to_be_the_same_are_one_variable() {
+    fn two_vertices_told_to_be_the_same_are_one_vertex() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();

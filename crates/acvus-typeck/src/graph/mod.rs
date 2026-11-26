@@ -1,9 +1,9 @@
-//! What is recorded about variables.
+//! What is recorded about vertices.
 //!
-//! A module of this folder changes what is recorded: which variables there
+//! A module of this folder changes what is recorded: which vertices there
 //! are, what state each is in, what bonds there are between them, and what
 //! may still be brought to each. No module of this folder decides what a
-//! variable becomes; a module that gives a variable a value or refuses it is
+//! vertex becomes; a module that gives a vertex a value or refuses it is
 //! told which and with what. Each module keeps the statements listed at its
 //! top true, and states them in terms it defines there.
 

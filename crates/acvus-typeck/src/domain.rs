@@ -6,55 +6,55 @@
 //!   *domain* is a type that implements them. The solver keeps what is of the
 //!   types a domain names and passes it back to the domain; it does not
 //!   look inside.
-//! - A *variable* is a place for one value. With every
-//!   variable the solver keeps a *content*, of the type `Content`,
-//!   that the domain gave when the variable was made.
-//! - A *value*, of the type `Value`, is what a variable takes, apart from
-//!   its parts. A variable *takes* a value at most once, and that value
+//! - A *vertex* is a place for one value. With every
+//!   vertex the solver keeps a *content*, of the type `Content`,
+//!   that the domain gave when the vertex was made.
+//! - A *value*, of the type `Value`, is what a vertex takes, apart from
+//!   its parts. A vertex *takes* a value at most once, and that value
 //!   never changes.
 //! - A value has *parts*, each at a *position*, of the type `Position`. A
-//!   part is a variable.
+//!   part is a vertex.
 //! - The *category* of a value, of the type `Category`, is what the domain
 //!   gives for it.
-//! - A *relation* goes from one variable, its *source*, to another, its
+//! - A *relation* goes from one vertex, its *source*, to another, its
 //!   *target*, and carries a *label*, of the type `Label`.
-//! - Two variables can be said to be the *same*: they are places for one and
+//! - Two vertices can be said to be the *same*: they are places for one and
 //!   the same value.
-//! - A *bond* between two variables, its *ends*, is either a relation
+//! - A *bond* between two vertices, its *ends*, is either a relation
 //!   between them or their being the same. For being the same, either
-//!   variable may be taken as the source.
+//!   vertex may be taken as the source.
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
 //!   bond *brings* a kind set to each of its ends. The domain chooses what
-//!   each kind stands for. The solver keeps, for every variable, the set of
+//!   each kind stands for. The solver keeps, for every vertex, the set of
 //!   kinds of what may still be brought to it.
 //! - A kind has a *nature*: a *level*, a number, at which what is of that
 //!   kind is *read*, or none; whether what is of that kind *shares a
 //!   category*, which is to say that the two ends of a bond that brings it
 //!   must be values of one category; and whether it *contracts*, which is to
-//!   say that two variables, the value of each of which comes from the other
-//!   only through what is of that kind, are one variable.
+//!   say that two vertices, the value of each of which comes from the other
+//!   only through what is of that kind, are one vertex.
 //! - A *table* gives a kind set for every kind.
 //! - To *hand down* a bond between two values is to replace it by bonds
 //!   between parts of the one and parts of the other.
-//! - To *contract* a variable at a level is to say, from the contents kept
+//! - To *contract* a vertex at a level is to say, from the contents kept
 //!   with it and from the values at the other ends of the bonds it reads at
 //!   that level or a lower one, what value it takes. The contents are
-//!   those of all the variables that were found to be one variable with it.
-//! - The *shared category* of a variable is the category of the values it
+//!   those of all the vertices that were found to be one vertex with it.
+//! - The *shared category* of a vertex is the category of the values it
 //!   must have one category with, once one of them has one; or that there
 //!   is none; it is unknown until it is one of the two.
 //! - A *rule*, of the type `Rule`, is what the domain hands to the solver
-//!   to keep, with a list of variables, its *operands*. A rule
+//!   to keep, with a list of vertices, its *operands*. A rule
 //!   *fires* at most once.
 //! - A *question* of a rule names one of its operands, a list of positions,
 //!   and a *fact*. Taking, from the operand, the part at each position in
-//!   turn of the value the variable reached so far has taken, the question
-//!   *ends* at a variable; the fact is the shared category of that
-//!   variable, or the value it has taken.
+//!   turn of the value the vertex reached so far has taken, the question
+//!   *ends* at a vertex; the fact is the shared category of that
+//!   vertex, or the value it has taken.
 //! - A *record* is one thing a rule that fires has the solver record: a new
-//!   variable, a new variable that has taken a value from the start, a
-//!   bond, or a further rule. A record names a variable by an operand of the
-//!   rule, or by a variable an earlier record of the same list made, and a
+//!   vertex, a new vertex that has taken a value from the start, a
+//!   bond, or a further rule. A record names a vertex by an operand of the
+//!   rule, or by a vertex an earlier record of the same list made, and a
 //!   list of positions to take from it.
 //! - An *origin*, of the type `Origin`, is what the solver is given with
 //!   everything it is told to record, and gives back with a refusal.
@@ -65,15 +65,15 @@
 //!
 //! - `brings` is asked about a bond and one of its ends, and `nature` about
 //!   a kind. Their answers depend on nothing else.
-//! - `category` is asked once for a value, when a variable takes it.
-//! - `position` is asked about a value and a position: when a variable is
+//! - `category` is asked once for a value, when a vertex takes it.
+//! - `position` is asked about a value and a position: when a vertex is
 //!   named as the part there, when the part there is wanted and none was
 //!   named, and when a bond is handed down to the part there. Where the
 //!   value has a part there, the answer gives the table for that part and
-//!   the content of a variable the solver makes to be that part.
+//!   the content of a vertex the solver makes to be that part.
 //! - `hand_down` is asked once for a bond, when both its ends have taken
 //!   values.
-//! - `contract` is asked about a variable at a level when nothing of a kind
+//! - `contract` is asked about a vertex at a level when nothing of a kind
 //!   read at that level or a lower one may still be brought to it, and every
 //!   bond it reads at that level or a lower one has a value at its other
 //!   end. It is asked at the levels in increasing order, each at most once,
@@ -112,10 +112,10 @@
 //! 4. What `contract` and `contract_last` answer does not depend on the
 //!    order in which the contents, or the inputs, are given.
 //! 5. The records a rule fires with name only operands of the rule,
-//!    variables made by earlier records of the list, and parts of variables
-//!    that have taken values. To a variable that was there before the rule
+//!    vertices made by earlier records of the list, and parts of vertices
+//!    that have taken values. To a vertex that was there before the rule
 //!    fired they bring only kinds that were pending at it, and they leave no
-//!    kind pending at such a variable that was not pending at it before.
+//!    kind pending at such a vertex that was not pending at it before.
 //! 6. A rule asks no question twice.
 //! 7. What `poll` answers with an answer withheld is not undone by that
 //!    answer: asked again with any answer in its place, it fires with the
@@ -132,14 +132,14 @@
 
 use crate::structure::pending::{Kinds, Table};
 
-/// One of the two variables of a bond.
+/// One of the two vertices of a bond.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum End {
     Source,
     Target,
 }
 
-/// A bond between two variables: a relation from the first to the second
+/// A bond between two vertices: a relation from the first to the second
 /// that carries a label, or the two being the same.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bond<L> {
@@ -155,8 +155,8 @@ pub struct Nature {
     /// Whether the two ends of a bond that brings the kind must be values
     /// of one category.
     pub shares: bool,
-    /// Whether two variables whose values come from each other only through
-    /// what is of the kind are one variable.
+    /// Whether two vertices whose values come from each other only through
+    /// what is of the kind are one vertex.
     pub contracts: bool,
 }
 
@@ -179,7 +179,7 @@ pub struct Place<C> {
     /// For every kind of what may be brought to the value, the kinds of
     /// what that may bring to its part at the position.
     pub below: Table,
-    /// The content of a new variable made to be the part at the position.
+    /// The content of a new vertex made to be the part at the position.
     pub content: C,
 }
 
@@ -187,7 +187,7 @@ pub struct Place<C> {
 pub trait Declared {
     type Label: Copy;
 
-    /// The kinds of what `bond` brings to the variable at `end`.
+    /// The kinds of what `bond` brings to the vertex at `end`.
     fn brings(bond: Bond<Self::Label>, end: End) -> Kinds;
 
     /// The nature of `kind`.
@@ -223,8 +223,8 @@ pub trait Values: Declared {
     ) -> HandedDown<Self>;
 }
 
-/// One bond a variable reads, as it is given to `contract`: the bond, the
-/// end of it the variable is at, and the value at its other end.
+/// One bond a vertex reads, as it is given to `contract`: the bond, the
+/// end of it the vertex is at, and the value at its other end.
 pub struct Input<'a, D>
 where
     D: Values + ?Sized,
@@ -234,28 +234,28 @@ where
     pub value: &'a D::Value,
 }
 
-/// What contracting a variable answers before the last question.
+/// What contracting a vertex answers before the last question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Verdict<W, R> {
-    /// The variable takes this value.
+    /// The vertex takes this value.
     Value(W),
-    /// The variable is refused, for this.
+    /// The vertex is refused, for this.
     Refused(R),
     /// What is read at this level does not say; the next level is to be
     /// asked.
     Next,
 }
 
-/// What contracting a variable answers to the last question.
+/// What contracting a vertex answers to the last question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Last<W, R> {
     Value(W),
     Refused(R),
 }
 
-/// What a variable becomes from what was brought to it.
+/// What a vertex becomes from what was brought to it.
 pub trait Contracts: Values {
-    /// What a variable becomes at `level` from `contents`, the contents
+    /// What a vertex becomes at `level` from `contents`, the contents
     /// kept with it, and `inputs`, the bonds it reads at that level or a
     /// lower one.
     fn contract(
@@ -265,7 +265,7 @@ pub trait Contracts: Values {
         inputs: &[Input<'_, Self>],
     ) -> Verdict<Self::Value, Self::Refusal>;
 
-    /// What a variable becomes from `contents` and from `inputs`, every
+    /// What a vertex becomes from `contents` and from `inputs`, every
     /// bond it reads, when no level said.
     fn contract_last(
         &self,
@@ -274,7 +274,7 @@ pub trait Contracts: Values {
     ) -> Last<Self::Value, Self::Refusal>;
 }
 
-/// What a question asks about the variable it ends at.
+/// What a question asks about the vertex it ends at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fact {
     SharedCategory,
@@ -297,11 +297,11 @@ where
 {
     /// A value on the way has no part at the position the question takes.
     NoPart,
-    /// The shared category of the variable the question ends at.
+    /// The shared category of the vertex the question ends at.
     Category(&'a D::Category),
-    /// The variable the question ends at has no shared category.
+    /// The vertex the question ends at has no shared category.
     NoCategory,
-    /// The value the variable the question ends at has taken.
+    /// The value the vertex the question ends at has taken.
     Value(&'a D::Value),
     /// The answer is not known, and will not be before the rule, or a rule
     /// that is stuck with it, fires or fails.
@@ -311,19 +311,19 @@ where
 /// A question a rule asked, with the answer it was given.
 pub type Known<'a, D> = (&'a Ask<<D as Values>::Position>, Answer<'a, D>);
 
-/// What a record starts from to name a variable.
+/// What a record starts from to name a vertex.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Start {
     /// The operand of the rule with this index.
     Operand(usize),
-    /// The variable made by the record that is this many, counting from
-    /// zero, among the records of the list that make a variable.
+    /// The vertex made by the record that is this many, counting from
+    /// zero, among the records of the list that make a vertex.
     Made(usize),
 }
 
-/// A variable as a record names it: where to start, and the positions to
+/// A vertex as a record names it: where to start, and the positions to
 /// take from there, each the part at that position of the value the
-/// variable reached so far has taken.
+/// vertex reached so far has taken.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Named<P> {
     pub start: Start,
@@ -335,10 +335,10 @@ pub enum Record<D>
 where
     D: Rules + ?Sized,
 {
-    /// A new variable with this content. It makes a variable.
+    /// A new vertex with this content. It makes a vertex.
     Open(D::Content),
-    /// A new variable that has taken `value`, with each named variable as
-    /// its part at the listed position. It makes a variable.
+    /// A new vertex that has taken `value`, with each named vertex as
+    /// its part at the listed position. It makes a vertex.
     Born {
         value: D::Value,
         parts: Vec<(D::Position, Named<D::Position>)>,
@@ -356,7 +356,7 @@ where
         right: Named<D::Position>,
         origin: D::Origin,
     },
-    /// A further rule, with each named variable as an operand and the
+    /// A further rule, with each named vertex as an operand and the
     /// listed kind set as its role there.
     Defer {
         rule: D::Rule,

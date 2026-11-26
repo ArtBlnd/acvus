@@ -3,20 +3,20 @@
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It is *open*,
+//! - A *vertex* is a place for one value. It is *open*,
 //!   or it has *taken a value*, or it was *refused*.
-//! - A value has *parts*, each a variable, each at a *position*.
-//! - The *shared category* of a variable is unknown until it becomes known;
+//! - A value has *parts*, each a vertex, each at a *position*.
+//! - The *shared category* of a vertex is unknown until it becomes known;
 //!   known, it is a category or that there is none.
-//! - A *rule* has a list of variables, its *operands*.
+//! - A *rule* has a list of vertices, its *operands*.
 //! - A *question* names one operand of a rule by its index, a *path*, which
 //!   is a list of positions, and a *fact*: the shared category, or the
 //!   outcome.
-//! - The *end* of a question is the variable reached from the operand by
+//! - The *end* of a question is the vertex reached from the operand by
 //!   taking, for each position of the path in turn, the part at that
-//!   position of the value the variable reached so far has taken.
-//! - A rule *waits at* a variable when it is registered to be put among
-//!   those woken when something about that variable becomes known.
+//!   position of the value the vertex reached so far has taken.
+//! - A rule *waits at* a vertex when it is registered to be put among
+//!   those woken when something about that vertex becomes known.
 //!
 //! # Operations
 //!
@@ -35,8 +35,8 @@
 //!
 //! | What is met                                                    | Answer           |
 //! |----------------------------------------------------------------|------------------|
-//! | a variable on the way was refused                              | failed           |
-//! | a variable on the way is open and a position is still to take  | waiting, there   |
+//! | a vertex on the way was refused                              | failed           |
+//! | a vertex on the way is open and a position is still to take  | waiting, there   |
 //! | the domain says a value on the way has no part at the position | found: no part   |
 //! | the fact is the shared category, and it failed at the end      | failed           |
 //! | the fact is the shared category, and it is known at the end    | found: it        |
@@ -45,7 +45,7 @@
 //! | the fact is the outcome, and the end was refused               | failed           |
 //! | the fact is the outcome, and the end is open                   | waiting, there   |
 //!
-//! 1. When the answer is waiting, the rule waits at the variable named, for
+//! 1. When the answer is waiting, the rule waits at the vertex named, for
 //!    its outcome, or, in the fifth line, for its shared category; and that
 //!    is noted as what the rule awaits.
 //! 2. When the answer is found, the question and the answer are noted for
@@ -89,7 +89,7 @@ pub enum Probed<C> {
     Found(Found<C>),
     /// The answer is not known: it is what this stands for.
     Unknown(Awaited),
-    /// A variable the answer depends on was refused, or the shared category
+    /// A vertex the answer depends on was refused, or the shared category
     /// asked for failed.
     Failed,
 }
@@ -99,7 +99,7 @@ pub enum Asked<C> {
     Found(Found<C>),
     /// The rule waits where the answer will become known.
     Waiting,
-    /// A variable the answer depends on was refused.
+    /// A vertex the answer depends on was refused.
     Failed,
 }
 
@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_variable_on_the_way_or_at_the_end_fails_the_question() {
+    fn a_refused_vertex_on_the_way_or_at_the_end_fails_the_question() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let refused = store.open(0);
@@ -306,7 +306,7 @@ mod tests {
         let outer = store.open(0);
         let rule = store.defer(Idle(1), vec![(outer, Kinds::NONE)]);
         assert_eq!(store.awaits(rule), None);
-        // A question along a path stops at the first variable that has not
+        // A question along a path stops at the first vertex that has not
         // taken a value.
         let below = ask(0, &[0], Fact::SharedCategory);
         assert_eq!(store.ask(&toy, rule, &below), Asked::Waiting);

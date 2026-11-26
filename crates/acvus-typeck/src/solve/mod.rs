@@ -1,6 +1,6 @@
-//! What is judged of variables.
+//! What is judged of vertices.
 //!
-//! A module of this folder says something of a variable that depends on
+//! A module of this folder says something of a vertex that depends on
 //! nothing more being recorded: that what it reads has all arrived, what it
 //! becomes, that it has no shared category, that it cannot take a value.
 //! Such a statement is made only where what is recorded shows that nothing

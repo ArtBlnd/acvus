@@ -1,26 +1,26 @@
-//! Whether what a variable reads at a level has all arrived.
+//! Whether what a vertex reads at a level has all arrived.
 //!
 //! # Terms
 //!
-//! - A *variable* is a place for one value. It is *open*,
+//! - A *vertex* is a place for one value. It is *open*,
 //!   or it has *taken a value*, or it was *refused*.
-//! - A *bond* between two variables, its *ends*, *brings* a kind set to
+//! - A *bond* between two vertices, its *ends*, *brings* a kind set to
 //!   each. A bond is *dropped* when it will never be handed down.
 //! - A *level* is a number. Every kind is *read at* one level or at none,
-//!   as the domain declares. A variable *reads a bond at*
+//!   as the domain declares. A vertex *reads a bond at*
 //!   the lowest level at which a kind the bond brings to it is read, and
 //!   does not read the bond when there is none.
-//! - For every variable there is a kind set of what may still be brought to
+//! - For every vertex there is a kind set of what may still be brought to
 //!   it, and a kind set of what rules that failed would have brought to it.
-//! - Every open variable is *at* a level. It starts at level 0.
+//! - Every open vertex is *at* a level. It starts at level 0.
 //!
 //! # Operations
 //!
-//! - `reads` lists the bonds a variable reads at a level or a lower one,
-//!   each with the end the variable is at and the variable at the other
-//!   end. It leaves out a dropped bond whose two ends are that one variable.
-//! - `ready` says, of an open variable and a level, one of three things.
-//! - `Levels` keeps the level every variable is at.
+//! - `reads` lists the bonds a vertex reads at a level or a lower one,
+//!   each with the end the vertex is at and the vertex at the other
+//!   end. It leaves out a dropped bond whose two ends are that one vertex.
+//! - `ready` says, of an open vertex and a level, one of three things.
+//! - `Levels` keeps the level every vertex is at.
 //!
 //! # What `ready` says
 //!
@@ -29,53 +29,53 @@
 //!
 //! | What is the case                                                          | Answer   |
 //! |---------------------------------------------------------------------------|----------|
-//! | a kind read below may still be brought to the variable                    | not yet  |
-//! | a bond it reads below, not dropped, has an open variable at its other end | not yet  |
+//! | a kind read below may still be brought to the vertex                    | not yet  |
+//! | a bond it reads below, not dropped, has an open vertex at its other end | not yet  |
 //! | a rule that failed would have brought it a kind read below                | absorbed |
-//! | a bond it reads below has a refused variable at its other end             | absorbed |
+//! | a bond it reads below has a refused vertex at its other end             | absorbed |
 //! | a bond it reads below was dropped                                         | absorbed |
 //! | otherwise                                                                 | inputs   |
 //!
-//! With `inputs` it gives, for every bond the variable reads below: the
-//! bond, the end the variable is at, and the value at the other end; and
+//! With `inputs` it gives, for every bond the vertex reads below: the
+//! bond, the end the vertex is at, and the value at the other end; and
 //! the origins those bonds were recorded with.
 //!
-//! A dropped bond whose two ends are this one variable is not read: it
-//! asked nothing of the variable. A bond whose two ends are this one
-//! variable and that was not dropped is read like any other; its other end
-//! is this variable, which is open, so the answer is "not yet".
+//! A dropped bond whose two ends are this one vertex is not read: it
+//! asked nothing of the vertex. A bond whose two ends are this one
+//! vertex and that was not dropped is read like any other; its other end
+//! is this vertex, which is open, so the answer is "not yet".
 //!
 //! # What holds
 //!
 //! 1. `reads` and `ready` change nothing.
-//! 2. When `ready` answers anything but "not yet", every bond the variable
-//!    reads below has a settled variable at its other end or was dropped,
-//!    and nothing of a kind read below may still be brought to the variable.
+//! 2. When `ready` answers anything but "not yet", every bond the vertex
+//!    reads below has a settled vertex at its other end or was dropped,
+//!    and nothing of a kind read below may still be brought to the vertex.
 //! 3. A level kept by `Levels` changes only when it is set.
 
 use crate::declared::read_below;
 use crate::domain::{Bond, Domain, End, Input};
-use crate::graph::store::{BondId, Life, Outcome, Store, Var};
+use crate::graph::store::{BondId, Life, Outcome, Store, Vertex};
 use acvus_utils::LocalIdOps;
 
-/// One bond a variable reads: the bond, the end of it the variable is at,
-/// and the variable at its other end.
+/// One bond a vertex reads: the bond, the end of it the vertex is at,
+/// and the vertex at its other end.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Read {
     pub bond: BondId,
     pub end: End,
-    pub other: Var,
+    pub other: Vertex,
 }
 
-/// The bonds `variable` reads at `level` or a lower one, but for a dropped
-/// bond whose two ends are `variable`.
-pub fn reads<D>(store: &Store<D>, variable: Var, level: usize) -> Vec<Read>
+/// The bonds `vertex` reads at `level` or a lower one, but for a dropped
+/// bond whose two ends are `vertex`.
+pub fn reads<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Vec<Read>
 where
     D: Domain,
 {
-    let variable = store.named(variable);
+    let vertex = store.named(vertex);
     let mut read = Vec::new();
-    for (bond, end) in store.bonds_of(variable) {
+    for (bond, end) in store.bonds_of(vertex) {
         let label: Bond<D::Label> = store.bond(bond).bond;
         if !read_below::<D>(D::brings(label, end), level) {
             continue;
@@ -85,7 +85,7 @@ where
             End::Source => target,
             End::Target => source,
         });
-        if other == variable && store.life(bond) == Life::Dropped {
+        if other == vertex && store.life(bond) == Life::Dropped {
             continue;
         }
         read.push(Read { bond, end, other });
@@ -98,7 +98,7 @@ where
     D: Domain,
 {
     NotYet,
-    /// Something the variable reads failed: it is to be refused, and no
+    /// Something the vertex reads failed: it is to be refused, and no
     /// refusal is to be met for it.
     Absorbed,
     Inputs {
@@ -107,18 +107,18 @@ where
     },
 }
 
-/// What is the case of the open variable `variable` at `level`.
-pub fn ready<D>(store: &Store<D>, variable: Var, level: usize) -> Ready<'_, D>
+/// What is the case of the open vertex `vertex` at `level`.
+pub fn ready<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Ready<'_, D>
 where
     D: Domain,
 {
-    let variable = store.named(variable);
-    if read_below::<D>(store.pending(variable), level) {
+    let vertex = store.named(vertex);
+    if read_below::<D>(store.pending(vertex), level) {
         return Ready::NotYet;
     }
-    let mut absorbed = read_below::<D>(store.failed(variable), level);
+    let mut absorbed = read_below::<D>(store.failed(vertex), level);
     let (mut inputs, mut origins) = (Vec::new(), Vec::new());
-    for Read { bond, end, other } in reads(store, variable, level) {
+    for Read { bond, end, other } in reads(store, vertex, level) {
         let recorded = store.bond(bond);
         let label: Bond<D::Label> = recorded.bond;
         let dropped = store.life(bond) == Life::Dropped;
@@ -143,10 +143,10 @@ where
     }
 }
 
-/// The level every variable is at.
+/// The level every vertex is at.
 #[derive(Default)]
 pub struct Levels {
-    /// By the index of the variable; a variable beyond the end is at 0.
+    /// By the index of the vertex; a vertex beyond the end is at 0.
     levels: Vec<usize>,
 }
 
@@ -155,14 +155,14 @@ impl Levels {
         Self::default()
     }
 
-    /// The level `variable` is at.
-    pub fn at(&self, variable: Var) -> usize {
-        self.levels.get(variable.to_raw()).copied().unwrap_or(0)
+    /// The level `vertex` is at.
+    pub fn at(&self, vertex: Vertex) -> usize {
+        self.levels.get(vertex.to_raw()).copied().unwrap_or(0)
     }
 
-    /// Puts `variable` at `level`.
-    pub fn set(&mut self, variable: Var, level: usize) {
-        let index = variable.to_raw();
+    /// Puts `vertex` at `level`.
+    pub fn set(&mut self, vertex: Vertex, level: usize) {
+        let index = vertex.to_raw();
         if self.levels.len() <= index {
             self.levels.resize(index + 1, 0);
         }

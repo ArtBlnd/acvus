@@ -3,11 +3,11 @@
 //! # Terms
 //!
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
-//!   *bond* between two variables, its *ends*, *brings* a kind set to each.
+//!   *bond* between two vertices, its *ends*, *brings* a kind set to each.
 //! - Every kind has a *nature*, declared by the domain: a *level* at which
 //!   what is of the kind is *read*, or none; whether it *shares a category*;
 //!   and whether it *contracts*.
-//! - A variable *reads* a bond at a level when a kind the bond brings to it
+//! - A vertex *reads* a bond at a level when a kind the bond brings to it
 //!   is read at that level or a lower one.
 //!
 //! # What each function answers
@@ -23,10 +23,10 @@
 //!   ends. It brings one to both or to neither.
 //! - `contracts`: whether every kind a bond brings to one end, and that is
 //!   read at a level or a lower one, contracts. It is asked of a bond the
-//!   variable at that end reads at that level.
+//!   vertex at that end reads at that level.
 //! - `asks_nothing_of_itself`: whether every kind a bond brings to either
 //!   end, and that is read at some level, contracts. A bond whose two ends
-//!   are one variable makes the value of that variable come from itself; it
+//!   are one vertex makes the value of that vertex come from itself; it
 //!   asks nothing exactly when that is so of every kind it brings.
 //! - `check`: nothing.
 //!
@@ -108,7 +108,7 @@ where
         .all(|nature| nature.contracts)
 }
 
-/// Whether a bond like `bond` from a variable to that same variable asks
+/// Whether a bond like `bond` from a vertex to that same vertex asks
 /// nothing of it.
 pub fn asks_nothing_of_itself<D>(bond: Bond<D::Label>) -> bool
 where
