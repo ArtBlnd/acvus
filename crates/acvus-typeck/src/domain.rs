@@ -200,7 +200,7 @@ pub struct Place<C> {
 pub trait Declared {
     type Label: Copy;
 
-    /// The kinds of what `relation` brings to the vertex at `end_firing`.
+    /// The kinds of what `relation` brings to the vertex at `end`.
     fn brings(relation: Relation<Self::Label>, end: End) -> Kinds;
 
     /// The nature of `kind`.
