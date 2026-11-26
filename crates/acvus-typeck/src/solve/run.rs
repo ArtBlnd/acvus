@@ -606,4 +606,45 @@ mod tests {
         assert!(store.decision(open).is_some());
         assert_eq!(run(&mut store, &Toy, &mut levels, 10), Ran::Finished);
     }
+
+    #[test]
+    fn what_a_vertex_takes_does_not_depend_on_the_order_its_relations_were_recorded_in() {
+        // Values of three constructors go into one vertex. Whichever is
+        // recorded first, the domain is given all three, once.
+        for order in [[0usize, 1, 2], [1, 0, 2], [2, 1, 0], [1, 2, 0]] {
+            let mut store = Store::<Toy>::new();
+            let into = store.add_vertex(0);
+            let sources = [
+                store.add_valued_vertex(&Toy, Value::Number, Vec::new()),
+                store.add_valued_vertex(&Toy, Value::Pair, Vec::new()),
+                store.add_valued_vertex(&Toy, Value::Unit, Vec::new()),
+            ];
+            for at in order {
+                store.relate(&Toy, sources[at], Flow, into);
+            }
+            let mut levels = Levels::new();
+            assert_eq!(run(&mut store, &Toy, &mut levels, 50), Ran::Finished);
+            assert_eq!(seen(&store, 4), all(&["Wrong", "Number", "Pair", "Unit"]));
+            // Nothing but those four was made: no relation was given up, and
+            // nothing was handed down as wrong a second time.
+            assert_eq!(store.vertex_count(), 4, "{order:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_of_another_constructor_than_the_class_has_is_recorded_like_any_other() {
+        // A number is cast into a vertex whose class has the constructor of
+        // a pair. The vertex takes the number; what is wrong with that is
+        // said by the domain where the two meet.
+        let mut store = Store::<Toy>::new();
+        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
+        let (cast_to, behind) = (store.add_vertex(0), store.add_vertex(0));
+        let pair = store.add_valued_vertex(&Toy, Value::Pair, Vec::new());
+        store.relate(&Toy, number, Cast, cast_to);
+        store.relate(&Toy, cast_to, Flow, behind);
+        store.relate(&Toy, pair, Flow, behind);
+        let mut levels = Levels::new();
+        assert_eq!(run(&mut store, &Toy, &mut levels, 50), Ran::Finished);
+        assert_eq!(seen(&store, 4), all(&["Number", "Number", "Wrong", "Pair"]));
+    }
 }
