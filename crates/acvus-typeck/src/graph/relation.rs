@@ -139,15 +139,15 @@ where
         id
     }
 
-    /// Releases the hold of a relation that leaves holding, and notes the
-    /// vertices that have less that may be brought to them.
+    /// Releases a hold, and stirs the vertices at which a kind thereby stops
+    /// being pending.
     pub(super) fn release_hold(&mut self, held: Option<HoldId>) {
         let Some(hold) = held else {
             return;
         };
         let mut no_longer = Vec::new();
         self.pending.release(hold, &mut no_longer);
-        self.touched
+        self.stirred
             .extend(no_longer.into_iter().map(|(vertex, _)| vertex));
     }
 
@@ -175,6 +175,8 @@ where
                 self.to_hand_down.push((relation, held));
             }
             (Some(_), None) | (None, Some(_)) => {
+                // The end that is undecided has one fewer to wait for.
+                self.stirred.extend([source, target]);
                 if held.is_some() {
                     return;
                 }
