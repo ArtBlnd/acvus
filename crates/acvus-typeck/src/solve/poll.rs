@@ -103,13 +103,10 @@ where
 mod tests {
     use super::{Polled, poll_rule};
     use crate::graph::rule::{Awaited, Stage};
-    use crate::graph::store::{RelationId, RuleId, Store, Vertex, Waiter};
+    use crate::graph::store::{RelationId, RuleId, Store, Vertex};
     use crate::graph::toy::{
         CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Value,
     };
-    use crate::solve::classes::close_classes;
-    use crate::solve::judge::judge_and_record_vertex;
-    use crate::solve::ready::Levels;
     use crate::structure::pending::Kinds;
     use acvus_utils::LocalIdOps;
 
@@ -150,21 +147,14 @@ mod tests {
 
         let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, read);
-        assert!(store.take_woken().contains(&Waiter::Rule(rule)));
+        assert!(store.take_woken().contains(&rule));
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.awaits(rule), None);
         // A new number goes to where the rule records.
-        let recorded_by_rule = RelationId::from_raw(1);
-        assert_eq!(store.ends(recorded_by_rule).1, recorded);
-        let mut levels = Levels::new();
-        assert!(judge_and_record_vertex(
-            &mut store,
-            &Toy,
-            &mut levels,
-            recorded
-        ));
-        assert_eq!(taken(&store, recorded), Some(Value::Number));
+        let (new, into) = store.ends(RelationId::from_raw(1));
+        assert_eq!(into, recorded);
+        assert_eq!(taken(&store, new), Some(Value::Number));
     }
 
     #[test]
@@ -185,20 +175,15 @@ mod tests {
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer_rule(Choose(7), roles);
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
-        // Nothing can give what it reads a constructor.
-        assert!(close_classes(&mut store));
+        // What it reads is said to have no constructor.
+        store.close_class(read);
         // The rule fires all the same: the domain has it record the wrong
         // value where it records.
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.stage(rule), Stage::Done);
-        let mut levels = Levels::new();
-        assert!(judge_and_record_vertex(
-            &mut store,
-            &Toy,
-            &mut levels,
-            recorded
-        ));
-        assert_eq!(taken(&store, recorded), Some(Value::Wrong));
+        let (new, into) = store.ends(RelationId::from_raw(0));
+        assert_eq!(into, recorded);
+        assert_eq!(taken(&store, new), Some(Value::Wrong));
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::NotDeferred);
     }
 
@@ -222,33 +207,23 @@ mod tests {
         // A unit has no first part: the domain has the rule record the wrong
         // value.
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
-        let mut levels = Levels::new();
-        assert!(judge_and_record_vertex(
-            &mut store,
-            &Toy,
-            &mut levels,
-            recorded
-        ));
-        assert_eq!(taken(&store, recorded), Some(Value::Wrong));
+        let (new, into) = store.ends(RelationId::from_raw(0));
+        assert_eq!(into, recorded);
+        assert_eq!(taken(&store, new), Some(Value::Wrong));
     }
 
     #[test]
     fn a_rule_that_fires_defers_further_rules_on_what_it_made() {
         let (mut store, read, recorded) = two_open();
-        let mut levels = Levels::new();
         let rule = store.defer_rule(Mirror(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
         store.record_value(&Toy, read, Value::Reference(Mode::Shared));
         assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         // The value it read goes, written anew, to where it records.
-        assert!(judge_and_record_vertex(
-            &mut store,
-            &Toy,
-            &mut levels,
-            recorded
-        ));
+        let (written_anew, into) = store.ends(RelationId::from_raw(0));
+        assert_eq!(into, recorded);
         assert_eq!(
-            taken(&store, recorded),
+            taken(&store, written_anew),
             Some(Value::Reference(Mode::Shared))
         );
         // One further rule, for the one part, waits for that part of what
@@ -258,37 +233,17 @@ mod tests {
         assert_eq!(*store.handed_over(further), Mirror(7));
         assert_eq!(poll_rule(&mut store, &Toy, further), Polled::Waiting);
         let below_read = store.part(&Toy, read, 0).expect("a reference has a part");
-        let below_recorded = store
-            .part(&Toy, recorded, 0)
-            .expect("a reference has a part");
-        assert!(!judge_and_record_vertex(
-            &mut store,
-            &Toy,
-            &mut levels,
-            below_recorded
-        ));
         store.record_value(&Toy, below_read, Value::Number);
         assert_eq!(poll_rule(&mut store, &Toy, further), Polled::Fired);
         // A number has no part: no rule was deferred for one.
         assert_eq!(store.rule_count(), 2);
-        // The new part the first rule made takes the number, and the part
-        // of where it recorded takes it from there.
-        let (written_anew, _) = store.ends(RelationId::from_raw(0));
+        // The further rule wrote the number anew into the new part the first
+        // rule made.
         let between = store
             .part(&Toy, written_anew, 0)
             .expect("a reference has a part");
-        assert!(judge_and_record_vertex(
-            &mut store,
-            &Toy,
-            &mut levels,
-            between
-        ));
-        assert!(judge_and_record_vertex(
-            &mut store,
-            &Toy,
-            &mut levels,
-            below_recorded
-        ));
-        assert_eq!(taken(&store, below_recorded), Some(Value::Number));
+        let (number, into) = store.ends(RelationId::from_raw(1));
+        assert_eq!(into, between);
+        assert_eq!(taken(&store, number), Some(Value::Number));
     }
 }

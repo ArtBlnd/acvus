@@ -80,17 +80,7 @@
 //!   first operand is the part of the first operand there and whose second
 //!   is the new vertex for that position.
 //!
-//! - `Pick` has a third operand, and can fire in two ways: where its first
-//!   and third operands both have the constructor of a number, with a new
-//!   number and a `Flow` from it to the second operand; where they have
-//!   those of a pair and of a unit, with a new pair instead. It asks for the
-//!   two shared constructors and fires in the one way they allow, or with a
-//!   new wrong value in place of the number where they allow none.
-//!
-//! With an answer withheld, `Choose`, `First` and `Mirror` are stuck. `Pick`
-//! takes a withheld answer as allowing either way: it fires where the
-//! answers it has leave one way, with the wrong value where they leave none,
-//! and is stuck where they leave both.
+//! With an answer withheld, `Choose`, `First` and `Mirror` are stuck.
 //!
 //! The number of a rule tells it apart from the others of its name.
 
@@ -146,10 +136,9 @@ pub(crate) enum Rule {
     Choose(u32),
     First(u32),
     Mirror(u32),
-    Pick(u32),
 }
 
-pub(crate) use Rule::{Choose, First, Idle, Mirror, Pick};
+pub(crate) use Rule::{Choose, First, Idle, Mirror};
 
 pub(crate) struct Toy;
 
@@ -488,50 +477,6 @@ impl Rules for Toy {
                 }
                 Some(_) => unreachable!("a decision was asked for"),
             },
-            Pick(_) => {
-                let Some(first) = answered(known, 0, Fact::SharedConstructor) else {
-                    return about(0, Fact::SharedConstructor);
-                };
-                let Some(third) = answered(known, 2, Fact::SharedConstructor) else {
-                    return about(2, Fact::SharedConstructor);
-                };
-                // The two ways: what the first and the third operand must
-                // be, and what is then recorded.
-                let ways = [
-                    (Constructor::Number, Constructor::Number, Value::Number),
-                    (Constructor::Pair, Constructor::Unit, Value::Pair),
-                ];
-                let allows = |answer: &Answer<'_, Toy>, wanted: Constructor| match answer {
-                    Answer::Constructor(constructor) => **constructor == wanted,
-                    Answer::Withheld => true,
-                    Answer::NoConstructor => false,
-                    Answer::NoPart | Answer::Value(_) => {
-                        unreachable!("a shared constructor was asked for")
-                    }
-                };
-                let allowed: Vec<Value> = ways
-                    .into_iter()
-                    .filter(|&(of_first, of_third, _)| {
-                        allows(first, of_first) && allows(third, of_third)
-                    })
-                    .map(|(_, _, value)| value)
-                    .collect();
-                match allowed.as_slice() {
-                    [] => into_second(Value::Wrong),
-                    [value] => Step::Fire(vec![
-                        Record::AddValuedVertex {
-                            value: *value,
-                            parts: Vec::new(),
-                        },
-                        Record::Relate {
-                            source: made(0),
-                            label: Flow,
-                            target: operand(1),
-                        },
-                    ]),
-                    _ => Step::Stuck,
-                }
-            }
         }
     }
 }

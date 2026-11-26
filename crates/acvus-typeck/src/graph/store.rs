@@ -21,10 +21,11 @@
 //!   or that there is none.
 //! - This module keeps four *records* of the vertices. The first holds
 //!   them in blocks of those that are one vertex, each block with its
-//!   contents and those who wait for its decision while it is undecided,
-//!   and with its decision once it has one. The second holds them in blocks
-//!   of those whose shared constructors are kept as one, each with those who
-//!   wait for it while it is unknown, and with it once it is known. The
+//!   contents and the rules that wait for its decision while it is
+//!   undecided, and with its decision once it has one. The second holds them
+//!   in blocks of those whose shared constructors are kept as one, each with
+//!   the rules that wait for it while it is unknown, and with it once it is
+//!   known. The
 //!   third holds the relations each vertex is an end of, and the fourth the
 //!   kinds of what may still be brought to each.
 //!
@@ -34,13 +35,9 @@
 //! - `add_vertex` makes an undecided vertex with one content.
 //! - `add_decided_vertex` makes a vertex that is decided from the start, with a
 //!   decision and a shared constructor it is given.
-//! - `take_woken` gives, and forgets, those who waited for a decision or a
-//!   shared constructor that has become known since it was last called.
-//! - `take_sames` gives, and forgets, the relations of being the same recorded
-//!   between two undecided vertices since it was last called.
-//! - `take_touched` gives, and forgets, vertices about which something
-//!   changed since it was last called. It is a hint: it may leave out a
-//!   vertex about which something changed.
+//! - `take_woken` gives, and forgets, the rules that waited for a decision
+//!   or a shared constructor that has become known since it was last called,
+//!   and the rules that were deferred since then.
 //! - The remaining operations read one record of a vertex.
 //!
 //! # What holds
@@ -91,11 +88,11 @@ pub enum Shared<C> {
 }
 
 /// What an undecided vertex has: the contents the domain gave for the
-/// vertices that have become one with it, and those who wait for its
+/// vertices that have become one with it, and the rules that wait for its
 /// decision.
 pub struct Undecided<C> {
     pub(super) contents: Vec<C>,
-    pub(super) waiting: Vec<Waiter>,
+    pub(super) waiting: Vec<RuleId>,
 }
 
 /// How far a relation has come.
@@ -115,13 +112,6 @@ pub enum Life {
     Trivial,
 }
 
-/// One who waits for a vertex to have a decision or a shared constructor.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Waiter {
-    Relation(RelationId),
-    Rule(RuleId),
-}
-
 pub struct Store<D>
 where
     D: Domain,
@@ -134,22 +124,17 @@ where
     pub(super) lives: LocalVec<RelationId, Life>,
     pub(super) pending: Pending<Vertex, HoldId>,
     /// The vertices again, in blocks of those whose shared constructors are
-    /// kept as one. A block is open, with those who wait for its shared
+    /// kept as one. A block is open, with the rules that wait for its shared
     /// constructor, while that is unknown, and is closed with it.
-    pub(super) classes: Blocks<Vertex, Vec<Waiter>, Shared<D::Constructor>>,
+    pub(super) classes: Blocks<Vertex, Vec<RuleId>, Shared<D::Constructor>>,
     pub(super) parts: Parts<D>,
     pub(super) rules: Rules<D>,
     /// The firing that is under way, if one is.
     pub(super) firing: Option<Firing>,
-    /// Those who waited for something that has since become known, in the
-    /// order they were given back, until they are taken.
-    pub(super) woken: Vec<Waiter>,
-    /// The relations of being the same that were recorded between two undecided
-    /// vertices, until they are taken.
-    pub(super) sames: Vec<RelationId>,
-    /// Vertices about which something changed since they were last taken.
-    /// A hint: a vertex about which something changed may be missing.
-    pub(super) touched: Vec<Vertex>,
+    /// The rules that were deferred, and those that waited for something
+    /// that has since become known, in the order they were given back,
+    /// until they are taken.
+    pub(super) woken: Vec<RuleId>,
     /// The relations whose two ends have taken values and that are yet to be
     /// handed down, each with the hold that was placed for it.
     pub(super) to_hand_down: Vec<(RelationId, Option<HoldId>)>,
@@ -182,8 +167,6 @@ where
             rules: Rules::new(),
             firing: None,
             woken: Vec::new(),
-            sames: Vec::new(),
-            touched: Vec::new(),
             to_hand_down: Vec::new(),
         }
     }
@@ -240,11 +223,11 @@ where
     }
 
     /// The decision of `vertex` when it has one. Otherwise registers
-    /// `waiter` to wait for it and gives nothing.
-    pub(super) fn wait_for_decision(&mut self, vertex: Vertex, waiter: Waiter) -> Option<EntryId> {
+    /// `rule` to wait for it and gives nothing.
+    pub(super) fn wait_for_decision(&mut self, vertex: Vertex, rule: RuleId) -> Option<EntryId> {
         match self.vertices.payload_mut(vertex) {
             Some(undecided) => {
-                undecided.waiting.push(waiter);
+                undecided.waiting.push(rule);
                 None
             }
             None => self.decision(vertex),
@@ -264,9 +247,9 @@ where
         self.pending.of(vertex)
     }
 
-    /// Takes those who waited for something that has become known since
-    /// they were last taken.
-    pub fn take_woken(&mut self) -> Vec<Waiter> {
+    /// Takes the rules that were deferred, or that waited for something
+    /// that has become known, since they were last taken.
+    pub fn take_woken(&mut self) -> Vec<RuleId> {
         std::mem::take(&mut self.woken)
     }
 
@@ -274,18 +257,6 @@ where
     /// stands for its block.
     pub fn named(&self, vertex: Vertex) -> Vertex {
         self.vertices.named(vertex)
-    }
-
-    /// Takes the relations of being the same that were recorded between two
-    /// undecided vertices since they were last taken.
-    pub fn take_sames(&mut self) -> Vec<RelationId> {
-        std::mem::take(&mut self.sames)
-    }
-
-    /// Takes the vertices about which something changed since they were
-    /// last taken. Some may be missing.
-    pub fn take_touched(&mut self) -> Vec<Vertex> {
-        std::mem::take(&mut self.touched)
     }
 
     /// How many vertices were made. Their keys have the indices below it.

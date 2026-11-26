@@ -49,28 +49,24 @@
 //!    `hold`, `step` and `absorb` remove no kind from the pending set of any
 //!    node; for `absorb`, the pending set of the one node the two have become
 //!    is compared with the pending set each of the two had.
-//! 3. `release` reports each pair of a node and a kind such that the kind was
-//!    pending at the node before the release and is not after it, each pair
-//!    exactly once, and reports nothing else. The node of a pair is given as
-//!    a node that was not absorbed into another.
-//! 4. `steps` yields every step that was added exactly once, with the node
+//! 3. `steps` yields every step that was added exactly once, with the node
 //!    above it, the node below it and its table, and yields nothing else.
 //!    Each of the two nodes is given as a node that was not absorbed into
 //!    another.
-//! 5. `holds` yields every live hold exactly once, with its key, the node it
+//! 4. `holds` yields every live hold exactly once, with its key, the node it
 //!    is placed on and its kind set, and yields no hold that was released.
 //!    The node is given as a node that was not absorbed into another.
-//! 6. Two keys name one node exactly when `named` gives the same key for
+//! 5. Two keys name one node exactly when `named` gives the same key for
 //!    both. `named` of a key changes only when `absorb` absorbs the node it
 //!    names, and is then the key `absorb` was told to keep.
-//! 7. Between a `watch` and the `watched` after it, every operation notes
+//! 6. Between a `watch` and the `watched` after it, every operation notes
 //!    each pair of a node and a kind such that the kind was not pending at
 //!    the node before the operation and is after it, each pair once per
 //!    operation, and notes nothing else. For `absorb`, the pairs noted are
 //!    the one node the two have become with each kind that was pending at
 //!    exactly one of the two. The node of a pair is given as a node that was
 //!    not absorbed into another. Outside a `watch` nothing is noted.
-//! 8. Nodes and holds are each issued in sequence: the first has the key of
+//! 7. Nodes and holds are each issued in sequence: the first has the key of
 //!    index 0, the next the key of index 1, and so on.
 //!
 //! # How it is held
@@ -81,7 +77,7 @@
 //! table entry has the kind. A kind is pending at a node exactly when its
 //! count there is not zero. An operation changes the counts it must, and
 //! where a count leaves or reaches zero it changes the counts of the nodes
-//! one step below, and so on. Statements 1 to 3 are checked by a test that
+//! one step below, and so on. Statements 1 and 2 are checked by a test that
 //! applies random operations to this structure and to a list of the holds
 //! and steps, computes the pending sets from the list by the definition, and
 //! compares after each operation.
@@ -345,9 +341,9 @@ where
     }
 
     /// Takes one from each count in `work`; where a count reaches zero, the
-    /// kind is no longer pending there, the pair is reported, and what the
-    /// steps below gave for it is added to the work.
-    fn lower(&mut self, mut work: Vec<(N, usize)>, no_longer: &mut Vec<(N, usize)>) {
+    /// kind is no longer pending there, and what the steps below gave for
+    /// it is added to the work.
+    fn lower(&mut self, mut work: Vec<(N, usize)>) {
         while let Some((node, kind)) = work.pop() {
             let node = self.current(node);
             let count = &mut self.nodes[node].counts[kind];
@@ -357,7 +353,6 @@ where
             if *count != 0 {
                 continue;
             }
-            no_longer.push((node, kind));
             for step in &self.nodes[node].steps {
                 work.extend(
                     step.table
@@ -380,17 +375,16 @@ where
         hold
     }
 
-    /// Releases `hold`, and appends to `no_longer` each pair of a node and a
-    /// kind that was pending there and is not any more.
+    /// Releases `hold`.
     ///
     /// # Panics
     /// `hold` was released before.
-    pub fn release(&mut self, hold: H, no_longer: &mut Vec<(N, usize)>) {
+    pub fn release(&mut self, hold: H) {
         let held = &mut self.holds[hold];
         assert!(held.live, "a hold is released at most once");
         held.live = false;
         let (node, kinds) = (held.node, held.kinds);
-        self.lower(kinds.each().map(|kind| (node, kind)).collect(), no_longer);
+        self.lower(kinds.each().map(|kind| (node, kind)).collect());
     }
 
     /// Adds a step from `above` to `below` that carries `table`.
@@ -573,26 +567,8 @@ mod tests {
                         continue;
                     }
                     let hold = live[sample.below(live.len())];
-                    let mut reported = Vec::new();
-                    pending.release(holds[hold], &mut reported);
+                    pending.release(holds[hold]);
                     lists.holds[hold].2 = false;
-                    let after = lists.pending();
-                    let mut expected: Vec<(usize, usize)> = (0..nodes.len())
-                        .filter(|&node| lists.current(node) == node)
-                        .flat_map(|node| {
-                            before[node]
-                                .without(after[node])
-                                .each()
-                                .map(move |kind| (node, kind))
-                        })
-                        .collect();
-                    let mut reported: Vec<(usize, usize)> = reported
-                        .into_iter()
-                        .map(|(node, kind): (Node, usize)| (node.to_raw(), kind))
-                        .collect();
-                    expected.sort_unstable();
-                    reported.sort_unstable();
-                    assert_eq!(reported, expected, "seed {seed}");
                     false
                 } else if choice <= 8 {
                     let (above, below) = (sample.below(nodes.len()), sample.below(nodes.len()));
@@ -704,8 +680,8 @@ mod tests {
         let mut pending = Pending::<Node, Hold>::new();
         let node = pending.fresh();
         let hold = pending.hold(node, Kinds::only(0));
-        pending.release(hold, &mut Vec::new());
-        pending.release(hold, &mut Vec::new());
+        pending.release(hold);
+        pending.release(hold);
     }
 
     #[test]
@@ -724,13 +700,7 @@ mod tests {
         assert_eq!(pending.of(below), Kinds::NONE);
         let hold = pending.hold(above, Kinds::only(0).with(Kinds::only(3)));
         assert_eq!(pending.of(below), Kinds::only(1).with(Kinds::only(2)));
-        let mut no_longer = Vec::new();
-        pending.release(hold, &mut no_longer);
+        pending.release(hold);
         assert_eq!(pending.of(below), Kinds::NONE);
-        assert_eq!(
-            no_longer.len(),
-            4,
-            "kinds 0 and 3 above, kinds 1 and 2 below"
-        );
     }
 }

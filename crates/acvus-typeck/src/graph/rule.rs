@@ -46,7 +46,7 @@
 
 use crate::domain::Domain;
 use crate::graph::ask::{Answered, Ask, Found};
-use crate::graph::store::{HoldId, RuleId, Store, Vertex, Waiter};
+use crate::graph::store::{HoldId, RuleId, Store, Vertex};
 use crate::structure::pending::Kinds;
 use acvus_utils::{LocalFactory, LocalVec};
 
@@ -154,7 +154,7 @@ where
             answered: Vec::new(),
             awaits: None,
         });
-        self.woken.push(Waiter::Rule(id));
+        self.woken.push(id);
         id
     }
 
@@ -244,7 +244,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::Stage;
-    use crate::graph::store::{Store, Waiter};
+    use crate::graph::store::Store;
     use crate::graph::toy::{Idle, LOWER, Toy, UPPER};
     use crate::structure::pending::Kinds;
 
@@ -254,7 +254,7 @@ mod tests {
         let (left, right) = (store.add_vertex(0), store.add_vertex(0));
         let rule = store.defer_rule(Idle(1), vec![(left, UPPER), (right, LOWER)]);
         assert_eq!(store.stage(rule), Stage::Deferred);
-        assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
+        assert_eq!(store.take_woken(), [rule]);
         assert_eq!((store.pending(left), store.pending(right)), (UPPER, LOWER));
         assert_eq!(*store.handed_over(rule), Idle(1));
         store.begin_firing(rule);

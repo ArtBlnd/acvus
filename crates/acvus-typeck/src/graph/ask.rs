@@ -63,7 +63,7 @@
 use crate::domain::{Answer, Domain, Known};
 pub use crate::domain::{Ask, Fact};
 use crate::graph::rule::Awaited;
-use crate::graph::store::{EntryId, RuleId, Shared, Store, Waiter};
+use crate::graph::store::{EntryId, RuleId, Shared, Store};
 
 /// What a question was found to have for its answer.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -151,16 +151,15 @@ where
                 Asked::Found(found)
             }
             Probed::Unknown(awaited) => {
-                let waiter = Waiter::Rule(rule);
                 match awaited {
                     Awaited::Decision(at) => {
-                        let known = self.wait_for_decision(at, waiter);
+                        let known = self.wait_for_decision(at, rule);
                         assert!(known.is_none(), "what a rule comes to await is not known");
                     }
                     Awaited::Constructor(at) => {
                         let waiting = self.classes.payload_mut(at);
                         let waiting = waiting.expect("what a rule comes to await is not known");
-                        waiting.push(waiter);
+                        waiting.push(rule);
                     }
                 }
                 self.rules.awaits(rule, awaited);
@@ -192,7 +191,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::{Ask, Asked, Fact, Found};
-    use crate::graph::store::{Shared, Store, Waiter};
+    use crate::graph::store::{Shared, Store};
     use crate::graph::toy::{Constructor, Flow, Idle, Toy, Value};
     use crate::structure::pending::Kinds;
 
@@ -217,7 +216,7 @@ mod tests {
 
         let pair = store.add_valued_vertex(&toy, Value::Pair, Vec::new());
         store.relate(&toy, pair, Flow, open);
-        assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
+        assert_eq!(store.take_woken(), [rule]);
         let found = Found::SharedConstructor(Shared::Has(Constructor::Pair));
         assert_eq!(
             store.answer_or_wait(&toy, rule, &question),
@@ -237,12 +236,12 @@ mod tests {
         // The operand is undecided and a position is still to take.
         assert_eq!(store.answer_or_wait(&toy, rule, &question), Asked::Waiting);
         store.record_value(&toy, outer, Value::Boxed);
-        assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
+        assert_eq!(store.take_woken(), [rule]);
         // Its part was made by asking, and is undecided.
         assert_eq!(store.answer_or_wait(&toy, rule, &question), Asked::Waiting);
         let part = store.part(&toy, outer, 0).expect("a box has a part at 0");
         store.record_value(&toy, part, Value::Number);
-        assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
+        assert_eq!(store.take_woken(), [rule]);
         let Some(entry) = store.decision(part) else {
             panic!("the part has taken a value");
         };

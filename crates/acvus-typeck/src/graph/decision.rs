@@ -7,8 +7,8 @@
 //!   *decided*, and it is decided at most once: it *takes a value*, and
 //!   that value is its *decision*.
 //! - A *value* is what a vertex takes, apart from its parts.
-//! - A *relation* is recorded between two vertices, its ends, and *waits
-//!   for* each end that is undecided.
+//! - A *relation* is recorded between two vertices, its ends. A *rule* can
+//!   *wait for* the decision of a vertex.
 //!
 //! # Operation
 //!
@@ -24,10 +24,10 @@
 //!    one place, the one that held its contents and those who waited for
 //!    it while it was undecided.
 //! 2. It gives back the contents the vertex had while it was undecided.
-//! 3. Every relation that waited for the vertex is placed again, and every
+//! 3. Every relation the vertex is an end of is placed again, and every
 //!    relation that thereby has two values for ends is handed down, before
-//!    the operation returns. Every other waiter that waited for the vertex
-//!    is put, once, among those woken.
+//!    the operation returns. Every rule that waited for the vertex is put,
+//!    once, among those woken.
 //! 4. It changes no shared constructor, and asks for none: the value a
 //!    vertex takes is not compared with the shared constructor it was told
 //!    to have.
@@ -37,7 +37,7 @@
 //! The vertex is decided already.
 
 use crate::domain::Domain;
-use crate::graph::store::{Store, Undecided, Vertex, Waiter};
+use crate::graph::store::{RelationId, Store, Undecided, Vertex};
 
 impl<D> Store<D>
 where
@@ -55,12 +55,14 @@ where
         );
         let entry = self.parts.record(value);
         let Undecided { contents, waiting } = self.vertices.close(vertex, entry);
-        for waiter in waiting {
-            match waiter {
-                Waiter::Relation(relation) => self.place_relation(relation),
-                Waiter::Rule(_) => self.woken.push(waiter),
-            }
+        let held: Vec<RelationId> = self
+            .relations_of(vertex)
+            .map(|(relation, _)| relation)
+            .collect();
+        for relation in held {
+            self.place_relation(relation);
         }
+        self.woken.extend(waiting);
         self.hand_down_all(domain);
         contents
     }

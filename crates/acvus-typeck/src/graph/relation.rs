@@ -74,8 +74,6 @@
 //! 7. A relation whose ends are one vertex, and that asks something of it,
 //!    is not trivial: the vertex goes on reading a relation whose other end
 //!    is itself.
-//! 8. A relation of being the same that is recorded between two undecided
-//!    vertices is put, once, among those to be taken.
 //!
 //! # Panics
 //!
@@ -88,7 +86,7 @@
 
 use crate::declared;
 use crate::domain::{Domain, End, Relation};
-use crate::graph::store::{HoldId, Life, RelationId, Store, Vertex, Waiter};
+use crate::graph::store::{HoldId, Life, RelationId, Store, Vertex};
 
 impl<D> Store<D>
 where
@@ -131,14 +129,6 @@ where
         if declared::shares::<D>(relation) {
             self.share_constructor(source, target);
         }
-        // Where an end is undecided, the relation waits for its decision.
-        for end in [source, target] {
-            self.wait_for_decision(end, Waiter::Relation(id));
-        }
-        let both_undecided = self.decision(source).is_none() && self.decision(target).is_none();
-        if matches!(relation, Relation::Same) && both_undecided && source != target {
-            self.sames.push(id);
-        }
         let life = self.first_life(id, source, target, relation);
         let key = self.lives.push(life);
         assert!(key == id, "a relation and its life have one key");
@@ -178,16 +168,11 @@ where
         }
     }
 
-    /// Releases a hold placed for a relation, if one is given, and notes the
-    /// vertices that have less that may be brought to them.
+    /// Releases a hold, if one is given.
     pub(super) fn release_hold(&mut self, held: Option<HoldId>) {
-        let Some(hold) = held else {
-            return;
-        };
-        let mut no_longer = Vec::new();
-        self.pending.release(hold, &mut no_longer);
-        self.touched
-            .extend(no_longer.into_iter().map(|(vertex, _)| vertex));
+        if let Some(hold) = held {
+            self.pending.release(hold);
+        }
     }
 
     /// Moves `relation` to where the states of its ends put it.
@@ -342,31 +327,6 @@ mod tests {
             // A vertex has contents exactly while it has no decision.
             let undecided = store.contents(vertex).is_some();
             assert_eq!(store.decision(vertex).is_none(), undecided, "seed {seed}");
-        }
-
-        // What is pending at a vertex that has not taken a value is what is
-        // due at it together with what the recorded relations bring it;
-        // computing what is due checks the rest.
-        let due = store.due();
-        let mut of_recorded = vec![Kinds::NONE; store.vertex_count()];
-        for index in 0..store.relation_count() {
-            let Put::Recorded(on_source, on_target) = put(store, RelationId::from_raw(index))
-            else {
-                continue;
-            };
-            for (vertex, kinds) in [on_source, on_target] {
-                of_recorded[vertex.to_raw()] = of_recorded[vertex.to_raw()].with(kinds);
-            }
-        }
-        for &vertex in vertices {
-            if store.decision(vertex).is_none() {
-                let brought = of_recorded[store.named(vertex).to_raw()];
-                assert_eq!(
-                    due.of(vertex).with(brought),
-                    store.pending(vertex),
-                    "seed {seed}"
-                );
-            }
         }
 
         // Every relation is where the table puts it, and the holds are those of
@@ -539,7 +499,11 @@ mod tests {
                     let value = VALUES[sample.below(VALUES.len())];
                     store.record_value(&toy, vertex, value);
                 } else if choice == 9 {
-                    for relation in store.take_sames() {
+                    for index in 0..store.relation_count() {
+                        let relation = RelationId::from_raw(index);
+                        if store.relation(relation) != crate::domain::Relation::Same {
+                            continue;
+                        }
                         let (left, right) = store.ends(relation);
                         let open =
                             store.decision(left).is_none() && store.decision(right).is_none();
@@ -659,11 +623,9 @@ mod tests {
         let right = store.add_valued_vertex(&toy, exclusive, vec![(0, right_part)]);
         let above = store.relate(&toy, left, Flow, right);
         assert_eq!(store.life(above), Life::HandedDown);
-        let sames = store.take_sames();
-        let [below] = sames.as_slice() else {
-            panic!("one relation of being the same was recorded between the parts");
-        };
-        assert_eq!(store.ends(*below), (left_part, right_part));
+        let below = RelationId::from_raw(1);
+        assert_eq!(store.relation(below), crate::domain::Relation::Same);
+        assert_eq!(store.ends(below), (left_part, right_part));
         let kept = store
             .merge_vertices(left_part, right_part)
             .expect("the two were two");
@@ -673,7 +635,7 @@ mod tests {
         let mut contents = contents.to_vec();
         contents.sort_unstable();
         assert_eq!(contents, [1, 2]);
-        assert_eq!(store.life(*below), Life::Trivial);
+        assert_eq!(store.life(below), Life::Trivial);
     }
 
     #[test]

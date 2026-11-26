@@ -25,7 +25,7 @@
 //!   position. Where the value has no part there yet, it asks the domain; if
 //!   the domain says the value has a part at that position, it makes a new
 //!   undecided vertex with the content the domain gives and makes it that part.
-//! - `value` and `parts_of` read an entry, and `steps` lists the steps.
+//! - `value` and `parts_of` read an entry.
 //!
 //! There is no operation that makes an existing vertex a part of a value
 //! that already exists.
@@ -168,13 +168,6 @@ where
         self.parts.entries.head(entry)
     }
 
-    /// Every step: the vertex it goes from, the vertex it goes to, and
-    /// its table. Each vertex is given under the key every record keeps
-    /// it under.
-    pub fn steps(&self) -> impl Iterator<Item = (Vertex, Vertex, Table)> + '_ {
-        self.pending.steps()
-    }
-
     /// The parts of the value recorded as `entry`, in increasing order of
     /// position.
     pub fn parts_of(&self, entry: EntryId) -> &[(D::Position, Vertex)] {
@@ -256,10 +249,9 @@ mod tests {
         // At an exclusive reference it gives `UPPER` and `SAME`.
         let on_exclusive = store.pending.hold(exclusive, UPPER);
         assert_eq!(store.pending(target), UPPER.with(SAME));
-        let mut no_longer = Vec::new();
-        store.pending.release(on_exclusive, &mut no_longer);
+        store.pending.release(on_exclusive);
         assert_eq!(store.pending(target), UPPER);
-        store.pending.release(on_shared, &mut no_longer);
+        store.pending.release(on_shared);
         assert_eq!(store.pending(target), Kinds::NONE);
     }
 

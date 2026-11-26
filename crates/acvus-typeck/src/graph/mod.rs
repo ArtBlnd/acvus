@@ -12,7 +12,6 @@
 pub mod apply;
 pub mod ask;
 pub mod decision;
-pub mod due;
 pub mod firing;
 pub mod hand_down;
 pub mod merge;

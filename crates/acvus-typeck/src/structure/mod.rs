@@ -9,6 +9,5 @@
 pub mod blocks;
 pub mod components;
 pub mod entries;
-pub mod ground;
 pub mod pending;
 pub mod relations;

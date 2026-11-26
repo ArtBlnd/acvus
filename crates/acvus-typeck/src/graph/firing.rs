@@ -109,9 +109,10 @@ where
 #[cfg(test)]
 mod tests {
     use crate::graph::rule::Stage;
-    use crate::graph::store::{RuleId, Store, Vertex};
+    use crate::graph::store::{RelationId, RuleId, Store, Vertex};
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
+    use acvus_utils::LocalIdOps;
 
     /// Two undecided vertices and a rule whose role is `UPPER` at the first.
     fn one_sided() -> (Toy, Store<Toy>, Vertex, Vertex, RuleId) {
@@ -186,7 +187,10 @@ mod tests {
         // two old parts are recorded as the same, which was pending at both.
         store.relate(&toy, left, Flow, right);
         store.end_firing();
-        assert_eq!(store.take_sames().len(), 1);
+        assert_eq!(
+            store.relation(RelationId::from_raw(1)),
+            crate::domain::Relation::Same
+        );
         // What stays pending at each part is what being the same as the
         // other brings it while the other is undecided.
         assert_eq!(

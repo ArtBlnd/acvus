@@ -131,7 +131,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::domain::Values;
-    use crate::graph::store::{RelationId, Shared, Store, Vertex, Waiter};
+    use crate::graph::store::{RuleId, Shared, Store, Vertex};
     use crate::graph::toy::{Constructor, Mode, Toy, Value};
     use crate::sample::Sample;
     use acvus_utils::LocalIdOps;
@@ -179,7 +179,7 @@ mod tests {
                 } else if choice == 5 {
                     // A waiter is registered where the shared constructor is unknown.
                     let at = sample.below(vertices.len());
-                    let waiter = Waiter::Relation(RelationId::from_raw(0));
+                    let waiter = RuleId::from_raw(0);
                     if let Some(waiting) = store.classes.payload_mut(vertices[at]) {
                         waiting.push(waiter);
                         classes[class_of[at]].waiting += 1;

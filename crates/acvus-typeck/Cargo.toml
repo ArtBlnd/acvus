@@ -6,7 +6,6 @@ license-file.workspace = true
 
 [dependencies]
 acvus-utils = { path = "../acvus-utils" }
-rustc-hash = { workspace = true }
 
 [lints]
 workspace = true
