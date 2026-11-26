@@ -53,7 +53,7 @@
 
 use crate::domain::{Domain, End};
 use crate::graph::rule::Stage;
-use crate::graph::store::{BondId, Life, Outcome, RuleId, Store, Vertex};
+use crate::graph::store::{BondId, Decision, Life, RuleId, Store, Vertex};
 use crate::structure::pending::Kinds;
 use acvus_utils::LocalIdOps;
 
@@ -104,9 +104,9 @@ where
                 continue;
             }
             let (source, target) = self.ends(bond);
-            let (value, end) = match (self.outcome(source), self.outcome(target)) {
-                (Some(Outcome::Value(_)), None) => (source, End::Source),
-                (None, Some(Outcome::Value(_))) => (target, End::Target),
+            let (value, end) = match (self.decision(source), self.decision(target)) {
+                (Some(Decision::Value(_)), None) => (source, End::Source),
+                (None, Some(Decision::Value(_))) => (target, End::Target),
                 _ => panic!("exactly one end of a bond a hold is placed for has taken a value"),
             };
             let at = self.named(value).to_raw();

@@ -153,7 +153,7 @@ mod tests {
         asks_nothing_of_itself, check, contracts, levels, lowest, read_below, shares, some_shares,
     };
     use crate::domain::{
-        Bond, Contracts, Declared, End, HandedDown, Input, Known, Last, Nature, Place, Rules, Step,
+        Bond, Decides, Declared, End, HandedDown, Input, Known, Last, Nature, Place, Rules, Step,
         Values, Verdict,
     };
     use crate::graph::store::Store;
@@ -258,12 +258,12 @@ mod tests {
         }
     }
 
-    impl<const N: u8> Contracts for Odd<N> {
-        fn contract(&self, _: usize, _: &[()], _: &[Input<'_, Self>]) -> Verdict<(), ()> {
+    impl<const N: u8> Decides for Odd<N> {
+        fn decide_vertex(&self, _: usize, _: &[()], _: &[Input<'_, Self>]) -> Verdict<(), ()> {
             Verdict::Next
         }
 
-        fn contract_last(&self, _: &[()], _: &[Input<'_, Self>]) -> Last<(), ()> {
+        fn decide_vertex_at_last(&self, _: &[()], _: &[Input<'_, Self>]) -> Last<(), ()> {
             Last::Value(())
         }
     }

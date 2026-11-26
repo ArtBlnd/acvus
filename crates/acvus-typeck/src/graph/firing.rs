@@ -113,7 +113,7 @@ mod tests {
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
 
-    /// Two open vertices and a rule whose role is `UPPER` at the first.
+    /// Two undecided vertices and a rule whose role is `UPPER` at the first.
     fn one_sided() -> (Toy, Store<Toy>, Vertex, Vertex, RuleId) {
         let mut store = Store::<Toy>::new();
         let (source, target) = (store.open(0), store.open(0));

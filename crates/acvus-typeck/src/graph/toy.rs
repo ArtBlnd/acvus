@@ -13,12 +13,12 @@
 //!
 //! It uses four kinds.
 //!
-//! | Kind    | Brought                       | Read at | Shares | Contracts |
-//! |---------|-------------------------------|---------|--------|-----------|
-//! | `LOWER` | by a `Flow` to its target     | 0       | yes    | yes       |
-//! | `UPPER` | by a `Flow` to its source     | 1       | yes    | yes       |
-//! | `SAME`  | by being the same to each end | 0       | yes    | yes       |
-//! | `CAST`  | by a `Cast` to its target     | 0       | no     | no        |
+//! | Kind    | Brought                       | Read at | Shares | Decides |
+//! |---------|-------------------------------|---------|--------|---------|
+//! | `LOWER` | by a `Flow` to its target     | 0       | yes    | yes     |
+//! | `UPPER` | by a `Flow` to its source     | 1       | yes    | yes     |
+//! | `SAME`  | by being the same to each end | 0       | yes    | yes     |
+//! | `CAST`  | by a `Cast` to its target     | 0       | no     | no      |
 //!
 //! A `Cast` brings nothing to its source.
 //!
@@ -42,7 +42,7 @@
 //! parts at every position being the same; both are refused between two
 //! values that are not equal.
 //!
-//! A vertex is contracted as follows. Its contents are not looked at.
+//! A vertex is decided as follows. Its contents are not looked at.
 //! - At the first level: with nothing to read, the next level is asked.
 //!   Otherwise it takes the join of the values it is the target of
 //!   relations from, of either label, which must be the value it is the same
@@ -87,8 +87,8 @@
 //! what they record, of their refusal, and what they give when stuck.
 
 use crate::domain::{
-    Answer, Ask, Bond, Contracts, Declared, End, Fact, Handed, HandedDown, Input, Known, Last,
-    Named, Nature, Place, Record, Rules, Start, Step, Values, Verdict,
+    Answer, Ask, Bond, Decides, Declared, End, Fact, Handed, HandedDown, Input, Known, Last, Named,
+    Nature, Place, Record, Rules, Start, Step, Values, Verdict,
 };
 use crate::structure::pending::{Kinds, Table};
 
@@ -298,8 +298,8 @@ fn join(left: Value, right: Value) -> Option<Value> {
     }
 }
 
-impl Contracts for Toy {
-    fn contract(
+impl Decides for Toy {
+    fn decide_vertex(
         &self,
         level: usize,
         _: &[u32],
@@ -338,7 +338,7 @@ impl Contracts for Toy {
         Verdict::Value(first)
     }
 
-    fn contract_last(&self, _: &[u32], _: &[Input<'_, Self>]) -> Last<Value, String> {
+    fn decide_vertex_at_last(&self, _: &[u32], _: &[Input<'_, Self>]) -> Last<Value, String> {
         Last::Value(Value::Unit)
     }
 }
@@ -424,8 +424,8 @@ impl Rules for Toy {
                     unreachable!("a shared constructor was asked for")
                 }
             },
-            First(origin) => match answered(known, 0, Fact::Outcome) {
-                None => about(0, Fact::Outcome),
+            First(origin) => match answered(known, 0, Fact::Decision) {
+                None => about(0, Fact::Decision),
                 Some(Answer::Withheld) => Step::Stuck {
                     origins: vec![origin],
                 },
@@ -439,10 +439,10 @@ impl Rules for Toy {
                     target: operand(1),
                     origin,
                 }]),
-                Some(_) => unreachable!("an outcome was asked for"),
+                Some(_) => unreachable!("a decision was asked for"),
             },
-            Mirror(origin) => match answered(known, 0, Fact::Outcome) {
-                None => about(0, Fact::Outcome),
+            Mirror(origin) => match answered(known, 0, Fact::Decision) {
+                None => about(0, Fact::Decision),
                 Some(Answer::Withheld) => Step::Stuck {
                     origins: vec![origin],
                 },
@@ -475,7 +475,7 @@ impl Rules for Toy {
                     }));
                     Step::Fire(records)
                 }
-                Some(_) => unreachable!("an outcome was asked for"),
+                Some(_) => unreachable!("a decision was asked for"),
             },
             Pick(origin) => {
                 let Some(first) = answered(known, 0, Fact::SharedConstructor) else {

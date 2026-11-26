@@ -2,7 +2,7 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *open*,
+//! - A *vertex* is a place for one value. It is *undecided*,
 //!   or it has *taken a value*, or it was *refused*.
 //! - A *rule* is kept with a list of vertices, its *operands*, and at each
 //!   a *role*: the kinds of what it may bring there. A rule is *deferred*
@@ -117,25 +117,25 @@ where
 mod tests {
     use super::{Polled, poll};
     use crate::graph::rule::{Awaited, Stage};
-    use crate::graph::store::{BondId, Cause, Outcome, RuleId, Store, Vertex, Waiter};
+    use crate::graph::store::{BondId, Cause, Decision, RuleId, Store, Vertex, Waiter};
     use crate::graph::toy::{
         CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Value,
     };
     use crate::solve::absent::absent;
-    use crate::solve::contract::attempt;
+    use crate::solve::judge::judge_and_record_vertex;
     use crate::solve::ready::Levels;
     use crate::structure::pending::Kinds;
     use acvus_utils::LocalIdOps;
 
     /// The value `vertex` has taken, when it has.
     fn taken(store: &Store<Toy>, vertex: Vertex) -> Option<Value> {
-        match store.outcome(vertex)? {
-            Outcome::Value(entry) => Some(*store.value(entry)),
-            Outcome::Refused => None,
+        match store.decision(vertex)? {
+            Decision::Value(entry) => Some(*store.value(entry)),
+            Decision::Refused => None,
         }
     }
 
-    /// A store with two open vertices: what a rule reads, and where it
+    /// A store with two undecided vertices: what a rule reads, and where it
     /// records.
     fn two_open() -> (Store<Toy>, Vertex, Vertex) {
         let mut store = Store::<Toy>::new();
@@ -176,7 +176,12 @@ mod tests {
         assert_eq!(store.bond(recorded_by_rule).origin, 7);
         assert_eq!(store.ends(recorded_by_rule).1, recorded);
         let mut levels = Levels::new();
-        assert!(attempt(&mut store, &Toy, &mut levels, recorded));
+        assert!(judge_and_record_vertex(
+            &mut store,
+            &Toy,
+            &mut levels,
+            recorded
+        ));
         assert_eq!(taken(&store, recorded), Some(Value::Number));
     }
 
@@ -212,8 +217,13 @@ mod tests {
         // What waited for the rule is refused with it, without a refusal.
         assert_eq!(store.failed(recorded), LOWER.with(CAST));
         let mut levels = Levels::new();
-        assert!(attempt(&mut store, &Toy, &mut levels, recorded));
-        assert_eq!(store.outcome(recorded), Some(Outcome::Refused));
+        assert!(judge_and_record_vertex(
+            &mut store,
+            &Toy,
+            &mut levels,
+            recorded
+        ));
+        assert_eq!(store.decision(recorded), Some(Decision::Refused));
         assert!(store.take_refusals().is_empty());
         assert_eq!(poll(&mut store, &Toy, rule), Polled::NotDeferred);
     }
@@ -223,7 +233,7 @@ mod tests {
         let (mut store, read, recorded) = two_open();
         let rule = store.defer(First(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
-        store.refuse(read);
+        store.record_refused(read);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Failed);
         assert_eq!(store.stage(rule), Stage::Failed);
         assert!(store.take_refusals().is_empty());
@@ -266,10 +276,15 @@ mod tests {
         let mut levels = Levels::new();
         let rule = store.defer(Mirror(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
-        store.give_value(&Toy, read, Value::Reference(Mode::Shared));
+        store.record_value(&Toy, read, Value::Reference(Mode::Shared));
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
         // The value it read goes, written anew, to where it records.
-        assert!(attempt(&mut store, &Toy, &mut levels, recorded));
+        assert!(judge_and_record_vertex(
+            &mut store,
+            &Toy,
+            &mut levels,
+            recorded
+        ));
         assert_eq!(
             taken(&store, recorded),
             Some(Value::Reference(Mode::Shared))
@@ -284,8 +299,13 @@ mod tests {
         let below_recorded = store
             .part(&Toy, recorded, 0)
             .expect("a reference has a part");
-        assert!(!attempt(&mut store, &Toy, &mut levels, below_recorded));
-        store.give_value(&Toy, below_read, Value::Number);
+        assert!(!judge_and_record_vertex(
+            &mut store,
+            &Toy,
+            &mut levels,
+            below_recorded
+        ));
+        store.record_value(&Toy, below_read, Value::Number);
         assert_eq!(poll(&mut store, &Toy, further), Polled::Fired);
         // A number has no part: no rule was deferred for one.
         assert_eq!(store.rule_count(), 2);
@@ -295,8 +315,18 @@ mod tests {
         let between = store
             .part(&Toy, written_anew, 0)
             .expect("a reference has a part");
-        assert!(attempt(&mut store, &Toy, &mut levels, between));
-        assert!(attempt(&mut store, &Toy, &mut levels, below_recorded));
+        assert!(judge_and_record_vertex(
+            &mut store,
+            &Toy,
+            &mut levels,
+            between
+        ));
+        assert!(judge_and_record_vertex(
+            &mut store,
+            &Toy,
+            &mut levels,
+            below_recorded
+        ));
         assert_eq!(taken(&store, below_recorded), Some(Value::Number));
         assert!(store.take_refusals().is_empty());
     }

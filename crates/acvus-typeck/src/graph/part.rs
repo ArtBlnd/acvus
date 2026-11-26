@@ -24,7 +24,7 @@
 //! - `part` gives the part of a vertex that has taken a value at a
 //!   position. Where the value has no part there yet, it asks the domain; if
 //!   the domain says the value has a part at that position, it makes a new
-//!   open vertex with the content the domain gives and makes it that part.
+//!   undecided vertex with the content the domain gives and makes it that part.
 //! - `value` and `parts_of` read an entry, and `steps` lists the steps.
 //!
 //! There is no operation that makes an existing vertex a part of a value
@@ -59,7 +59,7 @@
 //! vertex that has not taken a value.
 
 use crate::domain::Domain;
-use crate::graph::store::{EntryId, HoldId, Outcome, Shared, Store, Vertex};
+use crate::graph::store::{Decision, EntryId, HoldId, Shared, Store, Vertex};
 use crate::structure::entries::Entries;
 use crate::structure::pending::{Pending, Table};
 
@@ -121,7 +121,7 @@ where
     ) -> Vertex {
         let constructor = domain.constructor(&value);
         let entry = self.parts.record(value);
-        let vertex = self.settled(Outcome::Value(entry), Shared::Has(constructor));
+        let vertex = self.new_decided(Decision::Value(entry), Shared::Has(constructor));
         for (position, part) in parts {
             let Some(place) = domain.position(self.parts.entries.head(entry), &position) else {
                 panic!("a part is named at a position at which the value has one");
@@ -144,7 +144,7 @@ where
     /// # Panics
     /// `vertex` has not taken a value.
     pub fn part(&mut self, domain: &D, vertex: Vertex, position: D::Position) -> Option<Vertex> {
-        let Some(Outcome::Value(entry)) = self.outcome(vertex) else {
+        let Some(Decision::Value(entry)) = self.decision(vertex) else {
             panic!("a part is of a vertex that has taken a value");
         };
         if let Some(&part) = self.parts.entries.part(entry, &position) {
@@ -185,7 +185,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::domain::Values;
-    use crate::graph::store::{Outcome, Shared, Store, Vertex};
+    use crate::graph::store::{Decision, Shared, Store, Vertex};
     use crate::graph::toy::{Constructor, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::{Kinds, Table};
@@ -215,10 +215,10 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.open(1), store.open(2));
         let pair = store.born(&toy, Value::Pair, vec![(1, right), (0, left)]);
-        let Some(Outcome::Value(entry)) = store.outcome(pair) else {
-            panic!("a vertex born a value has an entry for its outcome");
+        let Some(Decision::Value(entry)) = store.decision(pair) else {
+            panic!("a vertex born a value has an entry for its decision");
         };
-        assert_eq!(store.state(pair), State::Settled(Outcome::Value(entry)));
+        assert_eq!(store.state(pair), State::Settled(Decision::Value(entry)));
         assert_eq!(*store.value(entry), Value::Pair);
         assert_eq!(store.shared(pair), Some(&Shared::Has(Constructor::Pair)));
         assert_eq!(store.parts_of(entry), [(0, left), (1, right)]);
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "a part is of a vertex that has taken a value")]
-    fn an_open_vertex_has_no_part_to_ask_for() {
+    fn an_undecided_vertex_has_no_part_to_ask_for() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let open = store.open(0);

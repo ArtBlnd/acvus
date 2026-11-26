@@ -3,34 +3,34 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *open*,
-//!   or it has *taken a value*, or it was *refused*. An open vertex is
+//! - A *vertex* is a place for one value. It is *undecided*,
+//!   or it has *taken a value*, or it was *refused*. An undecided vertex is
 //!   *at* a level and *reads* some of the bonds it is an end of.
 //! - A *class* is the vertices whose shared constructors are kept as one. Its
 //!   shared constructor is *unknown* until it is known.
 //! - A *rule* is *deferred* until it fires or fails. A deferred rule that
-//!   asked a question whose answer was not known *awaits* the outcome of a
+//!   asked a question whose answer was not known *awaits* the decision of a
 //!   vertex, or the shared constructor of a class.
-//! - An *unresolved item* is one of three: the outcome of an open vertex;
+//! - An *unresolved item* is one of three: the decision of an undecided vertex;
 //!   the shared constructor of a class, while it is unknown; a deferred rule.
 //!   Below, an *item* is an unresolved item, and an item is said to be the
 //!   vertex, the class or the rule it is of.
 //! - One item *waits for* another in these cases, and in no other.
-//!   - An open vertex waits for the open vertex at the other end of a
+//!   - An undecided vertex waits for the undecided vertex at the other end of a
 //!     bond it reads at its level or a lower one and that was not dropped.
-//!   - An open vertex waits for whatever keeps pending at it a kind it
+//!   - An undecided vertex waits for whatever keeps pending at it a kind it
 //!     reads at its level or a lower one.
 //!   - A class waits for whatever makes due, at one of its members, a kind
 //!     that shares a constructor.
-//!   - A rule waits for the open vertex whose outcome it awaits, or for
+//!   - A rule waits for the undecided vertex whose decision it awaits, or for
 //!     the class whose shared constructor it awaits.
 //! - What *keeps a kind pending* at a vertex is: a deferred rule whose
 //!   role there has the kind; and, where the vertex is a part of a value,
 //!   whatever keeps pending at that value a kind for which the table of the
-//!   part gives the kind, together with the open vertex at the other end
+//!   part gives the kind, together with the undecided vertex at the other end
 //!   of a bond that waits at that value and brings it such a kind. What
 //!   *makes a kind due* is the same.
-//! - *Nothing can go on* when no open vertex can be settled, no two
+//! - *Nothing can go on* when no undecided vertex can be decided, no two
 //!   vertices are to be made one, no class can be closed, and no deferred
 //!   rule has an answer it has not been given.
 //! - A *knot* is a set of items each of which waits, directly or through
@@ -55,10 +55,10 @@
 //! a item outside the knot waits for that item as well: the knots are
 //! found again with that, and nothing is done yet.
 //!
-//! | What the rules of the knot say              | What is done                                                                                                        |
-//! |---------------------------------------------|---------------------------------------------------------------------------------------------------------------------|
-//! | some fire, are refused, or meet what failed | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left                        |
-//! | all are stuck, or there is no rule          | one refusal is met; every open vertex of the knot is refused, every rule fails, and every class is closed as failed |
+//! | What the rules of the knot say              | What is done                                                                                                             |
+//! |---------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
+//! | some fire, are refused, or meet what failed | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left                             |
+//! | all are stuck, or there is no rule          | one refusal is met; every undecided vertex of the knot is refused, every rule fails, and every class is closed as failed |
 //!
 //! The refusal carries nothing of the domain's. Its origins are those of the
 //! bonds through which items of the knot wait for items of the knot, and
@@ -71,7 +71,7 @@
 //! # Why a knot cannot come undone by itself
 //!
 //! A item stops waiting for another only when that other goes on: a
-//! vertex is settled, a class gets its shared constructor, a rule fires or
+//! vertex is decided, a class gets its shared constructor, a rule fires or
 //! fails. Nothing done elsewhere takes such a wait away. Each item of a
 //! knot waits for a item of the knot, so none of them goes on first, and
 //! so none ever does, unless a rule of the knot fires or fails without the
@@ -102,7 +102,7 @@
 //!
 //! # Panics
 //!
-//! `stuck` is called while something can go on: an open vertex, a class
+//! `stuck` is called while something can go on: an undecided vertex, a class
 //! or a deferred rule waits for nothing, a rule is firing, or what a rule
 //! awaits is known. Or the domain says a rule is stuck from which no answer
 //! was withheld, or has a rule ask a question twice.
@@ -121,8 +121,8 @@ use acvus_utils::LocalIdOps;
 /// An unresolved item: what can wait and be waited for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Unresolved {
-    /// The outcome of this open vertex.
-    Outcome(Vertex),
+    /// The decision of this undecided vertex.
+    Decision(Vertex),
     /// The shared constructor of the class whose shared constructor is kept
     /// under this vertex.
     Constructor(Vertex),
@@ -191,7 +191,7 @@ impl Held {
             let (source, target) = store.ends(bond);
             let (source, target) = (store.named(source), store.named(target));
             let brought = |end| D::brings(store.bond(bond).bond, end);
-            let (value, kinds, other) = if store.outcome(source).is_some() {
+            let (value, kinds, other) = if store.decision(source).is_some() {
                 (source, brought(crate::domain::End::Source), target)
             } else {
                 (target, brought(crate::domain::End::Target), source)
@@ -206,7 +206,7 @@ impl Held {
 
     fn index(&self, item: Unresolved) -> usize {
         match item {
-            Unresolved::Outcome(vertex) => vertex.to_raw(),
+            Unresolved::Decision(vertex) => vertex.to_raw(),
             Unresolved::Constructor(vertex) => self.vertices + vertex.to_raw(),
             Unresolved::Rule(rule) => 2 * self.vertices + rule.to_raw(),
         }
@@ -214,7 +214,7 @@ impl Held {
 
     fn item(&self, index: usize) -> Unresolved {
         if index < self.vertices {
-            Unresolved::Outcome(Vertex::from_raw(index))
+            Unresolved::Decision(Vertex::from_raw(index))
         } else if index < 2 * self.vertices {
             Unresolved::Constructor(Vertex::from_raw(index - self.vertices))
         } else {
@@ -243,7 +243,7 @@ impl Held {
             found.extend(
                 bonds
                     .filter(|&&(_, kinds, _)| meet(kinds, wanted))
-                    .map(|&(bond, _, other)| (Unresolved::Outcome(other), Some(bond))),
+                    .map(|&(bond, _, other)| (Unresolved::Decision(other), Some(bond))),
             );
         }
         for &(above, table) in &self.above[at.to_raw()] {
@@ -289,12 +289,12 @@ where
     D: Domain,
 {
     match awaited {
-        Awaited::Outcome(vertex) => {
+        Awaited::Decision(vertex) => {
             assert!(
-                store.outcome(vertex).is_none(),
-                "the outcome a rule awaits is not known"
+                store.decision(vertex).is_none(),
+                "the decision a rule awaits is not known"
             );
-            Unresolved::Outcome(store.named(vertex))
+            Unresolved::Decision(store.named(vertex))
         }
         Awaited::Constructor(vertex) => {
             assert!(
@@ -367,14 +367,14 @@ where
 
     for index in 0..held.vertices {
         let vertex = Vertex::from_raw(index);
-        if store.named(vertex) == vertex && store.outcome(vertex).is_none() {
-            let from = Unresolved::Outcome(vertex);
+        if store.named(vertex) == vertex && store.decision(vertex).is_none() {
+            let from = Unresolved::Decision(vertex);
             present[held.index(from)] = true;
             let level = levels.at(vertex);
             for read in reads(store, vertex, level) {
                 let live = store.life(read.bond) != Life::Dropped;
-                if live && store.outcome(read.other).is_none() {
-                    waits.push((from, Unresolved::Outcome(read.other), Some(read.bond)));
+                if live && store.decision(read.other).is_none() {
+                    waits.push((from, Unresolved::Decision(read.other), Some(read.bond)));
                 }
             }
             let read = kinds_where(|kind| read_below::<D>(Kinds::only(kind), level));
@@ -411,7 +411,7 @@ where
         waiting[held.index(from)] = true;
         assert!(
             present[held.index(to)],
-            "what is waited for is an open vertex, a class that is not closed, or a deferred rule"
+            "what is waited for is an undecided vertex, a class that is not closed, or a deferred rule"
         );
     }
     assert!(
@@ -522,8 +522,8 @@ where
             store.refused(origins, Cause::Deadlock);
             for &member in &found[at].members {
                 match held.item(member) {
-                    Unresolved::Outcome(vertex) => {
-                        store.refuse(vertex);
+                    Unresolved::Decision(vertex) => {
+                        store.record_refused(vertex);
                     }
                     Unresolved::Constructor(class) => store.close(class, Closed::Failed),
                     Unresolved::Rule(rule) => store.fail(rule),
@@ -538,10 +538,10 @@ where
 mod tests {
     use super::stuck;
     use crate::graph::rule::Stage;
-    use crate::graph::store::{Cause, Life, Outcome, Shared, Store, Vertex, Waiter};
+    use crate::graph::store::{Cause, Decision, Life, Shared, Store, Vertex, Waiter};
     use crate::graph::toy::{CAST, Cast, Choose, First, Flow, LOWER, Pick, Toy, UPPER, Value};
     use crate::solve::absent::absent;
-    use crate::solve::contract::attempt;
+    use crate::solve::judge::judge_and_record_vertex;
     use crate::solve::poll::{Polled, poll};
     use crate::solve::ready::Levels;
     use crate::solve::shape::shape;
@@ -549,7 +549,7 @@ mod tests {
     use acvus_utils::LocalIdOps;
 
     /// Goes on until nothing can go on.
-    fn settle(store: &mut Store<Toy>, levels: &mut Levels) {
+    fn go_on(store: &mut Store<Toy>, levels: &mut Levels) {
         loop {
             let mut changed = false;
             for waiter in store.take_woken() {
@@ -561,7 +561,7 @@ mod tests {
             }
             for bond in store.take_sames() {
                 let (left, right) = store.ends(bond);
-                let open = store.outcome(left).is_none() && store.outcome(right).is_none();
+                let open = store.decision(left).is_none() && store.decision(right).is_none();
                 if open && store.life(bond) == Life::Recorded {
                     changed |= store.join(left, right).is_some();
                 }
@@ -569,10 +569,10 @@ mod tests {
             changed |= shape(store, levels);
             for index in 0..store.vertex_count() {
                 let vertex = Vertex::from_raw(index);
-                if store.named(vertex) == vertex && store.outcome(vertex).is_none() {
+                if store.named(vertex) == vertex && store.decision(vertex).is_none() {
                     let before = levels.at(vertex);
-                    changed |= attempt(store, &Toy, levels, vertex);
-                    changed |= store.outcome(vertex).is_none() && levels.at(vertex) != before;
+                    changed |= judge_and_record_vertex(store, &Toy, levels, vertex);
+                    changed |= store.decision(vertex).is_none() && levels.at(vertex) != before;
                 }
             }
             changed |= absent(store);
@@ -585,7 +585,7 @@ mod tests {
     /// Goes on, dealing with knots, until there is nothing left to do.
     fn solve(store: &mut Store<Toy>, levels: &mut Levels) {
         loop {
-            settle(store, levels);
+            go_on(store, levels);
             if !stuck(store, &Toy, levels) {
                 return;
             }
@@ -593,9 +593,9 @@ mod tests {
     }
 
     fn taken(store: &Store<Toy>, vertex: Vertex) -> Option<Value> {
-        match store.outcome(vertex)? {
-            Outcome::Value(entry) => Some(*store.value(entry)),
-            Outcome::Refused => None,
+        match store.decision(vertex)? {
+            Decision::Value(entry) => Some(*store.value(entry)),
+            Decision::Refused => None,
         }
     }
 
@@ -606,7 +606,7 @@ mod tests {
         let open = store.open(0);
         let number = store.born(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, open, 0);
-        settle(&mut store, &mut levels);
+        go_on(&mut store, &mut levels);
         assert!(!stuck(&mut store, &Toy, &levels));
         assert_eq!(taken(&store, open), Some(Value::Number));
     }
@@ -617,17 +617,17 @@ mod tests {
         let mut levels = Levels::new();
         let vertex = store.open(0);
         store.relate(&Toy, vertex, Cast, vertex, 4);
-        settle(&mut store, &mut levels);
-        assert_eq!(store.outcome(vertex), None);
+        go_on(&mut store, &mut levels);
+        assert_eq!(store.decision(vertex), None);
         assert!(stuck(&mut store, &Toy, &levels));
-        assert_eq!(store.outcome(vertex), Some(Outcome::Refused));
+        assert_eq!(store.decision(vertex), Some(Decision::Refused));
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
             panic!("one refusal is met for the knot");
         };
         assert_eq!(refused.origins, [4]);
         assert_eq!(refused.cause, Cause::Deadlock);
-        settle(&mut store, &mut levels);
+        go_on(&mut store, &mut levels);
         assert!(!stuck(&mut store, &Toy, &levels));
     }
 
@@ -643,7 +643,7 @@ mod tests {
         store.relate(&Toy, first, Flow, behind, 3);
         solve(&mut store, &mut levels);
         for vertex in [first, second, behind] {
-            assert_eq!(store.outcome(vertex), Some(Outcome::Refused));
+            assert_eq!(store.decision(vertex), Some(Decision::Refused));
         }
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
@@ -684,7 +684,7 @@ mod tests {
             assert_eq!(refused.origins, [7]);
             assert_eq!(refused.cause, Cause::Deadlock);
             for vertex in [read, result] {
-                assert_eq!(store.outcome(vertex), Some(Outcome::Refused));
+                assert_eq!(store.decision(vertex), Some(Decision::Refused));
             }
         }
     }
@@ -709,7 +709,7 @@ mod tests {
         assert_eq!(refused.cause, Cause::Deadlock);
         assert_eq!(store.stage(rule), Stage::Failed);
         for open in [vertex, recorded] {
-            assert_eq!(store.outcome(open), Some(Outcome::Refused));
+            assert_eq!(store.decision(open), Some(Decision::Refused));
         }
     }
 
@@ -722,7 +722,7 @@ mod tests {
         store.relate(&Toy, result, Flow, read, 1);
         let roles = vec![(read, Kinds::NONE), (result, LOWER), (number, Kinds::NONE)];
         let rule = store.defer(Pick(7), roles);
-        settle(&mut store, &mut levels);
+        go_on(&mut store, &mut levels);
         assert_eq!(store.stage(rule), Stage::Deferred);
         // The third operand is a number: one way is left.
         assert!(stuck(&mut store, &Toy, &levels));
@@ -790,7 +790,7 @@ mod tests {
             (other_read, Kinds::NONE),
         ];
         let rule = store.defer(Pick(7), roles);
-        settle(&mut store, &mut levels);
+        go_on(&mut store, &mut levels);
         // Only the second knot is dealt with: the first waits for it.
         assert!(stuck(&mut store, &Toy, &levels));
         assert_eq!(store.stage(other), Stage::Failed);
@@ -806,13 +806,13 @@ mod tests {
         assert_eq!(store.stage(rule), Stage::Failed);
         assert!(store.take_refusals().is_empty());
         for vertex in [read, result, other_read, other_result] {
-            assert_eq!(store.outcome(vertex), Some(Outcome::Refused));
+            assert_eq!(store.decision(vertex), Some(Decision::Refused));
         }
     }
 
     #[test]
     #[should_panic(expected = "everything waits for something when nothing can go on")]
-    fn it_is_not_called_while_a_vertex_can_be_settled() {
+    fn it_is_not_called_while_a_vertex_can_be_decided() {
         let mut store = Store::<Toy>::new();
         let levels = Levels::new();
         store.open(0);
@@ -826,7 +826,7 @@ mod tests {
         let mut levels = Levels::new();
         let vertex = store.open(0);
         store.relate(&Toy, vertex, Cast, vertex, 0);
-        settle(&mut store, &mut levels);
+        go_on(&mut store, &mut levels);
         store.defer(Choose(7), vec![(vertex, Kinds::NONE)]);
         stuck(&mut store, &Toy, &levels);
     }

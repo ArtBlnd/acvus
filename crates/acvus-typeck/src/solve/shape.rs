@@ -3,16 +3,16 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *open*,
+//! - A *vertex* is a place for one value. It is *undecided*,
 //!   or it has *taken a value*, or it was *refused*. A value has *parts*,
 //!   each a vertex.
-//! - An open vertex is *at* a level, and *reads* at it some of the bonds
+//! - An undecided vertex is *at* a level, and *reads* at it some of the bonds
 //!   it is an end of. A bond is *dropped* when it will never be handed down.
-//! - The value of an open vertex *comes from* another vertex when the
-//!   open vertex reads, at the level it is at or a lower one, a bond that
+//! - The value of an undecided vertex *comes from* another vertex when the
+//!   undecided vertex reads, at the level it is at or a lower one, a bond that
 //!   is not dropped whose other end is that other vertex. A bond an end of
 //!   which was refused is dropped. The bond *contracts* when every kind that it
-//!   brings to the open vertex, and that is read at that level or a lower
+//!   brings to the undecided vertex, and that is read at that level or a lower
 //!   one, is declared by the domain to contract.
 //! - There is an *arrow* from one vertex to another when the value of the
 //!   second comes from the first, and when the first is a part of the value
@@ -32,11 +32,11 @@
 //!
 //! For each ring there was when it was called:
 //!
-//! 1. If a part arrow was inside it, every open vertex of it is refused,
+//! 1. If a part arrow was inside it, every undecided vertex of it is refused,
 //!    and a refusal that says that a vertex would be a part of itself is
 //!    met once, with the origins of the bonds whose arrows were inside it.
 //! 2. Otherwise, if every arrow inside it was of a bond that contracts, its
-//!    vertices, which are all open, are one vertex, and that vertex is
+//!    vertices, which are all undecided, are one vertex, and that vertex is
 //!    at level 0.
 //! 3. Otherwise nothing is done to it.
 //!
@@ -50,13 +50,13 @@
 //! vertex it is a part of. Going once around a ring returns to the same vertex, so the
 //! depths met are equal all the way round; a part arrow inside the ring
 //! contradicts that. No such depths exist, so taking parts of parts would never end. Arrows are
-//! never removed while their ends stay unsettled, so waiting changes
-//! nothing; and settling one of the vertices first would make parts for it
+//! never removed while their ends stay undecided, so waiting changes
+//! nothing; and deciding one of the vertices first would make parts for it
 //! that are in a ring of the same kind, without end.
 
 use crate::declared;
 use crate::domain::Domain;
-use crate::graph::store::{BondId, Cause, Life, Outcome, Store, Vertex};
+use crate::graph::store::{BondId, Cause, Decision, Life, Store, Vertex};
 use crate::solve::ready::{Levels, reads};
 use crate::structure::components::{Arrow, Marks, components};
 use acvus_utils::LocalIdOps;
@@ -83,9 +83,9 @@ where
         if store.named(vertex) != vertex {
             continue;
         }
-        match store.outcome(vertex) {
-            Some(Outcome::Refused) => {}
-            Some(Outcome::Value(entry)) => {
+        match store.decision(vertex) {
+            Some(Decision::Refused) => {}
+            Some(Decision::Value(entry)) => {
                 for &(_, part) in store.parts_of(entry) {
                     arrows.push(Arrow {
                         from: store.named(part).to_raw(),
@@ -141,8 +141,8 @@ where
                 .collect();
             store.refused(origins, Cause::Endless);
             for member in members {
-                if store.outcome(member).is_none() {
-                    store.refuse(member);
+                if store.decision(member).is_none() {
+                    store.record_refused(member);
                 }
             }
             changed = true;
@@ -165,9 +165,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::shape;
-    use crate::graph::store::{Cause, Outcome, Store};
+    use crate::graph::store::{Cause, Decision, Store};
     use crate::graph::toy::{Cast, Flow, Toy, Value};
-    use crate::solve::contract::attempt;
+    use crate::solve::judge::judge_and_record_vertex;
     use crate::solve::ready::Levels;
     use crate::structure::states::State;
 
@@ -182,7 +182,7 @@ mod tests {
         assert!(shape(&mut store, &mut levels));
         assert_eq!(store.named(left), store.named(right));
         let State::Open(contents) = store.state(left) else {
-            panic!("two open vertices are one open vertex");
+            panic!("two undecided vertices are one undecided vertex");
         };
         let mut contents = contents.to_vec();
         contents.sort_unstable();
@@ -204,13 +204,23 @@ mod tests {
         // The upper vertex reads the lower one, the lower reads nothing yet.
         assert!(!shape(&mut store, &mut levels));
         // With nothing going in, the lower vertex goes on to read where it goes.
-        assert!(!attempt(&mut store, &toy, &mut levels, lower));
+        assert!(!judge_and_record_vertex(
+            &mut store,
+            &toy,
+            &mut levels,
+            lower
+        ));
         assert_eq!(levels.at(lower), 1);
         assert!(shape(&mut store, &mut levels));
         assert_eq!(store.named(lower), store.named(upper));
         assert_eq!(levels.at(store.named(lower)), 0);
-        assert!(attempt(&mut store, &toy, &mut levels, lower));
-        let Some(Outcome::Value(entry)) = store.outcome(lower) else {
+        assert!(judge_and_record_vertex(
+            &mut store,
+            &toy,
+            &mut levels,
+            lower
+        ));
+        let Some(Decision::Value(entry)) = store.decision(lower) else {
             panic!("the one vertex has taken a value");
         };
         assert_eq!(*store.value(entry), Value::Number);
@@ -229,9 +239,9 @@ mod tests {
         let outside = store.open(0);
         store.relate(&toy, outside, Flow, vertex, 9);
         assert!(shape(&mut store, &mut levels));
-        assert_eq!(store.outcome(outside), None);
-        assert_eq!(store.outcome(vertex), Some(Outcome::Refused));
-        assert_eq!(store.outcome(part), Some(Outcome::Refused));
+        assert_eq!(store.decision(outside), None);
+        assert_eq!(store.decision(vertex), Some(Decision::Refused));
+        assert_eq!(store.decision(part), Some(Decision::Refused));
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
             panic!("one refusal is met for the ring");
@@ -253,7 +263,7 @@ mod tests {
         store.relate(&toy, cast, Flow, vertex, 1);
         assert!(!shape(&mut store, &mut levels));
         assert_ne!(store.named(vertex), store.named(cast));
-        assert_eq!(store.outcome(vertex), None);
+        assert_eq!(store.decision(vertex), None);
         assert!(store.take_refusals().is_empty());
     }
 
@@ -279,7 +289,7 @@ mod tests {
         let (left, right) = (store.open(0), store.open(0));
         store.relate(&toy, left, Flow, right, 0);
         store.relate(&toy, right, Flow, left, 1);
-        store.refuse(right);
+        store.record_refused(right);
         // Two vertices of two constructors; the relations between them clash
         // and are dropped as they are recorded.
         let (number, pair) = (store.open(0), store.open(0));
@@ -291,7 +301,7 @@ mod tests {
         store.relate(&toy, pair, Flow, number, 5);
         assert_eq!(store.take_refusals().len(), 2);
         assert!(!shape(&mut store, &mut levels));
-        assert_eq!(store.outcome(left), None);
+        assert_eq!(store.decision(left), None);
         assert_ne!(store.named(number), store.named(pair));
     }
 
@@ -303,7 +313,7 @@ mod tests {
         let vertex = store.open(0);
         store.relate(&toy, vertex, Cast, vertex, 0);
         assert!(!shape(&mut store, &mut levels));
-        assert_eq!(store.outcome(vertex), None);
+        assert_eq!(store.decision(vertex), None);
         assert!(store.take_refusals().is_empty());
     }
 

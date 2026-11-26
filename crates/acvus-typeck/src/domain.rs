@@ -36,7 +36,7 @@
 //! - A *table* gives a kind set for every kind.
 //! - To *hand down* a bond between two values is to replace it by bonds
 //!   between parts of the one and parts of the other.
-//! - To *contract* a vertex at a level is to say, from the contents kept
+//! - To *decide* a vertex at a level is to say, from the contents kept
 //!   with it and from the values at the other ends of the bonds it reads at
 //!   that level or a lower one, what value it takes. The contents are
 //!   those of all the vertices that were found to be one vertex with it.
@@ -73,12 +73,12 @@
 //!   the content of a vertex the solver makes to be that part.
 //! - `hand_down` is asked once for a bond, when both its ends have taken
 //!   values.
-//! - `contract` is asked about a vertex at a level when nothing of a kind
+//! - `decide_vertex` is asked about a vertex at a level when nothing of a kind
 //!   read at that level or a lower one may still be brought to it, and every
 //!   bond it reads at that level or a lower one has a value at its other
 //!   end. It is asked at the levels in increasing order, each at most once,
 //!   until it answers a value or a refusal. After the highest level at which
-//!   a kind is read, `contract_last` is asked in its place; it must answer
+//!   a kind is read, `decide_vertex_at_last` is asked in its place; it must answer
 //!   one of the two.
 //! - `poll` is asked about a rule that has not fired, with every question
 //!   the rule asked so far and the answer it was given. It answers with a
@@ -109,7 +109,7 @@
 //!    in the image, under the table the domain gives for the one value at
 //!    `p`, of what the bond above brought to that value; and likewise for
 //!    the part at `q`.
-//! 4. What `contract` and `contract_last` answer does not depend on the
+//! 4. What `decide_vertex` and `decide_vertex_at_last` answer does not depend on the
 //!    order in which the contents, or the inputs, are given.
 //! 5. The records a rule fires with name only operands of the rule,
 //!    vertices made by earlier records of the list, and parts of vertices
@@ -126,7 +126,7 @@
 //! anything is recorded, the third each time a bond is recorded, statement
 //! 3 each time it hands a bond down, and statements 5 and 6 as a rule asks
 //! and fires; it panics where one fails. It does not check statements 1
-//! and 4, nor the first sentence of statement 7. What `contract` answers
+//! and 4, nor the first sentence of statement 7. What `decide_vertex` answers
 //! can depend on nothing that is read at a higher level, because it is
 //! given nothing of it.
 
@@ -223,7 +223,7 @@ pub trait Values: Declared {
     ) -> HandedDown<Self>;
 }
 
-/// One bond a vertex reads, as it is given to `contract`: the bond, the
+/// One bond a vertex reads, as it is given to `decide_vertex`: the bond, the
 /// end of it the vertex is at, and the value at its other end.
 pub struct Input<'a, D>
 where
@@ -234,7 +234,7 @@ where
     pub value: &'a D::Value,
 }
 
-/// What contracting a vertex answers before the last question.
+/// What deciding a vertex answers before the last question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Verdict<W, R> {
     /// The vertex takes this value.
@@ -246,28 +246,28 @@ pub enum Verdict<W, R> {
     Next,
 }
 
-/// What contracting a vertex answers to the last question.
+/// What deciding a vertex answers to the last question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Last<W, R> {
     Value(W),
     Refused(R),
 }
 
-/// What a vertex becomes from what was brought to it.
-pub trait Contracts: Values {
-    /// What a vertex becomes at `level` from `contents`, the contents
+/// Deciding a vertex from what was brought to it.
+pub trait Decides: Values {
+    /// Decides a vertex at `level` from `contents`, the contents
     /// kept with it, and `inputs`, the bonds it reads at that level or a
     /// lower one.
-    fn contract(
+    fn decide_vertex(
         &self,
         level: usize,
         contents: &[Self::Content],
         inputs: &[Input<'_, Self>],
     ) -> Verdict<Self::Value, Self::Refusal>;
 
-    /// What a vertex becomes from `contents` and from `inputs`, every
+    /// Decides a vertex from `contents` and from `inputs`, every
     /// bond it reads, when no level said.
-    fn contract_last(
+    fn decide_vertex_at_last(
         &self,
         contents: &[Self::Content],
         inputs: &[Input<'_, Self>],
@@ -278,7 +278,7 @@ pub trait Contracts: Values {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fact {
     SharedConstructor,
-    Outcome,
+    Decision,
 }
 
 /// A question of a rule.
@@ -393,6 +393,6 @@ pub trait Rules: Values {
 }
 
 /// Everything a domain tells the solver.
-pub trait Domain: Values + Contracts + Rules {}
+pub trait Domain: Values + Decides + Rules {}
 
-impl<D> Domain for D where D: Values + Contracts + Rules {}
+impl<D> Domain for D where D: Values + Decides + Rules {}

@@ -2,21 +2,21 @@
 //!
 //! A module of this folder changes what is recorded: which vertices there
 //! are, what state each is in, what bonds there are between them, and what
-//! may still be brought to each. No module of this folder decides what a
-//! vertex becomes; a module that gives a vertex a value or refuses it is
+//! may still be brought to each. No module of this folder decides a
+//! vertex; a module that records that a vertex takes a value or is refused is
 //! told which and with what. Each module keeps the statements listed at its
 //! top true, and states them in terms it defines there.
 
 pub mod apply;
 pub mod ask;
 pub mod bond;
+pub mod decision;
 pub mod due;
 pub mod firing;
 pub mod hand_down;
 pub mod join;
 pub mod part;
 pub mod rule;
-pub mod settle;
 pub mod share;
 pub mod store;
 

@@ -13,7 +13,7 @@
 //!   *failed*, when it is given up before it fired.
 //! - For every vertex there is a kind set of what *failed rules would have
 //!   brought* to it.
-//! - A deferred rule *awaits* at most one thing: the outcome of a vertex,
+//! - A deferred rule *awaits* at most one thing: the decision of a vertex,
 //!   or the shared constructor of a vertex. It is what the question the rule
 //!   last asked, and was not answered, stopped at.
 //!
@@ -65,8 +65,8 @@ pub enum Stage {
 /// What a deferred rule awaits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Awaited {
-    /// The outcome of this vertex.
-    Outcome(Vertex),
+    /// The decision of this vertex.
+    Decision(Vertex),
     /// The shared constructor of this vertex.
     Constructor(Vertex),
 }

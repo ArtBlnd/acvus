@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(store.pending(part), SAME);
         assert!(!absent(&mut store));
         assert_eq!(store.shared(part), None);
-        store.give_value(&Toy, source, Value::Boxed);
+        store.record_value(&Toy, source, Value::Boxed);
         assert_eq!(store.pending(part), Kinds::NONE);
         assert!(absent(&mut store));
         assert_eq!(store.shared(part), Some(&Shared::Absent));
@@ -223,7 +223,7 @@ mod tests {
     fn a_bond_that_waits_at_a_member_that_took_a_value_does_not_keep_its_class_open() {
         let mut store = Store::<Toy>::new();
         let (value, open) = (store.open(0), store.open(0));
-        store.give_value(&Toy, value, Value::Number);
+        store.record_value(&Toy, value, Value::Number);
         store.relate(&Toy, open, Flow, value, 0);
         // The hold placed for the relation is on the value, for the sake of
         // its parts; nothing more is to be recorded at the value itself.

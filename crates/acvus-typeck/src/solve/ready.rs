@@ -2,7 +2,7 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *open*,
+//! - A *vertex* is a place for one value. It is *undecided*,
 //!   or it has *taken a value*, or it was *refused*.
 //! - A *bond* between two vertices, its *ends*, *brings* a kind set to
 //!   each. A bond is *dropped* when it will never be handed down.
@@ -12,14 +12,14 @@
 //!   does not read the bond when there is none.
 //! - For every vertex there is a kind set of what may still be brought to
 //!   it, and a kind set of what rules that failed would have brought to it.
-//! - Every open vertex is *at* a level. It starts at level 0.
+//! - Every undecided vertex is *at* a level. It starts at level 0.
 //!
 //! # Operations
 //!
 //! - `reads` lists the bonds a vertex reads at a level or a lower one,
 //!   each with the end the vertex is at and the vertex at the other
 //!   end. It leaves out a dropped bond whose two ends are that one vertex.
-//! - `ready` says, of an open vertex and a level, one of three things.
+//! - `ready` says, of an undecided vertex and a level, one of three things.
 //! - `Levels` keeps the level every vertex is at.
 //!
 //! # What `ready` says
@@ -27,14 +27,14 @@
 //! The first line that applies decides. "Below" means at the level asked
 //! about or a lower one.
 //!
-//! | What is the case                                                        | Answer   |
-//! |-------------------------------------------------------------------------|----------|
-//! | a kind read below may still be brought to the vertex                    | not yet  |
-//! | a bond it reads below, not dropped, has an open vertex at its other end | not yet  |
-//! | a rule that failed would have brought it a kind read below              | absorbed |
-//! | a bond it reads below has a refused vertex at its other end             | absorbed |
-//! | a bond it reads below was dropped                                       | absorbed |
-//! | otherwise                                                               | inputs   |
+//! | What is the case                                                             | Answer   |
+//! |------------------------------------------------------------------------------|----------|
+//! | a kind read below may still be brought to the vertex                         | not yet  |
+//! | a bond it reads below, not dropped, has an undecided vertex at its other end | not yet  |
+//! | a rule that failed would have brought it a kind read below                   | absorbed |
+//! | a bond it reads below has a refused vertex at its other end                  | absorbed |
+//! | a bond it reads below was dropped                                            | absorbed |
+//! | otherwise                                                                    | inputs   |
 //!
 //! With `inputs` it gives, for every bond the vertex reads below: the
 //! bond, the end the vertex is at, and the value at the other end; and
@@ -43,19 +43,19 @@
 //! A dropped bond whose two ends are this one vertex is not read: it
 //! asked nothing of the vertex. A bond whose two ends are this one
 //! vertex and that was not dropped is read like any other; its other end
-//! is this vertex, which is open, so the answer is "not yet".
+//! is this vertex, which is undecided, so the answer is "not yet".
 //!
 //! # What holds
 //!
 //! 1. `reads` and `ready` change nothing.
 //! 2. When `ready` answers anything but "not yet", every bond the vertex
-//!    reads below has a settled vertex at its other end or was dropped,
+//!    reads below has a decided vertex at its other end or was dropped,
 //!    and nothing of a kind read below may still be brought to the vertex.
 //! 3. A level kept by `Levels` changes only when it is set.
 
 use crate::declared::read_below;
 use crate::domain::{Bond, Domain, End, Input};
-use crate::graph::store::{BondId, Life, Outcome, Store, Vertex};
+use crate::graph::store::{BondId, Decision, Life, Store, Vertex};
 use acvus_utils::LocalIdOps;
 
 /// One bond a vertex reads: the bond, the end of it the vertex is at,
@@ -107,7 +107,7 @@ where
     },
 }
 
-/// What is the case of the open vertex `vertex` at `level`.
+/// What is the case of the undecided vertex `vertex` at `level`.
 pub fn ready<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Ready<'_, D>
 where
     D: Domain,
@@ -122,11 +122,11 @@ where
         let recorded = store.bond(bond);
         let label: Bond<D::Label> = recorded.bond;
         let dropped = store.life(bond) == Life::Dropped;
-        match store.outcome(other) {
+        match store.decision(other) {
             None if !dropped => return Ready::NotYet,
-            None | Some(Outcome::Refused) => absorbed = true,
-            Some(Outcome::Value(_)) if dropped => absorbed = true,
-            Some(Outcome::Value(entry)) => {
+            None | Some(Decision::Refused) => absorbed = true,
+            Some(Decision::Value(_)) if dropped => absorbed = true,
+            Some(Decision::Value(entry)) => {
                 inputs.push(Input {
                     bond: label,
                     end,

@@ -3,8 +3,8 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *open*,
-//!   or it has *taken a value*, or it was *refused*. Two open vertices can
+//! - A *vertex* is a place for one value. It is *undecided*,
+//!   or it has *taken a value*, or it was *refused*. Two undecided vertices can
 //!   become *one vertex*.
 //! - A *bond* between two vertices, its *ends*, is a relation from one to
 //!   the other that carries a label, or the two being the same. It is
@@ -47,7 +47,7 @@
 //! | one of them was refused                  | dropped     |
 //! | both have taken values                   | handed down |
 //! | exactly one has taken a value            | holding     |
-//! | both are open                            | recorded    |
+//! | both are undecided                       | recorded    |
 //!
 //! In the last four lines the two ends may be one vertex.
 //!
@@ -69,7 +69,7 @@
 //! 6. A bond whose ends are one vertex, and that asks something of it,
 //!    is not dropped for that: the vertex goes on reading a bond whose
 //!    other end is itself. No refusal is met for it here.
-//! 7. A bond of being the same that is recorded between two open vertices
+//! 7. A bond of being the same that is recorded between two undecided vertices
 //!    is put, once, among those to be taken.
 //!
 //! # Panics
@@ -84,7 +84,7 @@
 use crate::declared;
 use crate::domain::{Bond, Domain, End};
 use crate::graph::share::Sharing;
-use crate::graph::store::{BondId, HoldId, Life, Outcome, Recorded, Store, Vertex, Waiter};
+use crate::graph::store::{BondId, Decision, HoldId, Life, Recorded, Store, Vertex, Waiter};
 
 impl<D> Store<D>
 where
@@ -133,11 +133,11 @@ where
             self.lives[id] = Life::Dropped;
             return id;
         }
-        // Where an end is open, the bond waits for its outcome.
+        // Where an end is undecided, the bond waits for its decision.
         for end in [source, target] {
-            self.outcomes.wait(end, Waiter::Bond(id));
+            self.decisions.wait(end, Waiter::Bond(id));
         }
-        let both_open = self.outcome(source).is_none() && self.outcome(target).is_none();
+        let both_open = self.decision(source).is_none() && self.decision(target).is_none();
         if matches!(bond, Bond::Same) && both_open && source != target {
             self.sames.push(id);
         }
@@ -175,21 +175,21 @@ where
             self.lives[bond] = Life::Dropped;
             return;
         }
-        match (self.outcome(source), self.outcome(target)) {
-            (Some(Outcome::Refused), _) | (_, Some(Outcome::Refused)) => {
+        match (self.decision(source), self.decision(target)) {
+            (Some(Decision::Refused), _) | (_, Some(Decision::Refused)) => {
                 self.unhold(held);
                 self.lives[bond] = Life::Dropped;
                 self.touched.extend([source, target]);
             }
-            (Some(Outcome::Value(_)), Some(Outcome::Value(_))) => {
+            (Some(Decision::Value(_)), Some(Decision::Value(_))) => {
                 self.lives[bond] = Life::HandedDown;
                 self.to_hand_down.push((bond, held));
             }
-            (Some(Outcome::Value(_)), None) | (None, Some(Outcome::Value(_))) => {
+            (Some(Decision::Value(_)), None) | (None, Some(Decision::Value(_))) => {
                 if held.is_some() {
                     return;
                 }
-                let (value, end) = if self.outcome(source).is_some() {
+                let (value, end) = if self.decision(source).is_some() {
                     (source, End::Source)
                 } else {
                     (target, End::Target)
@@ -208,7 +208,7 @@ mod tests {
     use crate::graph::ask::{Ask, Asked, Fact};
     use crate::graph::rule::Stage;
     use crate::graph::store::{
-        BondId, Cause, HoldId, Life, Outcome, RuleId, Shared, Store, Vertex,
+        BondId, Cause, Decision, HoldId, Life, RuleId, Shared, Store, Vertex,
     };
     use crate::graph::toy::{Cast, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
@@ -249,13 +249,13 @@ mod tests {
         if source == target && crate::declared::asks_nothing_of_itself::<Toy>(recorded) {
             return Put::Dropped;
         }
-        match (store.outcome(source), store.outcome(target)) {
-            (Some(Outcome::Refused), _) | (_, Some(Outcome::Refused)) => Put::Dropped,
-            (Some(Outcome::Value(_)), Some(Outcome::Value(_))) => Put::HandedDown,
-            (Some(Outcome::Value(_)), None) => {
+        match (store.decision(source), store.decision(target)) {
+            (Some(Decision::Refused), _) | (_, Some(Decision::Refused)) => Put::Dropped,
+            (Some(Decision::Value(_)), Some(Decision::Value(_))) => Put::HandedDown,
+            (Some(Decision::Value(_)), None) => {
                 Put::Holding(source, Toy::brings(recorded, End::Source))
             }
-            (None, Some(Outcome::Value(_))) => {
+            (None, Some(Decision::Value(_))) => {
                 Put::Holding(target, Toy::brings(recorded, End::Target))
             }
             (None, None) => Put::Recorded,
@@ -269,25 +269,25 @@ mod tests {
         for &vertex in vertices {
             let block = store.block(vertex);
             assert_eq!(store.states.named(vertex), block, "seed {seed}");
-            assert_eq!(store.outcomes.named(vertex), block, "seed {seed}");
+            assert_eq!(store.decisions.named(vertex), block, "seed {seed}");
             assert_eq!(store.pending.named(vertex), block, "seed {seed}");
             if vertex != block {
                 assert_eq!(store.bonds.outgoing(vertex).count(), 0, "seed {seed}");
                 assert_eq!(store.bonds.incoming(vertex).count(), 0, "seed {seed}");
             }
-            // The state and the record of outcomes say the same.
-            let settled = match store.state(vertex) {
+            // The state and the record of decisions say the same.
+            let decided = match store.state(vertex) {
                 State::Open(_) => None,
-                State::Settled(outcome) => Some(outcome),
+                State::Settled(decision) => Some(decision),
             };
-            assert_eq!(store.outcome(vertex), settled, "seed {seed}");
+            assert_eq!(store.decision(vertex), decided, "seed {seed}");
         }
 
         // What is due at a vertex that has not taken a value is what is
         // pending at it; computing it checks the rest.
         let due = store.due();
         for &vertex in vertices {
-            if !matches!(store.outcome(vertex), Some(Outcome::Value(_))) {
+            if !matches!(store.decision(vertex), Some(Decision::Value(_))) {
                 assert_eq!(due.of(vertex), store.pending(vertex), "seed {seed}");
             }
         }
@@ -368,8 +368,8 @@ mod tests {
             }
             let (source, target) = store.ends(bond);
             let (above, origin) = (store.bond(bond).bond, store.bond(bond).origin);
-            let (Some(Outcome::Value(source_entry)), Some(Outcome::Value(target_entry))) =
-                (store.outcome(source), store.outcome(target))
+            let (Some(Decision::Value(source_entry)), Some(Decision::Value(target_entry))) =
+                (store.decision(source), store.decision(target))
             else {
                 panic!("seed {seed}: a handed-down bond has two values for ends");
             };
@@ -464,11 +464,11 @@ mod tests {
                     store.same(&toy, vertices[left], vertices[right], step);
                 } else if choice <= 8 {
                     let vertex = vertices[sample.below(vertices.len())];
-                    if store.outcome(vertex).is_some() {
+                    if store.decision(vertex).is_some() {
                         continue;
                     }
                     if sample.one_in(4) {
-                        store.refuse(vertex);
+                        store.record_refused(vertex);
                     } else {
                         // A value of the shared constructor, where that is known.
                         let fitting: Vec<Value> = VALUES
@@ -481,12 +481,13 @@ mod tests {
                             })
                             .collect();
                         let value = fitting[sample.below(fitting.len())];
-                        store.give_value(&toy, vertex, value);
+                        store.record_value(&toy, vertex, value);
                     }
                 } else if choice == 9 {
                     for bond in store.take_sames() {
                         let (left, right) = store.ends(bond);
-                        let open = store.outcome(left).is_none() && store.outcome(right).is_none();
+                        let open =
+                            store.decision(left).is_none() && store.decision(right).is_none();
                         if open && store.life(bond) == Life::Recorded {
                             store.join(left, right);
                         }
@@ -494,7 +495,7 @@ mod tests {
                 } else if choice == 10 {
                     let vertex = vertices[sample.below(vertices.len())];
                     let position = u8::try_from(sample.below(2)).expect("a number below 2 is a u8");
-                    if matches!(store.outcome(vertex), Some(Outcome::Value(_))) {
+                    if matches!(store.decision(vertex), Some(Decision::Value(_))) {
                         store.part(&toy, vertex, position);
                     }
                 } else if choice == 11 {
@@ -561,7 +562,7 @@ mod tests {
                         let fact = if sample.one_in(2) {
                             Fact::SharedConstructor
                         } else {
-                            Fact::Outcome
+                            Fact::Decision
                         };
                         let question = Ask {
                             operand: sample.below(operands.len()),
@@ -611,7 +612,7 @@ mod tests {
         assert_eq!(store.bond(*below).origin, 7);
         let kept = store.join(left_part, right_part).expect("the two were two");
         let State::Open(contents) = store.state(kept) else {
-            panic!("two open vertices are one open vertex");
+            panic!("two undecided vertices are one undecided vertex");
         };
         let mut contents = contents.to_vec();
         contents.sort_unstable();
@@ -632,7 +633,7 @@ mod tests {
         assert_eq!(store.life(asks_something), Life::Recorded);
         assert!(store.take_refusals().is_empty());
         // It goes where the state of its one end puts it.
-        store.refuse(vertex);
+        store.record_refused(vertex);
         assert_eq!(store.life(asks_something), Life::Dropped);
     }
 

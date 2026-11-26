@@ -45,7 +45,7 @@
 //! panic for.
 
 use crate::domain::{Domain, Named, Record, Start};
-use crate::graph::store::{Outcome, RuleId, Store, Vertex};
+use crate::graph::store::{Decision, RuleId, Store, Vertex};
 
 /// The vertices the records of one list can start from.
 struct Starts {
@@ -123,7 +123,7 @@ where
         };
         for position in &named.path {
             assert!(
-                matches!(self.outcome(at), Some(Outcome::Value(_))),
+                matches!(self.decision(at), Some(Decision::Value(_))),
                 "a record takes a position from a vertex that has taken a value"
             );
             let part = self.part(domain, at, position.clone());
@@ -137,7 +137,7 @@ where
 mod tests {
     use crate::domain::{Named, Record, Start};
     use crate::graph::rule::Stage;
-    use crate::graph::store::{BondId, Life, Outcome, RuleId, Store, Vertex};
+    use crate::graph::store::{BondId, Decision, Life, RuleId, Store, Vertex};
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
     use crate::structure::states::State;
@@ -166,7 +166,7 @@ mod tests {
         }
     }
 
-    /// Two open vertices and a rule with the roles `UPPER` at the first and
+    /// Two undecided vertices and a rule with the roles `UPPER` at the first and
     /// `LOWER` and `SAME` at the second.
     fn two_operands() -> (Store<Toy>, Vertex, Vertex, RuleId) {
         let mut store = Store::<Toy>::new();
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(store.bond_count(), before.1 + 2);
         let (opened, born) = (Vertex::from_raw(before.0), Vertex::from_raw(before.0 + 1));
         assert_eq!(store.state(opened), State::Open(&[5][..]));
-        let Some(Outcome::Value(entry)) = store.outcome(born) else {
+        let Some(Decision::Value(entry)) = store.decision(born) else {
             panic!("the second record made a value");
         };
         assert_eq!(*store.value(entry), Value::Pair);
@@ -243,7 +243,7 @@ mod tests {
             rule,
             vec![relate(operand(0, &[1, 0]), operand(1, &[]))],
         );
-        let Some(Outcome::Value(entry)) = store.outcome(inner) else {
+        let Some(Decision::Value(entry)) = store.decision(inner) else {
             panic!("the inner vertex was born a value");
         };
         let [(0, part)] = *store.parts_of(entry) else {
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "a record takes a position from a vertex that has taken a value")]
-    fn a_record_does_not_take_a_position_from_an_open_vertex() {
+    fn a_record_does_not_take_a_position_from_an_undecided_vertex() {
         let (mut store, _, _, rule) = two_operands();
         store.apply(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);
     }

@@ -6,9 +6,9 @@
 //!   the type `Vertex`.
 //! - An *entry* is a value as it was recorded, under a key of the type
 //!   `EntryId`.
-//! - The *outcome* of a vertex is either the entry of the value it has taken, or that
-//!   it was refused. A vertex that has an outcome is *settled*; a vertex
-//!   that has none is *open*, and has *contents*: what the domain gave
+//! - The *decision* of a vertex is either the entry of the value it has taken, or that
+//!   it was refused. A vertex that has a decision is *decided*; a vertex
+//!   that has none is *undecided*, and has *contents*: what the domain gave
 //!   for the vertices that have become one with it.
 //! - A *bond* between two vertices is a relation from one to the other that
 //!   carries a label, or the two being the same. A bond is recorded under a
@@ -27,21 +27,21 @@
 //! - For every vertex this module keeps seven *records*: the block of
 //!   vertices it is one with; its state; the bonds it is an end of; the
 //!   kinds of what may still be brought to it; its shared constructor, once
-//!   known; its outcome, once it has one, together with those who wait for
+//!   known; its decision, once it has one, together with those who wait for
 //!   it; and the kinds of what rules that failed would have brought to it.
 //!
 //! # Operations
 //!
 //! - `new` makes the records, with no vertex in them.
-//! - `open` makes an open vertex with one content.
-//! - `settled` makes a vertex that is settled from the start, with an
-//!   outcome and a shared constructor it is given.
-//! - `take_woken` gives, and forgets, those who waited for an outcome or a
+//! - `open` makes an undecided vertex with one content.
+//! - `new_decided` makes a vertex that is decided from the start, with a
+//!   decision and a shared constructor it is given.
+//! - `take_woken` gives, and forgets, those who waited for a decision or a
 //!   shared constructor that has become known since it was last called.
 //! - `take_refusals` gives, and forgets, the refusals met while recording
 //!   since it was last called; `refused` adds one to them.
 //! - `take_sames` gives, and forgets, the bonds of being the same recorded
-//!   between two open vertices since it was last called.
+//!   between two undecided vertices since it was last called.
 //! - `take_touched` gives, and forgets, vertices about which something
 //!   changed since it was last called. It is a hint: it may leave out a
 //!   vertex about which something changed.
@@ -50,11 +50,11 @@
 //! # What holds
 //!
 //! 1. Every record has every vertex under the same key.
-//! 2. A vertex made by `open` is open with the one content it was made with,
+//! 2. A vertex made by `open` is undecided with the one content it was made with,
 //!    is alone in its block, is an end of no bond, has nothing that may
 //!    still be brought to it, has no shared constructor known, and has no
-//!    outcome.
-//! 3. A vertex made by `settled` is settled with the outcome it was made
+//!    decision.
+//! 3. A vertex made by `new_decided` is decided with the decision it was made
 //!    with, and its shared constructor is known and is the one it was made
 //!    with. It is alone in its block, is an end of no bond, and has nothing
 //!    that may still be brought to it.
@@ -84,9 +84,9 @@ acvus_utils::declare_local_id!(pub BondId);
 acvus_utils::declare_local_id!(pub HoldId);
 acvus_utils::declare_local_id!(pub RuleId);
 
-/// What a settled vertex is settled as.
+/// What a decided vertex is decided as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Outcome {
+pub enum Decision {
     Value(EntryId),
     Refused,
 }
@@ -149,7 +149,7 @@ where
     pub cause: CauseOf<D>,
 }
 
-/// One who waits for a vertex to have an outcome or a shared constructor.
+/// One who waits for a vertex to have a decision or a shared constructor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Waiter {
     Bond(BondId),
@@ -161,13 +161,13 @@ where
     D: Domain,
 {
     pub(super) blocks: Partition<Vertex>,
-    pub(super) states: States<Vertex, Vec<D::Content>, Outcome>,
+    pub(super) states: States<Vertex, Vec<D::Content>, Decision>,
     pub(super) bonds: Relations<Vertex, BondId, Recorded<D>>,
     pub(super) lives: LocalVec<BondId, Life>,
     pub(super) pending: Pending<Vertex, HoldId>,
     pub(super) shared: Once<Vertex, Shared<D::Constructor>, Waiter>,
     pub(super) sharers: Sharers,
-    pub(super) outcomes: Once<Vertex, Outcome, Waiter>,
+    pub(super) decisions: Once<Vertex, Decision, Waiter>,
     pub(super) parts: Parts<D>,
     pub(super) rules: Rules<D>,
     /// For every vertex, the kinds of what rules that failed would have
@@ -181,7 +181,7 @@ where
     /// Those who waited for something that has since become known, in the
     /// order they were given back, until they are taken.
     pub(super) woken: Vec<Waiter>,
-    /// The bonds of being the same that were recorded between two open
+    /// The bonds of being the same that were recorded between two undecided
     /// vertices, until they are taken.
     pub(super) sames: Vec<BondId>,
     /// Vertices about which something changed since they were last taken.
@@ -217,7 +217,7 @@ where
             pending: Pending::new(),
             shared: Once::new(),
             sharers: Sharers::new(),
-            outcomes: Once::new(),
+            decisions: Once::new(),
             parts: Parts::new(),
             rules: Rules::new(),
             failed: LocalFactory::new().build_vec(|| unreachable!("no vertex was made")),
@@ -239,7 +239,7 @@ where
             self.pending.fresh(),
             self.shared.fresh(),
             self.sharers.fresh(),
-            self.outcomes.fresh(),
+            self.decisions.fresh(),
             self.failed.push(Kinds::NONE),
         ];
         assert!(
@@ -248,36 +248,40 @@ where
         );
     }
 
-    /// Makes an open vertex with the one content `content`.
+    /// Makes an undecided vertex with the one content `content`.
     pub fn open(&mut self, content: D::Content) -> Vertex {
         let vertex = self.states.open(vec![content]);
         self.issue(vertex);
         vertex
     }
 
-    /// Makes a vertex that is settled with `outcome` and whose shared
+    /// Makes a vertex that is decided with `decision` and whose shared
     /// constructor is known to be `shared`.
-    pub(super) fn settled(&mut self, outcome: Outcome, shared: Shared<D::Constructor>) -> Vertex {
-        let vertex = self.states.settled(outcome);
+    pub(super) fn new_decided(
+        &mut self,
+        decision: Decision,
+        shared: Shared<D::Constructor>,
+    ) -> Vertex {
+        let vertex = self.states.settled(decision);
         self.issue(vertex);
         // A vertex just made has no waiter, so setting gives back none.
         self.shared.set(vertex, shared);
-        self.outcomes.set(vertex, outcome);
+        self.decisions.set(vertex, decision);
         vertex
     }
 
-    /// The state of `vertex`: its contents while it is open, its outcome
-    /// once it is settled.
-    pub fn state(&self, vertex: Vertex) -> State<&[D::Content], Outcome> {
+    /// The state of `vertex`: its contents while it is undecided, its decision
+    /// once it is decided.
+    pub fn state(&self, vertex: Vertex) -> State<&[D::Content], Decision> {
         match self.states.get(vertex) {
             State::Open(contents) => State::Open(contents.as_slice()),
-            State::Settled(&outcome) => State::Settled(outcome),
+            State::Settled(&decision) => State::Settled(decision),
         }
     }
 
-    /// The outcome of `vertex`, once it has one.
-    pub fn outcome(&self, vertex: Vertex) -> Option<Outcome> {
-        self.outcomes.get(vertex).copied()
+    /// The decision of `vertex`, once it has one.
+    pub fn decision(&self, vertex: Vertex) -> Option<Decision> {
+        self.decisions.get(vertex).copied()
     }
 
     /// The shared constructor of `vertex`, once it is known.
@@ -318,8 +322,8 @@ where
         self.states.named(vertex)
     }
 
-    /// Takes the bonds of being the same that were recorded between two open
-    /// vertices since they were last taken.
+    /// Takes the bonds of being the same that were recorded between two
+    /// undecided vertices since they were last taken.
     pub fn take_sames(&mut self) -> Vec<BondId> {
         std::mem::take(&mut self.sames)
     }
@@ -381,12 +385,12 @@ mod tests {
     use acvus_utils::LocalIdOps;
 
     #[test]
-    fn an_open_vertex_has_its_content_and_nothing_else() {
+    fn an_undecided_vertex_has_its_content_and_nothing_else() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(7);
         assert_eq!(vertex.to_raw(), 0);
         assert_eq!(store.state(vertex), State::Open(&[7][..]));
-        assert_eq!(store.outcome(vertex), None);
+        assert_eq!(store.decision(vertex), None);
         assert_eq!(store.shared(vertex), None);
         assert_eq!(store.pending(vertex), Kinds::NONE);
         assert_eq!(store.block(vertex), vertex);

@@ -1,12 +1,12 @@
-//! Joining: making two open vertices one vertex.
+//! Joining: making two undecided vertices one vertex.
 //!
 //! # Terms
 //!
-//! - A *vertex* is a place for one value. It is *open*
-//!   until it is settled, and has *contents* while it is open.
+//! - A *vertex* is a place for one value. It is *undecided*
+//!   until it is decided, and has *contents* while it is undecided.
 //! - For every vertex there are *records*: the block of vertices it is
 //!   one with; its state, with its contents; the ends of bonds it holds; the
-//!   kinds of what may still be brought to it; and its outcome, once it has
+//!   kinds of what may still be brought to it; and its decision, once it has
 //!   one, with those who wait for it.
 //! - Two vertices are *one vertex* in a record when that record keeps
 //!   what it has for both under one key.
@@ -15,7 +15,7 @@
 //!
 //! # Operation
 //!
-//! `join` makes two open vertices one vertex. It does not decide that
+//! `join` makes two undecided vertices one vertex. It does not decide that
 //! they are: the caller does. It asks the domain nothing.
 //!
 //! # What holds
@@ -35,7 +35,7 @@
 //!
 //! # Panics
 //!
-//! Either vertex is settled. Or the two neither keep their shared
+//! Either vertex is decided. Or the two neither keep their shared
 //! constructors as one nor have the same known shared constructor: vertices are
 //! joined because a bond says they are the same or must be, and such a bond
 //! told them to have one constructor when it was recorded.
@@ -49,18 +49,18 @@ impl<D> Store<D>
 where
     D: Domain,
 {
-    /// Makes the open vertices `left` and `right` one vertex, and gives
+    /// Makes the undecided vertices `left` and `right` one vertex, and gives
     /// the key every record now keeps it under. Gives nothing when they
     /// were one vertex already.
     ///
     /// # Panics
-    /// Either is settled, or their shared constructors are neither kept as one
+    /// Either is decided, or their shared constructors are neither kept as one
     /// nor known to be the same.
     pub fn join(&mut self, left: Vertex, right: Vertex) -> Option<Vertex> {
         for vertex in [left, right] {
             assert!(
                 matches!(self.state(vertex), State::Open(_)),
-                "only open vertices are joined"
+                "only undecided vertices are joined"
             );
         }
         let as_one = self.shared.named(left) == self.shared.named(right);
@@ -89,10 +89,10 @@ where
         self.bonds.transfer(absorbed, kept);
         self.pending.absorb(kept, absorbed);
         self.failed[kept] = self.failed[kept].with(self.failed[absorbed]);
-        let released = self.outcomes.join(kept, absorbed);
+        let released = self.decisions.join(kept, absorbed);
         debug_assert!(
             released.is_empty(),
-            "neither of two open vertices has an outcome"
+            "neither of two undecided vertices has a decision"
         );
         for bond in held {
             self.place(bond);

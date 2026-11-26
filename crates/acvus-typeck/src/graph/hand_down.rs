@@ -47,7 +47,7 @@
 //! says the value has no part.
 
 use crate::domain::{Domain, End, Handed};
-use crate::graph::store::{BondId, Cause, Outcome, Store};
+use crate::graph::store::{BondId, Cause, Decision, Store};
 
 impl<D> Store<D>
 where
@@ -65,8 +65,8 @@ where
         let relation = self.bonds.get(bond);
         let (above, origin) = (relation.payload.bond, relation.payload.origin);
         let (source, target) = (relation.source, relation.target);
-        let (Some(Outcome::Value(source_entry)), Some(Outcome::Value(target_entry))) =
-            (self.outcome(source), self.outcome(target))
+        let (Some(Decision::Value(source_entry)), Some(Decision::Value(target_entry))) =
+            (self.decision(source), self.decision(target))
         else {
             unreachable!("a bond is handed down when both its ends have taken values");
         };

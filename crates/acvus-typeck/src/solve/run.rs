@@ -2,17 +2,17 @@
 //!
 //! # Terms
 //!
-//! - A *vertex* is *open* until it is *settled*: it takes a value or is
+//! - A *vertex* is *undecided* until it is *decided*: it takes a value or is
 //!   refused. A *rule* is *deferred* until it fires or fails. A *class* is
 //!   the vertices whose shared constructors are kept as one; its shared
 //!   constructor is unknown until it is known.
-//! - Something is *left* while a vertex is open, a rule is deferred, or
+//! - Something is *left* while a vertex is undecided, a rule is deferred, or
 //!   the shared constructor of a class is unknown.
 //! - *Recording goes on* while a deferred rule has been woken and not yet
 //!   been asked what it does next. Recording *is at rest* when no rule has.
 //! - A *judgment* is one of four: of the rings, that their vertices are one
-//!   vertex or cannot take values; of the open vertices whose inputs have
-//!   arrived, what each becomes; of the classes to which no constructor can
+//!   vertex or cannot take values; of the undecided vertices whose inputs have
+//!   arrived, the decision of each; of the classes to which no constructor can
 //!   come, that they have none; of the knots, that a rule of them goes on
 //!   with less or that they are refused. Each is made of everything it
 //!   applies to at once.
@@ -27,18 +27,18 @@
 //! # What holds
 //!
 //! 1. A judgment is made only of a state in which recording is at rest, and
-//!    what it settles, makes one, closes or refuses is applied before
-//!    recording goes on. No vertex is settled, no two are made one, and no
+//!    what it decides, makes one, closes or refuses is applied before
+//!    recording goes on. No vertex is decided, no two are made one, and no
 //!    class is closed, in any other way.
-//! 2. What a vertex becomes is said of the state the round came to rest
-//!    in: all the open vertices whose inputs had arrived in that state are
-//!    settled in that round, and no other.
+//! 2. The decision of a vertex is judged of the state the round came to rest
+//!    in: all the undecided vertices whose inputs had arrived in that state are
+//!    decided in that round, and no other.
 //! 3. A judgment is made only where each one before it, in the order above,
-//!    changes nothing in that state: vertices are settled only when there
+//!    changes nothing in that state: vertices are decided only when there
 //!    is no ring to deal with, and knots are dealt with only when nothing
 //!    else can go on.
 //! 4. `run` answers that it finished only when nothing is left.
-//! 5. Every round but the last makes a rule fire or fail, settles a
+//! 5. Every round but the last makes a rule fire or fail, decides a
 //!    vertex, makes two vertices one, raises the level a vertex is at,
 //!    or closes a class.
 //!
@@ -64,7 +64,7 @@ use crate::domain::Domain;
 use crate::graph::rule::Stage;
 use crate::graph::store::{RuleId, Store, Vertex, Waiter};
 use crate::solve::absent::absent;
-use crate::solve::contract::{decide, settle};
+use crate::solve::judge::{judge_vertex, record_judged};
 use crate::solve::poll::{Polled, poll};
 use crate::solve::ready::Levels;
 use crate::solve::shape::shape;
@@ -119,9 +119,14 @@ where
     went_on
 }
 
-/// Settles every open vertex whose inputs have arrived. Answers whether a
-/// vertex was settled or the level of one was raised.
-fn contract<D, O>(store: &mut Store<D>, domain: &D, levels: &mut Levels, order: &mut O) -> bool
+/// Decides every undecided vertex whose inputs have arrived. Answers whether a
+/// vertex was decided or the level of one was raised.
+fn decide_ready_vertices<D, O>(
+    store: &mut Store<D>,
+    domain: &D,
+    levels: &mut Levels,
+    order: &mut O,
+) -> bool
 where
     D: Domain,
     O: Order,
@@ -130,23 +135,23 @@ where
     let mut raised = false;
     for index in 0..store.vertex_count() {
         let vertex = Vertex::from_raw(index);
-        if store.named(vertex) != vertex || store.outcome(vertex).is_some() {
+        if store.named(vertex) != vertex || store.decision(vertex).is_some() {
             continue;
         }
         let level = levels.at(vertex);
-        match decide(store, domain, levels, vertex) {
-            Some(decision) => decided.push((vertex, decision)),
+        match judge_vertex(store, domain, levels, vertex) {
+            Some(judged) => decided.push((vertex, judged)),
             None => raised |= levels.at(vertex) != level,
         }
     }
     order.arrange(&mut decided);
     let went_on = raised || !decided.is_empty();
-    for (vertex, decision) in decided {
+    for (vertex, judged) in decided {
         assert!(
-            store.named(vertex) == vertex && store.outcome(vertex).is_none(),
-            "settling one vertex settles no other of the same round"
+            store.named(vertex) == vertex && store.decision(vertex).is_none(),
+            "deciding one vertex decides no other of the same round"
         );
-        settle(store, domain, vertex, decision);
+        record_judged(store, domain, vertex, judged);
     }
     went_on
 }
@@ -160,7 +165,7 @@ where
     let rules = (0..store.rule_count()).map(RuleId::from_raw);
     vertices
         .clone()
-        .any(|vertex| store.outcome(vertex).is_none() || store.shared(vertex).is_none())
+        .any(|vertex| store.decision(vertex).is_none() || store.shared(vertex).is_none())
         || rules
             .clone()
             .any(|rule| store.stage(rule) == Stage::Deferred)
@@ -192,7 +197,7 @@ where
     for _ in 0..rounds {
         let went_on = record(store, domain, order)
             || shape(store, levels)
-            || contract(store, domain, levels, order)
+            || decide_ready_vertices(store, domain, levels, order)
             || absent(store)
             || stuck(store, domain, levels);
         if !went_on {
@@ -206,7 +211,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::{Order, Ran, run, run_in};
-    use crate::graph::store::{Outcome, Store, Vertex};
+    use crate::graph::store::{Decision, Store, Vertex};
     use crate::graph::toy::{
         CAST, Cast, Choose, Flow, LOWER, Mirror, Mode, Pick, Toy, UPPER, Value,
     };
@@ -230,11 +235,11 @@ mod tests {
     /// vertices is, and the refusals that were met, each as its cause and
     /// its origins in order, in order.
     fn seen(store: &mut Store<Toy>, vertices: usize) -> (Vec<String>, Vec<String>) {
-        let outcomes = (0..vertices)
-            .map(|index| match store.outcome(Vertex::from_raw(index)) {
-                Some(Outcome::Value(entry)) => format!("{:?}", store.value(entry)),
-                Some(Outcome::Refused) => "refused".to_string(),
-                None => "open".to_string(),
+        let decisions = (0..vertices)
+            .map(|index| match store.decision(Vertex::from_raw(index)) {
+                Some(Decision::Value(entry)) => format!("{:?}", store.value(entry)),
+                Some(Decision::Refused) => "refused".to_string(),
+                None => "undecided".to_string(),
             })
             .collect();
         let mut refusals: Vec<String> = store
@@ -247,7 +252,7 @@ mod tests {
             })
             .collect();
         refusals.sort();
-        (outcomes, refusals)
+        (decisions, refusals)
     }
 
     /// Records a small program into a new store, and answers how many
@@ -343,8 +348,11 @@ mod tests {
         seen(&mut store, vertices)
     }
 
-    fn all(outcomes: &[&str]) -> Vec<String> {
-        outcomes.iter().map(|outcome| outcome.to_string()).collect()
+    fn all(decisions: &[&str]) -> Vec<String> {
+        decisions
+            .iter()
+            .map(|decision| decision.to_string())
+            .collect()
     }
 
     #[test]
@@ -414,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_of_the_domain_is_met_where_the_vertex_is_settled() {
+    fn a_refusal_of_the_domain_is_met_where_the_vertex_is_decided() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         let open = store.open(0);
@@ -427,18 +435,18 @@ mod tests {
         store.relate(&Toy, right, Flow, shared, 4);
         store.same(&Toy, left, right, 5);
         assert_eq!(run(&mut store, &Toy, &mut levels, 50), Ran::Finished);
-        let (outcomes, refusals) = seen(&mut store, 1);
-        assert_eq!(outcomes, all(&["Number"]));
+        let (decisions, refusals) = seen(&mut store, 1);
+        assert_eq!(decisions, all(&["Number"]));
         let [refusal] = refusals.as_slice() else {
             panic!("one refusal is met");
         };
         assert!(refusal.starts_with("Domain(") && refusal.ends_with("[3, 4]"));
-        assert_eq!(store.outcome(left), Some(Outcome::Refused));
+        assert_eq!(store.decision(left), Some(Decision::Refused));
     }
 
     #[test]
-    fn a_round_settles_what_had_arrived_when_it_came_to_rest_and_no_more() {
-        // Once with the vertex that is settled first made first, and once
+    fn a_round_decides_what_had_arrived_when_it_came_to_rest_and_no_more() {
+        // Once with the vertex that is decided first made first, and once
         // with it made second.
         for first_made_first in [true, false] {
             let mut store = Store::<Toy>::new();
@@ -455,15 +463,15 @@ mod tests {
             // One round: what goes into the second vertex had not arrived
             // when the round came to rest.
             assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);
-            assert!(matches!(store.outcome(first), Some(Outcome::Value(_))));
-            assert_eq!(store.outcome(second), None);
+            assert!(matches!(store.decision(first), Some(Decision::Value(_))));
+            assert_eq!(store.decision(second), None);
             assert_eq!(run(&mut store, &Toy, &mut levels, 10), Ran::Finished);
-            assert!(matches!(store.outcome(second), Some(Outcome::Value(_))));
+            assert!(matches!(store.decision(second), Some(Decision::Value(_))));
         }
     }
 
     #[test]
-    fn no_vertex_is_settled_in_a_round_in_which_a_rule_went_on() {
+    fn no_vertex_is_decided_in_a_round_in_which_a_rule_went_on() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         // A vertex whose inputs have arrived, and a rule that fires as
@@ -473,13 +481,13 @@ mod tests {
         store.relate(&Toy, number, Flow, open, 0);
         let elsewhere = store.open(0);
         let rule = store.defer(crate::graph::toy::Idle(1), vec![(elsewhere, UPPER)]);
-        // The first round is the rule going on; the vertex is settled in
+        // The first round is the rule going on; the vertex is decided in
         // the next, when recording is at rest.
         assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);
         assert_eq!(store.stage(rule), crate::graph::rule::Stage::Done);
-        assert_eq!(store.outcome(open), None);
+        assert_eq!(store.decision(open), None);
         assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);
-        assert!(matches!(store.outcome(open), Some(Outcome::Value(_))));
+        assert!(matches!(store.decision(open), Some(Decision::Value(_))));
         assert_eq!(run(&mut store, &Toy, &mut levels, 10), Ran::Finished);
     }
 }
