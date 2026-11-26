@@ -19,9 +19,10 @@
 //!
 //! # What holds
 //!
-//! 1. After `record_value` the vertex is decided, in its state and in the
-//!    record of decisions alike, with one and the same decision: an entry,
-//!    with no part yet, whose value is the one given.
+//! 1. After `record_value` the vertex is decided: its decision is an entry,
+//!    with no part yet, whose value is the one given. That is recorded in
+//!    one place, the one that held its contents and those who waited for
+//!    it while it was undecided.
 //! 2. It gives back the contents the vertex had while it was undecided.
 //! 3. Every relation that waited for the vertex is placed again, and every
 //!    relation that thereby has two values for ends is handed down, before
@@ -36,7 +37,7 @@
 //! The vertex is decided already.
 
 use crate::domain::Domain;
-use crate::graph::store::{Store, Vertex, Waiter};
+use crate::graph::store::{Store, Undecided, Vertex, Waiter};
 
 impl<D> Store<D>
 where
@@ -48,14 +49,13 @@ where
     /// # Panics
     /// `vertex` is decided.
     pub fn record_value(&mut self, domain: &D, vertex: Vertex, value: D::Value) -> Vec<D::Content> {
-        let vertex = self.blocks.representative(vertex);
         assert!(
             self.decision(vertex).is_none(),
             "a vertex is decided at most once"
         );
         let entry = self.parts.record(value);
-        let contents = self.states.settle(vertex, entry);
-        for waiter in self.decisions.set(vertex, entry) {
+        let Undecided { contents, waiting } = self.vertices.close(vertex, entry);
+        for waiter in waiting {
             match waiter {
                 Waiter::Relation(relation) => self.place_relation(relation),
                 Waiter::Rule(_) => self.woken.push(waiter),

@@ -669,14 +669,12 @@ mod tests {
             let mut levels = Levels::new();
             // The rule reads the constructor of what its own result goes into.
             let (read, result) = (store.add_vertex(0), store.add_vertex(0));
-            store.relate(&Toy, result, Flow, read);
             if with_third {
                 let third = store.add_vertex(0);
                 store.relate(&Toy, third, Flow, read);
-                assert_eq!(store.class_of(read), third);
-            } else {
-                assert_eq!(store.class_of(read), result);
             }
+            store.relate(&Toy, result, Flow, read);
+            assert_eq!(store.class_of(read) == result, !with_third);
             let class = store.class_of(read);
             let roles = vec![(read, Kinds::NONE), (result, LOWER.with(CAST))];
             let rule = store.defer_rule(Choose(7), roles);

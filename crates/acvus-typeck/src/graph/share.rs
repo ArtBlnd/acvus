@@ -54,10 +54,11 @@
 //!
 //! # How it is held
 //!
-//! The vertices that share one cell form a chain. The vertex under whose
-//! key the cell is kept has the first and the last of the chain, and every
-//! vertex has the one after it. When two cells become one, the chain of
-//! the one is joined to the end of the chain of the other.
+//! The vertices are kept a second time in blocks, one block for the
+//! vertices that share one cell. A block is open, with those who wait for
+//! its shared constructor, while that is unknown, and is closed with it.
+//! Being told that two vertices are to have one constructor merges their
+//! blocks, unless both are closed.
 //!
 //! # Panics
 //!
@@ -70,43 +71,7 @@
 
 use crate::domain::Domain;
 use crate::graph::store::{Shared, Store, Vertex};
-use acvus_utils::{LocalFactory, LocalVec};
-
-/// For every vertex, its place in the chain of the vertices it shares
-/// one cell with.
-pub struct Sharers {
-    /// The vertex after this one in its chain.
-    next: LocalVec<Vertex, Option<Vertex>>,
-    /// The first and the last of the chain, kept at the vertex under whose
-    /// key the cell is kept.
-    ends: LocalVec<Vertex, (Vertex, Vertex)>,
-}
-
-impl Sharers {
-    pub(super) fn new() -> Self {
-        Self {
-            next: LocalFactory::new().build_vec(|| unreachable!("no vertex was made")),
-            ends: LocalFactory::new().build_vec(|| unreachable!("no vertex was made")),
-        }
-    }
-
-    /// Issues the key of a new vertex, alone in its chain.
-    pub(super) fn fresh(&mut self) -> Vertex {
-        let vertex = self.next.push(None);
-        let ends = self.ends.push((vertex, vertex));
-        assert!(ends == vertex, "a vertex has one key in its chain");
-        vertex
-    }
-
-    /// Joins the chain kept at `absorbed` to the end of the chain kept at
-    /// `kept`.
-    fn join(&mut self, kept: Vertex, absorbed: Vertex) {
-        let (first, last) = self.ends[absorbed];
-        let (_, kept_last) = self.ends[kept];
-        self.next[kept_last] = Some(first);
-        self.ends[kept].1 = last;
-    }
-}
+use crate::structure::blocks::State;
 
 impl<D> Store<D>
 where
@@ -119,27 +84,29 @@ where
     /// # Panics
     /// The shared constructor of `left` or of `right` is known to be absent.
     pub fn share_constructor(&mut self, left: Vertex, right: Vertex) {
-        if self.shared.named(left) == self.shared.named(right) {
+        if self.classes.named(left) == self.classes.named(right) {
             return;
         }
-        match (self.shared.get(left), self.shared.get(right)) {
-            (Some(Shared::Has(_)), Some(Shared::Has(_))) => return,
-            (Some(Shared::Absent), _) | (_, Some(Shared::Absent)) => {
+        match (self.classes.get(left), self.classes.get(right)) {
+            (State::Closed(Shared::Has(_)), State::Closed(Shared::Has(_))) => return,
+            (State::Closed(Shared::Absent), _) | (_, State::Closed(Shared::Absent)) => {
                 panic!("a vertex whose shared constructor is absent shares a constructor with none")
             }
-            (None, _) | (_, None) => {}
+            (State::Open(_), _) | (_, State::Open(_)) => {}
         }
-        // The cell of the two is kept, from now on, under the key the cell of
-        // `left` was kept under.
-        let (kept, absorbed) = (self.shared.named(left), self.shared.named(right));
-        let woken = self.shared.join(left, right);
-        self.sharers.join(kept, absorbed);
-        self.woken.extend(woken);
+        let merged = self.classes.merge(left, right, |mut kept, other| {
+            kept.extend(other);
+            kept
+        });
+        // Where one of the two was known, those who waited for the other's
+        // have their answer.
+        let released = merged.and_then(|merged| merged.released);
+        self.woken.extend(released.into_iter().flatten());
     }
 
-    /// The key the cell of `vertex` is kept under.
+    /// The key the class of `vertex` is kept under.
     pub fn class_of(&self, vertex: Vertex) -> Vertex {
-        self.shared.named(vertex)
+        self.classes.named(vertex)
     }
 
     /// Makes the unknown shared constructor of `vertex` known to be absent.
@@ -148,17 +115,16 @@ where
     /// The shared constructor of `vertex` is known.
     pub fn close_class(&mut self, vertex: Vertex) {
         assert!(
-            self.shared.get(vertex).is_none(),
+            self.shared_constructor(vertex).is_none(),
             "only an unknown shared constructor is closed"
         );
-        let woken = self.shared.set(vertex, Shared::Absent);
+        let woken = self.classes.close(vertex, Shared::Absent);
         self.woken.extend(woken);
     }
 
     /// The vertices that share one cell with `vertex`.
     pub fn class_members(&self, vertex: Vertex) -> impl Iterator<Item = Vertex> + '_ {
-        let (first, _) = self.sharers.ends[self.shared.named(vertex)];
-        std::iter::successors(Some(first), |&at| self.sharers.next[at])
+        self.classes.members(vertex)
     }
 }
 
@@ -214,7 +180,8 @@ mod tests {
                     // A waiter is registered where the shared constructor is unknown.
                     let at = sample.below(vertices.len());
                     let waiter = Waiter::Relation(RelationId::from_raw(0));
-                    if store.shared.wait(vertices[at], waiter).is_none() {
+                    if let Some(waiting) = store.classes.payload_mut(vertices[at]) {
+                        waiting.push(waiter);
                         classes[class_of[at]].waiting += 1;
                     }
                 } else {
@@ -277,7 +244,7 @@ mod tests {
     fn a_vertex_known_to_share_with_none_is_not_made_to_share() {
         let mut store = Store::<Toy>::new();
         let (absent, other) = (store.add_vertex(0), store.add_vertex(0));
-        store.shared.set(absent, Shared::Absent);
+        store.close_class(absent);
         store.share_constructor(absent, other);
     }
 

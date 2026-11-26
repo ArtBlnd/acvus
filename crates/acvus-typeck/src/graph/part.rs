@@ -189,7 +189,6 @@ mod tests {
     use crate::graph::toy::{Constructor, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::{Kinds, Table};
-    use crate::structure::states::State;
     use acvus_utils::LocalIdOps;
     use std::collections::BTreeMap;
 
@@ -218,7 +217,7 @@ mod tests {
         let Some(entry) = store.decision(pair) else {
             panic!("a vertex born a value has an entry for its decision");
         };
-        assert_eq!(store.state(pair), State::Settled(entry));
+        assert_eq!(store.contents(pair), None);
         assert_eq!(*store.value(entry), Value::Pair);
         assert_eq!(
             store.shared_constructor(pair),
@@ -234,7 +233,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let boxed = store.add_valued_vertex(&toy, Value::Boxed, Vec::new());
         let part = store.part(&toy, boxed, 0).expect("a box has a part at 0");
-        assert_eq!(store.state(part), State::Open(&[100][..]));
+        assert_eq!(store.contents(part), Some(&[100][..]));
         assert_eq!(store.part(&toy, boxed, 0), Some(part));
         assert_eq!(store.part(&toy, boxed, 1), None);
         let unit = store.add_valued_vertex(&toy, Value::Unit, Vec::new());

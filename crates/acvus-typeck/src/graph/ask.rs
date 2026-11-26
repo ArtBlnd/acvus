@@ -124,7 +124,7 @@ where
             at = part;
         }
         match ask.fact {
-            Fact::SharedConstructor => match self.shared.get(at).cloned() {
+            Fact::SharedConstructor => match self.shared_constructor(at).cloned() {
                 Some(shared) => Probed::Found(Found::SharedConstructor(shared)),
                 None => Probed::Unknown(Awaited::Constructor(at)),
             },
@@ -152,11 +152,17 @@ where
             }
             Probed::Unknown(awaited) => {
                 let waiter = Waiter::Rule(rule);
-                let known = match awaited {
-                    Awaited::Decision(at) => self.decisions.wait(at, waiter).is_some(),
-                    Awaited::Constructor(at) => self.shared.wait(at, waiter).is_some(),
-                };
-                assert!(!known, "what a rule comes to await is not known");
+                match awaited {
+                    Awaited::Decision(at) => {
+                        let known = self.wait_for_decision(at, waiter);
+                        assert!(known.is_none(), "what a rule comes to await is not known");
+                    }
+                    Awaited::Constructor(at) => {
+                        let waiting = self.classes.payload_mut(at);
+                        let waiting = waiting.expect("what a rule comes to await is not known");
+                        waiting.push(waiter);
+                    }
+                }
                 self.rules.awaits(rule, awaited);
                 Asked::Waiting
             }

@@ -176,7 +176,6 @@ mod tests {
     use crate::solve::cycle::{Cycle, Through};
     use crate::solve::judge::judge_and_record_vertex;
     use crate::solve::ready::Levels;
-    use crate::structure::states::State;
 
     #[test]
     fn two_vertices_that_go_into_each_other_are_one_vertex() {
@@ -188,7 +187,7 @@ mod tests {
         store.relate(&toy, right, Flow, left);
         assert_eq!(resolve_rings(&mut store, &mut levels), Ok(true));
         assert_eq!(store.named(left), store.named(right));
-        let State::Open(contents) = store.state(left) else {
+        let Some(contents) = store.contents(left) else {
             panic!("two undecided vertices are one undecided vertex");
         };
         let mut contents = contents.to_vec();

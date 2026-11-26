@@ -137,7 +137,6 @@ mod tests {
     use crate::graph::store::{Life, RelationId, RuleId, Store, Vertex};
     use crate::graph::toy::{Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
-    use crate::structure::states::State;
     use acvus_utils::LocalIdOps;
 
     fn operand(index: usize, path: &[u8]) -> Named<u8> {
@@ -199,7 +198,7 @@ mod tests {
         assert_eq!(store.vertex_count(), before.0 + 2);
         assert_eq!(store.relation_count(), before.1 + 2);
         let (opened, born) = (Vertex::from_raw(before.0), Vertex::from_raw(before.0 + 1));
-        assert_eq!(store.state(opened), State::Open(&[5][..]));
+        assert_eq!(store.contents(opened), Some(&[5][..]));
         let Some(entry) = store.decision(born) else {
             panic!("the second record made a value");
         };

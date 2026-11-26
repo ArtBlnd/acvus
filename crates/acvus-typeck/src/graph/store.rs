@@ -18,11 +18,14 @@
 //!   become one vertex of which it asks nothing.
 //! - The *shared constructor* of a vertex is, once it is known, a constructor,
 //!   or that there is none.
-//! - For every vertex this module keeps six *records*: the block of
-//!   vertices it is one with; its state; the relations it is an end of; the
-//!   kinds of what may still be brought to it; its shared constructor, once
-//!   known; and its decision, once it has one, together with those who wait
-//!   for it.
+//! - This module keeps four *records* of the vertices. The first holds
+//!   them in blocks of those that are one vertex, each block with its
+//!   contents and those who wait for its decision while it is undecided,
+//!   and with its decision once it has one. The second holds them in blocks
+//!   of those whose shared constructors are kept as one, each with those who
+//!   wait for it while it is unknown, and with it once it is known. The
+//!   third holds the relations each vertex is an end of, and the fourth the
+//!   kinds of what may still be brought to each.
 //!
 //! # Operations
 //!
@@ -41,15 +44,19 @@
 //!
 //! # What holds
 //!
-//! 1. Every record has every vertex under the same key.
-//! 2. A vertex made by `add_vertex` is undecided with the one content it was made with,
-//!    is alone in its block, is an end of no relation, has nothing that may
-//!    still be brought to it, has no shared constructor known, and has no
-//!    decision.
-//! 3. A vertex made by `add_decided_vertex` is decided with the decision it was made
-//!    with, and its shared constructor is known and is the one it was made
-//!    with. It is alone in its block, is an end of no relation, and has nothing
-//!    that may still be brought to it.
+//! 1. Every record has every vertex under the same key. Which vertex
+//!    stands for those that are one vertex is said by the first record
+//!    alone; the third and the fourth are told of it and follow.
+//! 2. A vertex made by `add_vertex` is undecided with the one content it
+//!    was made with, is alone in its block, is an end of no relation, has
+//!    nothing that may still be brought to it, has no shared constructor
+//!    known, and has no decision.
+//! 3. A vertex made by `add_decided_vertex` is decided with the decision it
+//!    was made with, and its shared constructor is known and is the one it
+//!    was made with. It is alone in its block, is an end of no relation,
+//!    and has nothing that may still be brought to it.
+//! 4. That a vertex is decided, and what its decision is, is recorded in
+//!    one place.
 //!
 //! # Panics
 //!
@@ -62,12 +69,9 @@ use crate::domain::{Domain, Relation};
 use crate::graph::firing::Firing;
 use crate::graph::part::Parts;
 use crate::graph::rule::Rules;
-use crate::graph::share::Sharers;
-use crate::structure::once::Once;
-use crate::structure::partition::Partition;
+use crate::structure::blocks::{Blocks, State};
 use crate::structure::pending::{Kinds, Pending};
 use crate::structure::relations::Relations;
-use crate::structure::states::{State, States};
 use acvus_utils::{LocalFactory, LocalVec};
 
 acvus_utils::declare_local_id!(pub Vertex);
@@ -83,6 +87,14 @@ pub enum Shared<C> {
     Has(C),
     /// There is none.
     Absent,
+}
+
+/// What an undecided vertex has: the contents the domain gave for the
+/// vertices that have become one with it, and those who wait for its
+/// decision.
+pub struct Undecided<C> {
+    pub(super) contents: Vec<C>,
+    pub(super) waiting: Vec<Waiter>,
 }
 
 /// How far a relation has come.
@@ -107,14 +119,17 @@ pub struct Store<D>
 where
     D: Domain,
 {
-    pub(super) blocks: Partition<Vertex>,
-    pub(super) states: States<Vertex, Vec<D::Content>, EntryId>,
+    /// The vertices, in blocks of those that are one vertex. A block is
+    /// open while its vertex is undecided, and is closed with the entry of
+    /// the value the vertex takes.
+    pub(super) vertices: Blocks<Vertex, Undecided<D::Content>, EntryId>,
     pub(super) relations: Relations<Vertex, RelationId, Relation<D::Label>>,
     pub(super) lives: LocalVec<RelationId, Life>,
     pub(super) pending: Pending<Vertex, HoldId>,
-    pub(super) shared: Once<Vertex, Shared<D::Constructor>, Waiter>,
-    pub(super) sharers: Sharers,
-    pub(super) decisions: Once<Vertex, EntryId, Waiter>,
+    /// The vertices again, in blocks of those whose shared constructors are
+    /// kept as one. A block is open, with those who wait for its shared
+    /// constructor, while that is unknown, and is closed with it.
+    pub(super) classes: Blocks<Vertex, Vec<Waiter>, Shared<D::Constructor>>,
     pub(super) parts: Parts<D>,
     pub(super) rules: Rules<D>,
     /// The firing that is under way, if one is.
@@ -151,14 +166,11 @@ where
     pub fn new() -> Self {
         declared::check::<D>();
         Self {
-            blocks: Partition::new(),
-            states: States::new(),
+            vertices: Blocks::new(),
             relations: Relations::new(),
             lives: LocalFactory::new().build_vec(|| unreachable!("no relation was recorded")),
             pending: Pending::new(),
-            shared: Once::new(),
-            sharers: Sharers::new(),
-            decisions: Once::new(),
+            classes: Blocks::new(),
             parts: Parts::new(),
             rules: Rules::new(),
             firing: None,
@@ -169,17 +181,10 @@ where
         }
     }
 
-    /// Issues, in every record but the state, the key the state issued for a
-    /// new vertex.
-    fn issue(&mut self, vertex: Vertex) {
-        let issued = [
-            self.blocks.fresh(),
-            self.relations.fresh(),
-            self.pending.fresh(),
-            self.shared.fresh(),
-            self.sharers.fresh(),
-            self.decisions.fresh(),
-        ];
+    /// Issues, in the records of relations and of what is pending, the key
+    /// that was issued for a new vertex and for its class.
+    fn issue(&mut self, vertex: Vertex, class: Vertex) {
+        let issued = [class, self.relations.fresh(), self.pending.fresh()];
         assert!(
             issued.iter().all(|&key| key == vertex),
             "every record has a vertex under the same key"
@@ -188,8 +193,12 @@ where
 
     /// Makes an undecided vertex with the one content `content`.
     pub fn add_vertex(&mut self, content: D::Content) -> Vertex {
-        let vertex = self.states.open(vec![content]);
-        self.issue(vertex);
+        let vertex = self.vertices.open(Undecided {
+            contents: vec![content],
+            waiting: Vec::new(),
+        });
+        let class = self.classes.open(Vec::new());
+        self.issue(vertex, class);
         vertex
     }
 
@@ -200,43 +209,52 @@ where
         entry: EntryId,
         shared: Shared<D::Constructor>,
     ) -> Vertex {
-        let vertex = self.states.settled(entry);
-        self.issue(vertex);
-        // A vertex just made has no waiter, so setting gives back none.
-        self.shared.set(vertex, shared);
-        self.decisions.set(vertex, entry);
+        let vertex = self.vertices.closed(entry);
+        let class = self.classes.closed(shared);
+        self.issue(vertex, class);
         vertex
     }
 
-    /// The state of `vertex`: its contents while it is undecided, its decision
-    /// once it is decided.
-    pub fn state(&self, vertex: Vertex) -> State<&[D::Content], EntryId> {
-        match self.states.get(vertex) {
-            State::Open(contents) => State::Open(contents.as_slice()),
-            State::Settled(&entry) => State::Settled(entry),
+    /// The contents of `vertex`, while it is undecided.
+    pub fn contents(&self, vertex: Vertex) -> Option<&[D::Content]> {
+        match self.vertices.get(vertex) {
+            State::Open(undecided) => Some(undecided.contents.as_slice()),
+            State::Closed(_) => None,
         }
     }
 
     /// The decision of `vertex`, once it has one: the entry of the value it
     /// has taken.
     pub fn decision(&self, vertex: Vertex) -> Option<EntryId> {
-        self.decisions.get(vertex).copied()
+        match self.vertices.get(vertex) {
+            State::Open(_) => None,
+            State::Closed(&entry) => Some(entry),
+        }
+    }
+
+    /// The decision of `vertex` when it has one. Otherwise registers
+    /// `waiter` to wait for it and gives nothing.
+    pub(super) fn wait_for_decision(&mut self, vertex: Vertex, waiter: Waiter) -> Option<EntryId> {
+        match self.vertices.payload_mut(vertex) {
+            Some(undecided) => {
+                undecided.waiting.push(waiter);
+                None
+            }
+            None => self.decision(vertex),
+        }
     }
 
     /// The shared constructor of `vertex`, once it is known.
     pub fn shared_constructor(&self, vertex: Vertex) -> Option<&Shared<D::Constructor>> {
-        self.shared.get(vertex)
+        match self.classes.get(vertex) {
+            State::Open(_) => None,
+            State::Closed(shared) => Some(shared),
+        }
     }
 
     /// The kinds of what may still be brought to `vertex`.
     pub fn pending(&self, vertex: Vertex) -> Kinds {
         self.pending.of(vertex)
-    }
-
-    /// The vertex that stands, in every record, for the block `vertex`
-    /// is in.
-    pub fn block(&mut self, vertex: Vertex) -> Vertex {
-        self.blocks.representative(vertex)
     }
 
     /// Takes those who waited for something that has become known since
@@ -248,7 +266,7 @@ where
     /// The key every record keeps `vertex` under. It is the vertex that
     /// stands for its block.
     pub fn named(&self, vertex: Vertex) -> Vertex {
-        self.states.named(vertex)
+        self.vertices.named(vertex)
     }
 
     /// Takes the relations of being the same that were recorded between two
@@ -265,7 +283,7 @@ where
 
     /// How many vertices were made. Their keys have the indices below it.
     pub fn vertex_count(&self) -> usize {
-        self.blocks.len()
+        self.vertices.len()
     }
 
     /// How many relations were recorded. Their keys have the indices below it.
@@ -310,7 +328,6 @@ mod tests {
     use super::Store;
     use crate::graph::toy::Toy;
     use crate::structure::pending::Kinds;
-    use crate::structure::states::State;
     use acvus_utils::LocalIdOps;
 
     #[test]
@@ -318,10 +335,10 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let vertex = store.add_vertex(7);
         assert_eq!(vertex.to_raw(), 0);
-        assert_eq!(store.state(vertex), State::Open(&[7][..]));
+        assert_eq!(store.contents(vertex), Some(&[7][..]));
         assert_eq!(store.decision(vertex), None);
         assert_eq!(store.shared_constructor(vertex), None);
         assert_eq!(store.pending(vertex), Kinds::NONE);
-        assert_eq!(store.block(vertex), vertex);
+        assert_eq!(store.named(vertex), vertex);
     }
 }

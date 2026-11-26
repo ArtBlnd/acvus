@@ -116,8 +116,8 @@ where
         target: Vertex,
         relation: Relation<D::Label>,
     ) -> RelationId {
-        let source = self.blocks.representative(source);
-        let target = self.blocks.representative(target);
+        let source = self.named(source);
+        let target = self.named(target);
         self.check_recorded(source, D::brings(relation, End::Source));
         self.check_recorded(target, D::brings(relation, End::Target));
         let id = self.relations.relate(source, target, relation);
@@ -129,7 +129,7 @@ where
         }
         // Where an end is undecided, the relation waits for its decision.
         for end in [source, target] {
-            self.decisions.wait(end, Waiter::Relation(id));
+            self.wait_for_decision(end, Waiter::Relation(id));
         }
         let both_undecided = self.decision(source).is_none() && self.decision(target).is_none();
         if matches!(relation, Relation::Same) && both_undecided && source != target {
@@ -161,8 +161,8 @@ where
         let kept = self.relations.get(relation);
         let recorded = kept.payload;
         let (source, target) = (kept.source, kept.target);
-        let source = self.blocks.representative(source);
-        let target = self.blocks.representative(target);
+        let source = self.named(source);
+        let target = self.named(target);
 
         if source == target && declared::asks_nothing_of_itself::<D>(recorded) {
             self.release_hold(held);
@@ -201,7 +201,6 @@ mod tests {
     use crate::graph::toy::{Cast, Flow, Idle, LOWER, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::Kinds;
-    use crate::structure::states::State;
     use acvus_utils::LocalIdOps;
 
     const VALUES: [Value; 6] = [
@@ -226,7 +225,7 @@ mod tests {
     fn put(store: &mut Store<Toy>, relation: RelationId) -> Put {
         let (source, target) = store.ends(relation);
         let recorded = store.relation(relation);
-        let (source, target) = (store.block(source), store.block(target));
+        let (source, target) = (store.named(source), store.named(target));
         if source == target && crate::declared::asks_nothing_of_itself::<Toy>(recorded) {
             return Put::Trivial;
         }
@@ -243,20 +242,15 @@ mod tests {
     fn check(store: &mut Store<Toy>, toy: &Toy, vertices: &[Vertex], seed: u64) {
         // Every record keeps a vertex under one and the same key.
         for &vertex in vertices {
-            let block = store.block(vertex);
-            assert_eq!(store.states.named(vertex), block, "seed {seed}");
-            assert_eq!(store.decisions.named(vertex), block, "seed {seed}");
+            let block = store.named(vertex);
             assert_eq!(store.pending.named(vertex), block, "seed {seed}");
             if vertex != block {
                 assert_eq!(store.relations.outgoing(vertex).count(), 0, "seed {seed}");
                 assert_eq!(store.relations.incoming(vertex).count(), 0, "seed {seed}");
             }
-            // The state and the record of decisions say the same.
-            let decided = match store.state(vertex) {
-                State::Open(_) => None,
-                State::Settled(decision) => Some(decision),
-            };
-            assert_eq!(store.decision(vertex), decided, "seed {seed}");
+            // A vertex has contents exactly while it has no decision.
+            let undecided = store.contents(vertex).is_some();
+            assert_eq!(store.decision(vertex).is_none(), undecided, "seed {seed}");
         }
 
         // What is due at a vertex that has not taken a value is what is
@@ -309,7 +303,7 @@ mod tests {
                 let placed = placed.map(|held| (held.1, held.2));
                 if acts {
                     of_rules += 1;
-                    assert_eq!(placed, Some((store.block(vertex), role)), "seed {seed}");
+                    assert_eq!(placed, Some((store.named(vertex), role)), "seed {seed}");
                 } else {
                     assert_eq!(placed, None, "seed {seed}");
                 }
@@ -351,12 +345,12 @@ mod tests {
                 else {
                     panic!("seed {seed}: a relation was handed down to parts that were not made");
                 };
-                let between = (store.block(source_part), store.block(target_part));
+                let between = (store.named(source_part), store.named(target_part));
                 let recorded = (0..store.relation_count())
                     .map(RelationId::from_raw)
                     .any(|below| {
                         let (below_source, below_target) = store.ends(below);
-                        let ends = (store.block(below_source), store.block(below_target));
+                        let ends = (store.named(below_source), store.named(below_target));
                         ends == between && store.relation(below) == below_relation
                     });
                 assert!(
@@ -557,7 +551,7 @@ mod tests {
         let kept = store
             .merge_vertices(left_part, right_part)
             .expect("the two were two");
-        let State::Open(contents) = store.state(kept) else {
+        let Some(contents) = store.contents(kept) else {
             panic!("two undecided vertices are one undecided vertex");
         };
         let mut contents = contents.to_vec();

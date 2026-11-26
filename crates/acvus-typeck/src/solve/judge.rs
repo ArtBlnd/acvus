@@ -47,7 +47,6 @@ use crate::declared::levels as level_count;
 use crate::domain::{Domain, Verdict};
 use crate::graph::store::{Store, Vertex};
 use crate::solve::ready::{Levels, Ready, readiness};
-use crate::structure::states::State;
 
 /// The value the undecided vertex `vertex` takes, where what it reads has
 /// arrived.
@@ -69,7 +68,7 @@ where
         let Ready::Inputs(inputs) = readiness(store, vertex, level) else {
             return None;
         };
-        let State::Open(contents) = store.state(vertex) else {
+        let Some(contents) = store.contents(vertex) else {
             panic!("a vertex that is judged is undecided");
         };
         if level + 1 == level_count::<D>() {

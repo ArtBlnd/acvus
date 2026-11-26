@@ -143,7 +143,7 @@ where
     pub fn defer_rule(&mut self, rule: D::Rule, operands: Vec<(Vertex, Kinds)>) -> RuleId {
         let mut held = Vec::with_capacity(operands.len());
         for (vertex, role) in operands {
-            let vertex = self.blocks.representative(vertex);
+            let vertex = self.named(vertex);
             let hold = self.pending.hold(vertex, role);
             held.push(Operand { vertex, role, hold });
         }

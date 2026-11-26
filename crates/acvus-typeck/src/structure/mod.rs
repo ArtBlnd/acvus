@@ -6,11 +6,9 @@
 //! keeps the statements listed at its top true, and states them in terms it
 //! defines there.
 
+pub mod blocks;
 pub mod components;
 pub mod entries;
 pub mod ground;
-pub mod once;
-pub mod partition;
 pub mod pending;
 pub mod relations;
-pub mod states;
