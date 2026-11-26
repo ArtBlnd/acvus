@@ -89,23 +89,23 @@ where
         return Polled::NotDeferred;
     }
     loop {
-        let next = domain.poll(store.handed_over(rule), &store.known(rule));
+        let next = domain.poll(store.handed_over(rule), &store.known_answers(rule));
         match next {
-            Step::Ask(ask) => match store.ask(domain, rule, &ask) {
+            Step::Ask(ask) => match store.answer_or_wait(domain, rule, &ask) {
                 Asked::Found(_) => {}
                 Asked::Waiting => return Polled::Waiting,
                 Asked::Failed => {
-                    store.fail(rule);
+                    store.fail_rule(rule);
                     return Polled::Failed;
                 }
             },
             Step::Fire(records) => {
-                store.apply(domain, rule, records);
+                store.fire_rule(domain, rule, records);
                 return Polled::Fired;
             }
             Step::Refuse { origins, refusal } => {
-                store.refused(origins, Cause::Domain(refusal));
-                store.fail(rule);
+                store.meet_refusal(origins, Cause::Domain(refusal));
+                store.fail_rule(rule);
                 return Polled::Refused;
             }
             Step::Stuck { .. } => panic!("a rule is stuck only when an answer was withheld"),
@@ -139,14 +139,14 @@ mod tests {
     /// records.
     fn two_open() -> (Store<Toy>, Vertex, Vertex) {
         let mut store = Store::<Toy>::new();
-        let (read, recorded) = (store.open(0), store.open(0));
+        let (read, recorded) = (store.add_vertex(0), store.add_vertex(0));
         (store, read, recorded)
     }
 
     #[test]
     fn a_rule_that_asks_nothing_fires_when_it_is_polled_and_is_then_left_alone() {
         let (mut store, _, recorded) = two_open();
-        let rule = store.defer(Idle(1), vec![(recorded, LOWER)]);
+        let rule = store.defer_rule(Idle(1), vec![(recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.pending(recorded), Kinds::NONE);
@@ -157,7 +157,7 @@ mod tests {
     fn a_rule_waits_for_what_it_asks_and_fires_with_what_the_answer_gives() {
         let (mut store, read, recorded) = two_open();
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
-        let rule = store.defer(Choose(7), roles);
+        let rule = store.defer_rule(Choose(7), roles);
         store.take_woken();
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
@@ -165,7 +165,7 @@ mod tests {
         assert_eq!(store.awaits(rule), Some(Awaited::Constructor(read)));
         assert_eq!(store.relation_count(), 0);
 
-        let number = store.born(&Toy, Value::Number, Vec::new());
+        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, read, 0);
         assert!(store.take_woken().contains(&Waiter::Rule(rule)));
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
@@ -189,8 +189,8 @@ mod tests {
     fn what_a_rule_fires_with_follows_the_answer() {
         let (mut store, read, recorded) = two_open();
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
-        let rule = store.defer(Choose(7), roles);
-        let pair = store.born(&Toy, Value::Pair, Vec::new());
+        let rule = store.defer_rule(Choose(7), roles);
+        let pair = store.add_valued_vertex(&Toy, Value::Pair, Vec::new());
         store.relate(&Toy, pair, Flow, read, 0);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
         // What it read goes, as a cast, to where it records.
@@ -201,7 +201,7 @@ mod tests {
     fn a_refused_rule_meets_its_refusal_once_and_fails() {
         let (mut store, read, recorded) = two_open();
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
-        let rule = store.defer(Choose(7), roles);
+        let rule = store.defer_rule(Choose(7), roles);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
         // Nothing can give what it reads a constructor.
         assert!(absent(&mut store));
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn a_rule_fails_without_a_refusal_when_what_it_reads_was_refused() {
         let (mut store, read, recorded) = two_open();
-        let rule = store.defer(First(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
+        let rule = store.defer_rule(First(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
         store.record_refused(read);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Failed);
@@ -244,10 +244,10 @@ mod tests {
     #[test]
     fn a_rule_records_at_a_part_of_what_it_read() {
         let mut store = Store::<Toy>::new();
-        let part = store.open(0);
-        let pair = store.born(&Toy, Value::Pair, vec![(0, part)]);
-        let recorded = store.open(0);
-        let rule = store.defer(First(7), vec![(pair, UPPER), (recorded, LOWER)]);
+        let part = store.add_vertex(0);
+        let pair = store.add_valued_vertex(&Toy, Value::Pair, vec![(0, part)]);
+        let recorded = store.add_vertex(0);
+        let rule = store.defer_rule(First(7), vec![(pair, UPPER), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.ends(RelationId::from_raw(0)), (part, recorded));
     }
@@ -255,9 +255,9 @@ mod tests {
     #[test]
     fn a_rule_is_refused_by_what_it_read() {
         let mut store = Store::<Toy>::new();
-        let unit = store.born(&Toy, Value::Unit, Vec::new());
-        let recorded = store.open(0);
-        let rule = store.defer(First(7), vec![(unit, Kinds::NONE), (recorded, LOWER)]);
+        let unit = store.add_valued_vertex(&Toy, Value::Unit, Vec::new());
+        let recorded = store.add_vertex(0);
+        let rule = store.defer_rule(First(7), vec![(unit, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Refused);
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
@@ -274,7 +274,7 @@ mod tests {
     fn a_rule_that_fires_defers_further_rules_on_what_it_made() {
         let (mut store, read, recorded) = two_open();
         let mut levels = Levels::new();
-        let rule = store.defer(Mirror(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
+        let rule = store.defer_rule(Mirror(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
         store.record_value(&Toy, read, Value::Reference(Mode::Shared));
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
@@ -335,11 +335,11 @@ mod tests {
     fn a_rule_fails_without_a_refusal_when_the_constructor_it_reads_failed() {
         let (mut store, read, recorded) = two_open();
         // A rule that might have given what is read a constructor fails.
-        let lost = store.defer(Idle(1), vec![(read, LOWER)]);
+        let lost = store.defer_rule(Idle(1), vec![(read, LOWER)]);
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
-        let rule = store.defer(Choose(7), roles);
+        let rule = store.defer_rule(Choose(7), roles);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
-        store.fail(lost);
+        store.fail_rule(lost);
         assert!(absent(&mut store));
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Failed);
         assert_eq!(store.stage(rule), Stage::Failed);

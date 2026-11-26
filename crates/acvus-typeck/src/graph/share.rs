@@ -19,17 +19,17 @@
 //!
 //! # Operations
 //!
-//! - `share` is told that two vertices must have one constructor, with the
+//! - `share_constructor` is told that two vertices must have one constructor, with the
 //!   *origin* of what says so.
-//! - `sharers` lists the vertices that share one cell with a vertex, and
-//!   `cell` gives the key their cell is kept under.
-//! - `close` makes the shared constructor of a vertex, which is unknown,
+//! - `class_members` lists the vertices that share one cell with a vertex, and
+//!   `class_of` gives the key their cell is kept under.
+//! - `close_class` makes the shared constructor of a vertex, which is unknown,
 //!   known to be absent or to have failed, as it is told. It does not
 //!   decide which, nor that it is either: the caller does.
 //!
 //! # What holds
 //!
-//! After `share` of two vertices, exactly one of the following is true.
+//! After `share_constructor` of two vertices, exactly one of the following is true.
 //!
 //! 1. The two share one cell. If the shared constructor of one of them was
 //!    known and the other's was not, the other's is now known and is the
@@ -42,16 +42,16 @@
 //!    constructors was put, once, with the origin, among the refusals to be
 //!    taken.
 //!
-//! `share` answers `Clash` in the third case and `One` in the other two.
-//! `share` never changes a shared constructor that is known.
+//! `share_constructor` answers `Clash` in the third case and `One` in the other two.
+//! `share_constructor` never changes a shared constructor that is known.
 //!
-//! `sharers` of a vertex yields every vertex that shares one cell with
+//! `class_members` of a vertex yields every vertex that shares one cell with
 //! it, that vertex among them, each exactly once, and yields no other.
-//! `cell` gives the same key for two vertices exactly when they share one
+//! `class_of` gives the same key for two vertices exactly when they share one
 //! cell.
 //!
-//! After `close` of a vertex, the shared constructor of every vertex that
-//! shares one cell with it is known to be what `close` was told, and every
+//! After `close_class` of a vertex, the shared constructor of every vertex that
+//! shares one cell with it is known to be what `close_class` was told, and every
 //! waiter that waited for it was put, once, among those woken. Nothing else
 //! changed.
 //!
@@ -64,11 +64,11 @@
 //!
 //! # Panics
 //!
-//! `close` is given a vertex whose shared constructor is known.
+//! `close_class` is given a vertex whose shared constructor is known.
 //!
-//! `share` panics when the shared constructor of either vertex is closed. It was
+//! `share_constructor` panics when the shared constructor of either vertex is closed. It was
 //! made known as absent because nothing could say any more that the vertex
-//! must share a constructor with another; `share` being told so shows that to
+//! must share a constructor with another; `share_constructor` being told so shows that to
 //! have been wrong.
 
 use crate::domain::Domain;
@@ -134,7 +134,7 @@ where
     ///
     /// # Panics
     /// The shared constructor of `left` or of `right` is known to be absent.
-    pub fn share(&mut self, left: Vertex, right: Vertex, origin: D::Origin) -> Sharing {
+    pub fn share_constructor(&mut self, left: Vertex, right: Vertex, origin: D::Origin) -> Sharing {
         if self.shared.named(left) == self.shared.named(right) {
             return Sharing::One;
         }
@@ -150,7 +150,7 @@ where
             if of_left == of_right {
                 return Sharing::One;
             }
-            self.refused(vec![origin], Cause::Clash(of_left, of_right));
+            self.meet_refusal(vec![origin], Cause::Clash(of_left, of_right));
             return Sharing::Clash;
         }
         // The cell of the two is kept, from now on, under the key the cell of
@@ -163,7 +163,7 @@ where
     }
 
     /// The key the cell of `vertex` is kept under.
-    pub fn cell(&self, vertex: Vertex) -> Vertex {
+    pub fn class_of(&self, vertex: Vertex) -> Vertex {
         self.shared.named(vertex)
     }
 
@@ -172,7 +172,7 @@ where
     ///
     /// # Panics
     /// The shared constructor of `vertex` is known.
-    pub fn close(&mut self, vertex: Vertex, closed: Closed) {
+    pub fn close_class(&mut self, vertex: Vertex, closed: Closed) {
         assert!(
             self.shared.get(vertex).is_none(),
             "only an unknown shared constructor is closed"
@@ -186,7 +186,7 @@ where
     }
 
     /// The vertices that share one cell with `vertex`.
-    pub fn sharers(&self, vertex: Vertex) -> impl Iterator<Item = Vertex> + '_ {
+    pub fn class_members(&self, vertex: Vertex) -> impl Iterator<Item = Vertex> + '_ {
         let (first, _) = self.sharers.ends[self.shared.named(vertex)];
         std::iter::successors(Some(first), |&at| self.sharers.next[at])
     }
@@ -230,12 +230,12 @@ mod tests {
             for step in 0..60u32 {
                 let choice = sample.below(10);
                 if vertices.is_empty() || choice <= 2 {
-                    vertices.push(store.open(0));
+                    vertices.push(store.add_vertex(0));
                     class_of.push(classes.len());
                     classes.push(Class::default());
                 } else if choice <= 4 {
                     let value = VALUES[sample.below(VALUES.len())];
-                    vertices.push(store.born(&toy, value, Vec::new()));
+                    vertices.push(store.add_valued_vertex(&toy, value, Vec::new()));
                     class_of.push(classes.len());
                     classes.push(Class {
                         constructor: Some(toy.constructor(&value)),
@@ -251,7 +251,7 @@ mod tests {
                 } else {
                     let (left, right) =
                         (sample.below(vertices.len()), sample.below(vertices.len()));
-                    store.share(vertices[left], vertices[right], step);
+                    store.share_constructor(vertices[left], vertices[right], step);
                     let (into, from) = (class_of[left], class_of[right]);
                     let mut woken = 0;
                     if into != from {
@@ -286,14 +286,18 @@ mod tests {
                 }
                 for (at, &vertex) in vertices.iter().enumerate() {
                     let mut listed: Vec<usize> =
-                        store.sharers(vertex).map(Vertex::to_raw).collect();
+                        store.class_members(vertex).map(Vertex::to_raw).collect();
                     listed.sort_unstable();
                     let together: Vec<usize> = (0..vertices.len())
                         .filter(|&other| class_of[other] == class_of[at])
                         .collect();
                     assert_eq!(listed, together, "seed {seed}");
                     let expected = classes[class_of[at]].constructor.map(Shared::Has);
-                    assert_eq!(store.shared(vertex), expected.as_ref(), "seed {seed}");
+                    assert_eq!(
+                        store.shared_constructor(vertex),
+                        expected.as_ref(),
+                        "seed {seed}"
+                    );
                 }
                 let told: Vec<u32> = store.refusals.iter().map(|met| met.origins[0]).collect();
                 assert_eq!(told, clashes, "seed {seed}");
@@ -307,17 +311,17 @@ mod tests {
     )]
     fn a_vertex_known_to_share_with_none_is_not_made_to_share() {
         let mut store = Store::<Toy>::new();
-        let (absent, other) = (store.open(0), store.open(0));
+        let (absent, other) = (store.add_vertex(0), store.add_vertex(0));
         store.shared.set(absent, Shared::Absent);
-        store.share(absent, other, 0);
+        store.share_constructor(absent, other, 0);
     }
 
     #[test]
     #[should_panic(expected = "only an unknown shared constructor is closed")]
     fn a_known_shared_constructor_is_not_made_absent() {
         let mut store = Store::<Toy>::new();
-        let number = store.born(&Toy, Value::Number, Vec::new());
-        store.close(number, super::Closed::Absent);
+        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
+        store.close_class(number, super::Closed::Absent);
     }
 
     #[test]
@@ -326,9 +330,9 @@ mod tests {
     )]
     fn a_vertex_whose_shared_constructor_failed_is_not_made_to_share() {
         let mut store = Store::<Toy>::new();
-        let (failed, other) = (store.open(0), store.open(0));
-        store.close(failed, super::Closed::Failed);
-        assert_eq!(store.shared(failed), Some(&Shared::Failed));
-        store.share(failed, other, 0);
+        let (failed, other) = (store.add_vertex(0), store.add_vertex(0));
+        store.close_class(failed, super::Closed::Failed);
+        assert_eq!(store.shared_constructor(failed), Some(&Shared::Failed));
+        store.share_constructor(failed, other, 0);
     }
 }

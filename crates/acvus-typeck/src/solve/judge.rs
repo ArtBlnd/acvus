@@ -130,7 +130,7 @@ where
         }
         Judged::Refused(met) => {
             if let Some((origins, refusal)) = met {
-                store.refused(origins, Cause::Domain(refusal));
+                store.meet_refusal(origins, Cause::Domain(refusal));
             }
             store.record_refused(vertex);
         }
@@ -168,7 +168,7 @@ mod tests {
     /// A store, an undecided vertex in it, and the level every vertex is at.
     fn one_open() -> (Toy, Store<Toy>, Levels, Vertex) {
         let mut store = Store::<Toy>::new();
-        let open = store.open(0);
+        let open = store.add_vertex(0);
         (Toy, store, Levels::new(), open)
     }
 
@@ -183,8 +183,9 @@ mod tests {
     #[test]
     fn a_vertex_becomes_the_join_of_what_goes_into_it() {
         let (toy, mut store, mut levels, open) = one_open();
-        let exclusive = store.born(&toy, Value::Reference(Mode::Exclusive), Vec::new());
-        let shared = store.born(&toy, Value::Reference(Mode::Shared), Vec::new());
+        let exclusive =
+            store.add_valued_vertex(&toy, Value::Reference(Mode::Exclusive), Vec::new());
+        let shared = store.add_valued_vertex(&toy, Value::Reference(Mode::Shared), Vec::new());
         store.relate(&toy, exclusive, Flow, open, 0);
         store.relate(&toy, shared, Flow, open, 1);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
@@ -195,7 +196,7 @@ mod tests {
     #[test]
     fn a_vertex_with_nothing_going_into_it_becomes_where_it_goes() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Value::Number, Vec::new());
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
         store.relate(&toy, open, Flow, number, 0);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
         assert_eq!(taken(&store, open), Some(Value::Number));
@@ -211,8 +212,8 @@ mod tests {
     #[test]
     fn a_vertex_the_same_as_a_value_takes_that_value() {
         let (toy, mut store, mut levels, open) = one_open();
-        let pair = store.born(&toy, Value::Pair, Vec::new());
-        store.same(&toy, open, pair, 0);
+        let pair = store.add_valued_vertex(&toy, Value::Pair, Vec::new());
+        store.relate_same(&toy, open, pair, 0);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
         assert_eq!(taken(&store, open), Some(Value::Pair));
     }
@@ -224,13 +225,14 @@ mod tests {
         let mut levels = Levels::new();
         // Two undecided vertices that are the same, each going to a value of
         // another mode: their constructors agree, their values do not.
-        let (left, right) = (store.open(0), store.open(0));
-        let exclusive = store.born(&toy, Value::Reference(Mode::Exclusive), Vec::new());
-        let shared = store.born(&toy, Value::Reference(Mode::Shared), Vec::new());
+        let (left, right) = (store.add_vertex(0), store.add_vertex(0));
+        let exclusive =
+            store.add_valued_vertex(&toy, Value::Reference(Mode::Exclusive), Vec::new());
+        let shared = store.add_valued_vertex(&toy, Value::Reference(Mode::Shared), Vec::new());
         store.relate(&toy, left, Flow, exclusive, 3);
         store.relate(&toy, right, Flow, shared, 4);
-        store.same(&toy, left, right, 5);
-        let one = store.join(left, right).expect("the two were two");
+        store.relate_same(&toy, left, right, 5);
+        let one = store.merge_vertices(left, right).expect("the two were two");
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, one));
         assert_eq!(store.decision(one), Some(Decision::Refused));
         let met = store.take_refusals();
@@ -245,7 +247,7 @@ mod tests {
     #[test]
     fn a_refused_vertex_going_in_is_absorbed_without_a_refusal() {
         let (toy, mut store, mut levels, open) = one_open();
-        let refused = store.open(0);
+        let refused = store.add_vertex(0);
         store.record_refused(refused);
         store.relate(&toy, refused, Flow, open, 0);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
@@ -256,8 +258,8 @@ mod tests {
     #[test]
     fn a_relation_whose_ends_clashed_is_absorbed_without_a_second_refusal() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Value::Number, Vec::new());
-        let pair = store.born(&toy, Value::Pair, Vec::new());
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
+        let pair = store.add_valued_vertex(&toy, Value::Pair, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
         store.relate(&toy, pair, Flow, open, 1);
         assert_eq!(store.take_refusals().len(), 1);
@@ -269,11 +271,11 @@ mod tests {
     #[test]
     fn a_vertex_does_not_wait_for_a_rule_that_can_only_bring_what_it_will_not_read() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Value::Number, Vec::new());
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
         // The rule may still bring where the vertex goes; what goes into it
         // has arrived, and that is read first.
-        store.defer(Idle(1), vec![(open, UPPER)]);
+        store.defer_rule(Idle(1), vec![(open, UPPER)]);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
         assert_eq!(taken(&store, open), Some(Value::Number));
     }
@@ -281,9 +283,9 @@ mod tests {
     #[test]
     fn a_vertex_waits_for_a_rule_that_can_bring_what_it_reads() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Value::Number, Vec::new());
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
-        let rule = store.defer(Idle(1), vec![(open, LOWER)]);
+        let rule = store.defer_rule(Idle(1), vec![(open, LOWER)]);
         assert!(!judge_and_record_vertex(
             &mut store,
             &toy,
@@ -292,7 +294,7 @@ mod tests {
         ));
         assert_eq!(levels.at(open), 0);
         // A rule that fails would have brought what the vertex reads.
-        store.fail(rule);
+        store.fail_rule(rule);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
         assert_eq!(store.decision(open), Some(Decision::Refused));
         assert!(store.take_refusals().is_empty());
@@ -301,7 +303,7 @@ mod tests {
     #[test]
     fn a_vertex_with_nothing_going_in_waits_at_the_next_level_for_where_it_goes() {
         let (toy, mut store, mut levels, open) = one_open();
-        let rule = store.defer(Idle(1), vec![(open, UPPER)]);
+        let rule = store.defer_rule(Idle(1), vec![(open, UPPER)]);
         assert!(!judge_and_record_vertex(
             &mut store,
             &toy,
@@ -309,10 +311,10 @@ mod tests {
             open
         ));
         assert_eq!(levels.at(open), 1);
-        store.begin(rule);
-        let number = store.born(&toy, Value::Number, Vec::new());
+        store.begin_firing(rule);
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
         store.relate(&toy, open, Flow, number, 0);
-        store.end();
+        store.end_firing();
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
         assert_eq!(taken(&store, open), Some(Value::Number));
     }
@@ -320,10 +322,10 @@ mod tests {
     #[test]
     fn a_failed_rule_that_would_have_brought_what_is_not_read_changes_nothing() {
         let (toy, mut store, mut levels, open) = one_open();
-        let number = store.born(&toy, Value::Number, Vec::new());
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, open, 0);
-        let rule = store.defer(Idle(1), vec![(open, UPPER)]);
-        store.fail(rule);
+        let rule = store.defer_rule(Idle(1), vec![(open, UPPER)]);
+        store.fail_rule(rule);
         assert!(judge_and_record_vertex(&mut store, &toy, &mut levels, open));
         assert_eq!(taken(&store, open), Some(Value::Number));
     }
@@ -331,7 +333,7 @@ mod tests {
     #[test]
     fn a_vertex_waits_for_an_undecided_vertex_that_goes_into_it() {
         let (toy, mut store, mut levels, open) = one_open();
-        let lower = store.open(0);
+        let lower = store.add_vertex(0);
         store.relate(&toy, lower, Flow, open, 0);
         assert!(!judge_and_record_vertex(
             &mut store,
@@ -339,7 +341,7 @@ mod tests {
             &mut levels,
             open
         ));
-        let number = store.born(&toy, Value::Number, Vec::new());
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
         store.relate(&toy, number, Flow, lower, 1);
         assert!(judge_and_record_vertex(
             &mut store,

@@ -58,7 +58,7 @@ where
     pub(super) fn hand_down_all(&mut self, domain: &D) {
         while let Some((relation, held)) = self.to_hand_down.pop() {
             self.hand_down(domain, relation);
-            self.unhold(held);
+            self.release_hold(held);
         }
     }
 
@@ -75,7 +75,7 @@ where
         let handed = match answered {
             Ok(handed) => handed,
             Err(refusal) => {
-                self.refused(vec![origin], Cause::Domain(refusal));
+                self.meet_refusal(vec![origin], Cause::Domain(refusal));
                 return;
             }
         };
@@ -99,7 +99,7 @@ where
             }
             let source_part = self.part(domain, source, source_position).expect(no_part);
             let target_part = self.part(domain, target, target_position).expect(no_part);
-            self.record(source_part, target_part, below, origin);
+            self.record_relation(source_part, target_part, below, origin);
         }
     }
 }

@@ -141,26 +141,27 @@ mod tests {
     #[test]
     fn the_roles_of_the_rules_that_are_still_to_act_are_due() {
         let mut store = Store::<Toy>::new();
-        let (vertex, other) = (store.open(0), store.open(0));
-        let first = store.defer(Idle(1), vec![(vertex, LOWER), (other, CAST)]);
-        let second = store.defer(Idle(2), vec![(vertex, UPPER)]);
+        let (vertex, other) = (store.add_vertex(0), store.add_vertex(0));
+        let first = store.defer_rule(Idle(1), vec![(vertex, LOWER), (other, CAST)]);
+        let second = store.defer_rule(Idle(2), vec![(vertex, UPPER)]);
         assert_eq!(store.due().of(vertex), LOWER.with(UPPER));
         assert_eq!(store.due().of(other), CAST);
-        store.fail(first);
+        store.fail_rule(first);
         assert_eq!(store.due().of(vertex), UPPER);
         assert_eq!(store.due().of(other), Kinds::NONE);
-        store.begin(second);
+        store.begin_firing(second);
         assert_eq!(store.due().of(vertex), UPPER);
-        store.end();
+        store.end_firing();
         assert_eq!(store.due().of(vertex), Kinds::NONE);
     }
 
     #[test]
     fn what_is_pending_at_a_value_is_due_at_its_part_through_the_table() {
         let mut store = Store::<Toy>::new();
-        let part = store.open(0);
-        let exclusive = store.born(&Toy, Value::Reference(Mode::Exclusive), vec![(0, part)]);
-        let target = store.open(0);
+        let part = store.add_vertex(0);
+        let exclusive =
+            store.add_valued_vertex(&Toy, Value::Reference(Mode::Exclusive), vec![(0, part)]);
+        let target = store.add_vertex(0);
         // The labelled relation waits at the reference for its target. To the
         // reference itself nothing more is to be recorded; to its part, what
         // the table gives for what the labelled relation brought.
@@ -170,7 +171,7 @@ mod tests {
         assert_eq!(store.due().of(part), UPPER.with(SAME));
         // A rule at the value is due at the value and, through the table, at
         // the part.
-        store.defer(Idle(1), vec![(exclusive, LOWER)]);
+        store.defer_rule(Idle(1), vec![(exclusive, LOWER)]);
         assert_eq!(store.due().of(exclusive), LOWER);
         assert_eq!(store.due().of(part), UPPER.with(SAME));
     }
@@ -178,10 +179,10 @@ mod tests {
     #[test]
     fn two_vertices_that_are_one_have_the_same_due() {
         let mut store = Store::<Toy>::new();
-        let (left, right) = (store.open(0), store.open(0));
-        store.same(&Toy, left, right, 0);
-        store.defer(Idle(1), vec![(right, LOWER)]);
-        store.join(left, right);
+        let (left, right) = (store.add_vertex(0), store.add_vertex(0));
+        store.relate_same(&Toy, left, right, 0);
+        store.defer_rule(Idle(1), vec![(right, LOWER)]);
+        store.merge_vertices(left, right);
         assert_eq!(store.due().of(left), LOWER);
         assert_eq!(store.due().of(right), LOWER);
     }

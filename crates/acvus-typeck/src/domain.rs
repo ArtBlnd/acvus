@@ -185,7 +185,7 @@ pub struct Place<C> {
 pub trait Declared {
     type Label: Copy;
 
-    /// The kinds of what `relation` brings to the vertex at `end`.
+    /// The kinds of what `relation` brings to the vertex at `end_firing`.
     fn brings(relation: Relation<Self::Label>, end: End) -> Kinds;
 
     /// The nature of `kind`.
@@ -334,10 +334,10 @@ where
     D: Rules + ?Sized,
 {
     /// A new vertex with this content. It makes a vertex.
-    Open(D::Content),
+    AddVertex(D::Content),
     /// A new vertex that has taken `value`, with each named vertex as
     /// its part at the listed position. It makes a vertex.
-    Born {
+    AddValuedVertex {
         value: D::Value,
         parts: Vec<(D::Position, Named<D::Position>)>,
     },

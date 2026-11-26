@@ -34,13 +34,13 @@
 //! # Operations
 //!
 //! - `new` makes the records, with no vertex in them.
-//! - `open` makes an undecided vertex with one content.
-//! - `new_decided` makes a vertex that is decided from the start, with a
+//! - `add_vertex` makes an undecided vertex with one content.
+//! - `add_decided_vertex` makes a vertex that is decided from the start, with a
 //!   decision and a shared constructor it is given.
 //! - `take_woken` gives, and forgets, those who waited for a decision or a
 //!   shared constructor that has become known since it was last called.
 //! - `take_refusals` gives, and forgets, the refusals met while recording
-//!   since it was last called; `refused` adds one to them.
+//!   since it was last called; `meet_refusal` adds one to them.
 //! - `take_sames` gives, and forgets, the relations of being the same recorded
 //!   between two undecided vertices since it was last called.
 //! - `take_touched` gives, and forgets, vertices about which something
@@ -51,11 +51,11 @@
 //! # What holds
 //!
 //! 1. Every record has every vertex under the same key.
-//! 2. A vertex made by `open` is undecided with the one content it was made with,
+//! 2. A vertex made by `add_vertex` is undecided with the one content it was made with,
 //!    is alone in its block, is an end of no relation, has nothing that may
 //!    still be brought to it, has no shared constructor known, and has no
 //!    decision.
-//! 3. A vertex made by `new_decided` is decided with the decision it was made
+//! 3. A vertex made by `add_decided_vertex` is decided with the decision it was made
 //!    with, and its shared constructor is known and is the one it was made
 //!    with. It is alone in its block, is an end of no relation, and has nothing
 //!    that may still be brought to it.
@@ -250,7 +250,7 @@ where
     }
 
     /// Makes an undecided vertex with the one content `content`.
-    pub fn open(&mut self, content: D::Content) -> Vertex {
+    pub fn add_vertex(&mut self, content: D::Content) -> Vertex {
         let vertex = self.states.open(vec![content]);
         self.issue(vertex);
         vertex
@@ -258,7 +258,7 @@ where
 
     /// Makes a vertex that is decided with `decision` and whose shared
     /// constructor is known to be `shared`.
-    pub(super) fn new_decided(
+    pub(super) fn add_decided_vertex(
         &mut self,
         decision: Decision,
         shared: Shared<D::Constructor>,
@@ -286,7 +286,7 @@ where
     }
 
     /// The shared constructor of `vertex`, once it is known.
-    pub fn shared(&self, vertex: Vertex) -> Option<&Shared<D::Constructor>> {
+    pub fn shared_constructor(&self, vertex: Vertex) -> Option<&Shared<D::Constructor>> {
         self.shared.get(vertex)
     }
 
@@ -313,7 +313,7 @@ where
     }
 
     /// Adds a refusal to those to be taken.
-    pub fn refused(&mut self, origins: Vec<D::Origin>, cause: CauseOf<D>) {
+    pub fn meet_refusal(&mut self, origins: Vec<D::Origin>, cause: CauseOf<D>) {
         self.refusals.push(Refused { origins, cause });
     }
 
@@ -388,11 +388,11 @@ mod tests {
     #[test]
     fn an_undecided_vertex_has_its_content_and_nothing_else() {
         let mut store = Store::<Toy>::new();
-        let vertex = store.open(7);
+        let vertex = store.add_vertex(7);
         assert_eq!(vertex.to_raw(), 0);
         assert_eq!(store.state(vertex), State::Open(&[7][..]));
         assert_eq!(store.decision(vertex), None);
-        assert_eq!(store.shared(vertex), None);
+        assert_eq!(store.shared_constructor(vertex), None);
         assert_eq!(store.pending(vertex), Kinds::NONE);
         assert_eq!(store.block(vertex), vertex);
     }

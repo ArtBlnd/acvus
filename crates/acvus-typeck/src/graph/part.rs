@@ -19,7 +19,7 @@
 //!
 //! # Operations
 //!
-//! - `born` makes a vertex that has taken a value from the start, and
+//! - `add_valued_vertex` makes a vertex that has taken a value from the start, and
 //!   gives that value the listed vertices as parts at the listed positions.
 //! - `part` gives the part of a vertex that has taken a value at a
 //!   position. Where the value has no part there yet, it asks the domain; if
@@ -44,7 +44,7 @@
 //!
 //! # Why statement 3 holds
 //!
-//! A step is made in two places. `born` makes steps from a vertex it has
+//! A step is made in two places. `add_valued_vertex` makes steps from a vertex it has
 //! just made; no step goes to that vertex yet, so no sequence of steps
 //! returns to it. `part` makes a step to a vertex it has just made; no
 //! step goes from that vertex yet, so no sequence of steps leaves it.
@@ -54,7 +54,7 @@
 //!
 //! # Panics
 //!
-//! `born` is given two parts at one position, or a part at a position at
+//! `add_valued_vertex` is given two parts at one position, or a part at a position at
 //! which the domain says the value has none; `part` is asked about a
 //! vertex that has not taken a value.
 
@@ -113,7 +113,7 @@ where
     /// # Panics
     /// Two of `parts` are at one position, or one is at a position at which
     /// the domain says `value` has no part.
-    pub fn born(
+    pub fn add_valued_vertex(
         &mut self,
         domain: &D,
         value: D::Value,
@@ -121,7 +121,7 @@ where
     ) -> Vertex {
         let constructor = domain.constructor(&value);
         let entry = self.parts.record(value);
-        let vertex = self.new_decided(Decision::Value(entry), Shared::Has(constructor));
+        let vertex = self.add_decided_vertex(Decision::Value(entry), Shared::Has(constructor));
         for (position, part) in parts {
             let Some(place) = domain.position(self.parts.entries.head(entry), &position) else {
                 panic!("a part is named at a position at which the value has one");
@@ -151,7 +151,7 @@ where
             return Some(part);
         }
         let place = domain.position(self.parts.entries.head(entry), &position)?;
-        let part = self.open(place.content);
+        let part = self.add_vertex(place.content);
         self.parts.give(
             &mut self.pending,
             vertex,
@@ -213,14 +213,17 @@ mod tests {
     fn a_vertex_born_with_a_value_has_that_value_its_constructor_and_its_parts() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let (left, right) = (store.open(1), store.open(2));
-        let pair = store.born(&toy, Value::Pair, vec![(1, right), (0, left)]);
+        let (left, right) = (store.add_vertex(1), store.add_vertex(2));
+        let pair = store.add_valued_vertex(&toy, Value::Pair, vec![(1, right), (0, left)]);
         let Some(Decision::Value(entry)) = store.decision(pair) else {
             panic!("a vertex born a value has an entry for its decision");
         };
         assert_eq!(store.state(pair), State::Settled(Decision::Value(entry)));
         assert_eq!(*store.value(entry), Value::Pair);
-        assert_eq!(store.shared(pair), Some(&Shared::Has(Constructor::Pair)));
+        assert_eq!(
+            store.shared_constructor(pair),
+            Some(&Shared::Has(Constructor::Pair))
+        );
         assert_eq!(store.parts_of(entry), [(0, left), (1, right)]);
         assert_eq!(store.part(&toy, pair, 0), Some(left));
     }
@@ -229,12 +232,12 @@ mod tests {
     fn a_part_that_is_asked_for_is_made_once_and_only_where_the_value_has_one() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let boxed = store.born(&toy, Value::Boxed, Vec::new());
+        let boxed = store.add_valued_vertex(&toy, Value::Boxed, Vec::new());
         let part = store.part(&toy, boxed, 0).expect("a box has a part at 0");
         assert_eq!(store.state(part), State::Open(&[100][..]));
         assert_eq!(store.part(&toy, boxed, 0), Some(part));
         assert_eq!(store.part(&toy, boxed, 1), None);
-        let unit = store.born(&toy, Value::Unit, Vec::new());
+        let unit = store.add_valued_vertex(&toy, Value::Unit, Vec::new());
         assert_eq!(store.part(&toy, unit, 0), None);
     }
 
@@ -242,9 +245,11 @@ mod tests {
     fn what_may_be_brought_to_a_value_reaches_its_part_through_the_table() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let target = store.open(0);
-        let exclusive = store.born(&toy, Value::Reference(Mode::Exclusive), vec![(0, target)]);
-        let shared = store.born(&toy, Value::Reference(Mode::Shared), vec![(0, target)]);
+        let target = store.add_vertex(0);
+        let exclusive =
+            store.add_valued_vertex(&toy, Value::Reference(Mode::Exclusive), vec![(0, target)]);
+        let shared =
+            store.add_valued_vertex(&toy, Value::Reference(Mode::Shared), vec![(0, target)]);
         assert_eq!(store.pending(target), Kinds::NONE);
         // What `UPPER` at a shared reference gives its part is `UPPER`.
         let on_shared = store.pending.hold(shared, UPPER);
@@ -272,7 +277,7 @@ mod tests {
             for _ in 0..40 {
                 let choice = sample.below(10);
                 if vertices.is_empty() || choice <= 1 {
-                    vertices.push(store.open(0));
+                    vertices.push(store.add_vertex(0));
                 } else if choice <= 5 {
                     let value = VALUES[sample.below(VALUES.len())];
                     let mut named: BTreeMap<u8, usize> = BTreeMap::new();
@@ -285,7 +290,7 @@ mod tests {
                         .iter()
                         .map(|(&position, &part)| (position, vertices[part]))
                         .collect();
-                    let born = store.born(&toy, value, parts);
+                    let born = store.add_valued_vertex(&toy, value, parts);
                     values.insert(vertices.len(), (value, named));
                     vertices.push(born);
                 } else {
@@ -353,7 +358,7 @@ mod tests {
     fn an_undecided_vertex_has_no_part_to_ask_for() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let open = store.open(0);
+        let open = store.add_vertex(0);
         store.part(&toy, open, 0);
     }
 
@@ -362,7 +367,7 @@ mod tests {
     fn a_value_is_not_born_with_a_part_where_it_has_none() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let open = store.open(0);
-        store.born(&toy, Value::Boxed, vec![(1, open)]);
+        let open = store.add_vertex(0);
+        store.add_valued_vertex(&toy, Value::Boxed, vec![(1, open)]);
     }
 }

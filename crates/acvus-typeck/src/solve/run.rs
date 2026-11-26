@@ -163,12 +163,11 @@ where
 {
     let vertices = (0..store.vertex_count()).map(Vertex::from_raw);
     let rules = (0..store.rule_count()).map(RuleId::from_raw);
-    vertices
+    vertices.clone().any(|vertex| {
+        store.decision(vertex).is_none() || store.shared_constructor(vertex).is_none()
+    }) || rules
         .clone()
-        .any(|vertex| store.decision(vertex).is_none() || store.shared(vertex).is_none())
-        || rules
-            .clone()
-            .any(|rule| store.stage(rule) == Stage::Deferred)
+        .any(|rule| store.stage(rule) == Stage::Deferred)
 }
 
 /// Makes rounds until one changes nothing, or until `rounds` were made.
@@ -262,17 +261,22 @@ mod tests {
     /// The small programs the tests run.
     const PROGRAMS: [(&str, Program); 9] = [
         ("what goes in decides", |store| {
-            let (first, second) = (store.open(0), store.open(0));
-            let exclusive = store.born(&Toy, Value::Reference(Mode::Exclusive), Vec::new());
-            let shared = store.born(&Toy, Value::Reference(Mode::Shared), Vec::new());
+            let (first, second) = (store.add_vertex(0), store.add_vertex(0));
+            let exclusive =
+                store.add_valued_vertex(&Toy, Value::Reference(Mode::Exclusive), Vec::new());
+            let shared = store.add_valued_vertex(&Toy, Value::Reference(Mode::Shared), Vec::new());
             store.relate(&Toy, exclusive, Flow, first, 0);
             store.relate(&Toy, shared, Flow, first, 1);
             store.relate(&Toy, first, Flow, second, 2);
             4
         }),
         ("two that go into each other", |store| {
-            let (left, right, lower) = (store.open(0), store.open(0), store.open(0));
-            let number = store.born(&Toy, Value::Number, Vec::new());
+            let (left, right, lower) = (
+                store.add_vertex(0),
+                store.add_vertex(0),
+                store.add_vertex(0),
+            );
+            let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
             store.relate(&Toy, left, Flow, right, 0);
             store.relate(&Toy, right, Flow, left, 1);
             store.relate(&Toy, lower, Flow, left, 2);
@@ -280,50 +284,55 @@ mod tests {
             4
         }),
         ("a vertex inside what goes into it", |store| {
-            let (vertex, part) = (store.open(0), store.open(0));
-            let boxed = store.born(&Toy, Value::Boxed, vec![(0, part)]);
+            let (vertex, part) = (store.add_vertex(0), store.add_vertex(0));
+            let boxed = store.add_valued_vertex(&Toy, Value::Boxed, vec![(0, part)]);
             store.relate(&Toy, vertex, Flow, part, 1);
             store.relate(&Toy, boxed, Flow, vertex, 2);
             3
         }),
         ("a vertex that waits for itself", |store| {
-            let (vertex, behind) = (store.open(0), store.open(0));
+            let (vertex, behind) = (store.add_vertex(0), store.add_vertex(0));
             store.relate(&Toy, vertex, Cast, vertex, 4);
             store.relate(&Toy, vertex, Flow, behind, 5);
             2
         }),
         ("a rule that reads what its result goes into", |store| {
-            let (read, result) = (store.open(0), store.open(0));
+            let (read, result) = (store.add_vertex(0), store.add_vertex(0));
             store.relate(&Toy, result, Flow, read, 1);
             let roles = vec![(read, Kinds::NONE), (result, LOWER.with(CAST))];
-            store.defer(Choose(7), roles);
+            store.defer_rule(Choose(7), roles);
             2
         }),
         ("a rule that goes on without one answer", |store| {
-            let (read, result) = (store.open(0), store.open(0));
-            let number = store.born(&Toy, Value::Number, Vec::new());
+            let (read, result) = (store.add_vertex(0), store.add_vertex(0));
+            let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
             store.relate(&Toy, result, Flow, read, 1);
             let roles = vec![(read, Kinds::NONE), (result, LOWER), (number, Kinds::NONE)];
-            store.defer(Pick(7), roles);
+            store.defer_rule(Pick(7), roles);
             3
         }),
         ("a value written anew, part by part", |store| {
-            let (read, result, inner) = (store.open(0), store.open(0), store.open(0));
-            let number = store.born(&Toy, Value::Number, Vec::new());
-            let outer = store.born(&Toy, Value::Reference(Mode::Shared), vec![(0, inner)]);
+            let (read, result, inner) = (
+                store.add_vertex(0),
+                store.add_vertex(0),
+                store.add_vertex(0),
+            );
+            let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
+            let outer =
+                store.add_valued_vertex(&Toy, Value::Reference(Mode::Shared), vec![(0, inner)]);
             store.relate(&Toy, number, Flow, inner, 1);
             store.relate(&Toy, outer, Flow, read, 2);
-            store.defer(Mirror(7), vec![(read, Kinds::NONE), (result, LOWER)]);
+            store.defer_rule(Mirror(7), vec![(read, Kinds::NONE), (result, LOWER)]);
             5
         }),
         (
             "two ready vertices and a ring one of them closes",
             |store| {
-                let p = store.open(0);
-                let m = store.born(&Toy, Value::Pair, vec![(0, p)]);
-                let q = store.open(0);
-                let k = store.born(&Toy, Value::Pair, vec![(0, q)]);
-                let (a, b) = (store.open(0), store.open(0));
+                let p = store.add_vertex(0);
+                let m = store.add_valued_vertex(&Toy, Value::Pair, vec![(0, p)]);
+                let q = store.add_vertex(0);
+                let k = store.add_valued_vertex(&Toy, Value::Pair, vec![(0, q)]);
+                let (a, b) = (store.add_vertex(0), store.add_vertex(0));
                 store.relate(&Toy, m, Flow, b, 1);
                 store.relate(&Toy, b, Flow, q, 2);
                 store.relate(&Toy, k, Flow, a, 3);
@@ -332,10 +341,10 @@ mod tests {
             },
         ),
         ("a rule behind a knot", |store| {
-            let (vertex, recorded) = (store.open(0), store.open(0));
+            let (vertex, recorded) = (store.add_vertex(0), store.add_vertex(0));
             store.relate(&Toy, vertex, Cast, vertex, 4);
             let roles = vec![(vertex, UPPER), (recorded, LOWER)];
-            store.defer(crate::graph::toy::First(9), roles);
+            store.defer_rule(crate::graph::toy::First(9), roles);
             2
         }),
     ];
@@ -403,12 +412,12 @@ mod tests {
         // wrote goes into the part of what was read.
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let part = store.open(0);
-        let outer = store.born(&Toy, Value::Reference(Mode::Shared), vec![(0, part)]);
-        let (read, written) = (store.open(0), store.open(0));
+        let part = store.add_vertex(0);
+        let outer = store.add_valued_vertex(&Toy, Value::Reference(Mode::Shared), vec![(0, part)]);
+        let (read, written) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&Toy, outer, Flow, read, 1);
         store.relate(&Toy, written, Flow, part, 2);
-        store.defer(Mirror(7), vec![(read, Kinds::NONE), (written, LOWER)]);
+        store.defer_rule(Mirror(7), vec![(read, Kinds::NONE), (written, LOWER)]);
         assert_eq!(run(&mut store, &Toy, &mut levels, 300), Ran::OutOfRounds);
         assert!(store.take_refusals().is_empty());
         assert!(store.vertex_count() > 100);
@@ -425,15 +434,16 @@ mod tests {
     fn a_refusal_of_the_domain_is_met_where_the_vertex_is_decided() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let open = store.open(0);
-        let number = store.born(&Toy, Value::Number, Vec::new());
-        let exclusive = store.born(&Toy, Value::Reference(Mode::Exclusive), Vec::new());
-        let shared = store.born(&Toy, Value::Reference(Mode::Shared), Vec::new());
-        let (left, right) = (store.open(0), store.open(0));
+        let open = store.add_vertex(0);
+        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
+        let exclusive =
+            store.add_valued_vertex(&Toy, Value::Reference(Mode::Exclusive), Vec::new());
+        let shared = store.add_valued_vertex(&Toy, Value::Reference(Mode::Shared), Vec::new());
+        let (left, right) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&Toy, number, Flow, open, 0);
         store.relate(&Toy, left, Flow, exclusive, 3);
         store.relate(&Toy, right, Flow, shared, 4);
-        store.same(&Toy, left, right, 5);
+        store.relate_same(&Toy, left, right, 5);
         assert_eq!(run(&mut store, &Toy, &mut levels, 50), Ran::Finished);
         let (decisions, refusals) = seen(&mut store, 1);
         assert_eq!(decisions, all(&["Number"]));
@@ -451,13 +461,13 @@ mod tests {
         for first_made_first in [true, false] {
             let mut store = Store::<Toy>::new();
             let mut levels = Levels::new();
-            let (one, other) = (store.open(0), store.open(0));
+            let (one, other) = (store.add_vertex(0), store.add_vertex(0));
             let (first, second) = if first_made_first {
                 (one, other)
             } else {
                 (other, one)
             };
-            let number = store.born(&Toy, Value::Number, Vec::new());
+            let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
             store.relate(&Toy, number, Flow, first, 0);
             store.relate(&Toy, first, Flow, second, 1);
             // One round: what goes into the second vertex had not arrived
@@ -476,11 +486,11 @@ mod tests {
         let mut levels = Levels::new();
         // A vertex whose inputs have arrived, and a rule that fires as
         // soon as it is asked.
-        let open = store.open(0);
-        let number = store.born(&Toy, Value::Number, Vec::new());
+        let open = store.add_vertex(0);
+        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, open, 0);
-        let elsewhere = store.open(0);
-        let rule = store.defer(crate::graph::toy::Idle(1), vec![(elsewhere, UPPER)]);
+        let elsewhere = store.add_vertex(0);
+        let rule = store.defer_rule(crate::graph::toy::Idle(1), vec![(elsewhere, UPPER)]);
         // The first round is the rule going on; the vertex is decided in
         // the next, when recording is at rest.
         assert_eq!(run(&mut store, &Toy, &mut levels, 1), Ran::OutOfRounds);

@@ -30,9 +30,9 @@
 //!
 //! # Operations
 //!
-//! - `relate` records a labelled relation, and `same` records two vertices being the
+//! - `relate` records a labelled relation, and `relate_same` records two vertices being the
 //!   same.
-//! - `place` moves one relation to where the table below puts it. It is called
+//! - `place_relation` moves one relation to where the table below puts it. It is called
 //!   when a relation is recorded, when one of its ends takes a value or is
 //!   refused, and when its ends become one vertex.
 //!
@@ -99,27 +99,27 @@ where
         target: Vertex,
         origin: D::Origin,
     ) -> RelationId {
-        let relation = self.record(source, target, Relation::Labelled(label), origin);
+        let relation = self.record_relation(source, target, Relation::Labelled(label), origin);
         self.hand_down_all(domain);
         relation
     }
 
     /// Records `left` and `right` being the same.
-    pub fn same(
+    pub fn relate_same(
         &mut self,
         domain: &D,
         left: Vertex,
         right: Vertex,
         origin: D::Origin,
     ) -> RelationId {
-        let relation = self.record(left, right, Relation::Same, origin);
+        let relation = self.record_relation(left, right, Relation::Same, origin);
         self.hand_down_all(domain);
         relation
     }
 
     /// Records `relation` between `source` and `target` and places it. It hands
     /// nothing down.
-    pub(super) fn record(
+    pub(super) fn record_relation(
         &mut self,
         source: Vertex,
         target: Vertex,
@@ -137,7 +137,7 @@ where
         assert!(life == id, "a relation and its life have one key");
 
         let shares = declared::shares::<D>(relation);
-        if shares && self.share(source, target, origin) == Sharing::Clash {
+        if shares && self.share_constructor(source, target, origin) == Sharing::Clash {
             self.lives[id] = Life::Dropped;
             return id;
         }
@@ -149,13 +149,13 @@ where
         if matches!(relation, Relation::Same) && both_open && source != target {
             self.sames.push(id);
         }
-        self.place(id);
+        self.place_relation(id);
         id
     }
 
     /// Releases the hold of a relation that leaves holding, and notes the
     /// vertices that have less that may be brought to them.
-    pub(super) fn unhold(&mut self, held: Option<HoldId>) {
+    pub(super) fn release_hold(&mut self, held: Option<HoldId>) {
         let Some(hold) = held else {
             return;
         };
@@ -166,7 +166,7 @@ where
     }
 
     /// Moves `relation` to where the states of its ends put it.
-    pub(super) fn place(&mut self, relation: RelationId) {
+    pub(super) fn place_relation(&mut self, relation: RelationId) {
         let held = match self.lives[relation] {
             Life::HandedDown | Life::Dropped => return,
             Life::Holding(hold) => Some(hold),
@@ -179,13 +179,13 @@ where
         let target = self.blocks.representative(target);
 
         if source == target && declared::asks_nothing_of_itself::<D>(recorded) {
-            self.unhold(held);
+            self.release_hold(held);
             self.lives[relation] = Life::Dropped;
             return;
         }
         match (self.decision(source), self.decision(target)) {
             (Some(Decision::Refused), _) | (_, Some(Decision::Refused)) => {
-                self.unhold(held);
+                self.release_hold(held);
                 self.lives[relation] = Life::Dropped;
                 self.touched.extend([source, target]);
             }
@@ -247,8 +247,10 @@ mod tests {
         let (source, target) = store.ends(relation);
         let recorded = store.relation(relation).relation;
         if crate::declared::shares::<Toy>(recorded)
-            && let (Some(Shared::Has(of_source)), Some(Shared::Has(of_target))) =
-                (store.shared(source), store.shared(target))
+            && let (Some(Shared::Has(of_source)), Some(Shared::Has(of_target))) = (
+                store.shared_constructor(source),
+                store.shared_constructor(target),
+            )
             && of_source != of_target
         {
             return Put::Dropped;
@@ -460,7 +462,7 @@ mod tests {
             for step in 0..50u32 {
                 let choice = sample.below(15);
                 if vertices.is_empty() || choice <= 1 {
-                    vertices.push(store.open(step));
+                    vertices.push(store.add_vertex(step));
                 } else if choice <= 3 {
                     let value = VALUES[sample.below(VALUES.len())];
                     let mut parts = Vec::new();
@@ -469,7 +471,7 @@ mod tests {
                             parts.push((position, vertices[sample.below(vertices.len())]));
                         }
                     }
-                    vertices.push(store.born(&toy, value, parts));
+                    vertices.push(store.add_valued_vertex(&toy, value, parts));
                 } else if choice <= 5 {
                     let (source, target) =
                         (sample.below(vertices.len()), sample.below(vertices.len()));
@@ -478,7 +480,7 @@ mod tests {
                 } else if choice == 6 {
                     let (left, right) =
                         (sample.below(vertices.len()), sample.below(vertices.len()));
-                    store.same(&toy, vertices[left], vertices[right], step);
+                    store.relate_same(&toy, vertices[left], vertices[right], step);
                 } else if choice <= 8 {
                     let vertex = vertices[sample.below(vertices.len())];
                     if store.decision(vertex).is_some() {
@@ -490,7 +492,7 @@ mod tests {
                         // A value of the shared constructor, where that is known.
                         let fitting: Vec<Value> = VALUES
                             .into_iter()
-                            .filter(|value| match store.shared(vertex) {
+                            .filter(|value| match store.shared_constructor(vertex) {
                                 Some(Shared::Has(constructor)) => {
                                     toy.constructor(value) == *constructor
                                 }
@@ -506,7 +508,7 @@ mod tests {
                         let open =
                             store.decision(left).is_none() && store.decision(right).is_none();
                         if open && store.life(relation) == Life::Recorded {
-                            store.join(left, right);
+                            store.merge_vertices(left, right);
                         }
                     }
                 } else if choice == 10 {
@@ -525,7 +527,7 @@ mod tests {
                             (vertices[sample.below(vertices.len())], role)
                         })
                         .collect();
-                    store.defer(Idle(step), operands);
+                    store.defer_rule(Idle(step), operands);
                 } else {
                     let deferred: Vec<RuleId> = (0..store.rule_count())
                         .map(RuleId::from_raw)
@@ -541,12 +543,12 @@ mod tests {
                         .collect();
                     let has = |role: Kinds, kinds: Kinds| kinds.without(role).is_empty();
                     if choice == 12 {
-                        store.fail(rule);
+                        store.fail_rule(rule);
                     } else if choice == 13 {
                         // A firing that keeps within its roles: labelled relations between
                         // operands whose roles allow them, a labelled relation with a new
                         // vertex, and a rule deferred with no more than its roles.
-                        store.begin(rule);
+                        store.begin_firing(rule);
                         for &(source, source_role) in &operands {
                             for &(target, target_role) in &operands {
                                 let allowed = has(source_role, UPPER) && has(target_role, LOWER);
@@ -557,7 +559,7 @@ mod tests {
                         }
                         let (operand, role) = operands[0];
                         if sample.one_in(2) {
-                            let made = store.open(step);
+                            let made = store.add_vertex(step);
                             if has(role, UPPER) {
                                 store.relate(&toy, operand, Flow, made, step);
                             } else if has(role, LOWER) {
@@ -571,9 +573,9 @@ mod tests {
                                     (vertex, if sample.one_in(2) { role } else { Kinds::NONE })
                                 })
                                 .collect();
-                            store.defer(Idle(step), handed_on);
+                            store.defer_rule(Idle(step), handed_on);
                         }
-                        store.end();
+                        store.end_firing();
                     } else {
                         let path = if sample.one_in(2) { vec![] } else { vec![0u8] };
                         let fact = if sample.one_in(2) {
@@ -593,7 +595,7 @@ mod tests {
                         {
                             continue;
                         }
-                        if let Asked::Found(found) = store.ask(&toy, rule, &question) {
+                        if let Asked::Found(found) = store.answer_or_wait(&toy, rule, &question) {
                             assert_eq!(
                                 store.answered(rule).last(),
                                 Some(&(question, found)),
@@ -615,10 +617,10 @@ mod tests {
     fn a_relation_between_two_exclusive_references_makes_their_parts_the_same() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let (left_part, right_part) = (store.open(1), store.open(2));
+        let (left_part, right_part) = (store.add_vertex(1), store.add_vertex(2));
         let exclusive = Value::Reference(Mode::Exclusive);
-        let left = store.born(&toy, exclusive, vec![(0, left_part)]);
-        let right = store.born(&toy, exclusive, vec![(0, right_part)]);
+        let left = store.add_valued_vertex(&toy, exclusive, vec![(0, left_part)]);
+        let right = store.add_valued_vertex(&toy, exclusive, vec![(0, right_part)]);
         let above = store.relate(&toy, left, Flow, right, 7);
         assert_eq!(store.life(above), Life::HandedDown);
         let sames = store.take_sames();
@@ -627,7 +629,9 @@ mod tests {
         };
         assert_eq!(store.ends(*below), (left_part, right_part));
         assert_eq!(store.relation(*below).origin, 7);
-        let kept = store.join(left_part, right_part).expect("the two were two");
+        let kept = store
+            .merge_vertices(left_part, right_part)
+            .expect("the two were two");
         let State::Open(contents) = store.state(kept) else {
             panic!("two undecided vertices are one undecided vertex");
         };
@@ -641,11 +645,11 @@ mod tests {
     fn a_relation_that_asks_something_of_the_one_vertex_its_ends_became_stays() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let (vertex, cast) = (store.open(0), store.open(0));
+        let (vertex, cast) = (store.add_vertex(0), store.add_vertex(0));
         let asks_something = store.relate(&toy, vertex, Cast, cast, 4);
         let asks_nothing = store.relate(&toy, vertex, Flow, cast, 5);
-        store.same(&toy, vertex, cast, 6);
-        store.join(vertex, cast);
+        store.relate_same(&toy, vertex, cast, 6);
+        store.merge_vertices(vertex, cast);
         assert_eq!(store.life(asks_nothing), Life::Dropped);
         assert_eq!(store.life(asks_something), Life::Recorded);
         assert!(store.take_refusals().is_empty());
@@ -658,7 +662,7 @@ mod tests {
     fn a_relation_recorded_from_a_vertex_to_itself_is_dropped_only_if_it_asks_nothing() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let vertex = store.open(0);
+        let vertex = store.add_vertex(0);
         let asks_nothing = store.relate(&toy, vertex, Flow, vertex, 0);
         let asks_something = store.relate(&toy, vertex, Cast, vertex, 1);
         assert_eq!(store.life(asks_nothing), Life::Dropped);

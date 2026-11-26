@@ -20,11 +20,11 @@
 //!
 //! # Operations
 //!
-//! - `ask` answers one question of one rule.
-//! - `probe` says what `ask` would answer, and where the answer is not
+//! - `answer_or_wait` answers one question of one rule.
+//! - `look_up` says what `answer_or_wait` would answer, and where the answer is not
 //!   known, what the rule would come to await. It notes no answer and has
 //!   no rule wait.
-//! - `known` lists the questions a rule was answered, each with its answer
+//! - `known_answers` lists the questions a rule was answered, each with its answer
 //!   as the domain is given it: the shared constructor itself, or the value
 //!   the end has taken. It changes nothing.
 //!
@@ -50,9 +50,9 @@
 //!    is noted as what the rule awaits.
 //! 2. When the answer is found, the question and the answer are noted for
 //!    the rule, after those noted before.
-//! 3. `ask` makes the parts along the path that the values have and that
+//! 3. `answer_or_wait` makes the parts along the path that the values have and that
 //!    were not made yet. It changes nothing else.
-//! 4. `probe` answers found, failed or unknown exactly where `ask` would
+//! 4. `look_up` answers found, failed or unknown exactly where `answer_or_wait` would
 //!    answer found, failed or waiting. It makes the same parts and changes
 //!    nothing else.
 //!
@@ -112,7 +112,7 @@ where
     ///
     /// # Panics
     /// `ask` names no operand of `rule`.
-    pub fn probe(
+    pub fn look_up(
         &mut self,
         domain: &D,
         rule: RuleId,
@@ -149,13 +149,13 @@ where
     ///
     /// # Panics
     /// `ask` names no operand of `rule`, or `rule` was answered it before.
-    pub fn ask(
+    pub fn answer_or_wait(
         &mut self,
         domain: &D,
         rule: RuleId,
         ask: &Ask<D::Position>,
     ) -> Asked<D::Constructor> {
-        match self.probe(domain, rule, ask) {
+        match self.look_up(domain, rule, ask) {
             Probed::Found(found) => {
                 self.rules.note(rule, ask.clone(), found.clone());
                 Asked::Found(found)
@@ -175,7 +175,7 @@ where
     }
 
     /// What was found, as the domain is given it.
-    pub fn answer<'a>(&'a self, found: &'a Found<D::Constructor>) -> Answer<'a, D> {
+    pub fn as_answer<'a>(&'a self, found: &'a Found<D::Constructor>) -> Answer<'a, D> {
         match found {
             Found::NoPart => Answer::NoPart,
             Found::SharedConstructor(Shared::Has(constructor)) => Answer::Constructor(constructor),
@@ -189,10 +189,10 @@ where
 
     /// Every question `rule` asked and was answered, with the answer as the
     /// domain is given it, in the order the rule asked.
-    pub fn known(&self, rule: RuleId) -> Vec<Known<'_, D>> {
+    pub fn known_answers(&self, rule: RuleId) -> Vec<Known<'_, D>> {
         let answered = self.answered(rule).iter();
         answered
-            .map(|(ask, found)| (ask, self.answer(found)))
+            .map(|(ask, found)| (ask, self.as_answer(found)))
             .collect()
     }
 }
@@ -216,19 +216,19 @@ mod tests {
     fn a_shared_constructor_is_waited_for_until_it_is_known() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let open = store.open(0);
-        let rule = store.defer(Idle(1), vec![(open, Kinds::NONE)]);
+        let open = store.add_vertex(0);
+        let rule = store.defer_rule(Idle(1), vec![(open, Kinds::NONE)]);
         store.take_woken();
         let question = ask(0, &[], Fact::SharedConstructor);
-        assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
+        assert_eq!(store.answer_or_wait(&toy, rule, &question), Asked::Waiting);
         assert_eq!(store.take_woken(), []);
 
-        let pair = store.born(&toy, Value::Pair, Vec::new());
+        let pair = store.add_valued_vertex(&toy, Value::Pair, Vec::new());
         store.relate(&toy, pair, Flow, open, 0);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         let found = Found::SharedConstructor(Shared::Has(Constructor::Pair));
         assert_eq!(
-            store.ask(&toy, rule, &question),
+            store.answer_or_wait(&toy, rule, &question),
             Asked::Found(found.clone())
         );
         assert_eq!(store.answered(rule), [(question, found)]);
@@ -238,16 +238,16 @@ mod tests {
     fn an_decision_along_a_path_is_waited_for_where_the_path_stops() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let outer = store.open(0);
-        let rule = store.defer(Idle(1), vec![(outer, Kinds::NONE)]);
+        let outer = store.add_vertex(0);
+        let rule = store.defer_rule(Idle(1), vec![(outer, Kinds::NONE)]);
         store.take_woken();
         let question = ask(0, &[0], Fact::Decision);
         // The operand is undecided and a position is still to take.
-        assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
+        assert_eq!(store.answer_or_wait(&toy, rule, &question), Asked::Waiting);
         store.record_value(&toy, outer, Value::Boxed);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         // Its part was made by asking, and is undecided.
-        assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
+        assert_eq!(store.answer_or_wait(&toy, rule, &question), Asked::Waiting);
         let part = store.part(&toy, outer, 0).expect("a box has a part at 0");
         store.record_value(&toy, part, Value::Number);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
@@ -255,7 +255,7 @@ mod tests {
             panic!("the part has taken a value");
         };
         assert_eq!(
-            store.ask(&toy, rule, &question),
+            store.answer_or_wait(&toy, rule, &question),
             Asked::Found(Found::Value(entry))
         );
     }
@@ -264,11 +264,11 @@ mod tests {
     fn a_position_the_value_has_no_part_at_is_answered_so() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let unit = store.born(&toy, Value::Unit, Vec::new());
-        let rule = store.defer(Idle(1), vec![(unit, Kinds::NONE)]);
+        let unit = store.add_valued_vertex(&toy, Value::Unit, Vec::new());
+        let rule = store.defer_rule(Idle(1), vec![(unit, Kinds::NONE)]);
         let question = ask(0, &[0], Fact::SharedConstructor);
         assert_eq!(
-            store.ask(&toy, rule, &question),
+            store.answer_or_wait(&toy, rule, &question),
             Asked::Found(Found::NoPart)
         );
     }
@@ -277,15 +277,15 @@ mod tests {
     fn a_refused_vertex_on_the_way_or_at_the_end_fails_the_question() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let refused = store.open(0);
+        let refused = store.add_vertex(0);
         store.record_refused(refused);
-        let rule = store.defer(Idle(1), vec![(refused, Kinds::NONE)]);
+        let rule = store.defer_rule(Idle(1), vec![(refused, Kinds::NONE)]);
         assert_eq!(
-            store.ask(&toy, rule, &ask(0, &[], Fact::Decision)),
+            store.answer_or_wait(&toy, rule, &ask(0, &[], Fact::Decision)),
             Asked::Failed
         );
         assert_eq!(
-            store.ask(&toy, rule, &ask(0, &[0], Fact::SharedConstructor)),
+            store.answer_or_wait(&toy, rule, &ask(0, &[0], Fact::SharedConstructor)),
             Asked::Failed
         );
         assert_eq!(store.answered(rule), []);
@@ -296,11 +296,11 @@ mod tests {
     fn a_question_that_was_answered_is_not_asked_again() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let number = store.born(&toy, Value::Number, Vec::new());
-        let rule = store.defer(Idle(1), vec![(number, Kinds::NONE)]);
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
+        let rule = store.defer_rule(Idle(1), vec![(number, Kinds::NONE)]);
         let question = ask(0, &[], Fact::Decision);
-        store.ask(&toy, rule, &question);
-        store.ask(&toy, rule, &question);
+        store.answer_or_wait(&toy, rule, &question);
+        store.answer_or_wait(&toy, rule, &question);
     }
 
     #[test]
@@ -308,26 +308,32 @@ mod tests {
         use crate::graph::rule::Awaited;
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let outer = store.open(0);
-        let rule = store.defer(Idle(1), vec![(outer, Kinds::NONE)]);
+        let outer = store.add_vertex(0);
+        let rule = store.defer_rule(Idle(1), vec![(outer, Kinds::NONE)]);
         assert_eq!(store.awaits(rule), None);
         // A question along a path stops at the first vertex that has not
         // taken a value.
         let below = ask(0, &[0], Fact::SharedConstructor);
-        assert_eq!(store.ask(&toy, rule, &below), Asked::Waiting);
+        assert_eq!(store.answer_or_wait(&toy, rule, &below), Asked::Waiting);
         assert_eq!(store.awaits(rule), Some(Awaited::Decision(outer)));
         store.record_value(&toy, outer, Value::Boxed);
-        assert_eq!(store.ask(&toy, rule, &below), Asked::Waiting);
+        assert_eq!(store.answer_or_wait(&toy, rule, &below), Asked::Waiting);
         let part = store.part(&toy, outer, 0).expect("a box has a part");
         assert_eq!(store.awaits(rule), Some(Awaited::Constructor(part)));
         // Once it is answered a question it awaits nothing.
         let itself = ask(0, &[], Fact::Decision);
-        assert!(matches!(store.ask(&toy, rule, &itself), Asked::Found(_)));
+        assert!(matches!(
+            store.answer_or_wait(&toy, rule, &itself),
+            Asked::Found(_)
+        ));
         assert_eq!(store.awaits(rule), None);
         let decision_below = ask(0, &[0], Fact::Decision);
-        assert_eq!(store.ask(&toy, rule, &decision_below), Asked::Waiting);
+        assert_eq!(
+            store.answer_or_wait(&toy, rule, &decision_below),
+            Asked::Waiting
+        );
         assert_eq!(store.awaits(rule), Some(Awaited::Decision(part)));
-        store.fail(rule);
+        store.fail_rule(rule);
         assert_eq!(store.awaits(rule), None);
     }
 
@@ -336,14 +342,14 @@ mod tests {
         use crate::graph::rule::Awaited;
         let toy = Toy;
         let mut store = Store::<Toy>::new();
-        let open = store.open(0);
-        let rule = store.defer(Idle(1), vec![(open, Kinds::NONE)]);
+        let open = store.add_vertex(0);
+        let rule = store.defer_rule(Idle(1), vec![(open, Kinds::NONE)]);
         let question = ask(0, &[], Fact::Decision);
-        assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
+        assert_eq!(store.answer_or_wait(&toy, rule, &question), Asked::Waiting);
         assert_eq!(store.awaits(rule), Some(Awaited::Decision(open)));
-        store.begin(rule);
+        store.begin_firing(rule);
         assert_eq!(store.awaits(rule), None);
-        store.end();
+        store.end_firing();
         assert_eq!(store.awaits(rule), None);
     }
 }

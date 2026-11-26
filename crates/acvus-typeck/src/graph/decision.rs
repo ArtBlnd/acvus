@@ -91,7 +91,7 @@ where
         let contents = self.states.settle(vertex, decision);
         for waiter in self.decisions.set(vertex, decision) {
             match waiter {
-                Waiter::Relation(relation) => self.place(relation),
+                Waiter::Relation(relation) => self.place_relation(relation),
                 Waiter::Rule(_) => self.woken.push(waiter),
             }
         }

@@ -13,7 +13,7 @@ pub mod decision;
 pub mod due;
 pub mod firing;
 pub mod hand_down;
-pub mod join;
+pub mod merge;
 pub mod part;
 pub mod relation;
 pub mod rule;

@@ -1,4 +1,4 @@
-//! Joining: making two undecided vertices one vertex.
+//! Merging: making two undecided vertices one vertex.
 //!
 //! # Terms
 //!
@@ -15,12 +15,12 @@
 //!
 //! # Operation
 //!
-//! `join` makes two undecided vertices one vertex. It does not decide that
+//! `merge_vertices` makes two undecided vertices one vertex. It does not decide that
 //! they are: the caller does. It asks the domain nothing.
 //!
 //! # What holds
 //!
-//! 1. After `join` the two are one vertex in every record, and the key
+//! 1. After `merge_vertices` the two are one vertex in every record, and the key
 //!    every record keeps them under is the same key. Two vertices that are
 //!    one vertex in one record are one vertex in every record.
 //! 2. The contents of the one vertex are those of the two, in an order
@@ -29,15 +29,15 @@
 //!    everything rules that failed would have brought to either, is the one
 //!    vertex's.
 //! 3. Every relation whose two ends have thereby become one vertex is placed
-//!    again before `join` returns.
-//! 4. `join` of two vertices that are one vertex already changes nothing
+//!    again before `merge_vertices` returns.
+//! 4. `merge_vertices` of two vertices that are one vertex already changes nothing
 //!    and answers nothing.
 //!
 //! # Panics
 //!
 //! Either vertex is decided. Or the two neither keep their shared
 //! constructors as one nor have the same known shared constructor: vertices are
-//! joined because a relation says they are the same or must be, and such a relation
+//! merged because a relation says they are the same or must be, and such a relation
 //! told them to have one constructor when it was recorded.
 
 use crate::domain::Domain;
@@ -56,11 +56,11 @@ where
     /// # Panics
     /// Either is decided, or their shared constructors are neither kept as one
     /// nor known to be the same.
-    pub fn join(&mut self, left: Vertex, right: Vertex) -> Option<Vertex> {
+    pub fn merge_vertices(&mut self, left: Vertex, right: Vertex) -> Option<Vertex> {
         for vertex in [left, right] {
             assert!(
                 matches!(self.state(vertex), State::Open(_)),
-                "only undecided vertices are joined"
+                "only undecided vertices are merged"
             );
         }
         let as_one = self.shared.named(left) == self.shared.named(right);
@@ -70,7 +70,7 @@ where
         );
         assert!(
             as_one || same_known,
-            "vertices that are joined were told to have one constructor"
+            "vertices that are merged were told to have one constructor"
         );
 
         let Union { kept, absorbed } = self.blocks.unite(left, right)?;
@@ -95,7 +95,7 @@ where
             "neither of two undecided vertices has a decision"
         );
         for relation in held {
-            self.place(relation);
+            self.place_relation(relation);
         }
         self.touched.push(kept);
         Some(kept)

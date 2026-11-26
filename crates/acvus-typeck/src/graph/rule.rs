@@ -19,9 +19,9 @@
 //!
 //! # Operations
 //!
-//! - `defer` takes a rule, its operands and its roles.
-//! - `fail` gives up a deferred rule.
-//! - `start` and `finish` take a rule from deferred to firing and from
+//! - `defer_rule` takes a rule, its operands and its roles.
+//! - `fail_rule` gives up a deferred rule.
+//! - `start_rule` and `finish_rule` take a rule from deferred to firing and from
 //!   firing to done; they are used by the code that brackets a firing.
 //! - The rest read a rule.
 //!
@@ -34,7 +34,7 @@
 //!    is done or failed, no hold placed for it is live. No other hold is
 //!    placed for a rule.
 //! 3. What the domain handed over can be read, unchanged, while the rule is
-//!    deferred. It is given back exactly once, by `start`, unchanged. A rule
+//!    deferred. It is given back exactly once, by `start_rule`, unchanged. A rule
 //!    that fails is never given back.
 //! 4. When a rule fails, its role at each operand is added to what failed
 //!    rules would have brought to that operand. That kind set only grows.
@@ -45,8 +45,8 @@
 //!
 //! # Panics
 //!
-//! `fail`, `start` or `handed_over` is applied to a rule that is not
-//! deferred, or `finish` to one that is not firing.
+//! `fail_rule`, `start_rule` or `handed_over` is applied to a rule that is not
+//! deferred, or `finish_rule` to one that is not firing.
 
 use crate::domain::Domain;
 use crate::graph::ask::{Answered, Ask, Found};
@@ -145,7 +145,7 @@ where
 {
     /// Keeps `rule` with each listed vertex as an operand and the listed
     /// kind set as its role there.
-    pub fn defer(&mut self, rule: D::Rule, operands: Vec<(Vertex, Kinds)>) -> RuleId {
+    pub fn defer_rule(&mut self, rule: D::Rule, operands: Vec<(Vertex, Kinds)>) -> RuleId {
         let mut held = Vec::with_capacity(operands.len());
         for (vertex, role) in operands {
             let vertex = self.blocks.representative(vertex);
@@ -167,7 +167,7 @@ where
     fn release_holds(&mut self, rule: RuleId) {
         for at in 0..self.rules.rules[rule].operands.len() {
             let hold = self.rules.rules[rule].operands[at].hold;
-            self.unhold(Some(hold));
+            self.release_hold(Some(hold));
         }
     }
 
@@ -175,7 +175,7 @@ where
     ///
     /// # Panics
     /// `rule` is not deferred.
-    pub fn fail(&mut self, rule: RuleId) {
+    pub fn fail_rule(&mut self, rule: RuleId) {
         let kept = &mut self.rules.rules[rule];
         assert!(
             kept.stage == Stage::Deferred,
@@ -198,7 +198,7 @@ where
     ///
     /// # Panics
     /// `rule` is not deferred.
-    pub(super) fn start(&mut self, rule: RuleId) -> D::Rule {
+    pub(super) fn start_rule(&mut self, rule: RuleId) -> D::Rule {
         let kept = &mut self.rules.rules[rule];
         assert!(
             kept.stage == Stage::Deferred,
@@ -215,7 +215,7 @@ where
     ///
     /// # Panics
     /// `rule` is not firing.
-    pub(super) fn finish(&mut self, rule: RuleId) {
+    pub(super) fn finish_rule(&mut self, rule: RuleId) {
         let kept = &mut self.rules.rules[rule];
         assert!(
             kept.stage == Stage::Firing,
@@ -283,8 +283,8 @@ mod tests {
     #[test]
     fn a_deferred_rule_holds_its_roles_until_it_fails_and_leaves_them_as_failed() {
         let mut store = Store::<Toy>::new();
-        let (left, right) = (store.open(0), store.open(0));
-        let rule = store.defer(Idle(7), vec![(left, UPPER), (right, LOWER)]);
+        let (left, right) = (store.add_vertex(0), store.add_vertex(0));
+        let rule = store.defer_rule(Idle(7), vec![(left, UPPER), (right, LOWER)]);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         assert_eq!(store.stage(rule), Stage::Deferred);
         assert_eq!((store.pending(left), store.pending(right)), (UPPER, LOWER));
@@ -293,7 +293,7 @@ mod tests {
             (Kinds::NONE, Kinds::NONE)
         );
 
-        store.fail(rule);
+        store.fail_rule(rule);
         assert_eq!(store.stage(rule), Stage::Failed);
         assert_eq!(
             (store.pending(left), store.pending(right)),
@@ -306,17 +306,17 @@ mod tests {
     #[should_panic(expected = "a rule that fails is deferred")]
     fn a_rule_does_not_fail_twice() {
         let mut store = Store::<Toy>::new();
-        let rule = store.defer(Idle(7), Vec::new());
-        store.fail(rule);
-        store.fail(rule);
+        let rule = store.defer_rule(Idle(7), Vec::new());
+        store.fail_rule(rule);
+        store.fail_rule(rule);
     }
 
     #[test]
     #[should_panic(expected = "a rule that fires is deferred")]
     fn a_rule_that_failed_does_not_fire() {
         let mut store = Store::<Toy>::new();
-        let rule = store.defer(Idle(7), Vec::new());
-        store.fail(rule);
-        store.begin(rule);
+        let rule = store.defer_rule(Idle(7), Vec::new());
+        store.fail_rule(rule);
+        store.begin_firing(rule);
     }
 }

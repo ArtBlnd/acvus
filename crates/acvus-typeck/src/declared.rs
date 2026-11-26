@@ -95,7 +95,7 @@ where
     source
 }
 
-/// Whether every kind `relation` brings to `end` that is read at `level` or a
+/// Whether every kind `relation` brings to `end_firing` that is read at `level` or a
 /// lower one contracts.
 pub fn contracts<D>(relation: Relation<D::Label>, end: End, level: usize) -> bool
 where

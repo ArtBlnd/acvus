@@ -141,7 +141,7 @@ where
                     relation.map(|relation| store.relation(relation).origin)
                 })
                 .collect();
-            store.refused(origins, Cause::Endless);
+            store.meet_refusal(origins, Cause::Endless);
             for member in members {
                 if store.decision(member).is_none() {
                     store.record_refused(member);
@@ -153,7 +153,7 @@ where
             for member in members {
                 one = Some(match one {
                     None => member,
-                    Some(so_far) => store.join(so_far, member).unwrap_or(so_far),
+                    Some(so_far) => store.merge_vertices(so_far, member).unwrap_or(so_far),
                 });
             }
             let one = one.expect("a ring has a vertex");
@@ -178,7 +178,7 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (left, right) = (store.open(1), store.open(2));
+        let (left, right) = (store.add_vertex(1), store.add_vertex(2));
         store.relate(&toy, left, Flow, right, 0);
         store.relate(&toy, right, Flow, left, 1);
         assert!(shape(&mut store, &mut levels));
@@ -199,8 +199,8 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (lower, upper) = (store.open(0), store.open(0));
-        let number = store.born(&toy, Value::Number, Vec::new());
+        let (lower, upper) = (store.add_vertex(0), store.add_vertex(0));
+        let number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
         store.relate(&toy, lower, Flow, upper, 0);
         store.relate(&toy, number, Flow, upper, 1);
         // The upper vertex reads the lower one, the lower reads nothing yet.
@@ -233,12 +233,12 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (vertex, part) = (store.open(0), store.open(0));
-        let boxed = store.born(&toy, Value::Boxed, vec![(0, part)]);
+        let (vertex, part) = (store.add_vertex(0), store.add_vertex(0));
+        let boxed = store.add_valued_vertex(&toy, Value::Boxed, vec![(0, part)]);
         store.relate(&toy, vertex, Flow, part, 1);
         store.relate(&toy, boxed, Flow, vertex, 2);
         // A vertex that goes into the ring and is not of it.
-        let outside = store.open(0);
+        let outside = store.add_vertex(0);
         store.relate(&toy, outside, Flow, vertex, 9);
         assert!(shape(&mut store, &mut levels));
         assert_eq!(store.decision(outside), None);
@@ -260,7 +260,7 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (vertex, cast) = (store.open(0), store.open(0));
+        let (vertex, cast) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&toy, vertex, Cast, cast, 0);
         store.relate(&toy, cast, Flow, vertex, 1);
         assert!(!shape(&mut store, &mut levels));
@@ -274,8 +274,8 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (lower, upper) = (store.open(0), store.open(0));
-        let pair = store.born(&toy, Value::Pair, vec![(0, lower)]);
+        let (lower, upper) = (store.add_vertex(0), store.add_vertex(0));
+        let pair = store.add_valued_vertex(&toy, Value::Pair, vec![(0, lower)]);
         store.relate(&toy, lower, Flow, upper, 0);
         store.relate(&toy, pair, Flow, upper, 1);
         assert!(!shape(&mut store, &mut levels));
@@ -288,15 +288,15 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         // Two vertices that go into each other, one of them refused.
-        let (left, right) = (store.open(0), store.open(0));
+        let (left, right) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&toy, left, Flow, right, 0);
         store.relate(&toy, right, Flow, left, 1);
         store.record_refused(right);
         // Two vertices of two constructors; the labelled relations between them clash
         // and are dropped as they are recorded.
-        let (number, pair) = (store.open(0), store.open(0));
-        let a_number = store.born(&toy, Value::Number, Vec::new());
-        let a_pair = store.born(&toy, Value::Pair, Vec::new());
+        let (number, pair) = (store.add_vertex(0), store.add_vertex(0));
+        let a_number = store.add_valued_vertex(&toy, Value::Number, Vec::new());
+        let a_pair = store.add_valued_vertex(&toy, Value::Pair, Vec::new());
         store.relate(&toy, a_number, Flow, number, 2);
         store.relate(&toy, a_pair, Flow, pair, 3);
         store.relate(&toy, number, Flow, pair, 4);
@@ -312,7 +312,7 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let vertex = store.open(0);
+        let vertex = store.add_vertex(0);
         store.relate(&toy, vertex, Cast, vertex, 0);
         assert!(!shape(&mut store, &mut levels));
         assert_eq!(store.decision(vertex), None);
@@ -324,8 +324,8 @@ mod tests {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (left, right) = (store.open(1), store.open(2));
-        store.same(&toy, left, right, 0);
+        let (left, right) = (store.add_vertex(1), store.add_vertex(2));
+        store.relate_same(&toy, left, right, 0);
         assert!(shape(&mut store, &mut levels));
         assert_eq!(store.named(left), store.named(right));
         assert!(!shape(&mut store, &mut levels));

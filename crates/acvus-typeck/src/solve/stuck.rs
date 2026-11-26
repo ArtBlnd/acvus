@@ -298,10 +298,10 @@ where
         }
         Awaited::Constructor(vertex) => {
             assert!(
-                store.shared(vertex).is_none(),
+                store.shared_constructor(vertex).is_none(),
                 "the shared constructor a rule awaits is not known"
             );
-            Unresolved::Constructor(store.cell(vertex))
+            Unresolved::Constructor(store.class_of(vertex))
         }
     }
 }
@@ -316,10 +316,10 @@ where
     let mut looked: Vec<Looked<D>> = Vec::new();
     loop {
         let next = {
-            let mut known = store.known(rule);
+            let mut known = store.known_answers(rule);
             known.extend(looked.iter().map(|(ask, found)| {
                 let answer = match found {
-                    Some(found) => store.answer(found),
+                    Some(found) => store.as_answer(found),
                     None => Answer::Withheld,
                 };
                 (ask, answer)
@@ -331,7 +331,7 @@ where
                 let asked_before = looked.iter().any(|(asked, _)| *asked == ask)
                     || store.answered(rule).iter().any(|(asked, _)| *asked == ask);
                 assert!(!asked_before, "a rule asks for a fact once");
-                match store.probe(domain, rule, &ask) {
+                match store.look_up(domain, rule, &ask) {
                     Probed::Found(found) => looked.push((ask, Some(found))),
                     Probed::Failed => return Said::Failed,
                     Probed::Unknown(awaited) if within(store, awaited) => looked.push((ask, None)),
@@ -386,11 +386,11 @@ where
                     .map(|(to, relation)| (from, to, relation)),
             );
         }
-        if store.cell(vertex) == vertex && store.shared(vertex).is_none() {
+        if store.class_of(vertex) == vertex && store.shared_constructor(vertex).is_none() {
             let from = Unresolved::Constructor(vertex);
             present[held.index(from)] = true;
             let mut keeping = Vec::new();
-            for member in store.sharers(vertex) {
+            for member in store.class_members(vertex) {
                 held.keeps(store.named(member), shares, false, &mut keeping);
             }
             waits.extend(
@@ -495,12 +495,12 @@ where
             if goes_on {
                 for (rule, says) in of_knot {
                     match says {
-                        Said::Fires(records) => store.apply(domain, rule, records),
+                        Said::Fires(records) => store.fire_rule(domain, rule, records),
                         Said::Refused { origins, refusal } => {
-                            store.refused(origins, Cause::Domain(refusal));
-                            store.fail(rule);
+                            store.meet_refusal(origins, Cause::Domain(refusal));
+                            store.fail_rule(rule);
                         }
-                        Said::Failed => store.fail(rule),
+                        Said::Failed => store.fail_rule(rule),
                         Said::Stuck(_) => {}
                         Said::Outside(_) => {
                             unreachable!("a knot whose rule waits outside is not dealt with")
@@ -527,14 +527,14 @@ where
                 };
                 origins.extend(of_rule);
             }
-            store.refused(origins, Cause::Deadlock);
+            store.meet_refusal(origins, Cause::Deadlock);
             for &member in &found[at].members {
                 match held.item(member) {
                     Unresolved::Decision(vertex) => {
                         store.record_refused(vertex);
                     }
-                    Unresolved::Constructor(class) => store.close(class, Closed::Failed),
-                    Unresolved::Rule(rule) => store.fail(rule),
+                    Unresolved::Constructor(class) => store.close_class(class, Closed::Failed),
+                    Unresolved::Rule(rule) => store.fail_rule(rule),
                 }
             }
         }
@@ -571,7 +571,7 @@ mod tests {
                 let (left, right) = store.ends(relation);
                 let open = store.decision(left).is_none() && store.decision(right).is_none();
                 if open && store.life(relation) == Life::Recorded {
-                    changed |= store.join(left, right).is_some();
+                    changed |= store.merge_vertices(left, right).is_some();
                 }
             }
             changed |= shape(store, levels);
@@ -611,8 +611,8 @@ mod tests {
     fn with_nothing_left_nothing_is_done() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let open = store.open(0);
-        let number = store.born(&Toy, Value::Number, Vec::new());
+        let open = store.add_vertex(0);
+        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, open, 0);
         go_on(&mut store, &mut levels);
         assert!(!stuck(&mut store, &Toy, &levels));
@@ -623,7 +623,7 @@ mod tests {
     fn a_vertex_that_waits_for_itself_is_refused_with_the_relation_it_waits_through() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let vertex = store.open(0);
+        let vertex = store.add_vertex(0);
         store.relate(&Toy, vertex, Cast, vertex, 4);
         go_on(&mut store, &mut levels);
         assert_eq!(store.decision(vertex), None);
@@ -645,7 +645,11 @@ mod tests {
         let mut levels = Levels::new();
         // Two vertices that wait for each other, one through a relation that
         // does not make them one; and a third that waits for the first.
-        let (first, second, behind) = (store.open(0), store.open(0), store.open(0));
+        let (first, second, behind) = (
+            store.add_vertex(0),
+            store.add_vertex(0),
+            store.add_vertex(0),
+        );
         store.relate(&Toy, first, Cast, second, 1);
         store.relate(&Toy, second, Flow, first, 2);
         store.relate(&Toy, first, Flow, behind, 3);
@@ -669,20 +673,20 @@ mod tests {
             let mut store = Store::<Toy>::new();
             let mut levels = Levels::new();
             // The rule reads the constructor of what its own result goes into.
-            let (read, result) = (store.open(0), store.open(0));
+            let (read, result) = (store.add_vertex(0), store.add_vertex(0));
             store.relate(&Toy, result, Flow, read, 1);
             if with_third {
-                let third = store.open(0);
+                let third = store.add_vertex(0);
                 store.relate(&Toy, third, Flow, read, 2);
-                assert_eq!(store.cell(read), third);
+                assert_eq!(store.class_of(read), third);
             } else {
-                assert_eq!(store.cell(read), result);
+                assert_eq!(store.class_of(read), result);
             }
             let roles = vec![(read, Kinds::NONE), (result, LOWER.with(CAST))];
-            let rule = store.defer(Choose(7), roles);
+            let rule = store.defer_rule(Choose(7), roles);
             solve(&mut store, &mut levels);
             assert_eq!(store.stage(rule), Stage::Failed);
-            assert_eq!(store.shared(read), Some(&Shared::Failed));
+            assert_eq!(store.shared_constructor(read), Some(&Shared::Failed));
             let met = store.take_refusals();
             let [refused] = met.as_slice() else {
                 panic!("one refusal is met for the knot");
@@ -703,9 +707,9 @@ mod tests {
         let mut levels = Levels::new();
         // The vertex waits for itself. The rule waits for the vertex,
         // and could bring it only what it would read at a later level.
-        let (vertex, recorded) = (store.open(0), store.open(0));
+        let (vertex, recorded) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&Toy, vertex, Cast, vertex, 4);
-        let rule = store.defer(First(9), vec![(vertex, UPPER), (recorded, LOWER)]);
+        let rule = store.defer_rule(First(9), vec![(vertex, UPPER), (recorded, LOWER)]);
         solve(&mut store, &mut levels);
         // The knot is the vertex alone; the rule is behind it and fails
         // with it.
@@ -725,11 +729,11 @@ mod tests {
     fn a_rule_that_can_go_on_without_the_answer_it_awaits_fires() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (read, result) = (store.open(0), store.open(0));
-        let number = store.born(&Toy, Value::Number, Vec::new());
+        let (read, result) = (store.add_vertex(0), store.add_vertex(0));
+        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, result, Flow, read, 1);
         let roles = vec![(read, Kinds::NONE), (result, LOWER), (number, Kinds::NONE)];
-        let rule = store.defer(Pick(7), roles);
+        let rule = store.defer_rule(Pick(7), roles);
         go_on(&mut store, &mut levels);
         assert_eq!(store.stage(rule), Stage::Deferred);
         // The third operand is a number: one way is left.
@@ -745,11 +749,11 @@ mod tests {
     fn a_rule_that_is_left_no_way_is_refused_and_not_its_knot() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (read, result) = (store.open(0), store.open(0));
-        let boxed = store.born(&Toy, Value::Boxed, Vec::new());
+        let (read, result) = (store.add_vertex(0), store.add_vertex(0));
+        let boxed = store.add_valued_vertex(&Toy, Value::Boxed, Vec::new());
         store.relate(&Toy, result, Flow, read, 1);
         let roles = vec![(read, Kinds::NONE), (result, LOWER), (boxed, Kinds::NONE)];
-        let rule = store.defer(Pick(7), roles);
+        let rule = store.defer_rule(Pick(7), roles);
         solve(&mut store, &mut levels);
         assert_eq!(store.stage(rule), Stage::Failed);
         let met = store.take_refusals();
@@ -765,10 +769,10 @@ mod tests {
     fn a_rule_from_which_both_answers_are_withheld_is_stuck_and_its_knot_refused() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let (read, result) = (store.open(0), store.open(0));
+        let (read, result) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&Toy, result, Flow, read, 1);
         let roles = vec![(read, Kinds::NONE), (result, LOWER), (read, Kinds::NONE)];
-        let rule = store.defer(Pick(7), roles);
+        let rule = store.defer_rule(Pick(7), roles);
         solve(&mut store, &mut levels);
         assert_eq!(store.stage(rule), Stage::Failed);
         let met = store.take_refusals();
@@ -784,20 +788,20 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         // The second knot: a rule and the constructor it would give.
-        let (other_read, other_result) = (store.open(0), store.open(0));
+        let (other_read, other_result) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&Toy, other_result, Flow, other_read, 1);
         let roles = vec![(other_read, Kinds::NONE), (other_result, LOWER.with(CAST))];
-        let other = store.defer(Choose(8), roles);
+        let other = store.defer_rule(Choose(8), roles);
         // The first knot: its rule, asked without its first answer, asks
         // for the constructor the second knot would give.
-        let (read, result) = (store.open(0), store.open(0));
+        let (read, result) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&Toy, result, Flow, read, 2);
         let roles = vec![
             (read, Kinds::NONE),
             (result, LOWER),
             (other_read, Kinds::NONE),
         ];
-        let rule = store.defer(Pick(7), roles);
+        let rule = store.defer_rule(Pick(7), roles);
         go_on(&mut store, &mut levels);
         // Only the second knot is dealt with: the first waits for it.
         assert!(stuck(&mut store, &Toy, &levels));
@@ -823,7 +827,7 @@ mod tests {
     fn it_is_not_called_while_a_vertex_can_be_decided() {
         let mut store = Store::<Toy>::new();
         let levels = Levels::new();
-        store.open(0);
+        store.add_vertex(0);
         stuck(&mut store, &Toy, &levels);
     }
 
@@ -832,10 +836,10 @@ mod tests {
     fn it_is_not_called_while_a_rule_is_yet_to_be_asked() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        let vertex = store.open(0);
+        let vertex = store.add_vertex(0);
         store.relate(&Toy, vertex, Cast, vertex, 0);
         go_on(&mut store, &mut levels);
-        store.defer(Choose(7), vec![(vertex, Kinds::NONE)]);
+        store.defer_rule(Choose(7), vec![(vertex, Kinds::NONE)]);
         stuck(&mut store, &Toy, &levels);
     }
 }

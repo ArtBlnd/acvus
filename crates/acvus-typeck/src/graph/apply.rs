@@ -21,9 +21,9 @@
 //!
 //! # Operation
 //!
-//! `apply` fires a deferred rule with a list of records.
+//! `fire_rule` fires a deferred rule with a list of records.
 //!
-//! # What holds when `apply` returns
+//! # What holds when `fire_rule` returns
 //!
 //! 1. The rule has fired: its firing began before the first record was
 //!    recorded and ended after the last.
@@ -61,23 +61,25 @@ where
     ///
     /// # Panics
     /// `rule` is not deferred, or a record names what is not there.
-    pub fn apply(&mut self, domain: &D, rule: RuleId, records: Vec<Record<D>>) {
+    pub fn fire_rule(&mut self, domain: &D, rule: RuleId, records: Vec<Record<D>>) {
         let operands = self.operands(rule).map(|(operand, _, _)| operand);
         let mut starts = Starts {
             operands: operands.collect(),
             made: Vec::new(),
         };
         // What was handed over for the rule is not needed to record.
-        drop(self.begin(rule));
+        drop(self.begin_firing(rule));
         for record in records {
             match record {
-                Record::Open(content) => starts.made.push(self.open(content)),
-                Record::Born { value, parts } => {
+                Record::AddVertex(content) => starts.made.push(self.add_vertex(content)),
+                Record::AddValuedVertex { value, parts } => {
                     let mut named = Vec::with_capacity(parts.len());
                     for (position, part) in parts {
                         named.push((position, self.named_by(domain, &starts, &part)));
                     }
-                    starts.made.push(self.born(domain, value, named));
+                    starts
+                        .made
+                        .push(self.add_valued_vertex(domain, value, named));
                 }
                 Record::Relate {
                     source,
@@ -96,18 +98,18 @@ where
                 } => {
                     let left = self.named_by(domain, &starts, &left);
                     let right = self.named_by(domain, &starts, &right);
-                    self.same(domain, left, right, origin);
+                    self.relate_same(domain, left, right, origin);
                 }
                 Record::Defer { rule, operands } => {
                     let mut named = Vec::with_capacity(operands.len());
                     for (operand, role) in operands {
                         named.push((self.named_by(domain, &starts, &operand), role));
                     }
-                    self.defer(rule, named);
+                    self.defer_rule(rule, named);
                 }
             }
         }
-        self.end();
+        self.end_firing();
     }
 
     /// The vertex `named` names, given what the records can start from.
@@ -170,8 +172,8 @@ mod tests {
     /// `LOWER` and `SAME` at the second.
     fn two_operands() -> (Store<Toy>, Vertex, Vertex, RuleId) {
         let mut store = Store::<Toy>::new();
-        let (first, second) = (store.open(0), store.open(0));
-        let rule = store.defer(Idle(1), vec![(first, UPPER), (second, LOWER.with(SAME))]);
+        let (first, second) = (store.add_vertex(0), store.add_vertex(0));
+        let rule = store.defer_rule(Idle(1), vec![(first, UPPER), (second, LOWER.with(SAME))]);
         (store, first, second, rule)
     }
 
@@ -179,12 +181,12 @@ mod tests {
     fn every_record_is_recorded_in_one_firing_with_what_it_names() {
         let (mut store, first, second, rule) = two_operands();
         let before = (store.vertex_count(), store.relation_count());
-        store.apply(
+        store.fire_rule(
             &Toy,
             rule,
             vec![
-                Record::Open(5),
-                Record::Born {
+                Record::AddVertex(5),
+                Record::AddValuedVertex {
                     value: Value::Pair,
                     parts: vec![(0, made(0)), (1, operand(1, &[]))],
                 },
@@ -234,11 +236,11 @@ mod tests {
     #[test]
     fn a_record_reaches_a_part_through_a_value_and_makes_it_where_it_was_not_made() {
         let mut store = Store::<Toy>::new();
-        let inner = store.born(&Toy, Value::Boxed, Vec::new());
-        let outer = store.born(&Toy, Value::Pair, vec![(1, inner)]);
-        let target = store.open(0);
-        let rule = store.defer(Idle(1), vec![(outer, UPPER), (target, LOWER)]);
-        store.apply(
+        let inner = store.add_valued_vertex(&Toy, Value::Boxed, Vec::new());
+        let outer = store.add_valued_vertex(&Toy, Value::Pair, vec![(1, inner)]);
+        let target = store.add_vertex(0);
+        let rule = store.defer_rule(Idle(1), vec![(outer, UPPER), (target, LOWER)]);
+        store.fire_rule(
             &Toy,
             rule,
             vec![relate(operand(0, &[1, 0]), operand(1, &[]))],
@@ -256,7 +258,7 @@ mod tests {
     #[test]
     fn a_rule_that_fires_with_no_record_has_fired() {
         let (mut store, first, _, rule) = two_operands();
-        store.apply(&Toy, rule, Vec::new());
+        store.fire_rule(&Toy, rule, Vec::new());
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.pending(first), Kinds::NONE);
         assert_eq!(store.relation_count(), 0);
@@ -266,48 +268,48 @@ mod tests {
     #[should_panic(expected = "a record names an operand of the rule that fires")]
     fn a_record_does_not_name_an_operand_the_rule_does_not_have() {
         let (mut store, _, _, rule) = two_operands();
-        store.apply(&Toy, rule, vec![relate(operand(2, &[]), operand(1, &[]))]);
+        store.fire_rule(&Toy, rule, vec![relate(operand(2, &[]), operand(1, &[]))]);
     }
 
     #[test]
     #[should_panic(expected = "a record names a vertex an earlier record made")]
     fn a_record_does_not_name_what_a_later_record_makes() {
         let (mut store, _, _, rule) = two_operands();
-        let records = vec![relate(made(0), operand(1, &[])), Record::Open(0)];
-        store.apply(&Toy, rule, records);
+        let records = vec![relate(made(0), operand(1, &[])), Record::AddVertex(0)];
+        store.fire_rule(&Toy, rule, records);
     }
 
     #[test]
     #[should_panic(expected = "a record takes a position from a vertex that has taken a value")]
     fn a_record_does_not_take_a_position_from_an_undecided_vertex() {
         let (mut store, _, _, rule) = two_operands();
-        store.apply(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);
+        store.fire_rule(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);
     }
 
     #[test]
     #[should_panic(expected = "a record takes a position at which the value has a part")]
     fn a_record_does_not_take_a_position_the_value_does_not_have() {
         let mut store = Store::<Toy>::new();
-        let unit = store.born(&Toy, Value::Unit, Vec::new());
-        let target = store.open(0);
-        let rule = store.defer(Idle(1), vec![(unit, UPPER), (target, LOWER)]);
-        store.apply(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);
+        let unit = store.add_valued_vertex(&Toy, Value::Unit, Vec::new());
+        let target = store.add_vertex(0);
+        let rule = store.defer_rule(Idle(1), vec![(unit, UPPER), (target, LOWER)]);
+        store.fire_rule(&Toy, rule, vec![relate(operand(0, &[0]), operand(1, &[]))]);
     }
 
     #[test]
     #[should_panic(expected = "a firing records at a vertex only what was pending there")]
     fn what_is_checked_of_a_firing_is_checked_of_the_records() {
         let mut store = Store::<Toy>::new();
-        let (first, second) = (store.open(0), store.open(0));
-        let rule = store.defer(Idle(1), vec![(first, Kinds::NONE), (second, LOWER)]);
-        store.apply(&Toy, rule, vec![relate(operand(0, &[]), operand(1, &[]))]);
+        let (first, second) = (store.add_vertex(0), store.add_vertex(0));
+        let rule = store.defer_rule(Idle(1), vec![(first, Kinds::NONE), (second, LOWER)]);
+        store.fire_rule(&Toy, rule, vec![relate(operand(0, &[]), operand(1, &[]))]);
     }
 
     #[test]
     #[should_panic(expected = "a rule that fires is deferred")]
     fn a_rule_does_not_fire_twice() {
         let (mut store, _, _, rule) = two_operands();
-        store.apply(&Toy, rule, Vec::new());
-        store.apply(&Toy, rule, Vec::new());
+        store.fire_rule(&Toy, rule, Vec::new());
+        store.fire_rule(&Toy, rule, Vec::new());
     }
 }

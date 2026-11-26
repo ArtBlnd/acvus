@@ -350,7 +350,7 @@ impl Decides for Toy {
     }
 }
 
-/// The answer `known` has to the question about operand `index` itself that
+/// The answer `known_answers` has to the question about operand `index` itself that
 /// asks for `fact`.
 fn answered<'a>(
     known: &'a [Known<'a, Toy>],
@@ -410,7 +410,7 @@ impl Rules for Toy {
                     refusal: "there is no constructor to choose by".to_string(),
                 },
                 Some(Answer::Constructor(Constructor::Number)) => Step::Fire(vec![
-                    Record::Born {
+                    Record::AddValuedVertex {
                         value: Value::Number,
                         parts: Vec::new(),
                     },
@@ -459,9 +459,9 @@ impl Rules for Toy {
                     // The first `count` vertices made are the parts, and
                     // the one after them is the value.
                     let mut records: Vec<Record<Self>> = (0..count)
-                        .map(|position| Record::Open(200 + u32::from(position)))
+                        .map(|position| Record::AddVertex(200 + u32::from(position)))
                         .collect();
-                    records.push(Record::Born {
+                    records.push(Record::AddValuedVertex {
                         value,
                         parts: (0..count)
                             .map(|position| (position, made(usize::from(position))))
@@ -518,7 +518,7 @@ impl Rules for Toy {
                         refusal: "there is no way to pick".to_string(),
                     },
                     [value] => Step::Fire(vec![
-                        Record::Born {
+                        Record::AddValuedVertex {
                             value: *value,
                             parts: Vec::new(),
                         },
