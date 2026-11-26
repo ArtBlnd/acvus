@@ -14,7 +14,7 @@
 //!   never changes.
 //! - A value has *parts*, each at a *position*, of the type `Position`. A
 //!   part is a vertex.
-//! - The *category* of a value, of the type `Category`, is what the domain
+//! - The *constructor* of a value, of the type `Constructor`, is what the domain
 //!   gives for it.
 //! - A *relation* goes from one vertex, its *source*, to another, its
 //!   *target*, and carries a *label*, of the type `Label`.
@@ -29,8 +29,8 @@
 //!   kinds of what may still be brought to it.
 //! - A kind has a *nature*: a *level*, a number, at which what is of that
 //!   kind is *read*, or none; whether what is of that kind *shares a
-//!   category*, which is to say that the two ends of a bond that brings it
-//!   must be values of one category; and whether it *contracts*, which is to
+//!   constructor*, which is to say that the two ends of a bond that brings it
+//!   must be values of one constructor; and whether it *contracts*, which is to
 //!   say that two vertices, the value of each of which comes from the other
 //!   only through what is of that kind, are one vertex.
 //! - A *table* gives a kind set for every kind.
@@ -40,8 +40,8 @@
 //!   with it and from the values at the other ends of the bonds it reads at
 //!   that level or a lower one, what value it takes. The contents are
 //!   those of all the vertices that were found to be one vertex with it.
-//! - The *shared category* of a vertex is the category of the values it
-//!   must have one category with, once one of them has one; or that there
+//! - The *shared constructor* of a vertex is the constructor of the values it
+//!   must have one constructor with, once one of them has one; or that there
 //!   is none; it is unknown until it is one of the two.
 //! - A *rule*, of the type `Rule`, is what the domain hands to the solver
 //!   to keep, with a list of vertices, its *operands*. A rule
@@ -49,7 +49,7 @@
 //! - A *question* of a rule names one of its operands, a list of positions,
 //!   and a *fact*. Taking, from the operand, the part at each position in
 //!   turn of the value the vertex reached so far has taken, the question
-//!   *ends* at a vertex; the fact is the shared category of that
+//!   *ends* at a vertex; the fact is the shared constructor of that
 //!   vertex, or the value it has taken.
 //! - A *record* is one thing a rule that fires has the solver record: a new
 //!   vertex, a new vertex that has taken a value from the start, a
@@ -65,7 +65,7 @@
 //!
 //! - `brings` is asked about a bond and one of its ends, and `nature` about
 //!   a kind. Their answers depend on nothing else.
-//! - `category` is asked once for a value, when a vertex takes it.
+//! - `constructor` is asked once for a value, when a vertex takes it.
 //! - `position` is asked about a value and a position: when a vertex is
 //!   named as the part there, when the part there is wanted and none was
 //!   named, and when a bond is handed down to the part there. Where the
@@ -99,9 +99,9 @@
 //!
 //! 1. Every answer depends only on the arguments and on what the domain was
 //!    made with. The same question has the same answer whenever it is asked.
-//! 2. A kind that contracts shares a category. Being the same brings at
+//! 2. A kind that contracts shares a constructor. Being the same brings at
 //!    least one kind to each end, and every kind it brings contracts. A bond
-//!    that brings a kind that shares a category to one of its ends brings
+//!    that brings a kind that shares a constructor to one of its ends brings
 //!    such a kind to the other.
 //! 3. Let a bond between two values be handed down to a bond between the
 //!    part of the one at position `p` and the part of the other at position
@@ -153,7 +153,7 @@ pub struct Nature {
     /// The level at which what is of the kind is read, or none.
     pub level: Option<usize>,
     /// Whether the two ends of a bond that brings the kind must be values
-    /// of one category.
+    /// of one constructor.
     pub shares: bool,
     /// Whether two vertices whose values come from each other only through
     /// what is of the kind are one vertex.
@@ -198,12 +198,12 @@ pub trait Declared {
 pub trait Values: Declared {
     type Value;
     type Position: Clone + Ord;
-    type Category: Clone + Eq;
+    type Constructor: Clone + Eq;
     type Content;
     type Origin: Copy;
     type Refusal;
 
-    fn category(&self, value: &Self::Value) -> Self::Category;
+    fn constructor(&self, value: &Self::Value) -> Self::Constructor;
 
     /// What `value` has at `position`, or nothing when it has no part
     /// there.
@@ -277,7 +277,7 @@ pub trait Contracts: Values {
 /// What a question asks about the vertex it ends at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fact {
-    SharedCategory,
+    SharedConstructor,
     Outcome,
 }
 
@@ -297,10 +297,10 @@ where
 {
     /// A value on the way has no part at the position the question takes.
     NoPart,
-    /// The shared category of the vertex the question ends at.
-    Category(&'a D::Category),
-    /// The vertex the question ends at has no shared category.
-    NoCategory,
+    /// The shared constructor of the vertex the question ends at.
+    Constructor(&'a D::Constructor),
+    /// The vertex the question ends at has no shared constructor.
+    NoConstructor,
     /// The value the vertex the question ends at has taken.
     Value(&'a D::Value),
     /// The answer is not known, and will not be before the rule, or a rule

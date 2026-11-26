@@ -1,29 +1,29 @@
-//! The shared category of vertices that must have one category.
+//! The shared constructor of vertices that must have one constructor.
 //!
 //! # Terms
 //!
 //! - A *vertex* is a place for one value.
-//! - A *category* is what the domain gives for a value.
-//! - Every vertex has a *shared category*. It is *unknown* until it
+//! - A *constructor* is what the domain gives for a value.
+//! - Every vertex has a *shared constructor*. It is *unknown* until it
 //!   becomes *known*, and it becomes known at most once. A known shared
-//!   category is one category; or *absent*: the vertex is known to share
-//!   a category with nothing that has one; or *failed*: it is absent, and
-//!   something that could have given it a category failed. A shared
-//!   category that is absent or failed is *closed*.
-//! - Two vertices *share one cell* when their shared categories are kept as
+//!   constructor is one constructor; or *absent*: the vertex is known to share
+//!   a constructor with nothing that has one; or *failed*: it is absent, and
+//!   something that could have given it a constructor failed. A shared
+//!   constructor that is absent or failed is *closed*.
+//! - Two vertices *share one cell* when their shared constructors are kept as
 //!   one: both are unknown, or both are known and the same, now and after
 //!   every later operation.
-//! - A *waiter* waits for the shared category of a vertex from when it is
-//!   registered, while that shared category is unknown, until it becomes
+//! - A *waiter* waits for the shared constructor of a vertex from when it is
+//!   registered, while that shared constructor is unknown, until it becomes
 //!   known.
 //!
 //! # Operations
 //!
-//! - `share` is told that two vertices must have one category, with the
+//! - `share` is told that two vertices must have one constructor, with the
 //!   *origin* of what says so.
 //! - `sharers` lists the vertices that share one cell with a vertex, and
 //!   `cell` gives the key their cell is kept under.
-//! - `close` makes the shared category of a vertex, which is unknown,
+//! - `close` makes the shared constructor of a vertex, which is unknown,
 //!   known to be absent or to have failed, as it is told. It does not
 //!   decide which, nor that it is either: the caller does.
 //!
@@ -31,26 +31,26 @@
 //!
 //! After `share` of two vertices, exactly one of the following is true.
 //!
-//! 1. The two share one cell. If the shared category of one of them was
+//! 1. The two share one cell. If the shared constructor of one of them was
 //!    known and the other's was not, the other's is now known and is the
 //!    same, and every waiter that waited for it was put, once, among those
 //!    woken.
-//! 2. The shared categories of both were known before and are the same
-//!    category. Nothing changed.
-//! 3. The shared categories of both were known before and are two different
-//!    categories. Nothing changed, and a refusal that names those two
-//!    categories was put, once, with the origin, among the refusals to be
+//! 2. The shared constructors of both were known before and are the same
+//!    constructor. Nothing changed.
+//! 3. The shared constructors of both were known before and are two different
+//!    constructors. Nothing changed, and a refusal that names those two
+//!    constructors was put, once, with the origin, among the refusals to be
 //!    taken.
 //!
 //! `share` answers `Clash` in the third case and `One` in the other two.
-//! `share` never changes a shared category that is known.
+//! `share` never changes a shared constructor that is known.
 //!
 //! `sharers` of a vertex yields every vertex that shares one cell with
 //! it, that vertex among them, each exactly once, and yields no other.
 //! `cell` gives the same key for two vertices exactly when they share one
 //! cell.
 //!
-//! After `close` of a vertex, the shared category of every vertex that
+//! After `close` of a vertex, the shared constructor of every vertex that
 //! shares one cell with it is known to be what `close` was told, and every
 //! waiter that waited for it was put, once, among those woken. Nothing else
 //! changed.
@@ -64,11 +64,11 @@
 //!
 //! # Panics
 //!
-//! `close` is given a vertex whose shared category is known.
+//! `close` is given a vertex whose shared constructor is known.
 //!
-//! `share` panics when the shared category of either vertex is closed. It was
+//! `share` panics when the shared constructor of either vertex is closed. It was
 //! made known as absent because nothing could say any more that the vertex
-//! must share a category with another; `share` being told so shows that to
+//! must share a constructor with another; `share` being told so shows that to
 //! have been wrong.
 
 use crate::domain::Domain;
@@ -111,14 +111,14 @@ impl Sharers {
     }
 }
 
-/// What a shared category is closed as.
+/// What a shared constructor is closed as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Closed {
     Absent,
     Failed,
 }
 
-/// Whether two vertices told to have one category can.
+/// Whether two vertices told to have one constructor can.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sharing {
     One,
@@ -129,19 +129,19 @@ impl<D> Store<D>
 where
     D: Domain,
 {
-    /// Records that `left` and `right` must have one category, as `origin`
+    /// Records that `left` and `right` must have one constructor, as `origin`
     /// says.
     ///
     /// # Panics
-    /// The shared category of `left` or of `right` is known to be absent.
+    /// The shared constructor of `left` or of `right` is known to be absent.
     pub fn share(&mut self, left: Vertex, right: Vertex, origin: D::Origin) -> Sharing {
         if self.shared.named(left) == self.shared.named(right) {
             return Sharing::One;
         }
-        let known = |shared: Option<&Shared<D::Category>>| match shared {
-            Some(Shared::Has(category)) => Some(category.clone()),
+        let known = |shared: Option<&Shared<D::Constructor>>| match shared {
+            Some(Shared::Has(constructor)) => Some(constructor.clone()),
             Some(Shared::Absent | Shared::Failed) => {
-                panic!("a vertex whose shared category is closed shares a category with none")
+                panic!("a vertex whose shared constructor is closed shares a constructor with none")
             }
             None => None,
         };
@@ -167,15 +167,15 @@ where
         self.shared.named(vertex)
     }
 
-    /// Makes the unknown shared category of `vertex` known to be absent,
+    /// Makes the unknown shared constructor of `vertex` known to be absent,
     /// or to have failed, as `closed` says.
     ///
     /// # Panics
-    /// The shared category of `vertex` is known.
+    /// The shared constructor of `vertex` is known.
     pub fn close(&mut self, vertex: Vertex, closed: Closed) {
         assert!(
             self.shared.get(vertex).is_none(),
-            "only an unknown shared category is closed"
+            "only an unknown shared constructor is closed"
         );
         let shared = match closed {
             Closed::Absent => Shared::Absent,
@@ -196,7 +196,7 @@ where
 mod tests {
     use crate::domain::Values;
     use crate::graph::store::{BondId, Shared, Store, Vertex, Waiter};
-    use crate::graph::toy::{Category, Mode, Toy, Value};
+    use crate::graph::toy::{Constructor, Mode, Toy, Value};
     use crate::sample::Sample;
     use acvus_utils::LocalIdOps;
 
@@ -209,16 +209,16 @@ mod tests {
         Value::Reference(Mode::Shared),
     ];
 
-    /// One cell as the list sees it: its category once known, and how many
+    /// One cell as the list sees it: its constructor once known, and how many
     /// wait for it.
     #[derive(Default)]
     struct Group {
-        category: Option<Category>,
+        constructor: Option<Constructor>,
         waiting: usize,
     }
 
     #[test]
-    fn shared_categories_are_those_of_a_list_of_groups_after_every_operation() {
+    fn shared_constructors_are_those_of_a_list_of_groups_after_every_operation() {
         for seed in 0..300 {
             let mut sample = Sample::new(seed);
             let toy = Toy;
@@ -238,11 +238,11 @@ mod tests {
                     vertices.push(store.born(&toy, value, Vec::new()));
                     group_of.push(groups.len());
                     groups.push(Group {
-                        category: Some(toy.category(&value)),
+                        constructor: Some(toy.constructor(&value)),
                         waiting: 0,
                     });
                 } else if choice == 5 {
-                    // A waiter is registered where the shared category is unknown.
+                    // A waiter is registered where the shared constructor is unknown.
                     let at = sample.below(vertices.len());
                     let waiter = Waiter::Bond(BondId::from_raw(0));
                     if store.shared.wait(vertices[at], waiter).is_none() {
@@ -255,7 +255,7 @@ mod tests {
                     let (into, from) = (group_of[left], group_of[right]);
                     let mut woken = 0;
                     if into != from {
-                        match (groups[into].category, groups[from].category) {
+                        match (groups[into].constructor, groups[from].constructor) {
                             (Some(one), Some(other)) => {
                                 if one != other {
                                     clashes.push(step);
@@ -268,8 +268,8 @@ mod tests {
                                     _ => 0,
                                 };
                                 let moved = std::mem::take(&mut groups[from]);
-                                groups[into].category = one.or(other);
-                                groups[into].waiting = if groups[into].category.is_some() {
+                                groups[into].constructor = one.or(other);
+                                groups[into].waiting = if groups[into].constructor.is_some() {
                                     0
                                 } else {
                                     groups[into].waiting + moved.waiting
@@ -292,7 +292,7 @@ mod tests {
                         .filter(|&other| group_of[other] == group_of[at])
                         .collect();
                     assert_eq!(listed, together, "seed {seed}");
-                    let expected = groups[group_of[at]].category.map(Shared::Has);
+                    let expected = groups[group_of[at]].constructor.map(Shared::Has);
                     assert_eq!(store.shared(vertex), expected.as_ref(), "seed {seed}");
                 }
                 let told: Vec<u32> = store.refusals.iter().map(|met| met.origins[0]).collect();
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "a vertex whose shared category is closed shares a category with none"
+        expected = "a vertex whose shared constructor is closed shares a constructor with none"
     )]
     fn a_vertex_known_to_share_with_none_is_not_made_to_share() {
         let mut store = Store::<Toy>::new();
@@ -313,8 +313,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "only an unknown shared category is closed")]
-    fn a_known_shared_category_is_not_made_absent() {
+    #[should_panic(expected = "only an unknown shared constructor is closed")]
+    fn a_known_shared_constructor_is_not_made_absent() {
         let mut store = Store::<Toy>::new();
         let number = store.born(&Toy, Value::Number, Vec::new());
         store.close(number, super::Closed::Absent);
@@ -322,9 +322,9 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "a vertex whose shared category is closed shares a category with none"
+        expected = "a vertex whose shared constructor is closed shares a constructor with none"
     )]
-    fn a_vertex_whose_shared_category_failed_is_not_made_to_share() {
+    fn a_vertex_whose_shared_constructor_failed_is_not_made_to_share() {
         let mut store = Store::<Toy>::new();
         let (failed, other) = (store.open(0), store.open(0));
         store.close(failed, super::Closed::Failed);

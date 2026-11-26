@@ -6,11 +6,11 @@
 //! - A *vertex* is a place for one value. It is *open*,
 //!   or it has *taken a value*, or it was *refused*.
 //! - A value has *parts*, each a vertex, each at a *position*.
-//! - The *shared category* of a vertex is unknown until it becomes known;
-//!   known, it is a category or that there is none.
+//! - The *shared constructor* of a vertex is unknown until it becomes known;
+//!   known, it is a constructor or that there is none.
 //! - A *rule* has a list of vertices, its *operands*.
 //! - A *question* names one operand of a rule by its index, a *path*, which
-//!   is a list of positions, and a *fact*: the shared category, or the
+//!   is a list of positions, and a *fact*: the shared constructor, or the
 //!   outcome.
 //! - The *end* of a question is the vertex reached from the operand by
 //!   taking, for each position of the path in turn, the part at that
@@ -25,7 +25,7 @@
 //!   known, what the rule would come to await. It notes no answer and has
 //!   no rule wait.
 //! - `known` lists the questions a rule was answered, each with its answer
-//!   as the domain is given it: the shared category itself, or the value
+//!   as the domain is given it: the shared constructor itself, or the value
 //!   the end has taken. It changes nothing.
 //!
 //! # What holds
@@ -33,20 +33,20 @@
 //! The first line that applies, going along the path from the operand,
 //! decides the answer.
 //!
-//! | What is met                                                    | Answer           |
-//! |----------------------------------------------------------------|------------------|
-//! | a vertex on the way was refused                              | failed           |
-//! | a vertex on the way is open and a position is still to take  | waiting, there   |
-//! | the domain says a value on the way has no part at the position | found: no part   |
-//! | the fact is the shared category, and it failed at the end      | failed           |
-//! | the fact is the shared category, and it is known at the end    | found: it        |
-//! | the fact is the shared category, and it is unknown at the end  | waiting, there   |
-//! | the fact is the outcome, and the end has taken a value         | found: its entry |
-//! | the fact is the outcome, and the end was refused               | failed           |
-//! | the fact is the outcome, and the end is open                   | waiting, there   |
+//! | What is met                                                      | Answer           |
+//! |------------------------------------------------------------------|------------------|
+//! | a vertex on the way was refused                                  | failed           |
+//! | a vertex on the way is open and a position is still to take      | waiting, there   |
+//! | the domain says a value on the way has no part at the position   | found: no part   |
+//! | the fact is the shared constructor, and it failed at the end     | failed           |
+//! | the fact is the shared constructor, and it is known at the end   | found: it        |
+//! | the fact is the shared constructor, and it is unknown at the end | waiting, there   |
+//! | the fact is the outcome, and the end has taken a value           | found: its entry |
+//! | the fact is the outcome, and the end was refused                 | failed           |
+//! | the fact is the outcome, and the end is open                     | waiting, there   |
 //!
 //! 1. When the answer is waiting, the rule waits at the vertex named, for
-//!    its outcome, or, in the fifth line, for its shared category; and that
+//!    its outcome, or, in the fifth line, for its shared constructor; and that
 //!    is noted as what the rule awaits.
 //! 2. When the answer is found, the question and the answer are noted for
 //!    the rule, after those noted before.
@@ -71,7 +71,7 @@ use crate::graph::store::{EntryId, Outcome, RuleId, Shared, Store, Waiter};
 pub enum Found<C> {
     /// A value on the way has no part at the position the path takes.
     NoPart,
-    SharedCategory(Shared<C>),
+    SharedConstructor(Shared<C>),
     /// The entry of the value the end has taken.
     Value(EntryId),
 }
@@ -79,7 +79,7 @@ pub enum Found<C> {
 /// A question with what it was found to have for its answer.
 pub type Answered<D> = (
     Ask<<D as crate::domain::Values>::Position>,
-    Found<<D as crate::domain::Values>::Category>,
+    Found<<D as crate::domain::Values>::Constructor>,
 );
 
 /// What a question is found to have for its answer, when it is only looked
@@ -89,7 +89,7 @@ pub enum Probed<C> {
     Found(Found<C>),
     /// The answer is not known: it is what this stands for.
     Unknown(Awaited),
-    /// A vertex the answer depends on was refused, or the shared category
+    /// A vertex the answer depends on was refused, or the shared constructor
     /// asked for failed.
     Failed,
 }
@@ -117,7 +117,7 @@ where
         domain: &D,
         rule: RuleId,
         ask: &Ask<D::Position>,
-    ) -> Probed<D::Category> {
+    ) -> Probed<D::Constructor> {
         let operand = self.operands(rule).nth(ask.operand);
         let (mut at, _, _) = operand.expect("a question names an operand of its rule");
         for position in &ask.path {
@@ -132,10 +132,10 @@ where
             at = part;
         }
         match ask.fact {
-            Fact::SharedCategory => match self.shared.get(at).cloned() {
+            Fact::SharedConstructor => match self.shared.get(at).cloned() {
                 Some(Shared::Failed) => Probed::Failed,
-                Some(shared) => Probed::Found(Found::SharedCategory(shared)),
-                None => Probed::Unknown(Awaited::Category(at)),
+                Some(shared) => Probed::Found(Found::SharedConstructor(shared)),
+                None => Probed::Unknown(Awaited::Constructor(at)),
             },
             Fact::Outcome => match self.outcome(at) {
                 Some(Outcome::Value(entry)) => Probed::Found(Found::Value(entry)),
@@ -149,7 +149,12 @@ where
     ///
     /// # Panics
     /// `ask` names no operand of `rule`, or `rule` was answered it before.
-    pub fn ask(&mut self, domain: &D, rule: RuleId, ask: &Ask<D::Position>) -> Asked<D::Category> {
+    pub fn ask(
+        &mut self,
+        domain: &D,
+        rule: RuleId,
+        ask: &Ask<D::Position>,
+    ) -> Asked<D::Constructor> {
         match self.probe(domain, rule, ask) {
             Probed::Found(found) => {
                 self.rules.note(rule, ask.clone(), found.clone());
@@ -160,7 +165,7 @@ where
                 let waiter = Waiter::Rule(rule);
                 let known = match awaited {
                     Awaited::Outcome(at) => self.outcomes.wait(at, waiter).is_some(),
-                    Awaited::Category(at) => self.shared.wait(at, waiter).is_some(),
+                    Awaited::Constructor(at) => self.shared.wait(at, waiter).is_some(),
                 };
                 assert!(!known, "what a rule comes to await is not known");
                 self.rules.awaits(rule, awaited);
@@ -170,13 +175,13 @@ where
     }
 
     /// What was found, as the domain is given it.
-    pub fn answer<'a>(&'a self, found: &'a Found<D::Category>) -> Answer<'a, D> {
+    pub fn answer<'a>(&'a self, found: &'a Found<D::Constructor>) -> Answer<'a, D> {
         match found {
             Found::NoPart => Answer::NoPart,
-            Found::SharedCategory(Shared::Has(category)) => Answer::Category(category),
-            Found::SharedCategory(Shared::Absent) => Answer::NoCategory,
-            Found::SharedCategory(Shared::Failed) => {
-                unreachable!("a shared category that failed is not an answer")
+            Found::SharedConstructor(Shared::Has(constructor)) => Answer::Constructor(constructor),
+            Found::SharedConstructor(Shared::Absent) => Answer::NoConstructor,
+            Found::SharedConstructor(Shared::Failed) => {
+                unreachable!("a shared constructor that failed is not an answer")
             }
             Found::Value(entry) => Answer::Value(self.value(*entry)),
         }
@@ -196,7 +201,7 @@ where
 mod tests {
     use super::{Ask, Asked, Fact, Found};
     use crate::graph::store::{Outcome, Shared, Store, Waiter};
-    use crate::graph::toy::{Category, Flow, Idle, Toy, Value};
+    use crate::graph::toy::{Constructor, Flow, Idle, Toy, Value};
     use crate::structure::pending::Kinds;
 
     fn ask(operand: usize, path: &[u8], fact: Fact) -> Ask<u8> {
@@ -208,20 +213,20 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_category_is_waited_for_until_it_is_known() {
+    fn a_shared_constructor_is_waited_for_until_it_is_known() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let open = store.open(0);
         let rule = store.defer(Idle(1), vec![(open, Kinds::NONE)]);
         store.take_woken();
-        let question = ask(0, &[], Fact::SharedCategory);
+        let question = ask(0, &[], Fact::SharedConstructor);
         assert_eq!(store.ask(&toy, rule, &question), Asked::Waiting);
         assert_eq!(store.take_woken(), []);
 
         let pair = store.born(&toy, Value::Pair, Vec::new());
         store.relate(&toy, pair, Flow, open, 0);
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
-        let found = Found::SharedCategory(Shared::Has(Category::Pair));
+        let found = Found::SharedConstructor(Shared::Has(Constructor::Pair));
         assert_eq!(
             store.ask(&toy, rule, &question),
             Asked::Found(found.clone())
@@ -261,7 +266,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let unit = store.born(&toy, Value::Unit, Vec::new());
         let rule = store.defer(Idle(1), vec![(unit, Kinds::NONE)]);
-        let question = ask(0, &[0], Fact::SharedCategory);
+        let question = ask(0, &[0], Fact::SharedConstructor);
         assert_eq!(
             store.ask(&toy, rule, &question),
             Asked::Found(Found::NoPart)
@@ -280,7 +285,7 @@ mod tests {
             Asked::Failed
         );
         assert_eq!(
-            store.ask(&toy, rule, &ask(0, &[0], Fact::SharedCategory)),
+            store.ask(&toy, rule, &ask(0, &[0], Fact::SharedConstructor)),
             Asked::Failed
         );
         assert_eq!(store.answered(rule), []);
@@ -308,13 +313,13 @@ mod tests {
         assert_eq!(store.awaits(rule), None);
         // A question along a path stops at the first vertex that has not
         // taken a value.
-        let below = ask(0, &[0], Fact::SharedCategory);
+        let below = ask(0, &[0], Fact::SharedConstructor);
         assert_eq!(store.ask(&toy, rule, &below), Asked::Waiting);
         assert_eq!(store.awaits(rule), Some(Awaited::Outcome(outer)));
         store.give_value(&toy, outer, Value::Boxed);
         assert_eq!(store.ask(&toy, rule, &below), Asked::Waiting);
         let part = store.part(&toy, outer, 0).expect("a box has a part");
-        assert_eq!(store.awaits(rule), Some(Awaited::Category(part)));
+        assert_eq!(store.awaits(rule), Some(Awaited::Constructor(part)));
         // Once it is answered a question it awaits nothing.
         let itself = ask(0, &[], Fact::Outcome);
         assert!(matches!(store.ask(&toy, rule, &itself), Asked::Found(_)));

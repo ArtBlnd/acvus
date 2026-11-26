@@ -35,7 +35,7 @@
 //!   parts.
 //! - Between two exclusive references: their parts are the same.
 //! - From a shared reference to an exclusive one, and between two values of
-//!   different categories: refused.
+//!   different constructors: refused.
 //!
 //! A `Cast` between two equal values is handed down as a `Cast` between
 //! their parts at every position, and two values being the same as their
@@ -57,9 +57,9 @@
 //! Its rules read their first operand and record at their second.
 //! - `Idle` asks nothing and fires with no record. Its number tells such
 //!   rules apart.
-//! - `Choose` asks for the shared category of its first operand. Where
+//! - `Choose` asks for the shared constructor of its first operand. Where
 //!   that is a number, it fires with a new number and a `Flow` from it to
-//!   the second operand; where it is another category, with a `Cast` from
+//!   the second operand; where it is another constructor, with a `Cast` from
 //!   the first operand to the second; where there is none, it refuses.
 //! - `First` asks for the value its first operand has taken. Where that
 //!   value has a part at 0, it fires with a `Flow` from that part to the
@@ -72,10 +72,10 @@
 //!   is the new vertex for that position.
 //!
 //! - `Pick` has a third operand, and can fire in two ways: where its first
-//!   and third operands both have the category of a number, with a new
+//!   and third operands both have the constructor of a number, with a new
 //!   number and a `Flow` from it to the second operand; where they have
 //!   those of a pair and of a unit, with a new pair instead. It asks for the
-//!   two shared categories and fires in the one way they allow, or refuses
+//!   two shared constructors and fires in the one way they allow, or refuses
 //!   where they allow none.
 //!
 //! With an answer withheld, `Choose`, `First` and `Mirror` are stuck. `Pick`
@@ -113,7 +113,7 @@ pub(crate) enum Value {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Category {
+pub(crate) enum Constructor {
     Unit,
     Number,
     Pair,
@@ -194,19 +194,19 @@ fn at(position: u8, bond: Bond<Label>) -> Handed<u8, Label> {
 impl Values for Toy {
     type Value = Value;
     type Position = u8;
-    type Category = Category;
+    type Constructor = Constructor;
     /// A number to tell vertices apart.
     type Content = u32;
     type Origin = u32;
     type Refusal = String;
 
-    fn category(&self, value: &Value) -> Category {
+    fn constructor(&self, value: &Value) -> Constructor {
         match value {
-            Value::Unit => Category::Unit,
-            Value::Number => Category::Number,
-            Value::Pair => Category::Pair,
-            Value::Boxed => Category::Boxed,
-            Value::Reference(_) => Category::Reference,
+            Value::Unit => Constructor::Unit,
+            Value::Number => Constructor::Number,
+            Value::Pair => Constructor::Pair,
+            Value::Boxed => Constructor::Boxed,
+            Value::Reference(_) => Constructor::Reference,
         }
     }
 
@@ -393,16 +393,16 @@ impl Rules for Toy {
     fn poll(&self, rule: &Rule, known: &[Known<'_, Self>]) -> Step<Self> {
         match *rule {
             Idle(_) => Step::Fire(Vec::new()),
-            Choose(origin) => match answered(known, 0, Fact::SharedCategory) {
-                None => about(0, Fact::SharedCategory),
+            Choose(origin) => match answered(known, 0, Fact::SharedConstructor) {
+                None => about(0, Fact::SharedConstructor),
                 Some(Answer::Withheld) => Step::Stuck {
                     origins: vec![origin],
                 },
-                Some(Answer::NoCategory) => Step::Refuse {
+                Some(Answer::NoConstructor) => Step::Refuse {
                     origins: vec![origin],
-                    refusal: "there is no category to choose by".to_string(),
+                    refusal: "there is no constructor to choose by".to_string(),
                 },
-                Some(Answer::Category(Category::Number)) => Step::Fire(vec![
+                Some(Answer::Constructor(Constructor::Number)) => Step::Fire(vec![
                     Record::Born {
                         value: Value::Number,
                         parts: Vec::new(),
@@ -414,14 +414,14 @@ impl Rules for Toy {
                         origin,
                     },
                 ]),
-                Some(Answer::Category(_)) => Step::Fire(vec![Record::Relate {
+                Some(Answer::Constructor(_)) => Step::Fire(vec![Record::Relate {
                     source: operand(0),
                     label: Cast,
                     target: operand(1),
                     origin,
                 }]),
                 Some(Answer::NoPart | Answer::Value(_)) => {
-                    unreachable!("a shared category was asked for")
+                    unreachable!("a shared constructor was asked for")
                 }
             },
             First(origin) => match answered(known, 0, Fact::Outcome) {
@@ -478,24 +478,24 @@ impl Rules for Toy {
                 Some(_) => unreachable!("an outcome was asked for"),
             },
             Pick(origin) => {
-                let Some(first) = answered(known, 0, Fact::SharedCategory) else {
-                    return about(0, Fact::SharedCategory);
+                let Some(first) = answered(known, 0, Fact::SharedConstructor) else {
+                    return about(0, Fact::SharedConstructor);
                 };
-                let Some(third) = answered(known, 2, Fact::SharedCategory) else {
-                    return about(2, Fact::SharedCategory);
+                let Some(third) = answered(known, 2, Fact::SharedConstructor) else {
+                    return about(2, Fact::SharedConstructor);
                 };
                 // The two ways: what the first and the third operand must
                 // be, and what is then recorded.
                 let ways = [
-                    (Category::Number, Category::Number, Value::Number),
-                    (Category::Pair, Category::Unit, Value::Pair),
+                    (Constructor::Number, Constructor::Number, Value::Number),
+                    (Constructor::Pair, Constructor::Unit, Value::Pair),
                 ];
-                let allows = |answer: &Answer<'_, Toy>, wanted: Category| match answer {
-                    Answer::Category(category) => **category == wanted,
+                let allows = |answer: &Answer<'_, Toy>, wanted: Constructor| match answer {
+                    Answer::Constructor(constructor) => **constructor == wanted,
                     Answer::Withheld => true,
-                    Answer::NoCategory => false,
+                    Answer::NoConstructor => false,
                     Answer::NoPart | Answer::Value(_) => {
-                        unreachable!("a shared category was asked for")
+                        unreachable!("a shared constructor was asked for")
                     }
                 };
                 let allowed: Vec<Value> = ways

@@ -27,14 +27,14 @@
 //! The first line that applies decides. "Below" means at the level asked
 //! about or a lower one.
 //!
-//! | What is the case                                                          | Answer   |
-//! |---------------------------------------------------------------------------|----------|
+//! | What is the case                                                        | Answer   |
+//! |-------------------------------------------------------------------------|----------|
 //! | a kind read below may still be brought to the vertex                    | not yet  |
 //! | a bond it reads below, not dropped, has an open vertex at its other end | not yet  |
-//! | a rule that failed would have brought it a kind read below                | absorbed |
+//! | a rule that failed would have brought it a kind read below              | absorbed |
 //! | a bond it reads below has a refused vertex at its other end             | absorbed |
-//! | a bond it reads below was dropped                                         | absorbed |
-//! | otherwise                                                                 | inputs   |
+//! | a bond it reads below was dropped                                       | absorbed |
+//! | otherwise                                                               | inputs   |
 //!
 //! With `inputs` it gives, for every bond the vertex reads below: the
 //! bond, the end the vertex is at, and the value at the other end; and

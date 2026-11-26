@@ -6,8 +6,8 @@
 //!   until it is *settled*, and it is settled at most once: it *takes a
 //!   value*, or it is *refused*.
 //! - A *value* is what a vertex takes, apart from its parts.
-//! - The *shared category* of a vertex is, once known, either a category
-//!   or that there is none. The domain gives a category for every value.
+//! - The *shared constructor* of a vertex is, once known, either a constructor
+//!   or that there is none. The domain gives a constructor for every value.
 //! - A *bond* is recorded between two vertices, its ends, and *waits for*
 //!   each end that is open.
 //!
@@ -30,13 +30,13 @@
 //!    bond that thereby has two values for ends is handed down, before the
 //!    operation returns. Every other waiter that waited for the vertex is
 //!    put, once, among those woken.
-//! 4. Neither operation changes a shared category.
+//! 4. Neither operation changes a shared constructor.
 //!
 //! # Panics
 //!
 //! The vertex is settled already; or `give_value` is given a value whose
-//! category is not the shared category of the vertex, when that is known
-//! to be a category.
+//! constructor is not the shared constructor of the vertex, when that is known
+//! to be a constructor.
 
 use crate::domain::Domain;
 use crate::graph::store::{Outcome, Shared, Store, Vertex, Waiter};
@@ -49,13 +49,13 @@ where
     /// its contents.
     ///
     /// # Panics
-    /// `vertex` is settled, or its shared category is known to be a
-    /// category other than that of `value`.
+    /// `vertex` is settled, or its shared constructor is known to be a
+    /// constructor other than that of `value`.
     pub fn give_value(&mut self, domain: &D, vertex: Vertex, value: D::Value) -> Vec<D::Content> {
         if let Some(Shared::Has(shared)) = self.shared.get(vertex) {
             assert!(
-                *shared == domain.category(&value),
-                "a vertex takes a value of its shared category"
+                *shared == domain.constructor(&value),
+                "a vertex takes a value of its shared constructor"
             );
         }
         let vertex = self.blocks.representative(vertex);

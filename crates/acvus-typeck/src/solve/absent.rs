@@ -1,56 +1,56 @@
-//! Closing: saying of vertices that no category will come to them.
+//! Closing: saying of vertices that no constructor will come to them.
 //!
 //! # Terms
 //!
 //! - A *vertex* is a place for one value.
-//! - A *category* is what the domain gives for a value. Every vertex
-//!   has a *shared category*: it is *unknown* until it becomes *known*, at
-//!   most once, and known it is one category or *absent*.
-//! - A *group* is a set of vertices whose shared categories are kept as
-//!   one, with no vertex outside it whose shared category is kept as one
+//! - A *constructor* is what the domain gives for a value. Every vertex
+//!   has a *shared constructor*: it is *unknown* until it becomes *known*, at
+//!   most once, and known it is one constructor or *absent*.
+//! - A *group* is a set of vertices whose shared constructors are kept as
+//!   one, with no vertex outside it whose shared constructor is kept as one
 //!   with theirs. Every vertex is a *member* of exactly one group.
 //! - A *kind* is a number in `0..16`. A *bond* between two vertices
 //!   *brings* a set of kinds to each of them and is *recorded at* each. The
-//!   domain declares of every kind whether it *shares a category*. A bond
+//!   domain declares of every kind whether it *shares a constructor*. A bond
 //!   that brings such a kind to its ends makes, when it is recorded, their
-//!   two groups one group, and the shared category of the one group is that
+//!   two groups one group, and the shared constructor of the one group is that
 //!   of whichever of the two had a known one.
 //! - The kinds *due* at a vertex are the kinds in the roles that the rules
 //!   still to act have at it, together with, where it is a part of a value,
 //!   what the table for that part gives for the kinds pending at the value.
 //! - For every vertex there is the set of kinds that rules that *failed*
 //!   would have brought to it.
-//! - To *close* a group is to make its shared category known: as *failed*
+//! - To *close* a group is to make its shared constructor known: as *failed*
 //!   where a rule that failed would have brought a member a kind that
-//!   shares a category, and as *absent* otherwise.
+//!   shares a constructor, and as *absent* otherwise.
 //!
 //! # Operation
 //!
-//! `absent` closes every group whose shared category is unknown and at no
-//! member of which a kind that shares a category is due.
+//! `absent` closes every group whose shared constructor is unknown and at no
+//! member of which a kind that shares a constructor is due.
 //!
 //! # What holds when `absent` returns
 //!
-//! 1. Every group whose shared category was unknown, and at no member of
-//!    which a kind that shares a category was due, is closed, and those who
-//!    waited for its shared category were put, once, among those woken.
-//! 2. Every other group is as it was: a group whose shared category was
+//! 1. Every group whose shared constructor was unknown, and at no member of
+//!    which a kind that shares a constructor was due, is closed, and those who
+//!    waited for its shared constructor were put, once, among those woken.
+//! 2. Every other group is as it was: a group whose shared constructor was
 //!    known, and a group at a member of which such a kind was due.
 //! 3. Nothing else is changed, and the domain is asked nothing. `absent`
 //!    answers whether it closed a group.
 //!
 //! # Why a group is closed as failed
 //!
-//! A rule that failed might have given the group a category. To say the
-//! group has none would let those who read its shared category go on as if
+//! A rule that failed might have given the group a constructor. To say the
+//! group has none would let those who read its shared constructor go on as if
 //! that were so; told that it failed, they fail with the rule, and no
-//! refusal is met for them. A group that has a category already is not
+//! refusal is met for them. A group that has a constructor already is not
 //! touched: what it was given does not depend on the rule that failed.
 //!
-//! # Why a closed group never comes to have a category
+//! # Why a closed group never comes to have a constructor
 //!
-//! A group comes to have a category only when a bond that brings a kind
-//! that shares a category is recorded at one of its members. After the
+//! A group comes to have a constructor only when a bond that brings a kind
+//! that shares a constructor is recorded at one of its members. After the
 //! vertices and bonds a solve starts with were made, bonds are recorded in
 //! two ways. A rule that fires records at a vertex that was there before
 //! it fired; the kinds it brings there are due there. A bond between two
@@ -60,7 +60,7 @@
 //! already: a firing is checked not to have made one pending, and
 //! everything else only releases what was held.
 //!
-//! So where no kind that shares a category is due at any member of a group,
+//! So where no kind that shares a constructor is due at any member of a group,
 //! none ever will be, and no such bond will be recorded at a member. The
 //! group can be closed at that moment, whatever else is still to happen,
 //! and the order in which groups are closed and rules fire does not change
@@ -76,7 +76,7 @@
 //! Neither is checked here. The check made of a firing compares what it
 //! records with the pending kinds, which at a vertex that has taken a
 //! value can be more than the due kinds. Where either statement fails, the
-//! recording of a bond that shares a category at a member of a closed group
+//! recording of a bond that shares a constructor at a member of a closed group
 //! panics.
 
 use crate::declared::some_shares;
@@ -85,8 +85,8 @@ use crate::graph::share::Closed;
 use crate::graph::store::{Store, Vertex};
 use acvus_utils::LocalIdOps;
 
-/// Closes every group whose shared category is unknown and at no member of
-/// which a kind that shares a category is due. Answers whether it closed
+/// Closes every group whose shared constructor is unknown and at no member of
+/// which a kind that shares a constructor is due. Answers whether it closed
 /// one.
 pub fn absent<D>(store: &mut Store<D>) -> bool
 where
@@ -96,7 +96,7 @@ where
     let mut to_close: Vec<Vertex> = Vec::new();
     for index in 0..store.vertex_count() {
         let vertex = Vertex::from_raw(index);
-        // Each group is looked at once, at the vertex its shared category
+        // Each group is looked at once, at the vertex its shared constructor
         // is kept under.
         if store.cell(vertex) != vertex || store.shared(vertex).is_some() {
             continue;
@@ -131,7 +131,7 @@ mod tests {
     use super::absent;
     use crate::graph::ask::{Ask, Asked, Fact, Found};
     use crate::graph::store::{Shared, Store, Waiter};
-    use crate::graph::toy::{CAST, Category, Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
+    use crate::graph::toy::{CAST, Constructor, Flow, Idle, LOWER, SAME, Toy, UPPER, Value};
     use crate::structure::pending::Kinds;
 
     #[test]
@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_waits_for_a_rule_that_may_bring_any_member_what_shares_a_category() {
+    fn a_group_waits_for_a_rule_that_may_bring_any_member_what_shares_a_constructor() {
         // The rule is at the member the group is kept under, then at the other.
         for at in 0..2 {
             let mut store = Store::<Toy>::new();
@@ -157,7 +157,7 @@ mod tests {
             assert!(!absent(&mut store));
             assert_eq!(store.shared(members[0]), None);
             assert_eq!(store.shared(members[1]), None);
-            // The rule might have given the group a category.
+            // The rule might have given the group a constructor.
             store.fail(rule);
             assert!(absent(&mut store));
             assert_eq!(store.shared(members[1 - at]), Some(&Shared::Failed));
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_the_rule_gave_a_category_is_left_with_it() {
+    fn a_group_the_rule_gave_a_constructor_is_left_with_it() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let rule = store.defer(Idle(1), vec![(vertex, UPPER)]);
@@ -186,11 +186,14 @@ mod tests {
         store.relate(&Toy, vertex, Flow, number, 0);
         store.end();
         assert!(!absent(&mut store));
-        assert_eq!(store.shared(vertex), Some(&Shared::Has(Category::Number)));
+        assert_eq!(
+            store.shared(vertex),
+            Some(&Shared::Has(Constructor::Number))
+        );
     }
 
     #[test]
-    fn a_rule_that_can_bring_only_what_shares_no_category_is_not_waited_for() {
+    fn a_rule_that_can_bring_only_what_shares_no_constructor_is_not_waited_for() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         store.defer(Idle(1), vec![(vertex, CAST)]);
@@ -231,13 +234,13 @@ mod tests {
     }
 
     #[test]
-    fn a_group_whose_category_is_known_is_left_as_it_is() {
+    fn a_group_whose_constructor_is_known_is_left_as_it_is() {
         let mut store = Store::<Toy>::new();
         let number = store.born(&Toy, Value::Number, Vec::new());
         let open = store.open(0);
         store.relate(&Toy, number, Flow, open, 0);
         assert!(!absent(&mut store));
-        assert_eq!(store.shared(open), Some(&Shared::Has(Category::Number)));
+        assert_eq!(store.shared(open), Some(&Shared::Has(Constructor::Number)));
     }
 
     #[test]
@@ -254,26 +257,26 @@ mod tests {
     }
 
     #[test]
-    fn those_who_waited_for_the_category_of_a_closed_group_are_woken() {
+    fn those_who_waited_for_the_constructor_of_a_closed_group_are_woken() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let rule = store.defer(Idle(1), vec![(vertex, Kinds::NONE)]);
         let question = Ask {
             operand: 0,
             path: Vec::new(),
-            fact: Fact::SharedCategory,
+            fact: Fact::SharedConstructor,
         };
         assert_eq!(store.ask(&Toy, rule, &question), Asked::Waiting);
         store.take_woken();
         assert!(absent(&mut store));
         assert_eq!(store.take_woken(), [Waiter::Rule(rule)]);
         let rule = store.defer(Idle(2), vec![(vertex, Kinds::NONE)]);
-        let found = Asked::Found(Found::SharedCategory(Shared::Absent));
+        let found = Asked::Found(Found::SharedConstructor(Shared::Absent));
         assert_eq!(store.ask(&Toy, rule, &question), found);
     }
 
     #[test]
-    fn a_failed_rule_that_could_bring_only_what_shares_no_category_leaves_the_group_absent() {
+    fn a_failed_rule_that_could_bring_only_what_shares_no_constructor_leaves_the_group_absent() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let rule = store.defer(Idle(1), vec![(vertex, CAST)]);
@@ -283,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_that_has_a_category_keeps_it_when_a_rule_fails() {
+    fn a_group_that_has_a_constructor_keeps_it_when_a_rule_fails() {
         let mut store = Store::<Toy>::new();
         let number = store.born(&Toy, Value::Number, Vec::new());
         let open = store.open(0);
@@ -291,11 +294,11 @@ mod tests {
         let rule = store.defer(Idle(1), vec![(open, LOWER)]);
         store.fail(rule);
         assert!(!absent(&mut store));
-        assert_eq!(store.shared(open), Some(&Shared::Has(Category::Number)));
+        assert_eq!(store.shared(open), Some(&Shared::Has(Constructor::Number)));
     }
 
     #[test]
-    fn those_who_ask_for_the_category_of_a_group_that_failed_fail() {
+    fn those_who_ask_for_the_constructor_of_a_group_that_failed_fail() {
         let mut store = Store::<Toy>::new();
         let vertex = store.open(0);
         let failing = store.defer(Idle(1), vec![(vertex, LOWER)]);
@@ -303,7 +306,7 @@ mod tests {
         let question = Ask {
             operand: 0,
             path: Vec::new(),
-            fact: Fact::SharedCategory,
+            fact: Fact::SharedConstructor,
         };
         assert_eq!(store.ask(&Toy, asking, &question), Asked::Waiting);
         store.take_woken();

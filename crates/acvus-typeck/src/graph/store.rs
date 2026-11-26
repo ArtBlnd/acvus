@@ -15,18 +15,18 @@
 //!   key of the type `BondId`, with the *origin* it was recorded with. Its
 //!   *life* says how far it has come: it is *recorded*; or a hold was placed
 //!   for it; or it was handed down; or it was dropped.
-//! - The *shared category* of a vertex is, once it is known, a category,
+//! - The *shared constructor* of a vertex is, once it is known, a constructor,
 //!   or that there is none, or that there is none because what could have
 //!   given it one failed.
 //! - A *refusal* is the *cause* for which something is not accepted, with
 //!   the origins of what was recorded that led to it. A cause is what the
 //!   domain answered, or one of three things found without asking it: two
-//!   categories where there must be one; a vertex that would be a part of
+//!   constructors where there must be one; a vertex that would be a part of
 //!   itself; vertices and rules none of which can go on before another of
 //!   them does.
 //! - For every vertex this module keeps seven *records*: the block of
 //!   vertices it is one with; its state; the bonds it is an end of; the
-//!   kinds of what may still be brought to it; its shared category, once
+//!   kinds of what may still be brought to it; its shared constructor, once
 //!   known; its outcome, once it has one, together with those who wait for
 //!   it; and the kinds of what rules that failed would have brought to it.
 //!
@@ -35,9 +35,9 @@
 //! - `new` makes the records, with no vertex in them.
 //! - `open` makes an open vertex with one content.
 //! - `settled` makes a vertex that is settled from the start, with an
-//!   outcome and a shared category it is given.
+//!   outcome and a shared constructor it is given.
 //! - `take_woken` gives, and forgets, those who waited for an outcome or a
-//!   shared category that has become known since it was last called.
+//!   shared constructor that has become known since it was last called.
 //! - `take_refusals` gives, and forgets, the refusals met while recording
 //!   since it was last called; `refused` adds one to them.
 //! - `take_sames` gives, and forgets, the bonds of being the same recorded
@@ -52,10 +52,10 @@
 //! 1. Every record has every vertex under the same key.
 //! 2. A vertex made by `open` is open with the one content it was made with,
 //!    is alone in its block, is an end of no bond, has nothing that may
-//!    still be brought to it, has no shared category known, and has no
+//!    still be brought to it, has no shared constructor known, and has no
 //!    outcome.
 //! 3. A vertex made by `settled` is settled with the outcome it was made
-//!    with, and its shared category is known and is the one it was made
+//!    with, and its shared constructor is known and is the one it was made
 //!    with. It is alone in its block, is an end of no bond, and has nothing
 //!    that may still be brought to it.
 //!
@@ -91,10 +91,10 @@ pub enum Outcome {
     Refused,
 }
 
-/// The shared category of a vertex, once it is known.
+/// The shared constructor of a vertex, once it is known.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Shared<C> {
-    /// It is this category.
+    /// It is this constructor.
     Has(C),
     /// There is none, and nothing could have given it one.
     Absent,
@@ -126,8 +126,8 @@ pub enum Life {
 pub enum Cause<R, C> {
     /// The domain refused it, with this.
     Domain(R),
-    /// The two ends of a bond that shares a category have these two
-    /// categories.
+    /// The two ends of a bond that shares a constructor have these two
+    /// constructors.
     Clash(C, C),
     /// A vertex would be a part of itself.
     Endless,
@@ -137,7 +137,7 @@ pub enum Cause<R, C> {
 }
 
 /// A cause, in the types of the domain `D`.
-pub type CauseOf<D> = Cause<<D as Values>::Refusal, <D as Values>::Category>;
+pub type CauseOf<D> = Cause<<D as Values>::Refusal, <D as Values>::Constructor>;
 
 /// A refusal: its cause, with the origins of what was recorded that led to
 /// it.
@@ -149,7 +149,7 @@ where
     pub cause: CauseOf<D>,
 }
 
-/// One who waits for a vertex to have an outcome or a shared category.
+/// One who waits for a vertex to have an outcome or a shared constructor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Waiter {
     Bond(BondId),
@@ -165,7 +165,7 @@ where
     pub(super) bonds: Relations<Vertex, BondId, Recorded<D>>,
     pub(super) lives: LocalVec<BondId, Life>,
     pub(super) pending: Pending<Vertex, HoldId>,
-    pub(super) shared: Once<Vertex, Shared<D::Category>, Waiter>,
+    pub(super) shared: Once<Vertex, Shared<D::Constructor>, Waiter>,
     pub(super) sharers: Sharers,
     pub(super) outcomes: Once<Vertex, Outcome, Waiter>,
     pub(super) parts: Parts<D>,
@@ -256,8 +256,8 @@ where
     }
 
     /// Makes a vertex that is settled with `outcome` and whose shared
-    /// category is known to be `shared`.
-    pub(super) fn settled(&mut self, outcome: Outcome, shared: Shared<D::Category>) -> Vertex {
+    /// constructor is known to be `shared`.
+    pub(super) fn settled(&mut self, outcome: Outcome, shared: Shared<D::Constructor>) -> Vertex {
         let vertex = self.states.settled(outcome);
         self.issue(vertex);
         // A vertex just made has no waiter, so setting gives back none.
@@ -280,8 +280,8 @@ where
         self.outcomes.get(vertex).copied()
     }
 
-    /// The shared category of `vertex`, once it is known.
-    pub fn shared(&self, vertex: Vertex) -> Option<&Shared<D::Category>> {
+    /// The shared constructor of `vertex`, once it is known.
+    pub fn shared(&self, vertex: Vertex) -> Option<&Shared<D::Constructor>> {
         self.shared.get(vertex)
     }
 

@@ -119,9 +119,9 @@ where
         value: D::Value,
         parts: Vec<(D::Position, Vertex)>,
     ) -> Vertex {
-        let category = domain.category(&value);
+        let constructor = domain.constructor(&value);
         let entry = self.parts.record(value);
-        let vertex = self.settled(Outcome::Value(entry), Shared::Has(category));
+        let vertex = self.settled(Outcome::Value(entry), Shared::Has(constructor));
         for (position, part) in parts {
             let Some(place) = domain.position(self.parts.entries.head(entry), &position) else {
                 panic!("a part is named at a position at which the value has one");
@@ -186,7 +186,7 @@ where
 mod tests {
     use crate::domain::Values;
     use crate::graph::store::{Outcome, Shared, Store, Vertex};
-    use crate::graph::toy::{Category, Mode, SAME, Toy, UPPER, Value};
+    use crate::graph::toy::{Constructor, Mode, SAME, Toy, UPPER, Value};
     use crate::sample::Sample;
     use crate::structure::pending::{Kinds, Table};
     use crate::structure::states::State;
@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vertex_born_with_a_value_has_that_value_its_category_and_its_parts() {
+    fn a_vertex_born_with_a_value_has_that_value_its_constructor_and_its_parts() {
         let toy = Toy;
         let mut store = Store::<Toy>::new();
         let (left, right) = (store.open(1), store.open(2));
@@ -220,7 +220,7 @@ mod tests {
         };
         assert_eq!(store.state(pair), State::Settled(Outcome::Value(entry)));
         assert_eq!(*store.value(entry), Value::Pair);
-        assert_eq!(store.shared(pair), Some(&Shared::Has(Category::Pair)));
+        assert_eq!(store.shared(pair), Some(&Shared::Has(Constructor::Pair)));
         assert_eq!(store.parts_of(entry), [(0, left), (1, right)]);
         assert_eq!(store.part(&toy, pair, 0), Some(left));
     }

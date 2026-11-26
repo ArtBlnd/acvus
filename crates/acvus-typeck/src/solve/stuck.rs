@@ -6,13 +6,13 @@
 //! - A *vertex* is a place for one value. It is *open*,
 //!   or it has *taken a value*, or it was *refused*. An open vertex is
 //!   *at* a level and *reads* some of the bonds it is an end of.
-//! - A *group* is the vertices whose shared categories are kept as one. Its
-//!   shared category is *unknown* until it is known.
+//! - A *group* is the vertices whose shared constructors are kept as one. Its
+//!   shared constructor is *unknown* until it is known.
 //! - A *rule* is *deferred* until it fires or fails. A deferred rule that
 //!   asked a question whose answer was not known *awaits* the outcome of a
-//!   vertex, or the shared category of a group.
+//!   vertex, or the shared constructor of a group.
 //! - An *unresolved item* is one of three: the outcome of an open vertex;
-//!   the shared category of a group, while it is unknown; a deferred rule.
+//!   the shared constructor of a group, while it is unknown; a deferred rule.
 //!   Below, an *item* is an unresolved item, and an item is said to be the
 //!   vertex, the group or the rule it is of.
 //! - One item *waits for* another in these cases, and in no other.
@@ -21,9 +21,9 @@
 //!   - An open vertex waits for whatever keeps pending at it a kind it
 //!     reads at its level or a lower one.
 //!   - A group waits for whatever makes due, at one of its members, a kind
-//!     that shares a category.
+//!     that shares a constructor.
 //!   - A rule waits for the open vertex whose outcome it awaits, or for
-//!     the group whose shared category it awaits.
+//!     the group whose shared constructor it awaits.
 //! - What *keeps a kind pending* at a vertex is: a deferred rule whose
 //!   role there has the kind; and, where the vertex is a part of a value,
 //!   whatever keeps pending at that value a kind for which the table of the
@@ -55,9 +55,9 @@
 //! a item outside the knot waits for that item as well: the knots are
 //! found again with that, and nothing is done yet.
 //!
-//! | What the rules of the knot say              | What is done                                                                                                          |
-//! |---------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
-//! | some fire, are refused, or meet what failed | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left                          |
+//! | What the rules of the knot say              | What is done                                                                                                        |
+//! |---------------------------------------------|---------------------------------------------------------------------------------------------------------------------|
+//! | some fire, are refused, or meet what failed | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left                        |
 //! | all are stuck, or there is no rule          | one refusal is met; every open vertex of the knot is refused, every rule fails, and every group is closed as failed |
 //!
 //! The refusal carries nothing of the domain's. Its origins are those of the
@@ -71,7 +71,7 @@
 //! # Why a knot cannot come undone by itself
 //!
 //! A item stops waiting for another only when that other goes on: a
-//! vertex is settled, a group gets its shared category, a rule fires or
+//! vertex is settled, a group gets its shared constructor, a rule fires or
 //! fails. Nothing done elsewhere takes such a wait away. Each item of a
 //! knot waits for a item of the knot, so none of them goes on first, and
 //! so none ever does, unless a rule of the knot fires or fails without the
@@ -123,9 +123,9 @@ use acvus_utils::LocalIdOps;
 enum Unresolved {
     /// The outcome of this open vertex.
     Outcome(Vertex),
-    /// The shared category of the group whose shared category is kept
+    /// The shared constructor of the group whose shared constructor is kept
     /// under this vertex.
-    Category(Vertex),
+    Constructor(Vertex),
     /// This deferred rule.
     Rule(RuleId),
 }
@@ -207,7 +207,7 @@ impl Held {
     fn index(&self, item: Unresolved) -> usize {
         match item {
             Unresolved::Outcome(vertex) => vertex.to_raw(),
-            Unresolved::Category(vertex) => self.vertices + vertex.to_raw(),
+            Unresolved::Constructor(vertex) => self.vertices + vertex.to_raw(),
             Unresolved::Rule(rule) => 2 * self.vertices + rule.to_raw(),
         }
     }
@@ -216,7 +216,7 @@ impl Held {
         if index < self.vertices {
             Unresolved::Outcome(Vertex::from_raw(index))
         } else if index < 2 * self.vertices {
-            Unresolved::Category(Vertex::from_raw(index - self.vertices))
+            Unresolved::Constructor(Vertex::from_raw(index - self.vertices))
         } else {
             Unresolved::Rule(RuleId::from_raw(index - 2 * self.vertices))
         }
@@ -259,7 +259,7 @@ impl Held {
 /// where the answer was withheld.
 type Looked<D> = (
     Ask<<D as crate::domain::Values>::Position>,
-    Option<Found<<D as crate::domain::Values>::Category>>,
+    Option<Found<<D as crate::domain::Values>::Constructor>>,
 );
 
 /// What the rules of the knot that is the component with this index say.
@@ -275,7 +275,7 @@ where
         origins: Vec<D::Origin>,
         refusal: D::Refusal,
     },
-    /// A vertex an answer depends on was refused, or a shared category it
+    /// A vertex an answer depends on was refused, or a shared constructor it
     /// asked for failed.
     Failed,
     Stuck(Vec<D::Origin>),
@@ -296,12 +296,12 @@ where
             );
             Unresolved::Outcome(store.named(vertex))
         }
-        Awaited::Category(vertex) => {
+        Awaited::Constructor(vertex) => {
             assert!(
                 store.shared(vertex).is_none(),
-                "the shared category a rule awaits is not known"
+                "the shared constructor a rule awaits is not known"
             );
-            Unresolved::Category(store.cell(vertex))
+            Unresolved::Constructor(store.cell(vertex))
         }
     }
 }
@@ -383,7 +383,7 @@ where
             waits.extend(keeping.into_iter().map(|(to, bond)| (from, to, bond)));
         }
         if store.cell(vertex) == vertex && store.shared(vertex).is_none() {
-            let from = Unresolved::Category(vertex);
+            let from = Unresolved::Constructor(vertex);
             present[held.index(from)] = true;
             let mut keeping = Vec::new();
             for member in store.sharers(vertex) {
@@ -525,7 +525,7 @@ where
                     Unresolved::Outcome(vertex) => {
                         store.refuse(vertex);
                     }
-                    Unresolved::Category(group) => store.close(group, Closed::Failed),
+                    Unresolved::Constructor(group) => store.close(group, Closed::Failed),
                     Unresolved::Rule(rule) => store.fail(rule),
                 }
             }
@@ -654,13 +654,13 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_and_the_category_it_would_give_wait_for_each_other_and_are_refused() {
+    fn a_rule_and_the_constructor_it_would_give_wait_for_each_other_and_are_refused() {
         // Once with the group kept under the vertex the rule records at,
         // and once with it kept under a third vertex.
         for with_third in [false, true] {
             let mut store = Store::<Toy>::new();
             let mut levels = Levels::new();
-            // The rule reads the category of what its own result goes into.
+            // The rule reads the constructor of what its own result goes into.
             let (read, result) = (store.open(0), store.open(0));
             store.relate(&Toy, result, Flow, read, 1);
             if with_third {
@@ -775,13 +775,13 @@ mod tests {
     fn a_knot_whose_rule_asks_about_another_knot_waits_for_that_one() {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
-        // The second knot: a rule and the category it would give.
+        // The second knot: a rule and the constructor it would give.
         let (other_read, other_result) = (store.open(0), store.open(0));
         store.relate(&Toy, other_result, Flow, other_read, 1);
         let roles = vec![(other_read, Kinds::NONE), (other_result, LOWER.with(CAST))];
         let other = store.defer(Choose(8), roles);
         // The first knot: its rule, asked without its first answer, asks
-        // for the category the second knot would give.
+        // for the constructor the second knot would give.
         let (read, result) = (store.open(0), store.open(0));
         store.relate(&Toy, result, Flow, read, 2);
         let roles = vec![
@@ -800,7 +800,7 @@ mod tests {
             panic!("one refusal is met for the second knot");
         };
         assert_eq!(refused.origins, [8]);
-        // The first rule then meets the category that failed, and fails
+        // The first rule then meets the constructor that failed, and fails
         // with it: no second refusal.
         solve(&mut store, &mut levels);
         assert_eq!(store.stage(rule), Stage::Failed);

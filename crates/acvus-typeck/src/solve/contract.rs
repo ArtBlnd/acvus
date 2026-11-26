@@ -215,7 +215,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let mut levels = Levels::new();
         // Two open vertices that are the same, each going to a value of
-        // another mode: their categories agree, their values do not.
+        // another mode: their constructors agree, their values do not.
         let (left, right) = (store.open(0), store.open(0));
         let exclusive = store.born(&toy, Value::Reference(Mode::Exclusive), Vec::new());
         let shared = store.born(&toy, Value::Reference(Mode::Shared), Vec::new());

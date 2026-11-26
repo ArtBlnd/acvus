@@ -4,15 +4,15 @@
 //!
 //! - A *vertex* is *open* until it is *settled*: it takes a value or is
 //!   refused. A *rule* is *deferred* until it fires or fails. A *group* is
-//!   the vertices whose shared categories are kept as one; its shared
-//!   category is unknown until it is known.
+//!   the vertices whose shared constructors are kept as one; its shared
+//!   constructor is unknown until it is known.
 //! - Something is *left* while a vertex is open, a rule is deferred, or
-//!   the shared category of a group is unknown.
+//!   the shared constructor of a group is unknown.
 //! - *Recording goes on* while a deferred rule has been woken and not yet
 //!   been asked what it does next. Recording *is at rest* when no rule has.
 //! - A *judgment* is one of four: of the rings, that their vertices are one
 //!   vertex or cannot take values; of the open vertices whose inputs have
-//!   arrived, what each becomes; of the groups to which no category can
+//!   arrived, what each becomes; of the groups to which no constructor can
 //!   come, that they have none; of the knots, that a rule of them goes on
 //!   with less or that they are refused. Each is made of everything it
 //!   applies to at once.

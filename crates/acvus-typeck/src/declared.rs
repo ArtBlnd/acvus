@@ -5,7 +5,7 @@
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
 //!   *bond* between two vertices, its *ends*, *brings* a kind set to each.
 //! - Every kind has a *nature*, declared by the domain: a *level* at which
-//!   what is of the kind is *read*, or none; whether it *shares a category*;
+//!   what is of the kind is *read*, or none; whether it *shares a constructor*;
 //!   and whether it *contracts*.
 //! - A vertex *reads* a bond at a level when a kind the bond brings to it
 //!   is read at that level or a lower one.
@@ -18,8 +18,8 @@
 //!   lower one.
 //! - `levels`: one more than the highest level at which any kind is read,
 //!   plus one for the level after all of them; 1 when no kind is read.
-//! - `some_shares`: whether some kind of a kind set shares a category.
-//! - `shares`: whether a bond brings a kind that shares a category to its
+//! - `some_shares`: whether some kind of a kind set shares a constructor.
+//! - `shares`: whether a bond brings a kind that shares a constructor to its
 //!   ends. It brings one to both or to neither.
 //! - `contracts`: whether every kind a bond brings to one end, and that is
 //!   read at a level or a lower one, contracts. It is asked of a bond the
@@ -34,10 +34,10 @@
 //!
 //! # Panics
 //!
-//! `check` panics when a kind that contracts does not share a category, or
+//! `check` panics when a kind that contracts does not share a constructor, or
 //! when being the same brings no kind to an end or brings a kind that does
 //! not contract. `shares` panics when the bond brings a kind that shares a
-//! category to one end and none to the other.
+//! constructor to one end and none to the other.
 
 use crate::domain::{Bond, Domain, End};
 use crate::structure::pending::Kinds;
@@ -70,7 +70,7 @@ where
     highest.map_or(1, |highest| highest + 2)
 }
 
-/// Whether some kind of `kinds` shares a category.
+/// Whether some kind of `kinds` shares a constructor.
 pub fn some_shares<D>(kinds: Kinds) -> bool
 where
     D: Domain,
@@ -78,7 +78,7 @@ where
     kinds.each().any(|kind| D::nature(kind).shares)
 }
 
-/// Whether `bond` brings a kind that shares a category to its ends.
+/// Whether `bond` brings a kind that shares a constructor to its ends.
 ///
 /// # Panics
 /// It brings one to one end and none to the other.
@@ -90,7 +90,7 @@ where
     let (source, target) = (at(End::Source), at(End::Target));
     assert!(
         source == target,
-        "a bond brings a kind that shares a category to both ends or to neither"
+        "a bond brings a kind that shares a constructor to both ends or to neither"
     );
     source
 }
@@ -125,7 +125,7 @@ where
 /// Checks what the solver relies on of the natures of the kinds.
 ///
 /// # Panics
-/// A kind that contracts does not share a category; or being the same
+/// A kind that contracts does not share a constructor; or being the same
 /// brings no kind to an end, or brings one that does not contract.
 pub fn check<D>()
 where
@@ -135,7 +135,7 @@ where
         let nature = D::nature(kind);
         assert!(
             !nature.contracts || nature.shares,
-            "a kind that contracts shares a category"
+            "a kind that contracts shares a constructor"
         );
     }
     for end in [End::Source, End::Target] {
@@ -191,10 +191,10 @@ mod tests {
     /// A domain that declares its kinds in the way `N` says, wrongly for `N`
     /// below 4, and answers nothing else.
     ///
-    /// - 0: kind 0 contracts and does not share a category.
+    /// - 0: kind 0 contracts and does not share a constructor.
     /// - 1: being the same brings kind 0, which does not contract.
     /// - 2: being the same brings nothing.
-    /// - 3: a relation brings kind 1, which shares a category, to its
+    /// - 3: a relation brings kind 1, which shares a constructor, to its
     ///   target alone.
     /// - 4: no kind is read.
     /// - 5: a relation brings kinds 0 and 1 to each end; kind 0 is read at
@@ -242,12 +242,12 @@ mod tests {
     impl<const N: u8> Values for Odd<N> {
         type Value = ();
         type Position = ();
-        type Category = ();
+        type Constructor = ();
         type Content = ();
         type Origin = ();
         type Refusal = ();
 
-        fn category(&self, (): &()) {}
+        fn constructor(&self, (): &()) {}
 
         fn position(&self, (): &(), (): &()) -> Option<Place<()>> {
             None
@@ -295,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a kind that contracts shares a category")]
+    #[should_panic(expected = "a kind that contracts shares a constructor")]
     fn a_kind_that_contracts_and_does_not_share_is_not_accepted() {
         check::<Odd<0>>();
     }
@@ -313,16 +313,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a kind that contracts shares a category")]
+    #[should_panic(expected = "a kind that contracts shares a constructor")]
     fn nothing_is_recorded_for_a_domain_whose_kinds_fail_the_check() {
         Store::<Odd<0>>::new();
     }
 
     #[test]
     #[should_panic(
-        expected = "a bond brings a kind that shares a category to both ends or to neither"
+        expected = "a bond brings a kind that shares a constructor to both ends or to neither"
     )]
-    fn a_bond_does_not_share_a_category_at_one_end_alone() {
+    fn a_bond_does_not_share_a_constructor_at_one_end_alone() {
         shares::<Odd<3>>(Bond::Relation(()));
     }
 }

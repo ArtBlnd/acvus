@@ -280,7 +280,7 @@ mod tests {
         store.relate(&toy, left, Flow, right, 0);
         store.relate(&toy, right, Flow, left, 1);
         store.refuse(right);
-        // Two vertices of two categories; the relations between them clash
+        // Two vertices of two constructors; the relations between them clash
         // and are dropped as they are recorded.
         let (number, pair) = (store.open(0), store.open(0));
         let a_number = store.born(&toy, Value::Number, Vec::new());

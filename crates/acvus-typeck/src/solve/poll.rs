@@ -28,13 +28,13 @@
 //! The domain was asked what the rule does next, and again after each
 //! answer that was known, until one of the following, which `poll` answers.
 //!
-//! | What the domain said, and what was the case           | What was done                             | Answer       |
-//! |-------------------------------------------------------|-------------------------------------------|--------------|
-//! | the rule was not deferred                             | nothing; the domain was not asked         | not deferred |
-//! | a question whose answer is not known yet              | the rule waits                            | waiting      |
+//! | What the domain said, and what was the case         | What was done                             | Answer       |
+//! |-----------------------------------------------------|-------------------------------------------|--------------|
+//! | the rule was not deferred                           | nothing; the domain was not asked         | not deferred |
+//! | a question whose answer is not known yet            | the rule waits                            | waiting      |
 //! | a question on the way to which a vertex was refused | the rule failed; no refusal was met       | failed       |
-//! | it fires with a list of records                       | the rule fired with them                  | fired        |
-//! | it is refused                                         | the refusal was met once; the rule failed | refused      |
+//! | it fires with a list of records                     | the rule fired with them                  | fired        |
+//! | it is refused                                       | the refusal was met once; the rule failed | refused      |
 //!
 //! 1. Whatever the rule records, it records by firing, once, with the list
 //!    the domain gave for the answers that were known.
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
         assert_eq!(store.stage(rule), Stage::Deferred);
-        assert_eq!(store.awaits(rule), Some(Awaited::Category(read)));
+        assert_eq!(store.awaits(rule), Some(Awaited::Constructor(read)));
         assert_eq!(store.bond_count(), 0);
 
         let number = store.born(&Toy, Value::Number, Vec::new());
@@ -198,7 +198,7 @@ mod tests {
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer(Choose(7), roles);
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
-        // Nothing can give what it reads a category.
+        // Nothing can give what it reads a constructor.
         assert!(absent(&mut store));
         assert_eq!(poll(&mut store, &Toy, rule), Polled::Refused);
         assert_eq!(store.stage(rule), Stage::Failed);
@@ -207,7 +207,7 @@ mod tests {
             panic!("one refusal is met");
         };
         assert_eq!(refused.origins, [7]);
-        let refusal = "there is no category to choose by".to_string();
+        let refusal = "there is no constructor to choose by".to_string();
         assert_eq!(refused.cause, Cause::Domain(refusal));
         // What waited for the rule is refused with it, without a refusal.
         assert_eq!(store.failed(recorded), LOWER.with(CAST));
@@ -302,9 +302,9 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_fails_without_a_refusal_when_the_category_it_reads_failed() {
+    fn a_rule_fails_without_a_refusal_when_the_constructor_it_reads_failed() {
         let (mut store, read, recorded) = two_open();
-        // A rule that might have given what is read a category fails.
+        // A rule that might have given what is read a constructor fails.
         let lost = store.defer(Idle(1), vec![(read, LOWER)]);
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer(Choose(7), roles);

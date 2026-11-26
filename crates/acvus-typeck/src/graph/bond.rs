@@ -11,10 +11,10 @@
 //!   recorded with an *origin*.
 //! - A bond *brings* to each of its ends the kinds the domain gives for it
 //!   and that end. Every kind has a *nature*, declared by the domain: a
-//!   level at which it is read, or none; whether it shares a category; and
+//!   level at which it is read, or none; whether it shares a constructor; and
 //!   whether it contracts.
-//! - A bond *shares a category* when it brings to its ends a kind that
-//!   does. The ends of such a bond must have one category; they *clash* when
+//! - A bond *shares a constructor* when it brings to its ends a kind that
+//!   does. The ends of such a bond must have one constructor; they *clash* when
 //!   they are known to have two.
 //! - A bond *asks nothing of* a vertex that is both its ends when every
 //!   kind it brings to either end, and that is read at some level,
@@ -40,14 +40,14 @@
 //!
 //! The first line that applies decides.
 //!
-//! | The ends                                   | Life        |
-//! |--------------------------------------------|-------------|
-//! | clashed when the bond was recorded         | dropped     |
+//! | The ends                                 | Life        |
+//! |------------------------------------------|-------------|
+//! | clashed when the bond was recorded       | dropped     |
 //! | are one vertex, of which it asks nothing | dropped     |
-//! | one of them was refused                    | dropped     |
-//! | both have taken values                     | handed down |
-//! | exactly one has taken a value              | holding     |
-//! | both are open                              | recorded    |
+//! | one of them was refused                  | dropped     |
+//! | both have taken values                   | handed down |
+//! | exactly one has taken a value            | holding     |
+//! | both are open                            | recorded    |
 //!
 //! In the last four lines the two ends may be one vertex.
 //!
@@ -63,8 +63,8 @@
 //!    value, with the kinds the bond brings to that end. No other hold is
 //!    placed for a bond, and the hold of a bond is released when the bond
 //!    leaves holding.
-//! 5. For every bond that shares a category, the two ends were told to have
-//!    one category when it was recorded. A bond whose ends clashed then is
+//! 5. For every bond that shares a constructor, the two ends were told to have
+//!    one constructor when it was recorded. A bond whose ends clashed then is
 //!    dropped, and the refusal of the clash was met once.
 //! 6. A bond whose ends are one vertex, and that asks something of it,
 //!    is not dropped for that: the vertex goes on reading a bond whose
@@ -74,7 +74,7 @@
 //!
 //! # Panics
 //!
-//! A bond is recorded that brings a kind that shares a category to one of
+//! A bond is recorded that brings a kind that shares a constructor to one of
 //! its ends and none to the other.
 //!
 //! Statements 3 and 4 are checked by a test that applies random operations
@@ -470,11 +470,13 @@ mod tests {
                     if sample.one_in(4) {
                         store.refuse(vertex);
                     } else {
-                        // A value of the shared category, where that is known.
+                        // A value of the shared constructor, where that is known.
                         let fitting: Vec<Value> = VALUES
                             .into_iter()
                             .filter(|value| match store.shared(vertex) {
-                                Some(Shared::Has(category)) => toy.category(value) == *category,
+                                Some(Shared::Has(constructor)) => {
+                                    toy.constructor(value) == *constructor
+                                }
                                 _ => true,
                             })
                             .collect();
@@ -557,7 +559,7 @@ mod tests {
                     } else {
                         let path = if sample.one_in(2) { vec![] } else { vec![0u8] };
                         let fact = if sample.one_in(2) {
-                            Fact::SharedCategory
+                            Fact::SharedConstructor
                         } else {
                             Fact::Outcome
                         };

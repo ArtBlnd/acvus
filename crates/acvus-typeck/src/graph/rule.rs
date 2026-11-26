@@ -14,7 +14,7 @@
 //! - For every vertex there is a kind set of what *failed rules would have
 //!   brought* to it.
 //! - A deferred rule *awaits* at most one thing: the outcome of a vertex,
-//!   or the shared category of a vertex. It is what the question the rule
+//!   or the shared constructor of a vertex. It is what the question the rule
 //!   last asked, and was not answered, stopped at.
 //!
 //! # Operations
@@ -67,8 +67,8 @@ pub enum Stage {
 pub enum Awaited {
     /// The outcome of this vertex.
     Outcome(Vertex),
-    /// The shared category of this vertex.
-    Category(Vertex),
+    /// The shared constructor of this vertex.
+    Constructor(Vertex),
 }
 
 #[derive(Clone, Copy)]
@@ -113,7 +113,12 @@ where
     ///
     /// # Panics
     /// `rule` was answered `ask` before.
-    pub(super) fn note(&mut self, rule: RuleId, ask: Ask<D::Position>, found: Found<D::Category>) {
+    pub(super) fn note(
+        &mut self,
+        rule: RuleId,
+        ask: Ask<D::Position>,
+        found: Found<D::Constructor>,
+    ) {
         let answered = &mut self.rules[rule].answered;
         assert!(
             answered.iter().all(|(asked, _)| *asked != ask),

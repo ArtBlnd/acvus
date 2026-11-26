@@ -10,7 +10,7 @@
 //!   one, with those who wait for it.
 //! - Two vertices are *one vertex* in a record when that record keeps
 //!   what it has for both under one key.
-//! - The *shared category* of a vertex is, once known, either a category
+//! - The *shared constructor* of a vertex is, once known, either a constructor
 //!   or that there is none.
 //!
 //! # Operation
@@ -36,9 +36,9 @@
 //! # Panics
 //!
 //! Either vertex is settled. Or the two neither keep their shared
-//! categories as one nor have the same known shared category: vertices are
+//! constructors as one nor have the same known shared constructor: vertices are
 //! joined because a bond says they are the same or must be, and such a bond
-//! told them to have one category when it was recorded.
+//! told them to have one constructor when it was recorded.
 
 use crate::domain::Domain;
 use crate::graph::store::{BondId, Store, Vertex};
@@ -54,7 +54,7 @@ where
     /// were one vertex already.
     ///
     /// # Panics
-    /// Either is settled, or their shared categories are neither kept as one
+    /// Either is settled, or their shared constructors are neither kept as one
     /// nor known to be the same.
     pub fn join(&mut self, left: Vertex, right: Vertex) -> Option<Vertex> {
         for vertex in [left, right] {
@@ -70,7 +70,7 @@ where
         );
         assert!(
             as_one || same_known,
-            "vertices that are joined were told to have one category"
+            "vertices that are joined were told to have one constructor"
         );
 
         let Union { kept, absorbed } = self.blocks.unite(left, right)?;
