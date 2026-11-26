@@ -43,7 +43,7 @@
 //!
 //! # Operation
 //!
-//! `stuck` is called when nothing can go on. It deals with every knot there
+//! `resolve_knots` is called when nothing can go on. It deals with every knot there
 //! is.
 //!
 //! # What is done with a knot
@@ -64,7 +64,7 @@
 //! relations through which items of the knot wait for items of the knot, and
 //! those the stuck rules gave.
 //!
-//! `stuck` answers whether it changed anything. Where asking a rule made a
+//! `resolve_knots` answers whether it changed anything. Where asking a rule made a
 //! part that was not there, it stops at once and answers that it did:
 //! something can go on.
 //!
@@ -102,7 +102,7 @@
 //!
 //! # Panics
 //!
-//! `stuck` is called while something can go on: an undecided vertex, a class
+//! `resolve_knots` is called while something can go on: an undecided vertex, a class
 //! or a deferred rule waits for nothing, a rule is firing, or what a rule
 //! awaits is known. Or the domain says a rule is stuck from which no answer
 //! was withheld, or has a rule ask a question twice.
@@ -113,7 +113,7 @@ use crate::graph::ask::{Found, Probed};
 use crate::graph::rule::{Awaited, Stage};
 use crate::graph::share::Closed;
 use crate::graph::store::{Cause, Life, RelationId, RuleId, Store, Vertex};
-use crate::solve::ready::{Levels, reads};
+use crate::solve::ready::{Levels, relations_read};
 use crate::structure::components::{Arrow, Marks, components};
 use crate::structure::pending::{Kinds, Table};
 use acvus_utils::LocalIdOps;
@@ -148,7 +148,7 @@ where
         .fold(Kinds::NONE, |kinds, kind| kinds.with(Kinds::only(kind)))
 }
 
-/// What keeps kinds pending, laid out by vertex as it was when `stuck`
+/// What keeps kinds pending, laid out by vertex as it was when `resolve_knots`
 /// was called.
 struct Held {
     vertices: usize,
@@ -355,7 +355,7 @@ where
 ///
 /// # Panics
 /// Something can go on.
-pub fn stuck<D>(store: &mut Store<D>, domain: &D, levels: &Levels) -> bool
+pub fn resolve_knots<D>(store: &mut Store<D>, domain: &D, levels: &Levels) -> bool
 where
     D: Domain,
 {
@@ -371,7 +371,7 @@ where
             let from = Unresolved::Decision(vertex);
             present[held.index(from)] = true;
             let level = levels.at(vertex);
-            for read in reads(store, vertex, level) {
+            for read in relations_read(store, vertex, level) {
                 let live = store.life(read.relation) != Life::Dropped;
                 if live && store.decision(read.other).is_none() {
                     waits.push((from, Unresolved::Decision(read.other), Some(read.relation)));
@@ -544,15 +544,15 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::stuck;
+    use super::resolve_knots;
     use crate::graph::rule::Stage;
     use crate::graph::store::{Cause, Decision, Life, Shared, Store, Vertex, Waiter};
     use crate::graph::toy::{CAST, Cast, Choose, First, Flow, LOWER, Pick, Toy, UPPER, Value};
-    use crate::solve::absent::absent;
+    use crate::solve::classes::close_classes;
     use crate::solve::judge::judge_and_record_vertex;
-    use crate::solve::poll::{Polled, poll};
+    use crate::solve::poll::{Polled, poll_rule};
     use crate::solve::ready::Levels;
-    use crate::solve::shape::shape;
+    use crate::solve::rings::resolve_rings;
     use crate::structure::pending::Kinds;
     use acvus_utils::LocalIdOps;
 
@@ -564,7 +564,7 @@ mod tests {
                 let Waiter::Rule(rule) = waiter else {
                     panic!("only rules are woken");
                 };
-                let polled = poll(store, &Toy, rule);
+                let polled = poll_rule(store, &Toy, rule);
                 changed |= !matches!(polled, Polled::NotDeferred | Polled::Waiting);
             }
             for relation in store.take_sames() {
@@ -574,7 +574,7 @@ mod tests {
                     changed |= store.merge_vertices(left, right).is_some();
                 }
             }
-            changed |= shape(store, levels);
+            changed |= resolve_rings(store, levels);
             for index in 0..store.vertex_count() {
                 let vertex = Vertex::from_raw(index);
                 if store.named(vertex) == vertex && store.decision(vertex).is_none() {
@@ -583,7 +583,7 @@ mod tests {
                     changed |= store.decision(vertex).is_none() && levels.at(vertex) != before;
                 }
             }
-            changed |= absent(store);
+            changed |= close_classes(store);
             if !changed {
                 return;
             }
@@ -594,7 +594,7 @@ mod tests {
     fn solve(store: &mut Store<Toy>, levels: &mut Levels) {
         loop {
             go_on(store, levels);
-            if !stuck(store, &Toy, levels) {
+            if !resolve_knots(store, &Toy, levels) {
                 return;
             }
         }
@@ -615,7 +615,7 @@ mod tests {
         let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, open, 0);
         go_on(&mut store, &mut levels);
-        assert!(!stuck(&mut store, &Toy, &levels));
+        assert!(!resolve_knots(&mut store, &Toy, &levels));
         assert_eq!(taken(&store, open), Some(Value::Number));
     }
 
@@ -627,7 +627,7 @@ mod tests {
         store.relate(&Toy, vertex, Cast, vertex, 4);
         go_on(&mut store, &mut levels);
         assert_eq!(store.decision(vertex), None);
-        assert!(stuck(&mut store, &Toy, &levels));
+        assert!(resolve_knots(&mut store, &Toy, &levels));
         assert_eq!(store.decision(vertex), Some(Decision::Refused));
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(refused.origins, [4]);
         assert_eq!(refused.cause, Cause::Deadlock);
         go_on(&mut store, &mut levels);
-        assert!(!stuck(&mut store, &Toy, &levels));
+        assert!(!resolve_knots(&mut store, &Toy, &levels));
     }
 
     #[test]
@@ -737,7 +737,7 @@ mod tests {
         go_on(&mut store, &mut levels);
         assert_eq!(store.stage(rule), Stage::Deferred);
         // The third operand is a number: one way is left.
-        assert!(stuck(&mut store, &Toy, &levels));
+        assert!(resolve_knots(&mut store, &Toy, &levels));
         assert_eq!(store.stage(rule), Stage::Done);
         solve(&mut store, &mut levels);
         assert_eq!(taken(&store, result), Some(Value::Number));
@@ -804,7 +804,7 @@ mod tests {
         let rule = store.defer_rule(Pick(7), roles);
         go_on(&mut store, &mut levels);
         // Only the second knot is dealt with: the first waits for it.
-        assert!(stuck(&mut store, &Toy, &levels));
+        assert!(resolve_knots(&mut store, &Toy, &levels));
         assert_eq!(store.stage(other), Stage::Failed);
         assert_eq!(store.stage(rule), Stage::Deferred);
         let met = store.take_refusals();
@@ -828,7 +828,7 @@ mod tests {
         let mut store = Store::<Toy>::new();
         let levels = Levels::new();
         store.add_vertex(0);
-        stuck(&mut store, &Toy, &levels);
+        resolve_knots(&mut store, &Toy, &levels);
     }
 
     #[test]
@@ -840,6 +840,6 @@ mod tests {
         store.relate(&Toy, vertex, Cast, vertex, 0);
         go_on(&mut store, &mut levels);
         store.defer_rule(Choose(7), vec![(vertex, Kinds::NONE)]);
-        stuck(&mut store, &Toy, &levels);
+        resolve_knots(&mut store, &Toy, &levels);
     }
 }

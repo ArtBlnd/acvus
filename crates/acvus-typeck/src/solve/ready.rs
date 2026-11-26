@@ -16,13 +16,13 @@
 //!
 //! # Operations
 //!
-//! - `reads` lists the relations a vertex reads at a level or a lower one,
+//! - `relations_read` lists the relations a vertex reads at a level or a lower one,
 //!   each with the end the vertex is at and the vertex at the other
 //!   end. It leaves out a dropped relation whose two ends are that one vertex.
-//! - `ready` says, of an undecided vertex and a level, one of three things.
+//! - `readiness` says, of an undecided vertex and a level, one of three things.
 //! - `Levels` keeps the level every vertex is at.
 //!
-//! # What `ready` says
+//! # What `readiness` says
 //!
 //! The first line that applies decides. "Below" means at the level asked
 //! about or a lower one.
@@ -47,8 +47,8 @@
 //!
 //! # What holds
 //!
-//! 1. `reads` and `ready` change nothing.
-//! 2. When `ready` answers anything but "not yet", every relation the vertex
+//! 1. `relations_read` and `readiness` change nothing.
+//! 2. When `readiness` answers anything but "not yet", every relation the vertex
 //!    reads below has a decided vertex at its other end or was dropped,
 //!    and nothing of a kind read below may still be brought to the vertex.
 //! 3. A level kept by `Levels` changes only when it is set.
@@ -69,7 +69,7 @@ pub struct Read {
 
 /// The relations `vertex` reads at `level` or a lower one, but for a dropped
 /// relation whose two ends are `vertex`.
-pub fn reads<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Vec<Read>
+pub fn relations_read<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Vec<Read>
 where
     D: Domain,
 {
@@ -112,7 +112,7 @@ where
 }
 
 /// What is the case of the undecided vertex `vertex` at `level`.
-pub fn ready<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Ready<'_, D>
+pub fn readiness<D>(store: &Store<D>, vertex: Vertex, level: usize) -> Ready<'_, D>
 where
     D: Domain,
 {
@@ -126,7 +126,7 @@ where
         relation,
         end,
         other,
-    } in reads(store, vertex, level)
+    } in relations_read(store, vertex, level)
     {
         let recorded = store.relation(relation);
         let label: Relation<D::Label> = recorded.relation;

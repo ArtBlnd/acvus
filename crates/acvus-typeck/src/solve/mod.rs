@@ -9,10 +9,10 @@
 //! of the modules that record. Each module keeps the statements listed at
 //! its top true, and states them in terms it defines there.
 
-pub mod absent;
+pub mod classes;
 pub mod judge;
+pub mod knots;
 pub mod poll;
 pub mod ready;
+pub mod rings;
 pub mod run;
-pub mod shape;
-pub mod stuck;

@@ -25,10 +25,10 @@
 //!
 //! # Operation
 //!
-//! `shape` looks at every ring there is and does to each what its arrows
+//! `resolve_rings` looks at every ring there is and does to each what its arrows
 //! say.
 //!
-//! # What holds when `shape` returns
+//! # What holds when `resolve_rings` returns
 //!
 //! For each ring there was when it was called:
 //!
@@ -40,7 +40,7 @@
 //!    at level 0.
 //! 3. Otherwise nothing is done to it.
 //!
-//! Nothing else is changed, and the domain is asked nothing. `shape`
+//! Nothing else is changed, and the domain is asked nothing. `resolve_rings`
 //! answers whether it changed anything.
 //!
 //! # Why a ring of the first kind is refused at once
@@ -57,7 +57,7 @@
 use crate::declared;
 use crate::domain::Domain;
 use crate::graph::store::{Cause, Decision, Life, RelationId, Store, Vertex};
-use crate::solve::ready::{Levels, reads};
+use crate::solve::ready::{Levels, relations_read};
 use crate::structure::components::{Arrow, Marks, components};
 use acvus_utils::LocalIdOps;
 
@@ -70,7 +70,7 @@ const HOLDS: u8 = 2;
 
 /// Looks at every ring and does to each what its arrows say. Answers whether
 /// it changed anything.
-pub fn shape<D>(store: &mut Store<D>, levels: &mut Levels) -> bool
+pub fn resolve_rings<D>(store: &mut Store<D>, levels: &mut Levels) -> bool
 where
     D: Domain,
 {
@@ -97,7 +97,7 @@ where
             }
             None => {
                 let level = levels.at(vertex);
-                for read in reads(store, vertex, level) {
+                for read in relations_read(store, vertex, level) {
                     // A relation an end of which was refused is dropped.
                     if store.life(read.relation) == Life::Dropped {
                         continue;
@@ -166,7 +166,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::shape;
+    use super::resolve_rings;
     use crate::graph::store::{Cause, Decision, Store};
     use crate::graph::toy::{Cast, Flow, Toy, Value};
     use crate::solve::judge::judge_and_record_vertex;
@@ -181,7 +181,7 @@ mod tests {
         let (left, right) = (store.add_vertex(1), store.add_vertex(2));
         store.relate(&toy, left, Flow, right, 0);
         store.relate(&toy, right, Flow, left, 1);
-        assert!(shape(&mut store, &mut levels));
+        assert!(resolve_rings(&mut store, &mut levels));
         assert_eq!(store.named(left), store.named(right));
         let State::Open(contents) = store.state(left) else {
             panic!("two undecided vertices are one undecided vertex");
@@ -190,7 +190,7 @@ mod tests {
         contents.sort_unstable();
         assert_eq!(contents, [1, 2]);
         // Nothing is a ring any more.
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
         assert!(store.take_refusals().is_empty());
     }
 
@@ -204,7 +204,7 @@ mod tests {
         store.relate(&toy, lower, Flow, upper, 0);
         store.relate(&toy, number, Flow, upper, 1);
         // The upper vertex reads the lower one, the lower reads nothing yet.
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
         // With nothing going in, the lower vertex goes on to read where it goes.
         assert!(!judge_and_record_vertex(
             &mut store,
@@ -213,7 +213,7 @@ mod tests {
             lower
         ));
         assert_eq!(levels.at(lower), 1);
-        assert!(shape(&mut store, &mut levels));
+        assert!(resolve_rings(&mut store, &mut levels));
         assert_eq!(store.named(lower), store.named(upper));
         assert_eq!(levels.at(store.named(lower)), 0);
         assert!(judge_and_record_vertex(
@@ -240,7 +240,7 @@ mod tests {
         // A vertex that goes into the ring and is not of it.
         let outside = store.add_vertex(0);
         store.relate(&toy, outside, Flow, vertex, 9);
-        assert!(shape(&mut store, &mut levels));
+        assert!(resolve_rings(&mut store, &mut levels));
         assert_eq!(store.decision(outside), None);
         assert_eq!(store.decision(vertex), Some(Decision::Refused));
         assert_eq!(store.decision(part), Some(Decision::Refused));
@@ -252,7 +252,7 @@ mod tests {
         origins.sort_unstable();
         assert_eq!(origins, [1, 2]);
         assert_eq!(refused.cause, Cause::Endless);
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod tests {
         let (vertex, cast) = (store.add_vertex(0), store.add_vertex(0));
         store.relate(&toy, vertex, Cast, cast, 0);
         store.relate(&toy, cast, Flow, vertex, 1);
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
         assert_ne!(store.named(vertex), store.named(cast));
         assert_eq!(store.decision(vertex), None);
         assert!(store.take_refusals().is_empty());
@@ -278,7 +278,7 @@ mod tests {
         let pair = store.add_valued_vertex(&toy, Value::Pair, vec![(0, lower)]);
         store.relate(&toy, lower, Flow, upper, 0);
         store.relate(&toy, pair, Flow, upper, 1);
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
         assert_ne!(store.named(lower), store.named(upper));
     }
 
@@ -302,7 +302,7 @@ mod tests {
         store.relate(&toy, number, Flow, pair, 4);
         store.relate(&toy, pair, Flow, number, 5);
         assert_eq!(store.take_refusals().len(), 2);
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
         assert_eq!(store.decision(left), None);
         assert_ne!(store.named(number), store.named(pair));
     }
@@ -314,7 +314,7 @@ mod tests {
         let mut levels = Levels::new();
         let vertex = store.add_vertex(0);
         store.relate(&toy, vertex, Cast, vertex, 0);
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
         assert_eq!(store.decision(vertex), None);
         assert!(store.take_refusals().is_empty());
     }
@@ -326,8 +326,8 @@ mod tests {
         let mut levels = Levels::new();
         let (left, right) = (store.add_vertex(1), store.add_vertex(2));
         store.relate_same(&toy, left, right, 0);
-        assert!(shape(&mut store, &mut levels));
+        assert!(resolve_rings(&mut store, &mut levels));
         assert_eq!(store.named(left), store.named(right));
-        assert!(!shape(&mut store, &mut levels));
+        assert!(!resolve_rings(&mut store, &mut levels));
     }
 }

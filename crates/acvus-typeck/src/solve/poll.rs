@@ -21,12 +21,12 @@
 //!
 //! # Operation
 //!
-//! `poll` takes one rule as far as it goes.
+//! `poll_rule` takes one rule as far as it goes.
 //!
-//! # What holds when `poll` returns
+//! # What holds when `poll_rule` returns
 //!
 //! The domain was asked what the rule does next, and again after each
-//! answer that was known, until one of the following, which `poll` answers.
+//! answer that was known, until one of the following, which `poll_rule` answers.
 //!
 //! | What the domain said, and what was the case         | What was done                             | Answer       |
 //! |-----------------------------------------------------|-------------------------------------------|--------------|
@@ -38,7 +38,7 @@
 //!
 //! 1. Whatever the rule records, it records by firing, once, with the list
 //!    the domain gave for the answers that were known.
-//! 2. A rule that is deferred when `poll` returns waits.
+//! 2. A rule that is deferred when `poll_rule` returns waits.
 //! 3. Nothing is changed but what the table says, the answers noted for the
 //!    rule, and the parts made on the way to them.
 //!
@@ -70,7 +70,7 @@ use crate::graph::ask::Asked;
 use crate::graph::rule::Stage;
 use crate::graph::store::{Cause, RuleId, Store};
 
-/// How far `poll` took a rule.
+/// How far `poll_rule` took a rule.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Polled {
     NotDeferred,
@@ -81,7 +81,7 @@ pub enum Polled {
 }
 
 /// Takes `rule` as far as what is known lets it go.
-pub fn poll<D>(store: &mut Store<D>, domain: &D, rule: RuleId) -> Polled
+pub fn poll_rule<D>(store: &mut Store<D>, domain: &D, rule: RuleId) -> Polled
 where
     D: Domain,
 {
@@ -115,13 +115,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Polled, poll};
+    use super::{Polled, poll_rule};
     use crate::graph::rule::{Awaited, Stage};
     use crate::graph::store::{Cause, Decision, RelationId, RuleId, Store, Vertex, Waiter};
     use crate::graph::toy::{
         CAST, Choose, First, Flow, Idle, LOWER, Mirror, Mode, Toy, UPPER, Value,
     };
-    use crate::solve::absent::absent;
+    use crate::solve::classes::close_classes;
     use crate::solve::judge::judge_and_record_vertex;
     use crate::solve::ready::Levels;
     use crate::structure::pending::Kinds;
@@ -147,10 +147,10 @@ mod tests {
     fn a_rule_that_asks_nothing_fires_when_it_is_polled_and_is_then_left_alone() {
         let (mut store, _, recorded) = two_open();
         let rule = store.defer_rule(Idle(1), vec![(recorded, LOWER)]);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.pending(recorded), Kinds::NONE);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::NotDeferred);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::NotDeferred);
     }
 
     #[test]
@@ -159,8 +159,8 @@ mod tests {
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer_rule(Choose(7), roles);
         store.take_woken();
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
         assert_eq!(store.stage(rule), Stage::Deferred);
         assert_eq!(store.awaits(rule), Some(Awaited::Constructor(read)));
         assert_eq!(store.relation_count(), 0);
@@ -168,7 +168,7 @@ mod tests {
         let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
         store.relate(&Toy, number, Flow, read, 0);
         assert!(store.take_woken().contains(&Waiter::Rule(rule)));
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.stage(rule), Stage::Done);
         assert_eq!(store.awaits(rule), None);
         // A new number goes to where the rule records, with its origin.
@@ -192,7 +192,7 @@ mod tests {
         let rule = store.defer_rule(Choose(7), roles);
         let pair = store.add_valued_vertex(&Toy, Value::Pair, Vec::new());
         store.relate(&Toy, pair, Flow, read, 0);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         // What it read goes, as a cast, to where it records.
         assert_eq!(store.ends(RelationId::from_raw(1)), (read, recorded));
     }
@@ -202,10 +202,10 @@ mod tests {
         let (mut store, read, recorded) = two_open();
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer_rule(Choose(7), roles);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
         // Nothing can give what it reads a constructor.
-        assert!(absent(&mut store));
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Refused);
+        assert!(close_classes(&mut store));
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Refused);
         assert_eq!(store.stage(rule), Stage::Failed);
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
@@ -225,16 +225,16 @@ mod tests {
         ));
         assert_eq!(store.decision(recorded), Some(Decision::Refused));
         assert!(store.take_refusals().is_empty());
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::NotDeferred);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::NotDeferred);
     }
 
     #[test]
     fn a_rule_fails_without_a_refusal_when_what_it_reads_was_refused() {
         let (mut store, read, recorded) = two_open();
         let rule = store.defer_rule(First(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
         store.record_refused(read);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Failed);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Failed);
         assert_eq!(store.stage(rule), Stage::Failed);
         assert!(store.take_refusals().is_empty());
         assert_eq!(store.failed(recorded), LOWER);
@@ -248,7 +248,7 @@ mod tests {
         let pair = store.add_valued_vertex(&Toy, Value::Pair, vec![(0, part)]);
         let recorded = store.add_vertex(0);
         let rule = store.defer_rule(First(7), vec![(pair, UPPER), (recorded, LOWER)]);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         assert_eq!(store.ends(RelationId::from_raw(0)), (part, recorded));
     }
 
@@ -258,7 +258,7 @@ mod tests {
         let unit = store.add_valued_vertex(&Toy, Value::Unit, Vec::new());
         let recorded = store.add_vertex(0);
         let rule = store.defer_rule(First(7), vec![(unit, Kinds::NONE), (recorded, LOWER)]);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Refused);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Refused);
         let met = store.take_refusals();
         let [refused] = met.as_slice() else {
             panic!("one refusal is met");
@@ -275,9 +275,9 @@ mod tests {
         let (mut store, read, recorded) = two_open();
         let mut levels = Levels::new();
         let rule = store.defer_rule(Mirror(7), vec![(read, Kinds::NONE), (recorded, LOWER)]);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
         store.record_value(&Toy, read, Value::Reference(Mode::Shared));
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Fired);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Fired);
         // The value it read goes, written anew, to where it records.
         assert!(judge_and_record_vertex(
             &mut store,
@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(store.rule_count(), 2);
         let further = RuleId::from_raw(1);
         assert_eq!(*store.handed_over(further), Mirror(7));
-        assert_eq!(poll(&mut store, &Toy, further), Polled::Waiting);
+        assert_eq!(poll_rule(&mut store, &Toy, further), Polled::Waiting);
         let below_read = store.part(&Toy, read, 0).expect("a reference has a part");
         let below_recorded = store
             .part(&Toy, recorded, 0)
@@ -306,7 +306,7 @@ mod tests {
             below_recorded
         ));
         store.record_value(&Toy, below_read, Value::Number);
-        assert_eq!(poll(&mut store, &Toy, further), Polled::Fired);
+        assert_eq!(poll_rule(&mut store, &Toy, further), Polled::Fired);
         // A number has no part: no rule was deferred for one.
         assert_eq!(store.rule_count(), 2);
         // The new part the first rule made takes the number, and the part
@@ -338,10 +338,10 @@ mod tests {
         let lost = store.defer_rule(Idle(1), vec![(read, LOWER)]);
         let roles = vec![(read, Kinds::NONE), (recorded, LOWER.with(CAST))];
         let rule = store.defer_rule(Choose(7), roles);
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Waiting);
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Waiting);
         store.fail_rule(lost);
-        assert!(absent(&mut store));
-        assert_eq!(poll(&mut store, &Toy, rule), Polled::Failed);
+        assert!(close_classes(&mut store));
+        assert_eq!(poll_rule(&mut store, &Toy, rule), Polled::Failed);
         assert_eq!(store.stage(rule), Stage::Failed);
         assert!(store.take_refusals().is_empty());
     }

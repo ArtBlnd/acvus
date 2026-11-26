@@ -57,7 +57,7 @@
 use crate::declared::levels as level_count;
 use crate::domain::{Domain, Last, Verdict};
 use crate::graph::store::{Cause, Store, Vertex};
-use crate::solve::ready::{Levels, Ready, ready};
+use crate::solve::ready::{Levels, Ready, readiness};
 use crate::structure::states::State;
 
 /// The decision judged for an undecided vertex, before it is recorded.
@@ -88,7 +88,7 @@ where
     let vertex = store.named(vertex);
     loop {
         let level = levels.at(vertex);
-        match ready(store, vertex, level) {
+        match readiness(store, vertex, level) {
             Ready::NotYet => return None,
             Ready::Absorbed => return Some(Judged::Refused(None)),
             Ready::Inputs { inputs, origins } => {

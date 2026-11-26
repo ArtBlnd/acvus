@@ -63,12 +63,12 @@
 use crate::domain::Domain;
 use crate::graph::rule::Stage;
 use crate::graph::store::{RuleId, Store, Vertex, Waiter};
-use crate::solve::absent::absent;
+use crate::solve::classes::close_classes;
 use crate::solve::judge::{judge_vertex, record_judged};
-use crate::solve::poll::{Polled, poll};
+use crate::solve::knots::resolve_knots;
+use crate::solve::poll::{Polled, poll_rule};
 use crate::solve::ready::Levels;
-use crate::solve::shape::shape;
-use crate::solve::stuck::stuck;
+use crate::solve::rings::resolve_rings;
 use acvus_utils::LocalIdOps;
 
 /// How `run` ended.
@@ -97,7 +97,7 @@ impl Order for AsListed {
 
 /// Asks every rule that was woken what it does next. Answers whether a rule
 /// fired, failed or was refused: whether recording went on.
-fn record<D, O>(store: &mut Store<D>, domain: &D, order: &mut O) -> bool
+fn poll_woken_rules<D, O>(store: &mut Store<D>, domain: &D, order: &mut O) -> bool
 where
     D: Domain,
     O: Order,
@@ -113,7 +113,7 @@ where
     order.arrange(&mut woken);
     let mut went_on = false;
     for rule in woken {
-        let polled = poll(store, domain, rule);
+        let polled = poll_rule(store, domain, rule);
         went_on |= matches!(polled, Polled::Fired | Polled::Failed | Polled::Refused);
     }
     went_on
@@ -157,7 +157,7 @@ where
 }
 
 /// Whether anything is left.
-fn left<D>(store: &Store<D>) -> bool
+fn anything_left<D>(store: &Store<D>) -> bool
 where
     D: Domain,
 {
@@ -194,13 +194,16 @@ where
     O: Order,
 {
     for _ in 0..rounds {
-        let went_on = record(store, domain, order)
-            || shape(store, levels)
+        let went_on = poll_woken_rules(store, domain, order)
+            || resolve_rings(store, levels)
             || decide_ready_vertices(store, domain, levels, order)
-            || absent(store)
-            || stuck(store, domain, levels);
+            || close_classes(store)
+            || resolve_knots(store, domain, levels);
         if !went_on {
-            assert!(!left(store), "a round that changes nothing leaves nothing");
+            assert!(
+                !anything_left(store),
+                "a round that changes nothing leaves nothing"
+            );
             return Ran::Finished;
         }
     }
