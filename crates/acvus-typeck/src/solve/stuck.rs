@@ -11,9 +11,11 @@
 //! - A *rule* is *deferred* until it fires or fails. A deferred rule that
 //!   asked a question whose answer was not known *awaits* the outcome of a
 //!   variable, or the shared category of a group.
-//! - A *thing* is an open variable, a group whose shared category is
-//!   unknown, or a deferred rule.
-//! - One thing *waits for* another in these cases, and in no other.
+//! - An *unresolved item* is one of three: the outcome of an open variable;
+//!   the shared category of a group, while it is unknown; a deferred rule.
+//!   Below, an *item* is an unresolved item, and an item is said to be the
+//!   variable, the group or the rule it is of.
+//! - One item *waits for* another in these cases, and in no other.
 //!   - An open variable waits for the open variable at the other end of a
 //!     bond it reads at its level or a lower one and that was not dropped.
 //!   - An open variable waits for whatever keeps pending at it a kind it
@@ -31,10 +33,10 @@
 //! - *Nothing can go on* when no open variable can be settled, no two
 //!   variables are to be made one, no group can be closed, and no deferred
 //!   rule has an answer it has not been given.
-//! - A *knot* is a set of things each of which waits, directly or through
-//!   others, for each of the others, to which no thing can be added with
-//!   that still true, in which some thing waits for a thing of the set, and
-//!   no thing of which waits for a thing outside it.
+//! - A *knot* is a set of items each of which waits, directly or through
+//!   others, for each of the others, to which no item can be added with
+//!   that still true, in which some item waits for a item of the set, and
+//!   no item of which waits for a item outside it.
 //! - An answer is *withheld* from a rule when the rule is asked what it does
 //!   next and told, of a question, that its answer is not known and will
 //!   not be before it or a rule of its knot fires or fails.
@@ -50,7 +52,7 @@
 //! was given and with every further question it asks answered where the
 //! answer is known and withheld where what the answer waits for is in the
 //! knot. A rule that asks a question whose answer is unknown and waits for
-//! a thing outside the knot waits for that thing as well: the knots are
+//! a item outside the knot waits for that item as well: the knots are
 //! found again with that, and nothing is done yet.
 //!
 //! | What the rules of the knot say                     | What is done                               |
@@ -58,8 +60,8 @@
 //! | some fire, are refused, or meet what failed        | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left |
 //! | all are stuck, or there is no rule                 | one refusal is met; every open variable of the knot is refused, every rule fails, and every group is closed as failed |
 //!
-//! The refusal names no thing of the domain. Its origins are those of the
-//! bonds through which things of the knot wait for things of the knot, and
+//! The refusal carries nothing of the domain's. Its origins are those of the
+//! bonds through which items of the knot wait for items of the knot, and
 //! those the stuck rules gave.
 //!
 //! `stuck` answers whether it changed anything. Where asking a rule made a
@@ -68,35 +70,35 @@
 //!
 //! # Why a knot cannot come undone by itself
 //!
-//! A thing stops waiting for another only when that other goes on: a
+//! A item stops waiting for another only when that other goes on: a
 //! variable is settled, a group gets its shared category, a rule fires or
-//! fails. Nothing done elsewhere takes such a wait away. Each thing of a
-//! knot waits for a thing of the knot, so none of them goes on first, and
+//! fails. Nothing done elsewhere takes such a wait away. Each item of a
+//! knot waits for a item of the knot, so none of them goes on first, and
 //! so none ever does, unless a rule of the knot fires or fails without the
 //! answer it awaits. That is the only way out, and it is the one tried.
 //!
 //! # Why an answer that is withheld is withheld truly
 //!
-//! The answer waits for a thing of the knot. By the above that thing goes
-//! on only after a rule of the knot fires or fails. Since no thing of the
-//! knot waits for a thing outside it, nothing outside changes that.
+//! The answer waits for a item of the knot. By the above that item goes
+//! on only after a rule of the knot fires or fails. Since no item of the
+//! knot waits for a item outside it, nothing outside changes that.
 //!
 //! # Why the order does not matter
 //!
 //! When nothing can go on, what is recorded is the same whatever order was
 //! taken to get there. The knots, the answers withheld and what the rules
-//! say follow from what is recorded. Two knots share no thing and neither
+//! say follow from what is recorded. Two knots share no item and neither
 //! waits for the other, so dealing with one changes nothing the other was
 //! asked with; and the rules of one knot that go on all do, so none of them
 //! is asked again with what another of them recorded.
 //!
 //! # Why something is always done
 //!
-//! When nothing can go on, every thing waits for some thing. There are
-//! finitely many, so following waits from any thing returns to a thing
-//! already met: if there is a thing, there is a knot. Each call makes a
+//! When nothing can go on, every item waits for some item. There are
+//! finitely many, so following waits from any item returns to a item
+//! already met: if there is a item, there is a knot. Each call makes a
 //! rule fire or fail, or refuses a knot, or adds a wait of a rule for a
-//! thing it did not wait for; none of those can be done without end.
+//! item it did not wait for; none of those can be done without end.
 //!
 //! # Panics
 //!
@@ -116,17 +118,20 @@ use crate::structure::components::{Arrow, Marks, components};
 use crate::structure::pending::{Kinds, Table};
 use acvus_utils::LocalIdOps;
 
-/// A thing that can wait and be waited for.
+/// An unresolved item: what can wait and be waited for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Thing {
-    Variable(Var),
-    /// The group whose shared category is kept under this variable.
-    Group(Var),
+enum Unresolved {
+    /// The outcome of this open variable.
+    Outcome(Var),
+    /// The shared category of the group whose shared category is kept
+    /// under this variable.
+    Category(Var),
+    /// This deferred rule.
     Rule(RuleId),
 }
 
 /// One wait: who waits, for what, and the bond it waits through, if one.
-type Wait = (Thing, Thing, Option<BondId>);
+type Wait = (Unresolved, Unresolved, Option<BondId>);
 
 /// Whether the two kind sets have a kind in common.
 fn meet(left: Kinds, right: Kinds) -> bool {
@@ -199,40 +204,46 @@ impl Held {
         held
     }
 
-    fn index(&self, thing: Thing) -> usize {
-        match thing {
-            Thing::Variable(variable) => variable.to_raw(),
-            Thing::Group(variable) => self.variables + variable.to_raw(),
-            Thing::Rule(rule) => 2 * self.variables + rule.to_raw(),
+    fn index(&self, item: Unresolved) -> usize {
+        match item {
+            Unresolved::Outcome(variable) => variable.to_raw(),
+            Unresolved::Category(variable) => self.variables + variable.to_raw(),
+            Unresolved::Rule(rule) => 2 * self.variables + rule.to_raw(),
         }
     }
 
-    fn thing(&self, index: usize) -> Thing {
+    fn item(&self, index: usize) -> Unresolved {
         if index < self.variables {
-            Thing::Variable(Var::from_raw(index))
+            Unresolved::Outcome(Var::from_raw(index))
         } else if index < 2 * self.variables {
-            Thing::Group(Var::from_raw(index - self.variables))
+            Unresolved::Category(Var::from_raw(index - self.variables))
         } else {
-            Thing::Rule(RuleId::from_raw(index - 2 * self.variables))
+            Unresolved::Rule(RuleId::from_raw(index - 2 * self.variables))
         }
     }
 
     /// Adds to `found` what keeps a kind of `wanted` pending at `at`, each
     /// with the bond it does so through. The bonds that wait at `at` itself
     /// are counted only where `own` says so.
-    fn keeps(&self, at: Var, wanted: Kinds, own: bool, found: &mut Vec<(Thing, Option<BondId>)>) {
+    fn keeps(
+        &self,
+        at: Var,
+        wanted: Kinds,
+        own: bool,
+        found: &mut Vec<(Unresolved, Option<BondId>)>,
+    ) {
         let rules = self.roles[at.to_raw()].iter();
         found.extend(
             rules
                 .filter(|&&(_, role)| meet(role, wanted))
-                .map(|&(rule, _)| (Thing::Rule(rule), None)),
+                .map(|&(rule, _)| (Unresolved::Rule(rule), None)),
         );
         if own {
             let bonds = self.waiting[at.to_raw()].iter();
             found.extend(
                 bonds
                     .filter(|&&(_, kinds, _)| meet(kinds, wanted))
-                    .map(|&(bond, _, other)| (Thing::Variable(other), Some(bond))),
+                    .map(|&(bond, _, other)| (Unresolved::Outcome(other), Some(bond))),
             );
         }
         for &(above, table) in &self.above[at.to_raw()] {
@@ -272,8 +283,8 @@ where
     Outside(Awaited),
 }
 
-/// The thing that what `awaited` stands for waits on.
-fn awaited_thing<D>(store: &Store<D>, awaited: Awaited) -> Thing
+/// The item that what `awaited` stands for is.
+fn awaited_item<D>(store: &Store<D>, awaited: Awaited) -> Unresolved
 where
     D: Domain,
 {
@@ -283,14 +294,14 @@ where
                 store.outcome(variable).is_none(),
                 "the outcome a rule awaits is not known"
             );
-            Thing::Variable(store.named(variable))
+            Unresolved::Outcome(store.named(variable))
         }
         Awaited::Category(variable) => {
             assert!(
                 store.shared(variable).is_none(),
                 "the shared category a rule awaits is not known"
             );
-            Thing::Group(store.cell(variable))
+            Unresolved::Category(store.cell(variable))
         }
     }
 }
@@ -357,13 +368,13 @@ where
     for index in 0..held.variables {
         let variable = Var::from_raw(index);
         if store.named(variable) == variable && store.outcome(variable).is_none() {
-            let from = Thing::Variable(variable);
+            let from = Unresolved::Outcome(variable);
             present[held.index(from)] = true;
             let level = levels.at(variable);
             for read in reads(store, variable, level) {
                 let live = store.life(read.bond) != Life::Dropped;
                 if live && store.outcome(read.other).is_none() {
-                    waits.push((from, Thing::Variable(read.other), Some(read.bond)));
+                    waits.push((from, Unresolved::Outcome(read.other), Some(read.bond)));
                 }
             }
             let read = kinds_where(|kind| read_below::<D>(Kinds::only(kind), level));
@@ -372,7 +383,7 @@ where
             waits.extend(keeping.into_iter().map(|(to, bond)| (from, to, bond)));
         }
         if store.cell(variable) == variable && store.shared(variable).is_none() {
-            let from = Thing::Group(variable);
+            let from = Unresolved::Category(variable);
             present[held.index(from)] = true;
             let mut keeping = Vec::new();
             for member in store.sharers(variable) {
@@ -388,11 +399,11 @@ where
             Stage::Firing => panic!("no rule is firing when nothing can go on"),
             Stage::Done | Stage::Failed => continue,
         }
-        let from = Thing::Rule(rule);
+        let from = Unresolved::Rule(rule);
         present[held.index(from)] = true;
         let awaited = store.awaits(rule);
         let awaited = awaited.expect("a deferred rule awaits something when nothing can go on");
-        waits.push((from, awaited_thing(store, awaited), None));
+        waits.push((from, awaited_item(store, awaited), None));
     }
 
     let mut waiting = vec![false; total];
@@ -443,11 +454,11 @@ where
             }
             let mut of_knot = Vec::new();
             for &member in &component.members {
-                let Thing::Rule(rule) = held.thing(member) else {
+                let Unresolved::Rule(rule) = held.item(member) else {
                     continue;
                 };
                 let within = |store: &Store<D>, awaited: Awaited| {
-                    component_of[held.index(awaited_thing(store, awaited))] == at
+                    component_of[held.index(awaited_item(store, awaited))] == at
                 };
                 let says = say(store, domain, rule, within);
                 if store.variable_count() != held.variables {
@@ -456,7 +467,7 @@ where
                 }
                 match says {
                     Said::Outside(awaited) => {
-                        waits.push((Thing::Rule(rule), awaited_thing(store, awaited), None));
+                        waits.push((Unresolved::Rule(rule), awaited_item(store, awaited), None));
                         found_more = true;
                     }
                     says => of_knot.push((rule, says)),
@@ -490,7 +501,7 @@ where
                 }
                 continue;
             }
-            let inside = |thing: Thing| component_of[held.index(thing)] == at;
+            let inside = |item: Unresolved| component_of[held.index(item)] == at;
             let mut through: Vec<BondId> = waits
                 .iter()
                 .filter(|&&(from, to, _)| inside(from) && inside(to))
@@ -510,12 +521,12 @@ where
             }
             store.refused(origins, Cause::Deadlock);
             for &member in &found[at].members {
-                match held.thing(member) {
-                    Thing::Variable(variable) => {
+                match held.item(member) {
+                    Unresolved::Outcome(variable) => {
                         store.refuse(variable);
                     }
-                    Thing::Group(group) => store.close(group, Closed::Failed),
-                    Thing::Rule(rule) => store.fail(rule),
+                    Unresolved::Category(group) => store.close(group, Closed::Failed),
+                    Unresolved::Rule(rule) => store.fail(rule),
                 }
             }
         }
