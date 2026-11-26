@@ -25,7 +25,8 @@
 //! So there are three levels, the third being the last; vertices whose
 //! values come from one another along `Flow` are one vertex, and along
 //! `Cast` they are not; and a `Flow` from a vertex to itself asks nothing,
-//! while a `Cast` from a vertex to itself is not accepted.
+//! while a `Cast` from a vertex to itself has the vertex wait for itself: there
+//! is no answer for it.
 //!
 //! A `Flow` between two values is handed down as follows.
 //! - Between two pairs: a labelled relation between their parts at 0, and one between
