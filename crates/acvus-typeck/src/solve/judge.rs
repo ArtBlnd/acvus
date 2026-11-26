@@ -9,9 +9,11 @@
 //!   which the domain declares a kind to be read, and one after them, the
 //!   *last*. An undecided vertex is *at* a level, and *reads* at it some of
 //!   the relations it is an end of.
-//! - What a vertex reads *has arrived* at a level when nothing more that
-//!   it would read at that level or a lower one can be brought to it, and
-//!   every relation it reads there has a decided vertex at its other end.
+//! - What a vertex reads *has arrived* at a level when nothing that it
+//!   would read at that level or a lower one may still be brought to it.
+//!   What a relation brings to a vertex may still be brought there while
+//!   the vertex at its other end is undecided, so every relation the vertex
+//!   reads there then has a decided vertex at its other end.
 //!
 //! # Operations
 //!

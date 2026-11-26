@@ -22,9 +22,11 @@
 //!   the two are the *same*: they are places for one and the same value.
 //!   For being the same, either vertex may be taken as the source.
 //! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
-//!   relation *brings* a kind set to each of its ends. The domain chooses what
-//!   each kind stands for. The solver keeps, for every vertex, the set of
-//!   kinds of what may still be brought to it.
+//!   relation *brings* a kind set to each of its ends. What it brings to an
+//!   end has been brought there once the vertex at its other end has taken a
+//!   value. The domain chooses what each kind stands for. The solver keeps,
+//!   for every vertex, the set of kinds of what may still be brought to it;
+//!   a kind in that set is *pending* at the vertex.
 //! - A kind has a *nature*: a *level*, a number, at which what is of that
 //!   kind is *read*, or none; whether what is of that kind *shares a
 //!   constructor*, which is to say that the two ends of a relation that brings it
@@ -68,12 +70,12 @@
 //!   the content of a vertex the solver makes to be that part.
 //! - `hand_down` is asked once for a relation, when both its ends have taken
 //!   values.
-//! - `decide_vertex` is asked about a vertex at a level when nothing of a kind
-//!   read at that level or a lower one may still be brought to it, and every
-//!   relation it reads at that level or a lower one has a value at its other
-//!   end. It is asked at the levels in increasing order, each at most once,
-//!   until it answers a value. After the highest level at which a kind is
-//!   read, `decide_vertex_at_last` is asked in its place; it answers a value.
+//! - `decide_vertex` is asked about a vertex at a level when no kind read at
+//!   that level or a lower one is pending at it. Every relation it reads at
+//!   that level or a lower one then has a value at its other end. It is
+//!   asked at the levels in increasing order, each at most once, until it
+//!   answers a value. After the highest level at which a kind is read,
+//!   `decide_vertex_at_last` is asked in its place; it answers a value.
 //! - `poll` is asked about a rule that has not fired, with every question
 //!   the rule asked so far and the answer it was given. It answers with a
 //!   further question, or with the records the rule fires with. It is asked

@@ -12,7 +12,9 @@
 //!   the lowest level at which a kind the relation brings to it is read, and
 //!   does not read the relation when there is none.
 //! - For every vertex there is a kind set of what may still be brought to
-//!   it.
+//!   it; a kind in it is *pending* at the vertex. What a relation brings to
+//!   a vertex is pending there while the vertex at its other end is
+//!   undecided.
 //! - Every undecided vertex is *at* a level. It starts at level 0.
 //!
 //! # Operations
@@ -29,36 +31,34 @@
 //! The first line that applies decides. "Below" means at the level asked
 //! about or a lower one.
 //!
-//! | What is the case                                                   | Answer  |
-//! |--------------------------------------------------------------------|---------|
-//! | a kind read below may still be brought to the vertex               | not yet |
-//! | a relation it reads below has an undecided vertex at its other end | not yet |
-//! | otherwise                                                          | inputs  |
+//! | What is the case                           | Answer  |
+//! |--------------------------------------------|---------|
+//! | a kind read below is pending at the vertex | not yet |
+//! | otherwise                                  | inputs  |
 //!
 //! With `inputs` it gives, for every relation the vertex reads below: the
 //! relation, the end the vertex is at, and the value at the other end.
 //!
 //! A trivial relation is not read: it asks nothing of the vertex. A
 //! relation whose two ends are this one vertex and that is not trivial is
-//! read like any other; its other end is this vertex, which is undecided,
-//! so the answer is "not yet".
+//! read like any other; what it brings is pending at the vertex while the
+//! vertex is undecided, so the answer is "not yet".
 //!
 //! # What holds
 //!
 //! 1. `relations_read` and `readiness` change nothing.
-//! 2. When `readiness` answers "inputs", every relation the vertex reads
-//!    below has a decided vertex at its other end, and nothing of a kind
-//!    read below may still be brought to the vertex.
+//! 2. When `readiness` answers "inputs", no kind read below is pending at
+//!    the vertex, and so every relation the vertex reads below has a decided
+//!    vertex at its other end.
 //! 3. There is no third answer: nothing a vertex reads can have failed, so
 //!    a vertex whose inputs have arrived is always given to the domain.
 //! 4. A level kept by `Levels` changes only when it is set.
 //!
 //! # Panics
 //!
-//! `readiness` panics when the second line of the table applies and the
-//! first does not. What a relation brings to a vertex is pending there while
-//! the vertex at its other end is undecided, so the first line applies
-//! wherever the second does.
+//! `readiness` panics when no kind read below is pending at the vertex and
+//! a relation it reads below has an undecided vertex at its other end: what
+//! is kept as pending is then not what the second term above says.
 
 use crate::declared::read_below;
 use crate::domain::{Domain, End, Input, Relation};
@@ -123,24 +123,16 @@ where
     if read_below::<D>(store.pending(vertex), level) {
         return Ready::NotYet;
     }
-    let mut inputs = Vec::new();
-    for Read {
-        relation,
-        end,
-        other,
-    } in relations_read(store, vertex, level)
-    {
-        let Some(entry) = store.decision(other) else {
-            panic!(
-                "what a relation brings to a vertex is pending there while its other end is undecided"
-            );
-        };
-        inputs.push(Input {
-            relation: store.relation(relation),
-            end,
-            value: store.value(entry),
-        });
-    }
+    let pending_while_undecided =
+        "what a relation brings to a vertex is pending there while its other end is undecided";
+    let inputs = relations_read(store, vertex, level)
+        .into_iter()
+        .map(|read| Input {
+            relation: store.relation(read.relation),
+            end: read.end,
+            value: store.value(store.decision(read.other).expect(pending_while_undecided)),
+        })
+        .collect();
     Ready::Inputs(inputs)
 }
 
