@@ -53,10 +53,6 @@
 //! 7. Nothing here, and nothing it calls, knows of a value that it says
 //!    something is wrong. A run that finished has given every vertex the
 //!    value the domain answered for it.
-//! 8. To find the undecided vertices whose inputs have arrived, only those
-//!    that were stirred since vertices were last judged are looked at. No
-//!    other vertex can be one of them: what a vertex reads comes to have all
-//!    arrived only by one of the changes that stir it.
 //!
 //! # Why a round that changes nothing and finds no cycle leaves nothing
 //!
@@ -81,10 +77,7 @@
 //!
 //! # Panics
 //!
-//! A round changes nothing, finds no cycle, and something is left. In a
-//! build that checks itself, also: a vertex whose inputs have arrived was
-//! not stirred. That check looks at every vertex, each time vertices are
-//! judged.
+//! A round changes nothing, finds no cycle, and something is left.
 
 use crate::domain::Domain;
 use crate::graph::rule::Stage;
@@ -94,7 +87,7 @@ use crate::solve::cycle::Cycle;
 use crate::solve::judge::judge_vertex;
 use crate::solve::knots::resolve_knots;
 use crate::solve::poll::{Polled, poll_rule};
-use crate::solve::ready::{Levels, Ready, readiness};
+use crate::solve::ready::Levels;
 use crate::solve::rings::resolve_rings;
 use acvus_utils::LocalIdOps;
 
@@ -162,37 +155,17 @@ where
     D: Domain,
     O: Order,
 {
-    // Only a vertex that was stirred can have come to have its inputs
-    // arrive; the others are as they were when they were last looked at.
-    let mut stirred: Vec<Vertex> = store
-        .take_stirred()
-        .into_iter()
-        .map(|vertex| store.named(vertex))
-        .filter(|&vertex| store.decision(vertex).is_none())
-        .collect();
-    stirred.sort_unstable_by_key(|vertex| vertex.to_raw());
-    stirred.dedup();
-
     let mut judged = Vec::new();
     let mut raised = false;
-    for &vertex in &stirred {
+    for index in 0..store.vertex_count() {
+        let vertex = Vertex::from_raw(index);
+        if store.named(vertex) != vertex || store.decision(vertex).is_some() {
+            continue;
+        }
         let level = levels.at(vertex);
         match judge_vertex(store, domain, levels, vertex) {
             Some(value) => judged.push((vertex, value)),
             None => raised |= levels.at(vertex) != level,
-        }
-    }
-    if cfg!(debug_assertions) {
-        for index in 0..store.vertex_count() {
-            let vertex = Vertex::from_raw(index);
-            let looked_at = store.named(vertex) != vertex
-                || store.decision(vertex).is_some()
-                || stirred.contains(&vertex);
-            let waits = matches!(readiness(store, vertex, levels.at(vertex)), Ready::NotYet);
-            assert!(
-                looked_at || waits,
-                "a vertex whose inputs have arrived was stirred"
-            );
         }
     }
     order.arrange(&mut judged);
@@ -673,39 +646,5 @@ mod tests {
         let mut levels = Levels::new();
         assert_eq!(run(&mut store, &Toy, &mut levels, 50), Ran::Finished);
         assert_eq!(seen(&store, 4), all(&["Number", "Number", "Wrong", "Pair"]));
-    }
-
-    #[test]
-    fn a_vertex_is_looked_at_again_when_what_was_pending_at_it_no_longer_is() {
-        // The rule may bring the vertex what it reads, and waits for a
-        // constructor that turns out to be absent. Nothing is recorded at
-        // the vertex when the rule fires: only its role there is released.
-        let mut store = Store::<Toy>::new();
-        let (read, recorded, vertex) = (
-            store.add_vertex(0),
-            store.add_vertex(0),
-            store.add_vertex(0),
-        );
-        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
-        store.relate(&Toy, number, Flow, vertex);
-        let roles = vec![(read, Kinds::NONE), (recorded, LOWER), (vertex, LOWER)];
-        store.defer_rule(Pick(1), roles);
-        let mut levels = Levels::new();
-        assert_eq!(run(&mut store, &Toy, &mut levels, 50), Ran::Finished);
-        assert_eq!(seen(&store, 3), all(&["Unit", "Wrong", "Number"]));
-    }
-
-    #[test]
-    fn a_vertex_is_looked_at_again_when_it_is_made_one_with_another() {
-        // The lower vertex reads where it goes only at the second level;
-        // the two are found to be one after both were looked at.
-        let mut store = Store::<Toy>::new();
-        let (lower, upper) = (store.add_vertex(0), store.add_vertex(0));
-        let number = store.add_valued_vertex(&Toy, Value::Number, Vec::new());
-        store.relate(&Toy, lower, Flow, upper);
-        store.relate(&Toy, number, Flow, upper);
-        let mut levels = Levels::new();
-        assert_eq!(run(&mut store, &Toy, &mut levels, 50), Ran::Finished);
-        assert_eq!(seen(&store, 2), all(&["Number", "Number"]));
     }
 }

@@ -80,7 +80,7 @@ where
         for relation in held {
             self.place_relation(relation);
         }
-        self.stirred.push(kept);
+        self.touched.push(kept);
         Some(kept)
     }
 }

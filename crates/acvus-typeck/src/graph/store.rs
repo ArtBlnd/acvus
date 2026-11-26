@@ -37,9 +37,9 @@
 //!   shared constructor that has become known since it was last called.
 //! - `take_sames` gives, and forgets, the relations of being the same recorded
 //!   between two undecided vertices since it was last called.
-//! - `take_stirred` gives, and forgets, the vertices that were *stirred*
-//!   since it was last called: those of which something changed that can
-//!   make what an undecided vertex reads have all arrived.
+//! - `take_touched` gives, and forgets, vertices about which something
+//!   changed since it was last called. It is a hint: it may leave out a
+//!   vertex about which something changed.
 //! - The remaining operations read one record of a vertex.
 //!
 //! # What holds
@@ -57,11 +57,6 @@
 //!    and has nothing that may still be brought to it.
 //! 4. That a vertex is decided, and what its decision is, is recorded in
 //!    one place.
-//! 5. A vertex is stirred when it is made; when a kind stops being pending
-//!    at it; when the vertex at the other end of a relation it is an end of
-//!    takes a value; and when it is made one with another vertex. In no
-//!    other case does what an undecided vertex reads, at the level it is at
-//!    or a lower one, come to have all arrived where it had not.
 //!
 //! # Panics
 //!
@@ -145,10 +140,9 @@ where
     /// The relations of being the same that were recorded between two undecided
     /// vertices, until they are taken.
     pub(super) sames: Vec<RelationId>,
-    /// The vertices that were stirred since they were last taken. A vertex
-    /// may be there more than once, and under a key it is no longer kept
-    /// under.
-    pub(super) stirred: Vec<Vertex>,
+    /// Vertices about which something changed since they were last taken.
+    /// A hint: a vertex about which something changed may be missing.
+    pub(super) touched: Vec<Vertex>,
     /// The relations whose two ends have taken values and that are yet to be
     /// handed down, each with the hold that was placed for it.
     pub(super) to_hand_down: Vec<(RelationId, Option<HoldId>)>,
@@ -182,7 +176,7 @@ where
             firing: None,
             woken: Vec::new(),
             sames: Vec::new(),
-            stirred: Vec::new(),
+            touched: Vec::new(),
             to_hand_down: Vec::new(),
         }
     }
@@ -205,7 +199,6 @@ where
         });
         let class = self.classes.open(Vec::new());
         self.issue(vertex, class);
-        self.stirred.push(vertex);
         vertex
     }
 
@@ -282,9 +275,10 @@ where
         std::mem::take(&mut self.sames)
     }
 
-    /// Takes the vertices that were stirred since they were last taken.
-    pub fn take_stirred(&mut self) -> Vec<Vertex> {
-        std::mem::take(&mut self.stirred)
+    /// Takes the vertices about which something changed since they were
+    /// last taken. Some may be missing.
+    pub fn take_touched(&mut self) -> Vec<Vertex> {
+        std::mem::take(&mut self.touched)
     }
 
     /// How many vertices were made. Their keys have the indices below it.
