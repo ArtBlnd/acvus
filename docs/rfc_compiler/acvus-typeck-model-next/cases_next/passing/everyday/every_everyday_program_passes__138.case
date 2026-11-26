@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#138]
+
+struct Stack<T> { top: Option<T> }
+impl<T> Stack<T> {
+    fn new() -> Stack<T> { Stack { top: None } }
+    fn put(&mut self, v: T) { self.top = Some(v); }
+    fn peek(&self) -> &Option<T> { &self.top }
+}
+let mut s = Stack::new();
+s.put(1u8);
+let t = s.peek();
+
+assert accepted;
+assert typeof(s) == Stack<u8>;
+assert typeof(t) == &Option<u8>;

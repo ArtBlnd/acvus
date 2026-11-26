@@ -1,0 +1,5 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: t3_a_variant_name_is_one_variant [#0]
+
+enum E { A, A(u8) }
+
+assert accepted;

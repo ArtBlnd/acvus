@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p7_an_underscore_at_a_brand_position_is_decided_by_the_body_alone [#1]
+// Observed model-next diff: 8:1: expected refusal `DomainViolation`, got []
+// Observed model-next diff: 8:1: refusal kinds {} != expected {DomainViolation}
+
+extern type Handle<; B>;
+extern fn open<; B>(u8) -> Handle<; B>;
+extern fn same_brand<C>(Handle<; C>, Handle<; C>);
+fn pass(h: Handle<; _>) -> Handle<; _> { h }
+
+assert refused DomainViolation;

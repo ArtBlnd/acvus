@@ -1,0 +1,5 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p7_a_type_parameter_is_rigid_inside_its_body [#0]
+
+fn f<T>(x: T) -> u8 { x }
+
+assert refused Unassignable;

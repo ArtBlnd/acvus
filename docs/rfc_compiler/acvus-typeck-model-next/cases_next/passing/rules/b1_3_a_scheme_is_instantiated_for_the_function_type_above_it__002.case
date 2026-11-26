@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b1_3_a_scheme_is_instantiated_for_the_function_type_above_it [#2]
+
+extern fn ap(Fn(u8) -> u8) -> u8;
+let r = ap(|x, y| x);
+
+assert refused Unassignable;

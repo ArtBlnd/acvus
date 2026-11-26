@@ -1,0 +1,5 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p9_a_requirement_of_another_form_is_rejected_at_the_declaration [#1]
+
+extern fn f<T, U>(T) where g(U);
+
+assert refused InvalidDeclaration;

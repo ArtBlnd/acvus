@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#111]
+// Observed model-next diff: 12:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(14), causes: {OriginId(6), OriginId(14)}, detail: "no method candidate `as_str` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(13), causes: {OriginId(13), OriginId(14)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(9), causes: {OriginId(6), OriginId(9)}, detail: "no method candidate `push_str` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 14:1: target `n` has no solved type
+
+extern type String2;
+extern fn String2::new() -> String2;
+extern fn push_str(&mut String2, &str);
+extern fn as_str(&String2) -> &str;
+extern fn len(&str) -> u32;
+let mut s = String2::new();
+s.push_str("a");
+let n = s.as_str().len();
+
+assert accepted;
+assert typeof(s) == String2;
+assert typeof(n) == u32;

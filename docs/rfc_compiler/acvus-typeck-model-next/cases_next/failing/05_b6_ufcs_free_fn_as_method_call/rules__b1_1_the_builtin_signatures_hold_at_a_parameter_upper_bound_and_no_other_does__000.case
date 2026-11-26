@@ -1,0 +1,18 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b1_1_the_builtin_signatures_hold_at_a_parameter_upper_bound_and_no_other_does [#0]
+// Observed model-next diff: 11:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(14), causes: {OriginId(0), OriginId(14)}, detail: "no method candidate `rd` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 16:1: target `d` has no solved type
+
+context m: &mut u8;
+extern fn rd(&u8) -> u8;
+let a = rd(@m);
+let r = @m;
+let b = rd(r);
+let s: &u8 = @m;
+let d = @m.rd();
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(r) == &mut u8;
+assert typeof(b) == u8;
+assert typeof(s) == &u8;
+assert typeof(d) == u8;

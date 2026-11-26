@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#349]
+
+extern fn sum(&[u8; 2]) -> u8;
+let a = [1; 2];
+let n = sum(&a);
+
+assert accepted;
+assert typeof(a) == [u8; 2];
+assert typeof(n) == u8;

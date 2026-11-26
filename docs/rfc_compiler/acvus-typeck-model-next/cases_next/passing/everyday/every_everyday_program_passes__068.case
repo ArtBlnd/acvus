@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#68]
+
+let konst = |a| |b| a;
+let k = konst(1u8);
+let x = k(true);
+let y = k("s");
+
+assert accepted;
+assert scheme(konst);
+assert scheme(k);
+assert typeof(x) == u8;
+assert typeof(y) == u8;

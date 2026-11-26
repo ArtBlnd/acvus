@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: b4_as_feeds_every_depth_also_a_child_shared_by_a_merge [#0]
+
+extern type Vec<T>;
+extern fn g<T>(&mut Vec<T>) -> T;
+context a: Vec<u16>;
+let r = g(&mut (@a as _));
+
+assert accepted;
+assert typeof(r) == u16;

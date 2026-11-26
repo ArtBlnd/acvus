@@ -1,0 +1,18 @@
+// Dimension 3 (`B2-2`): Competing conversion paths from `Src` to `Dst` are refused with `Unassignable` naming both conversion declarations.
+extern type Src;
+extern type Mid1;
+extern type Mid2;
+extern type Dst;
+
+'c1: #[conversion] extern fn to_m1(s: Src) -> Mid1;
+'c2: #[conversion] extern fn m1_to_d(m: Mid1) -> Dst;
+'c3: #[conversion] extern fn to_m2(s: Src) -> Mid2;
+'c4: #[conversion] extern fn m2_to_d(m: Mid2) -> Dst;
+
+extern fn make_src() -> Src;
+extern fn consume(d: Dst);
+
+let s = make_src();
+'call: consume(s);
+
+assert refused Unassignable at 'call;

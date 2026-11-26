@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s9_3_a_component_no_rule_settles_is_rejected [#1]
+
+extern fn f(u8) -> u8;
+extern fn f(u16) -> u16;
+let x;
+x = f(x);
+
+assert refused Deadlock;

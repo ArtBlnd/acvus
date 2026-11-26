@@ -1,0 +1,14 @@
+// Counterexample #7b: Under `P7-3`, `fn always_never() -> _ { never() }` has a `!` lower bound so `_` substitutes as `!`, which coerces to any `T` via `(!) -> T` (`B1-1`).
+extern fn never() -> !;
+
+fn always_never() -> _ {
+    never()
+}
+
+let a: u8 = always_never();
+let b: ! = always_never();
+
+assert accepted;
+assert fn_sig(always_never) == () -> !;
+assert typeof(a) == u8;
+assert typeof(b) == !;

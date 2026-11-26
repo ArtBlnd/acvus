@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#266]
+// Observed model-next diff: 6:1: `assert accepted` failed; refusals: [Refusal { kind: Deadlock, site: OriginId(1), causes: {OriginId(0), OriginId(1)}, detail: "dependency strongly connected component deadlocked (S9-3)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(8), causes: {OriginId(8)}, detail: "no candidate `h` accepting 1 arguments (B7)" }]
+// Observed model-next diff: 7:1: function `h` has no solved signature
+// Observed model-next diff: 8:1: target `r` has no solved type
+
+fn h(p: {f: _}) -> _ { (p.f)(1u8) }
+let r = h(#{f: |x| x});
+
+assert accepted;
+assert fn_sig(h) == <X1>({f: Fn(u8) -> X1}) -> X1;
+assert typeof(r) == u8;

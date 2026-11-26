@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/layers.rs :: a_wildcard_at_the_top_of_a_pattern_is_the_target_itself [#0]
+// Observed model-next diff: 11:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(6), causes: {OriginId(5), OriginId(6)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 14:1: target `n` has no solved type
+//@ check_orders: 8
+
+extern type Vec<T>;
+extern fn len(&str) -> u32;
+extern fn len<T>(&Vec<T>) -> u32;
+let f = |x| x.len();
+let g = f;
+let n = f("s");
+
+assert accepted;
+assert scheme(f);
+assert scheme(g);
+assert typeof(n) == u32;

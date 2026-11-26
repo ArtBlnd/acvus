@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#12]
+
+extern fn inc(&mut u8);
+extern fn read(&u8) -> u8;
+let mut x = 1;
+inc(&mut x);
+let y = read(&x);
+let z = read(&mut x);
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == u8;
+assert typeof(z) == u8;

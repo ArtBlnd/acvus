@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_a_declaration_on_a_chain_that_deepens_a_type_is_no_conversion [#0]
+// Observed model-next diff: 6:1: `assert accepted` failed; refusals: [Refusal { kind: InvalidDeclaration, site: OriginId(1), causes: {OriginId(1)}, detail: "declared conversions form a depth-increasing cycle (B2)" }]
+
+extern type Vec<T>;
+#[conversion] extern fn wrap<T>(&Vec<T>) -> &Vec<Vec<T>>;
+
+assert accepted;

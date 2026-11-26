@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: r1_row_3_a_domain_is_rejected_at_the_vertex_for_what_registered_it_and_what_left_it [#1]
+
+let x = 1;
+x = true;
+
+assert refused DomainViolation;

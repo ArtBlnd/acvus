@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b1_3_a_scheme_is_instantiated_for_the_function_type_above_it [#1]
+
+extern fn ap(Option<Fn(u8) -> u8>) -> u8;
+let r = ap(Some(|x| x));
+
+assert accepted;
+assert typeof(r) == u8;

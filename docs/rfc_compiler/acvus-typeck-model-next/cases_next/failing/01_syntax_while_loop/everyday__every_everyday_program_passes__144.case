@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#144]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `i` found at 5:41:5:42
+
+extern fn lt(u8, u8) -> bool;
+extern fn add(u8, u8) -> u8;
+fn count() -> u8 { let mut i = 0; while i < 10 { i = i + 1; }; i }
+
+assert accepted;

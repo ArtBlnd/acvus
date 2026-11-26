@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/rules.rs :: e1_a_reference_type_says_exclusive_or_shared_and_nothing_else [#0]
+
+context m: &mut u8;
+context s: &u8;
+let a = @m;
+let b = @s;
+let c = *@m;
+let d = *@s;
+
+assert accepted;
+assert typeof(a) == &mut u8;
+assert typeof(b) == &u8;
+assert typeof(c) == u8;
+assert typeof(d) == u8;

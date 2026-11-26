@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p1_1_a_type_vertex_without_a_head_that_is_called_or_passed_a_scheme_has_the_head_fn [#0]
+
+let ap = |f, x| f(x);
+let a = ap(|n| n, 1u8);
+let b = ap(|t| t, true);
+
+assert accepted;
+assert scheme(ap);
+assert typeof(a) == u8;
+assert typeof(b) == bool;

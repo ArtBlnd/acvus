@@ -1,0 +1,14 @@
+// Dimension 4 (`P8`): `impl` block omitting a `where` requirement declared on its `struct` is refused at declaration validation.
+extern fn hash<T>(x: &T) -> u64;
+
+struct Set<T> where hash(&T) -> u64 {
+    seed: u64,
+}
+
+'bad_impl: impl<T> Set<T> {
+    fn empty() -> Set<T> {
+        Set { seed: 0 }
+    }
+}
+
+assert refused InvalidDeclaration at 'bad_impl;

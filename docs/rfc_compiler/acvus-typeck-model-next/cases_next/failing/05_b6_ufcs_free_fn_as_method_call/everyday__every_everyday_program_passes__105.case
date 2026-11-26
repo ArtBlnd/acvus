@@ -1,0 +1,23 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#105]
+// Observed model-next diff: 14:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(21), causes: {OriginId(7), OriginId(21)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(18), causes: {OriginId(5), OriginId(18)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(10), causes: {OriginId(5), OriginId(10)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(14), causes: {OriginId(7), OriginId(14)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 15:1: `typeof(a)` is `Vec<!>`, expected `Vec<u8>`
+// Observed model-next diff: 16:1: `typeof(b)` is `Vec<!>`, expected `Vec<bool>`
+// Observed model-next diff: 17:1: target `n` has no solved type
+// Observed model-next diff: 18:1: target `m` has no solved type
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn len<T>(&Vec<T>) -> u32;
+let mut a = Vec::new();
+let mut b = Vec::new();
+a.push(1u8);
+b.push(true);
+let n = a.len();
+let m = b.len();
+
+assert accepted;
+assert typeof(a) == Vec<u8>;
+assert typeof(b) == Vec<bool>;
+assert typeof(n) == u32;
+assert typeof(m) == u32;

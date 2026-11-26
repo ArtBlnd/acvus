@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b3_a_loop_condition_is_a_bool_and_a_loop_without_exit_has_no_value [#1]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `i` found at 4:7:4:8
+
+let i = 0u8;
+while i {};
+
+assert refused Unassignable;

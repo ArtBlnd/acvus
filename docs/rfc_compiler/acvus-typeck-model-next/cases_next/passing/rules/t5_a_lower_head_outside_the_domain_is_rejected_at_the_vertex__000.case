@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t5_a_lower_head_outside_the_domain_is_rejected_at_the_vertex [#0]
+
+let x = 1;
+x = true;
+
+assert refused DomainViolation;

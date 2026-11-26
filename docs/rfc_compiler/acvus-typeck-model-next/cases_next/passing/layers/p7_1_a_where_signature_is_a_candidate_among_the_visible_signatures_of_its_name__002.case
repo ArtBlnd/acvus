@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p7_1_a_where_signature_is_a_candidate_among_the_visible_signatures_of_its_name [#2]
+//@ check_orders: 8
+
+fn wrap<T>(x: T) -> Option<T> { Some(x) }
+
+assert accepted;

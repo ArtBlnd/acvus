@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/layers.rs :: g3_a_type_parameter_two_arguments_share_conflicts_at_the_parameter [#0]
+//@ check_orders: 8
+
+extern type Vec<T>;
+extern fn mk8() -> Vec<u8>;
+extern fn mkb() -> Vec<bool>;
+extern fn same<T>(&Vec<T>, &Vec<T>) -> T;
+let a = mk8();
+let b = mkb();
+let r = same(&a, &b);
+
+assert refused HeadConflict;

@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#140]
+
+enum Cmd { Go(u8), Stop }
+context c: bool;
+let cmd = if @c { Cmd::Go(1) } else { Cmd::Stop };
+let n = match cmd { Cmd::Go(k) => k, Cmd::Stop => 0 };
+
+assert accepted;
+assert typeof(cmd) == Cmd;
+assert typeof(n) == u8;

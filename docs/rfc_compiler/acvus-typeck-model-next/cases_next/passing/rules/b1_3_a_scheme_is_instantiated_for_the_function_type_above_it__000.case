@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b1_3_a_scheme_is_instantiated_for_the_function_type_above_it [#0]
+
+extern fn ap(Fn(u8) -> u8) -> u8;
+extern fn add(u8, u8) -> u8;
+let r = ap(|x| x + 1);
+let f = |y| y;
+let s = ap(f);
+let t = f(true);
+
+assert accepted;
+assert typeof(r) == u8;
+assert scheme(f);
+assert typeof(s) == u8;
+assert typeof(t) == bool;

@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t5_an_integer_literal_is_of_the_types_that_hold_its_value [#2]
+// Observed model-next diff: 5:1: expected refusal `AmbiguousUpperBounds`, got [Refusal { kind: DomainViolation, site: OriginId(2), causes: {OriginId(1), OriginId(2)}, detail: "upper bound lies outside vertex domain (S6 Stage 2)" }]
+// Observed model-next diff: 5:1: refusal kinds {DomainViolation} != expected {AmbiguousUpperBounds}
+
+let x: u8 = 256;
+
+assert refused AmbiguousUpperBounds;

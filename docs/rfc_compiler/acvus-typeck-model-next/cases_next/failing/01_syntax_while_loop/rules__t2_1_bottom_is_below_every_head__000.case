@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t2_1_bottom_is_below_every_head [#0]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `{` found at 4:22:4:23
+
+context c: bool;
+let x = if @c { loop {} } else { 1u8 };
+let y = if @c { loop {} } else { loop {} };
+let z: u8 = loop {};
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == !;
+assert typeof(z) == u8;

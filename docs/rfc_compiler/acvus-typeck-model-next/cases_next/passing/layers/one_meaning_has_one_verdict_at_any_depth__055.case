@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#55]
+
+extern fn each(&Fn(u8) -> u8) -> u8;
+let r = each(&{ |x| x });
+
+assert accepted;
+assert typeof(r) == u8;

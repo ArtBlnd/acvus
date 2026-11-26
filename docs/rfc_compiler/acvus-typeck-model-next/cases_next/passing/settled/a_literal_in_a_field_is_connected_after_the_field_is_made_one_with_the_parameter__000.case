@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/settled.rs :: a_literal_in_a_field_is_connected_after_the_field_is_made_one_with_the_parameter [#0]
+//@ check_orders: 8
+
+extern fn inc(&mut u8);
+let mut r = #{a: 1};
+inc(&mut r.a);
+
+assert accepted;
+assert typeof(r) == {a: u8};

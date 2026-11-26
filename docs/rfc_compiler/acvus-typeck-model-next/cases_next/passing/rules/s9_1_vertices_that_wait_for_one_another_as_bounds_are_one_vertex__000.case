@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s9_1_vertices_that_wait_for_one_another_as_bounds_are_one_vertex [#0]
+
+let a;
+let b;
+a = b;
+b = a;
+a = 1u8;
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

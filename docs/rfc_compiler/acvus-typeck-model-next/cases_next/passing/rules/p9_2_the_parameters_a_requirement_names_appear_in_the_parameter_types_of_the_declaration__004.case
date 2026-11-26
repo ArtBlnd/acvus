@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p9_2_the_parameters_a_requirement_names_appear_in_the_parameter_types_of_the_declaration [#4]
+
+struct S<T> { x: T }
+impl<T> S<T> {
+    fn m<U>(&self) where h(U) {}
+}
+
+assert refused InvalidDeclaration;

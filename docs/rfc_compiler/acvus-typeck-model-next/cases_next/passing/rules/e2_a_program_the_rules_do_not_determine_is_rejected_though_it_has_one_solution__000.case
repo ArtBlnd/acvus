@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: e2_a_program_the_rules_do_not_determine_is_rejected_though_it_has_one_solution [#0]
+
+extern fn f(u8) -> u8;
+extern fn f(u16) -> u16;
+let x: u8 = f(1);
+
+assert refused AmbiguousAlternative;

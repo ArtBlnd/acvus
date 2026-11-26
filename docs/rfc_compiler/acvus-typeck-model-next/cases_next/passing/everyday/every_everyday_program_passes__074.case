@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#74]
+
+enum E { A, B }
+extern fn load(u8) -> Result<u8, E>;
+fn two() -> Result<(u8, u8), _> { let a = load(1)?; let b = load(2)?; Ok((a, b)) }
+let r = two();
+
+assert accepted;
+assert fn_sig(two) == () -> Result<(u8, u8), Error{E(E)}>;
+assert typeof(r) == Result<(u8, u8), Error{E(E)}>;

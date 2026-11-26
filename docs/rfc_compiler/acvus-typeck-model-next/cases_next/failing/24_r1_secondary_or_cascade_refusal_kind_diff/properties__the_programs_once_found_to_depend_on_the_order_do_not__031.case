@@ -1,0 +1,62 @@
+// Source: acvus-typeck-next/tests/properties.rs :: the_programs_once_found_to_depend_on_the_order_do_not [#31]
+// Observed model-next diff: 60:1: expected refusal `HeadConflict`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(105), causes: {OriginId(38), OriginId(88), OriginId(105)}, detail: "no valid receiver adjustment for `.peek(..)` (B6)" }]
+// Observed model-next diff: 60:1: refusal kinds {AmbiguousAlternative} != expected {HeadConflict}
+//@ check_orders: 8
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn first<T>(&Vec<T>) -> T;
+extern fn get<T>(&Vec<T>, u32) -> Option<&T>;
+#[conversion] extern fn as_slice<T>(&Vec<T>) -> &[T];
+extern fn sum(&[u8]) -> u8;
+extern fn len<T>(&[T]) -> u32;
+extern fn len(&str) -> u32;
+extern fn add(u8, u8) -> u8;
+extern fn add(u16, u16) -> u16;
+extern fn eq(u8, u8) -> bool;
+extern fn inc(&mut u8);
+extern fn rd(&u8) -> u8;
+extern fn set<T>(&mut T, T);
+extern fn take<T>(&mut Option<T>) -> Option<T>;
+extern fn show(&u8) -> String;
+extern fn show(&bool) -> String;
+extern fn show<U>(&Option<U>) -> String where show(&U) -> String;
+extern fn pr<T>(T) where show(&T) -> String;
+enum E { A(u8), B }
+enum Er { Bad }
+extern fn parse(&str) -> Result<u8, Er>;
+extern fn chk(u8) -> Result<u8, u16>;
+extern type Handle<; B>;
+extern fn open<; B>(u8) -> Handle<; B>;
+extern fn close<B>(Handle<; B>);
+extern fn map<T, U>(Option<T>, Fn(T) -> U) -> Option<U>;
+extern fn each<T>(&Vec<T>, Fn(&T));
+struct P { x: u8, y: u8 }
+impl P {
+    fn new() -> P { P { x: 0, y: 0 } }
+    fn total(&self) -> u8 { self.x + self.y }
+    fn setx(&mut self, v: u8) { self.x = v; }
+}
+struct W<T> { v: T }
+impl<T> W<T> {
+    fn peek(&self) -> &T { &self.v }
+    fn put(&mut self, v: T) { self.v = v; }
+    fn into(self) -> T { self.v }
+}
+fn idf(x: _) -> _ { x }
+fn wrap(x: _) -> _ { Some(x) }
+fn mkc(k: u8) -> _ { |x| x + k }
+fn app(f: _, x: _) -> _ { f(x) }
+context c: bool;
+context o: Option<u8>;
+let a;
+let b;
+let d;
+let e;
+d = b;
+b = (|n6| n6) as _;
+b = d.peek();
+b.f = 1u8;
+
+assert refused HeadConflict;

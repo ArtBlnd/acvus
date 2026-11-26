@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#153]
+
+extern fn default<T>() -> T;
+let x: u8 = default();
+let y = default();
+let z: bool = y;
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == bool;
+assert typeof(z) == bool;

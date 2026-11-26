@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p8_every_impl_of_a_struct_writes_the_requirements_of_the_struct [#2]
+
+extern type A;
+extern fn show(&A) -> String;
+struct S<T> where show(&T) -> String { x: T }
+impl S<A> {
+    fn m(&self) {}
+}
+
+assert refused InvalidDeclaration;

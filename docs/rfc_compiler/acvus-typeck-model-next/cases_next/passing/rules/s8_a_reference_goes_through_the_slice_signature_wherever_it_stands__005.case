@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s8_a_reference_goes_through_the_slice_signature_wherever_it_stands [#5]
+
+let mut a = [0; 4];
+let o: Option<Option<&[u8]>> = Some(Some(&a));
+
+assert accepted;
+assert typeof(a) == [u8; 4];
+assert typeof(o) == Option<Option<&[u8]>>;

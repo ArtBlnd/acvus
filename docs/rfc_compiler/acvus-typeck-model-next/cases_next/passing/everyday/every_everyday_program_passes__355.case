@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#355]
+
+extern type Vec<T>;
+extern fn each<T>(&Vec<T>, Fn(&T));
+extern fn add(u8, u8) -> u8;
+struct Tree { kids: Vec<Tree>, n: u8 }
+impl Tree {
+    fn sum(&self) -> u8 { let mut total = self.n; each(&self.kids, |k| { total = total + k.sum(); }); total }
+}
+
+assert accepted;

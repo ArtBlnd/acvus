@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/section8.rs :: row_11_an_infinite_type_through_a_stage_two_upper_bound_is_rejected_by_the_occurs_check [#0]
+
+extern fn peel<T>(&Option<T>) -> T;
+let x;
+x = peel(&x);
+
+assert refused OccursCycle;

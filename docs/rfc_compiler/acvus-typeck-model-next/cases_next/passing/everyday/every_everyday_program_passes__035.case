@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#35]
+
+struct P { x: u8, y: u8 }
+extern fn add(u8, u8) -> u8;
+impl P {
+    fn sum(&self) -> u8 { self.x + self.y }
+    fn setx(&mut self, v: u8) { self.x = v; }
+}
+let mut p = P { x: 1, y: 2 };
+let s = p.sum();
+p.setx(3);
+
+assert accepted;
+assert typeof(p) == P;
+assert typeof(s) == u8;

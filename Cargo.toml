@@ -7,12 +7,14 @@ members = [
     "crates/acvus-ast",
     "crates/acvus-mir",
     "docs/rfc_compiler/acvus-typeck-model",
+    "docs/rfc_compiler/acvus-typeck-model-next",
     "crates/acvus-cli",
     "tests/acvus-mir-test",
     "crates/acvus-ext",
     "crates/acvus-ext-net",
     "crates/acvus-lsp",
     "crates/acvus-extern",
+    "crates/acvus-typeck",
     "tests/acvus-wasm-probe",
 ]
 

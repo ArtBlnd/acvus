@@ -1,0 +1,11 @@
+// Dimension 3 (`B1-2`, `B6`): Record width coercion (`#{ a: u8, b: String }` -> `{ a: u8 }`) and chained reference auto-deref (`&&rec.a`).
+extern fn get_a(r: { a: u8 }) -> u8;
+
+let rec = #{ a: 10u8, b: "hello" };
+let rr = &&rec;
+let v1 = rr.a;
+let v2 = get_a(rec);
+
+assert accepted;
+assert typeof(v1) == u8;
+assert typeof(v2) == u8;

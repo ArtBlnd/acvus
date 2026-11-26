@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/layers.rs :: b3_a_reference_to_a_value_is_one_to_a_place_the_value_is_passed_to [#0]
+//@ check_orders: 8
+
+extern fn each(&Fn(u8) -> u8);
+each(&(|x| x));
+
+assert accepted;

@@ -1,0 +1,21 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#169]
+// Observed model-next diff: 12:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(16), causes: {OriginId(5), OriginId(16)}, detail: "no method candidate `first` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(8), causes: {OriginId(5), OriginId(8)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 13:1: `typeof(v)` is `Vec<!>`, expected `Vec<(Fn(u8) -> u8, u8)>`
+// Observed model-next diff: 14:1: `typeof(f)` is `Fn(!) -> !`, expected `Fn(u8) -> u8`
+// Observed model-next diff: 15:1: `typeof(n)` is `!`, expected `u8`
+// Observed model-next diff: 16:1: `typeof(r)` is `!`, expected `u8`
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn first<T>(&Vec<T>) -> T;
+let mut v = Vec::new();
+v.push((|x| x, 1u8));
+let (f, n) = v.first();
+let r = f(n);
+
+assert accepted;
+assert typeof(v) == Vec<(Fn(u8) -> u8, u8)>;
+assert typeof(f) == Fn(u8) -> u8;
+assert typeof(n) == u8;
+assert typeof(r) == u8;

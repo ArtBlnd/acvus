@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#139]
+
+struct Acc { total: u8 }
+extern fn add(u8, u8) -> u8;
+impl Acc {
+    fn add(&mut self, n: u8) -> &mut Acc { self.total = self.total + n; self }
+}
+let mut a = Acc { total: 0 };
+a.add(1);
+let b = a.add(2);
+
+assert accepted;
+assert typeof(a) == Acc;
+assert typeof(b) == &mut Acc;

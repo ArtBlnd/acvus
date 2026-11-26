@@ -1,0 +1,18 @@
+// Counterexample #10: Local binding `let b = 1u8; b` inside `fn a` does not create a false mutual recursion edge to `fn b` (`P5`, `P7-2`, `P7-3`).
+fn a(x: _) -> _ {
+    let b = 1u8;
+    b
+}
+
+fn b(y: _) -> _ {
+    a(1u8);
+    a(true);
+    y
+}
+
+let r = b("ok");
+
+assert accepted;
+assert fn_sig(a) == <T0>(T0) -> u8;
+assert fn_sig(b) == <T0>(T0) -> T0;
+assert typeof(r) == &str;

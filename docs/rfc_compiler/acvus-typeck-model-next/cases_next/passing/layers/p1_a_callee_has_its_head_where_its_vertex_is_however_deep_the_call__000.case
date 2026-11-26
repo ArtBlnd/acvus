@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p1_a_callee_has_its_head_where_its_vertex_is_however_deep_the_call [#0]
+//@ check_orders: 8
+
+extern fn add(u8, u8) -> u8;
+fn curry(f: _) -> _ { |a| |b| f(a, b) }
+let cadd = curry(|a, b| a + b);
+let r = cadd(1)(2);
+
+assert accepted;
+assert fn_sig(curry) == <X1, X2, X3>(Fn(X1, X2) -> X3) -> Fn(X1) -> Fn(X2) -> X3;
+assert typeof(cadd) == Fn(u8) -> Fn(u8) -> u8;
+assert typeof(r) == u8;

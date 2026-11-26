@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t5_an_upper_bound_outside_the_domain_is_not_a_valid_upper_bound [#1]
+// Observed model-next diff: 5:1: expected refusal `AmbiguousUpperBounds`, got [Refusal { kind: DomainViolation, site: OriginId(2), causes: {OriginId(1), OriginId(2)}, detail: "upper bound lies outside vertex domain (S6 Stage 2)" }]
+// Observed model-next diff: 5:1: refusal kinds {DomainViolation} != expected {AmbiguousUpperBounds}
+
+let c: bool = 3;
+
+assert refused AmbiguousUpperBounds;

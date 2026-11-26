@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#68]
+// Observed model-next diff: 10:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(6), causes: {OriginId(5), OriginId(6)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 13:1: target `r` has no solved type
+
+extern type Vec<T>;
+extern fn len(&str) -> u8;
+extern fn len<T>(&Vec<T>) -> u8;
+let f = |x| x.len();
+let t = match f { g => 1u8 };
+let r = f("s");
+
+assert accepted;
+assert scheme(f);
+assert typeof(t) == u8;
+assert typeof(r) == u8;

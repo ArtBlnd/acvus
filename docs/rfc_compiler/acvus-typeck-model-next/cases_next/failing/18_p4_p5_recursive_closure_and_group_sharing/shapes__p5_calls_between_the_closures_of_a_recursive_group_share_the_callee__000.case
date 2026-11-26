@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: p5_calls_between_the_closures_of_a_recursive_group_share_the_callee [#0]
+// Observed model-next diff: 7:1: expected refusal `HeadConflict`, got []
+// Observed model-next diff: 7:1: refusal kinds {} != expected {HeadConflict}
+
+let a = |x| { b(x); b((x, x)); x };
+let b = |y| { a(0u8); y };
+a(0u8);
+
+assert refused HeadConflict;

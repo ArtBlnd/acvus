@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#318]
+// Observed model-next diff: 7:1: `assert accepted` failed; refusals: [Refusal { kind: Unassignable, site: OriginId(10), causes: {OriginId(5), OriginId(10)}, detail: "`&` (Stage1Lower) is not assignable to `&mut` (B1, B8-2, S6)" }]
+
+let r = #{n: 1u8};
+let m = &r;
+*m = #{n: 3};
+
+assert accepted;
+assert typeof(r) == {n: u8};
+assert typeof(m) == &{n: u8};

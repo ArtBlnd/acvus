@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b7_2_a_candidate_no_extension_of_the_argument_is_assignable_to_is_false [#1]
+
+extern fn f(u8) -> u8;
+extern fn f(u8, u8) -> u16;
+let a = f(1);
+let b = f(1, 2);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u16;

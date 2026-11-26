@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/section8.rs :: row_09_as_separates_the_local_decision [#0]
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+#[conversion] extern fn as_slice<T>(&Vec<T>) -> &[T];
+extern fn g(&[u8]);
+extern fn h(&Vec<u8>);
+let a;
+h(&a);
+g(&a as _);
+
+assert accepted;
+assert typeof(a) == Vec<u8>;

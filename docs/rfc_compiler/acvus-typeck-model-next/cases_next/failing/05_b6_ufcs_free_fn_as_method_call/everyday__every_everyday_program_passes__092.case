@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#92]
+// Observed model-next diff: 12:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(9), causes: {OriginId(6), OriginId(9)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn each<T>(&Vec<T>, Fn(&T));
+extern fn touch(&u8);
+let mut v = Vec::new();
+v.push(1u8);
+each(&v, |x| touch(x));
+
+assert accepted;
+assert typeof(v) == Vec<u8>;

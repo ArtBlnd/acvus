@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t1_every_other_constructor_has_the_one_index [#0]
+
+context c: bool;
+let a = if @c { 1u8 } else { 2u8 };
+let b = if @c { (1u8, true) } else { (2u8, false) };
+let o = if @c { Some(1u16) } else { None };
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == (u8, bool);
+assert typeof(o) == Option<u16>;

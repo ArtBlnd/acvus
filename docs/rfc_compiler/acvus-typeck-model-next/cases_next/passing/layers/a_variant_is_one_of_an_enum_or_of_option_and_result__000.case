@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/layers.rs :: a_variant_is_one_of_an_enum_or_of_option_and_result [#0]
+//@ check_orders: 8
+
+extern fn peek() -> Option<u8>;
+let peek = 1u8;
+let y: u8 = peek;
+
+assert accepted;
+assert typeof(peek) == u8;
+assert typeof(y) == u8;

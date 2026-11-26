@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#86]
+
+let r = #{a: 1u8, b: #{c: true}};
+let x = r.b.c;
+let p = &r;
+let y = p.a;
+
+assert accepted;
+assert typeof(r) == {a: u8, b: {c: bool}};
+assert typeof(x) == bool;
+assert typeof(p) == &{a: u8, b: {c: bool}};
+assert typeof(y) == u8;

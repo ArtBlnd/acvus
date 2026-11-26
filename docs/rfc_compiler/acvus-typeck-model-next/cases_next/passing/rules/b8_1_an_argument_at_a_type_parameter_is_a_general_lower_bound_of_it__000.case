@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b8_1_an_argument_at_a_type_parameter_is_a_general_lower_bound_of_it [#0]
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn make() -> Vec<u8>;
+extern fn push<T>(&mut Vec<T>, T);
+context v: Vec<u8>;
+push(&mut @v, 1);
+
+assert accepted;

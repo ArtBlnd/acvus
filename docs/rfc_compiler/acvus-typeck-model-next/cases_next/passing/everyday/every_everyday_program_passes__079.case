@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#79]
+
+fn swap(p: (_, _)) -> _ { let (a, b) = p; (b, a) }
+let r = swap((1u8, true));
+
+assert accepted;
+assert fn_sig(swap) == <X1, X2>((X1, X2)) -> (X2, X1);
+assert typeof(r) == (bool, u8);

@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/settled.rs :: p10_a_requirement_checked_once_is_rejected_at_each_call_that_has_it [#0]
+//@ check_orders: 8
+
+extern fn show(&bool) -> String;
+extern fn pr<T>(T) where show(&T) -> String;
+pr(1u8);
+pr(2u8);
+
+assert refused UnsatisfiedRequirement;

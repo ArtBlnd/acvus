@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#354]
+// Observed model-next diff: 7:1: `fn_sig(f)` is `<__G0>(__G0) -> u8`, expected `<>(u8) -> u8`
+
+fn f(p: _) -> u8 { let g = |x| f(x); g(1u8) }
+let r = f(2);
+
+assert accepted;
+assert fn_sig(f) == (u8) -> u8;
+assert typeof(r) == u8;

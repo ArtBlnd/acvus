@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#333]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(10), causes: {OriginId(2), OriginId(10)}, detail: "no method candidate `take` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 11:1: target `u` has no solved type
+
+extern fn take<T>(&mut Option<T>) -> Option<T>;
+let mut o = Some(1u8);
+let t = take(&mut o);
+let u = o.take();
+
+assert accepted;
+assert typeof(o) == Option<u8>;
+assert typeof(t) == Option<u8>;
+assert typeof(u) == Option<u8>;

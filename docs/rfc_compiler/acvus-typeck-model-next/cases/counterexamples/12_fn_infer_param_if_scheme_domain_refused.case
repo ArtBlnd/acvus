@@ -1,0 +1,6 @@
+// `fn pick(c: bool, p: _) -> _ { if c { p } else { |x| x } }` unites `TypeVertex` `p` with `SchemeVertex` `if`, refusing `DomainViolation` (`P1`, `T5`, `S6`, `S9-1`).
+fn pick(c: bool, p: _) -> _ {
+    if c { p } else { |x| x }
+}
+
+assert refused DomainViolation;

@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/layers.rs :: b6_a_field_is_reached_through_every_layer_of_reference [#2]
+//@ check_orders: 8
+
+fn f(q: &&{n: u8}) -> u8 { q.n }
+
+assert accepted;

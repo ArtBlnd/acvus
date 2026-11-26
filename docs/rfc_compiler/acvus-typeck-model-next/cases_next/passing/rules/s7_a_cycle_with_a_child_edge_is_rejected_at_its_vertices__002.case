@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s7_a_cycle_with_a_child_edge_is_rejected_at_its_vertices [#2]
+
+let x;
+let y;
+x = Some(y);
+y = Some(x);
+
+assert refused OccursCycle;

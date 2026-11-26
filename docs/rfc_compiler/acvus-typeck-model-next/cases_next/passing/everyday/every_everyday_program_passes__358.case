@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#358]
+
+enum Tree { Leaf(u8), Node((u8, u8)) }
+extern fn add(u8, u8) -> u8;
+fn total(t: &Tree) -> u8 { match *t { Tree::Leaf(n) => n, Tree::Node(p) => { let (a, b) = p; a + b } } }
+
+assert accepted;

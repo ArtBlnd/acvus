@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#4]
+
+extern fn want(u8, u16);
+let x = 1;
+let y = 2;
+want(x, y);
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == u16;

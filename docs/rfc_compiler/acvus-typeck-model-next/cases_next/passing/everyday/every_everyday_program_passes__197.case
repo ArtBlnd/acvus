@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#197]
+
+context o: Option<u8>;
+let f = match @o { Some(n) => |x| x, None => |y| y };
+let r = f(1u8);
+
+assert accepted;
+assert scheme(f);
+assert typeof(r) == u8;

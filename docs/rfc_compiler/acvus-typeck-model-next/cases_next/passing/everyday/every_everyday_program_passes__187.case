@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#187]
+
+enum E { Bad }
+extern fn parse(&str) -> Result<u8, E>;
+fn f(s: &str) -> Result<u8, _> { Ok(parse(s)?) }
+fn g(s: &str) -> Result<u8, _> { let r = f(s); let v = r?; Ok(v) }
+
+assert accepted;
+assert fn_sig(f) == (&str) -> Result<u8, Error{E(E)}>;
+assert fn_sig(g) == (&str) -> Result<u8, Error{E(E)}>;

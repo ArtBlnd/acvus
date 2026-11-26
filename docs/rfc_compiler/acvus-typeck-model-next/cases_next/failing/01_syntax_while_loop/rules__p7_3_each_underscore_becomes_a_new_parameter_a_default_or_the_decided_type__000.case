@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p7_3_each_underscore_becomes_a_new_parameter_a_default_or_the_decided_type [#0]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `{` found at 4:21:4:22
+
+fn opt() -> Option<_> { None }
+fn lp() -> _ { loop {} }
+fn two(x: _, y: _) -> _ { (y, x) }
+fn k(x: _) { let n = 1; n = x; }
+fn dec(x: _) -> _ { let y: u8 = x; y }
+
+assert accepted;
+assert fn_sig(dec) == (u8) -> u8;
+assert fn_sig(k) == (i32) -> ();
+assert fn_sig(lp) == () -> !;
+assert fn_sig(opt) == <X1>() -> Option<X1>;
+assert fn_sig(two) == <X1, X2>(X1, X2) -> (X2, X1);

@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s5_1_a_decision_waits_for_its_lower_bounds_and_reads_upper_bounds_only_without_them [#1]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `{` found at 7:14:7:15
+
+extern fn g(u8);
+let a;
+g(a);
+let b = a;
+let d = loop {};
+g(d);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;
+assert typeof(d) == u8;

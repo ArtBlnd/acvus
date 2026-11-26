@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/settled.rs :: t3_a_payload_has_its_declared_type_in_a_pattern_as_in_a_value [#2]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: Unassignable, site: OriginId(15), causes: {OriginId(15), OriginId(16)}, detail: "no declared conversion from `E{A(u8)}` to `E{A(i32), B(__G0)}` (B2, B8-2)" }]
+// Observed model-next diff: 9:1: `fn_sig(f)` is `<__G0>(E{A(i32), B(__G0)}) -> i32`, expected `<>(E{A(u8), B(())}) -> u8`
+// Observed model-next diff: 10:1: `typeof(r)` is `i32`, expected `u8`
+//@ check_orders: 8
+
+enum E { A(u8), B }
+fn f(e: _) -> _ { match e { E::A(n) => n, E::B => 0 } }
+let r = f(E::A(1));
+
+assert accepted;
+assert fn_sig(f) == (E) -> u8;
+assert typeof(r) == u8;

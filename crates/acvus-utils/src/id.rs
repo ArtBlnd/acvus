@@ -211,6 +211,19 @@ impl<I: LocalIdOps, V> LocalVec<I, V> {
         self.data.len()
     }
 
+    /// Appends `value` and returns the id of its slot, which is the id a
+    /// `LocalFactory` hands out after `len` ids. For a collection that grows
+    /// after it is built and takes its ids from its own length; a factory
+    /// that goes on allocating beside it hands out the same ids again.
+    ///
+    /// # Panics
+    /// The id type's space (`u32::MAX` ids) is exhausted.
+    pub fn push(&mut self, value: V) -> I {
+        let id = I::from_raw(self.data.len());
+        self.data.push(value);
+        id
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &V> {
         self.data.iter()
     }
@@ -252,7 +265,7 @@ impl<I: LocalIdOps, V: Clone> Clone for LocalVec<I, V> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalIdOps, NextId32, NextIdUsize};
+    use super::{LocalFactory, LocalIdOps, NextId32, NextIdUsize};
 
     #[test]
     fn a_counter_hands_out_ids_from_one() {
@@ -274,6 +287,20 @@ mod tests {
     }
 
     crate::declare_local_id!(TestId);
+
+    #[test]
+    fn a_pushed_slot_takes_the_id_after_the_last() {
+        let mut factory = LocalFactory::<TestId>::new();
+        let built = factory.next();
+        let mut vec = factory.build_vec(|| 'a');
+
+        let first = vec.push('b');
+        let second = vec.push('c');
+
+        assert_eq!((first.to_raw(), second.to_raw()), (1, 2));
+        assert_eq!((vec[built], vec[first], vec[second]), ('a', 'b', 'c'));
+        assert_eq!(vec.len(), 3);
+    }
 
     #[test]
     fn the_last_index_below_the_boundary_is_an_id() {

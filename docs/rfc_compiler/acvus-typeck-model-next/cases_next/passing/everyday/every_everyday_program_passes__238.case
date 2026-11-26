@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#238]
+
+let app = |n| |f| |x| n(f)(x);
+let k = |f| |x| x;
+let a = app(k);
+let r = a(1u8)(2u8);
+
+assert accepted;
+assert scheme(app);
+assert scheme(k);
+assert scheme(a);
+assert typeof(r) == u8;

@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#47]
+
+let x = 1u8;
+let y = x as _;
+let z: u8 = y;
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == u8;
+assert typeof(z) == u8;

@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s5_2_a_child_vertex_is_decided_after_the_vertex_above_it [#1]
+
+let p = if true { (1u8, 2u8) } else { 3u8 };
+let (a, b) = p;
+
+assert refused HeadConflict;

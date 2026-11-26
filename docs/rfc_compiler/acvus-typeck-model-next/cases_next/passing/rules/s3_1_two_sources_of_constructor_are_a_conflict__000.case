@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s3_1_two_sources_of_constructor_are_a_conflict [#0]
+
+extern fn f(u8) -> u8;
+extern fn f(u16) -> u16;
+let a;
+let r = f(a);
+a = 1u16;
+a = true;
+
+assert refused HeadConflict;

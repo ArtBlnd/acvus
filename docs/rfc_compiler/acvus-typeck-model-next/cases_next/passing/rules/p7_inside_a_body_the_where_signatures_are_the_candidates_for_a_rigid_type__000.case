@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p7_inside_a_body_the_where_signatures_are_the_candidates_for_a_rigid_type [#0]
+
+extern type A;
+extern fn show(&A) -> String;
+context a: A;
+fn twice<T>(x: T) -> String where show(&T) -> String { show(&x) }
+
+assert accepted;

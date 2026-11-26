@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#32]
+
+fn f(q: &&{n: u8}) -> u8 { q.n }
+let v = #{n: 1u8};
+let r = f(&&v);
+
+assert accepted;
+assert typeof(v) == {n: u8};
+assert typeof(r) == u8;

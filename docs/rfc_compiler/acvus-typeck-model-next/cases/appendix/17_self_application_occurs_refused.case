@@ -1,0 +1,5 @@
+// Appendix #17: Value self-application `let w = |g| g(g); w(w);` terminates via P1 and refuses via S7.
+let w = |g| g(g);
+w(w);
+
+assert refused OccursCycle;

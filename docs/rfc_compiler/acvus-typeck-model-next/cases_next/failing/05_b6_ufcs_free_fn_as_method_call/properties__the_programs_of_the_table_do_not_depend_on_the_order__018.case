@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/properties.rs :: the_programs_of_the_table_do_not_depend_on_the_order [#18]
+// Observed model-next diff: 10:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(7), causes: {OriginId(4), OriginId(7)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+//@ check_orders: 8
+
+extern type Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn make() -> Vec<u8>;
+let mut v = make();
+v.push(1);
+
+assert accepted;
+assert typeof(v) == Vec<u8>;

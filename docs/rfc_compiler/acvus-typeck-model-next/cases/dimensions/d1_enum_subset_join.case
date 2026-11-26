@@ -1,0 +1,12 @@
+// Dimension 1 (`T1`, `T2`, `T3`): Named `enum` subset join across `if` branches, and incompatibility of distinct `enum` names.
+enum Color {
+    Red(u8),
+    Green(u8),
+    Blue(u8),
+}
+
+let c = true;
+let col = if c { Color::Red(1) } else { Color::Blue(2) };
+
+assert accepted;
+assert typeof(col) == enum Color { Red(u8), Blue(u8) };

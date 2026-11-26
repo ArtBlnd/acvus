@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b5_two_named_errors_join_as_variants [#0]
+
+enum E1 { A }
+enum E2 { B }
+extern fn g1() -> Result<u8, E1>;
+extern fn g2() -> Result<u8, E2>;
+fn f() -> Result<u8, _> { g1()?; g2()?; Ok(1) }
+
+assert accepted;
+assert fn_sig(f) == () -> Result<u8, Error{E1(E1), E2(E2)}>;

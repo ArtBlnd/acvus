@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#150]
+
+extern fn id<T>(T) -> T;
+let a = id(1);
+let b: u8 = a;
+let c = id(id(true));
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;
+assert typeof(c) == bool;

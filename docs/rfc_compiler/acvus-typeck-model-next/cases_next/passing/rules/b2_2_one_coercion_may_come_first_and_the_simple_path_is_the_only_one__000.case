@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_2_one_coercion_may_come_first_and_the_simple_path_is_the_only_one [#0]
+
+extern type A;
+extern type B;
+extern type C;
+#[conversion] extern fn ab(&A) -> B;
+extern fn want(B);
+context a: &mut A;
+want(@a);
+
+assert accepted;

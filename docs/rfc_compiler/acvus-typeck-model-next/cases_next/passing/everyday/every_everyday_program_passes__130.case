@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#130]
+
+enum E { Bad }
+extern fn step(u8) -> Result<u8, E>;
+fn run(n: u8) -> Result<u8, _> { let a = step(n)?; let b = step(a)?; Ok(step(b)?) }
+
+assert accepted;
+assert fn_sig(run) == (u8) -> Result<u8, Error{E(E)}>;

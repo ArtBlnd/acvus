@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#16]
+
+let f = |x| x;
+let a = f(1u8);
+let b = f(true);
+
+assert accepted;
+assert scheme(f);
+assert typeof(a) == u8;
+assert typeof(b) == bool;

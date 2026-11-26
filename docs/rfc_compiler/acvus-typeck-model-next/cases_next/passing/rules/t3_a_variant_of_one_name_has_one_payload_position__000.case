@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t3_a_variant_of_one_name_has_one_payload_position [#0]
+
+context c: bool;
+context a: Error{A(u8)};
+context v: Error{A(bool)};
+let x = if @c { @a } else { @v };
+
+assert refused HeadConflict;

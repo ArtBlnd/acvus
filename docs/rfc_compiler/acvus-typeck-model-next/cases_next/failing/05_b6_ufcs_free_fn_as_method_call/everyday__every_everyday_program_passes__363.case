@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#363]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(7), causes: {OriginId(7), OriginId(8)}, detail: "no method candidate `abs` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(4), causes: {OriginId(4), OriginId(5)}, detail: "no method candidate `abs` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 9:1: target `a` has no solved type
+// Observed model-next diff: 10:1: target `b` has no solved type
+
+extern fn abs(i32) -> i32;
+extern fn abs(f64) -> f64;
+let a = 1.abs();
+let b = 1.5.abs();
+
+assert accepted;
+assert typeof(a) == i32;
+assert typeof(b) == f64;

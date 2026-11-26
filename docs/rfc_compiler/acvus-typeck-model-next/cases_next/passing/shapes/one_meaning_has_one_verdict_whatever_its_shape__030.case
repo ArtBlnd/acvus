@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#30]
+
+let f = |x| x;
+let r = f(1u8);
+
+assert accepted;
+assert scheme(f);
+assert typeof(r) == u8;

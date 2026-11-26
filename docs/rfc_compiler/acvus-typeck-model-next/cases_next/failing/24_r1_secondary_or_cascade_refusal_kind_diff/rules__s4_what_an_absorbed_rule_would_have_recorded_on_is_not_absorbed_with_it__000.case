@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s4_what_an_absorbed_rule_would_have_recorded_on_is_not_absorbed_with_it [#0]
+// Observed model-next diff: 6:1: expected refusal `Deadlock`, got [Refusal { kind: HeadConflict, site: OriginId(2), causes: {OriginId(5), OriginId(6), OriginId(8), OriginId(9)}, detail: "lower-bound heads have no least upper bound (S6 Stage 1)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(11), causes: {OriginId(11)}, detail: "`?` error vertex has no constructor source (B5-4)" }]
+// Observed model-next diff: 6:1: refusal kinds {HeadConflict, AmbiguousAlternative} != expected {HeadConflict, Deadlock}
+
+let a = if true { 1u8 } else { true };
+let t = a?;
+
+assert refused Deadlock, HeadConflict;

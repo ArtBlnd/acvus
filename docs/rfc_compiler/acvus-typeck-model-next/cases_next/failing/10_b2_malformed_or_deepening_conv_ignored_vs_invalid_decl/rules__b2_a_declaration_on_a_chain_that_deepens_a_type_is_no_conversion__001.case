@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_a_declaration_on_a_chain_that_deepens_a_type_is_no_conversion [#1]
+// Observed model-next diff: 9:1: expected refusal `Unassignable`, got [Refusal { kind: InvalidDeclaration, site: OriginId(1), causes: {OriginId(1)}, detail: "declared conversions form a depth-increasing cycle (B2)" }, Refusal { kind: HeadConflict, site: OriginId(3), causes: {OriginId(3), OriginId(6)}, detail: "multiple distinct heads written on one vertex (S6)" }]
+// Observed model-next diff: 9:1: refusal kinds {HeadConflict, InvalidDeclaration} != expected {Unassignable}
+
+extern type Vec<T>;
+#[conversion] extern fn wrap<T>(&Vec<T>) -> &Vec<Vec<T>>;
+extern fn want(&Vec<Vec<u8>>);
+context v: Vec<u8>;
+want(&@v);
+
+assert refused Unassignable;

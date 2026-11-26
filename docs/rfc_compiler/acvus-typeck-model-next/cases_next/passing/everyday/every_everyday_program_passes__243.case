@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#243]
+
+let mut s;
+let a = |x| { s = x; };
+let b = |y| a(y);
+let c = |z| b(z);
+c(1u8);
+c(2);
+let r: u8 = s;
+
+assert accepted;
+assert typeof(s) == u8;
+assert scheme(a);
+assert scheme(b);
+assert scheme(c);
+assert typeof(r) == u8;

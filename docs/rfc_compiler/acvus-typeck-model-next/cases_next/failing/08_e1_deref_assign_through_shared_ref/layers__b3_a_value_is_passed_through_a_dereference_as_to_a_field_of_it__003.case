@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/layers.rs :: b3_a_value_is_passed_through_a_dereference_as_to_a_field_of_it [#3]
+// Observed model-next diff: 8:1: expected refusal `HeadConflict`, got [Refusal { kind: Unassignable, site: OriginId(10), causes: {OriginId(5), OriginId(10)}, detail: "`&` (Stage1Lower) is not assignable to `&mut` (B1, B8-2, S6)" }]
+// Observed model-next diff: 8:1: refusal kinds {Unassignable} != expected {HeadConflict}
+//@ check_orders: 8
+
+let r = #{n: 1u8};
+let m = &r;
+*m = #{n: true};
+
+assert refused HeadConflict;

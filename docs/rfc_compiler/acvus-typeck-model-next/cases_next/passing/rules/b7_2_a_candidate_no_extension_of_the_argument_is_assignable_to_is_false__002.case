@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b7_2_a_candidate_no_extension_of_the_argument_is_assignable_to_is_false [#2]
+
+extern type Vec<T>;
+#[conversion] extern fn as_slice<T>(&Vec<T>) -> &[T];
+extern fn f(&[u8]) -> u8;
+extern fn f(bool) -> bool;
+extern fn g(&u8) -> u8;
+extern fn g(bool) -> bool;
+context v: Vec<u8>;
+context m: &mut u8;
+let a = f(&@v);
+let b = g(@m);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

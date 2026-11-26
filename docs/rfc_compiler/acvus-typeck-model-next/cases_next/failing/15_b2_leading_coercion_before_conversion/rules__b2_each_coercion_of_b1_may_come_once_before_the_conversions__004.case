@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_each_coercion_of_b1_may_come_once_before_the_conversions [#4]
+// Observed model-next diff: 11:1: `assert accepted` failed; refusals: [Refusal { kind: Unassignable, site: OriginId(6), causes: {OriginId(6), OriginId(7)}, detail: "no declared conversion from `scheme{c#0}` to `Cb` (B2, B8-2)" }, Refusal { kind: Unassignable, site: OriginId(17), causes: {OriginId(12), OriginId(17)}, detail: "no declared conversion from `scheme{c#1}` to `Cb` (B2, B8-2)" }]
+
+extern type Cb;
+#[conversion] extern fn boxed(Fn(u8) -> u8) -> Cb;
+extern fn run(Cb);
+extern fn add(u8, u8) -> u8;
+run(|x| x + 1);
+let f = |y| y;
+run(f);
+
+assert accepted;
+assert scheme(f);

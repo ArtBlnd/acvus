@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#314]
+// Observed model-next diff: 7:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(5), causes: {OriginId(2), OriginId(5)}, detail: "no method candidate `max` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 9:1: target `m` has no solved type
+
+extern fn max<T>(T, T) -> T;
+let a = 1u8;
+let m = a.max(2);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(m) == u8;

@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#135]
+
+extern fn add(u8, u8) -> u8;
+fn sum3(a: _, b: _, c: _) -> _ { a + b + c }
+let r = sum3(1, 2, 3);
+
+assert accepted;
+assert fn_sig(sum3) == (u8, u8, u8) -> u8;
+assert typeof(r) == u8;

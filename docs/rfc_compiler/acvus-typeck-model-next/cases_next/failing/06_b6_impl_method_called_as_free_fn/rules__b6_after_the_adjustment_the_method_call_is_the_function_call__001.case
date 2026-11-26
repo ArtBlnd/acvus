@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_after_the_adjustment_the_method_call_is_the_function_call [#1]
+// Observed model-next diff: 11:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(11), causes: {OriginId(11)}, detail: "no candidate `get` accepting 1 arguments (B7)" }]
+// Observed model-next diff: 13:1: target `b` has no solved type
+
+struct S { v: u8 }
+impl S {
+    fn get(&self) -> u8 { self.v }
+}
+context s: S;
+let a = @s.get();
+let b = get(&@s);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

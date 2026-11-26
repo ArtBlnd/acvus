@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s5_3_a_constructor_waits_for_the_rules_that_record_through_the_vertex_above [#0]
+// Observed model-next diff: 10:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(10), causes: {OriginId(7), OriginId(10)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 12:1: target `n` has no solved type
+
+extern type Vec<T>;
+extern fn len<T>(&Vec<T>) -> u32;
+context p: (Vec<u8>, u16);
+let (x, _) = @p;
+let n = x.len();
+let m = len(&x);
+
+assert accepted;
+assert typeof(x) == Vec<u8>;
+assert typeof(n) == u32;
+assert typeof(m) == u32;

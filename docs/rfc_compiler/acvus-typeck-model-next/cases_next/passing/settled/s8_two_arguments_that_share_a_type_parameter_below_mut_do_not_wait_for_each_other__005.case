@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/settled.rs :: s8_two_arguments_that_share_a_type_parameter_below_mut_do_not_wait_for_each_other [#5]
+//@ check_orders: 8
+
+extern fn fill(&mut [u8]);
+let mut a = [0; 4];
+fill(&mut a);
+
+assert accepted;
+assert typeof(a) == [u8; 4];

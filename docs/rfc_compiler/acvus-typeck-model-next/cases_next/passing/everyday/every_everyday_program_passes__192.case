@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#192]
+
+struct W<T> { v: T }
+impl<T> W<T> {
+    fn get(&self) -> &T { &self.v }
+}
+let w = W { v: |x| x };
+let f = w.get();
+let r = (*f)(1u8);
+
+assert accepted;
+assert typeof(w) == W<Fn(u8) -> u8>;
+assert typeof(f) == &Fn(u8) -> u8;
+assert typeof(r) == u8;

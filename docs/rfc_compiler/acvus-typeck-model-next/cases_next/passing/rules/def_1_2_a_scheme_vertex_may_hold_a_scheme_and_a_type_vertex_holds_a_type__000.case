@@ -1,0 +1,17 @@
+// Source: acvus-typeck-next/tests/rules.rs :: def_1_2_a_scheme_vertex_may_hold_a_scheme_and_a_type_vertex_holds_a_type [#0]
+
+context c: bool;
+let f = |x| x;
+let g = if @c { f } else { f };
+let mk = |u| |y| y;
+let h = mk(());
+let a = (g(1u8), g(true));
+let b = (h(1u8), h(true));
+
+assert accepted;
+assert scheme(f);
+assert scheme(g);
+assert scheme(mk);
+assert scheme(h);
+assert typeof(a) == (u8, bool);
+assert typeof(b) == (u8, bool);

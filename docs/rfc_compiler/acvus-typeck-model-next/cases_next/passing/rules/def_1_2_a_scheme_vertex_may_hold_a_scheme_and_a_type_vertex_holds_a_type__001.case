@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: def_1_2_a_scheme_vertex_may_hold_a_scheme_and_a_type_vertex_holds_a_type [#1]
+
+let h: _ = |x| x;
+let a = h(1u8);
+let b = h(true);
+
+assert refused HeadConflict;

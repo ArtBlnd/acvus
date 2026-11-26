@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b5_the_operand_is_coerced_and_not_converted_and_its_value_is_the_expression [#0]
+
+extern type Vec<T>;
+#[conversion] extern fn to_res<T>(Vec<T>) -> Result<T, u8>;
+context v: Vec<u8>;
+fn f() -> Result<u8, Error<u8>> { let x = @v?; Ok(x) }
+
+assert refused AmbiguousAlternative, Unassignable;

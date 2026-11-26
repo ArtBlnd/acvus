@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#29]
+// Observed model-next diff: 13:1: expected refusal `Unassignable`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(16), causes: {OriginId(9), OriginId(16)}, detail: "no method candidate `first` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(12), causes: {OriginId(9), OriginId(12)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 13:1: refusal kinds {AmbiguousAlternative} != expected {Unassignable}
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn first<T>(&Vec<T>) -> T;
+let f = |x| x;
+let mut v = Vec::new();
+v.push(f);
+let g = v.first();
+let r: u8 = g(true);
+
+assert refused Unassignable;

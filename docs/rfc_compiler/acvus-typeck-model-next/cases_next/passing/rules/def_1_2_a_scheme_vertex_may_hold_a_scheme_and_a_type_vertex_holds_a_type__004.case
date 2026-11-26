@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/rules.rs :: def_1_2_a_scheme_vertex_may_hold_a_scheme_and_a_type_vertex_holds_a_type [#4]
+
+let t = (|x| x, 1u8);
+let (h, n) = t;
+let a = h(1u8);
+let b = h(2u8);
+
+assert accepted;
+assert typeof(t) == (Fn(u8) -> u8, u8);
+assert typeof(h) == Fn(u8) -> u8;
+assert typeof(n) == u8;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

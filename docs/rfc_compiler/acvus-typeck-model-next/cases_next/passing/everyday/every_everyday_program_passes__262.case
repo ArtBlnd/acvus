@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#262]
+
+fn h(p: _) -> _ { let f = p; let g = f; g(1u8) }
+let r = h(|x| x);
+
+assert accepted;
+assert fn_sig(h) == <X1>(Fn(u8) -> X1) -> X1;
+assert typeof(r) == u8;

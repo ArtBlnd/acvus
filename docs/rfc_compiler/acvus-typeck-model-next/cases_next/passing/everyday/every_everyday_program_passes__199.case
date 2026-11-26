@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#199]
+
+let x = 1u8;
+let r = match x { y => y };
+let s = match (x, true) { (a, b) => a };
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(r) == u8;
+assert typeof(s) == u8;

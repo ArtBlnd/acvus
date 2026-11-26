@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: p9_a_requirement_of_an_impl_is_held_to_the_impl [#0]
+
+extern fn show(&u8);
+struct S<T> { x: T }
+impl<T> S<T> where show(&T) {
+    fn make() -> u8 { 1u8 }
+}
+
+assert accepted;

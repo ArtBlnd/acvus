@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s9_a_candidate_strictly_above_the_others_on_what_is_settled_is_chosen [#1]
+
+extern fn two(u8, u8) -> u8;
+extern fn two(u16, u16) -> u16;
+let x;
+x = two(x, x);
+
+assert refused Deadlock;

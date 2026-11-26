@@ -1,0 +1,5 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: b3_a_return_has_the_result_bottom_wherever_it_stands [#1]
+
+fn f() -> u8 { return true; }
+
+assert refused Unassignable;

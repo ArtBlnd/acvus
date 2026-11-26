@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#96]
+// Observed model-next diff: 8:1: `typeof(o)` is `Option<String>`, expected `Option<&str>`
+// Observed model-next diff: 9:1: `typeof(n)` is `String`, expected `&str`
+
+let mut o = None;
+o = Some("s");
+let n = match o { Some(s) => s, None => "" };
+
+assert accepted;
+assert typeof(o) == Option<&str>;
+assert typeof(n) == &str;

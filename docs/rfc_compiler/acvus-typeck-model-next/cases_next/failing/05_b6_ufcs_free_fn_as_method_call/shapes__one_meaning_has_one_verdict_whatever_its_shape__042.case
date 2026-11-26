@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#42]
+// Observed model-next diff: 11:1: expected refusal `HeadConflict`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(12), causes: {OriginId(5), OriginId(12)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(8), causes: {OriginId(5), OriginId(8)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 11:1: refusal kinds {AmbiguousAlternative} != expected {HeadConflict}
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn first<T>(&Vec<T>) -> T;
+let mut v = Vec::new();
+v.push(1u8);
+v.push(true);
+
+assert refused HeadConflict;

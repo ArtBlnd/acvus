@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_a_conversion_is_a_declaration_with_a_written_root_and_a_result_bound_by_its_parameter [#3]
+// Observed model-next diff: 7:1: refusal kinds {Unassignable, InvalidDeclaration} != expected {Unassignable}
+
+#[conversion] extern fn bad<T, U>(T) -> U;
+extern fn want(u8);
+want(true);
+
+assert refused Unassignable;

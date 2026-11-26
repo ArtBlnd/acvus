@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: def_1_3_an_operator_application_is_a_call_of_the_operators_name [#1]
+
+extern fn add(u8, u8) -> u8;
+extern fn add(u16, u16) -> u16;
+let z = 1 + 2;
+
+assert refused AmbiguousAlternative;

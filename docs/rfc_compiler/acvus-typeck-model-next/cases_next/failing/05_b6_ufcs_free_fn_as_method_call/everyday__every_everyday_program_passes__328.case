@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#328]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(7), causes: {OriginId(2), OriginId(7)}, detail: "no method candidate `swap` accepting 1 arguments (B6)" }]
+
+extern fn swap<T>(&mut T, &mut T);
+let mut a = 1u8;
+let mut b = 2u8;
+a.swap(&mut b);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

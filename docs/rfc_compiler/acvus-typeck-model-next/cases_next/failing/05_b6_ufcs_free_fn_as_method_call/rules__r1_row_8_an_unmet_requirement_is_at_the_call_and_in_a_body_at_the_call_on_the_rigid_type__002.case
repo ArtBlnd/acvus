@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: r1_row_8_an_unmet_requirement_is_at_the_call_and_in_a_body_at_the_call_on_the_rigid_type [#2]
+// Observed model-next diff: 8:1: expected refusal `UnsatisfiedRequirement`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(4), causes: {OriginId(3), OriginId(4)}, detail: "no method candidate `show` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 8:1: refusal kinds {AmbiguousAlternative} != expected {UnsatisfiedRequirement}
+
+extern type A;
+extern fn show(&A) -> String;
+context a: A;
+fn bad<T>(x: T) -> String { x.show() }
+
+assert refused UnsatisfiedRequirement;

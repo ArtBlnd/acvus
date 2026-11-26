@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b3_2_a_return_and_the_last_expression_go_to_the_one_result_vertex_of_the_body [#2]
+
+let f = |c| { if c { return 1u8; } else {}; true };
+let b = f(true);
+
+assert refused HeadConflict;

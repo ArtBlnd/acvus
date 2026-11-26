@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#125]
+
+context c: bool;
+let x = if @c { None } else { Some(Some(1u8)) };
+
+assert accepted;
+assert typeof(x) == Option<Option<u8>>;

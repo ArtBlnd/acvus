@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: a_struct_value_has_exactly_the_declared_fields [#2]
+// Observed model-next diff: 6:1: expected refusal `AmbiguousAlternative`, got [Refusal { kind: Unassignable, site: OriginId(3), causes: {OriginId(0), OriginId(3)}, detail: "struct `P` literal field mismatch" }]
+// Observed model-next diff: 6:1: refusal kinds {Unassignable} != expected {AmbiguousAlternative}
+
+struct P { x: u8 }
+let p = P {};
+
+assert refused AmbiguousAlternative;

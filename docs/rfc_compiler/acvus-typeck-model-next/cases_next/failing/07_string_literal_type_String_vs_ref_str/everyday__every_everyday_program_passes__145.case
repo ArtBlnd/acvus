@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#145]
+// Observed model-next diff: 9:1: `typeof(r)` is `{age: u8, name: String}`, expected `{age: u8, name: &str}`
+// Observed model-next diff: 10:1: `typeof(n)` is `String`, expected `&str`
+// Observed model-next diff: 11:1: `typeof(o)` is `{inner: {age: u8, name: String}}`, expected `{inner: {age: u8, name: &str}}`
+
+let r = #{name: "n", age: 1u8};
+let n = r.name;
+let o = #{inner: r};
+let a = o.inner.age;
+
+assert accepted;
+assert typeof(r) == {age: u8, name: &str};
+assert typeof(n) == &str;
+assert typeof(o) == {inner: {age: u8, name: &str}};
+assert typeof(a) == u8;

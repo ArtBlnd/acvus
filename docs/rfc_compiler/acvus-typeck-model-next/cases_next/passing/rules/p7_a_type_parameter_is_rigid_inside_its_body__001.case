@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p7_a_type_parameter_is_rigid_inside_its_body [#1]
+
+fn f<T>(x: T) -> T { x }
+let a = f(1u8);
+
+assert accepted;
+assert typeof(a) == u8;

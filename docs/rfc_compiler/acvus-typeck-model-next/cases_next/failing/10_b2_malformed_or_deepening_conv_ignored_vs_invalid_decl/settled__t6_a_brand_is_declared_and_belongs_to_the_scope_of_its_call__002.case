@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/settled.rs :: t6_a_brand_is_declared_and_belongs_to_the_scope_of_its_call [#2]
+// Observed model-next diff: 10:1: `assert accepted` failed; refusals: [Refusal { kind: InvalidDeclaration, site: OriginId(1), causes: {OriginId(1)}, detail: "conversion `lock` violates `B2` signature restrictions" }, Refusal { kind: Unassignable, site: OriginId(9), causes: {OriginId(4), OriginId(9)}, detail: "no declared conversion from `u8` to `Handle<; B>` (B2, B8-2)" }, Refusal { kind: DomainViolation, site: OriginId(8), causes: {OriginId(8), OriginId(9)}, detail: "domain has no valid default type in Stage 3 (S6)" }]
+//@ check_orders: 8
+
+extern type Handle<; B>;
+#[conversion] extern fn lock<; B>(u8) -> Handle<; B>;
+extern fn keep<B>(Handle<; B>) -> Handle<; B>;
+let x = 1u8;
+{ let y = keep(x); };
+
+assert accepted;
+assert typeof(x) == u8;

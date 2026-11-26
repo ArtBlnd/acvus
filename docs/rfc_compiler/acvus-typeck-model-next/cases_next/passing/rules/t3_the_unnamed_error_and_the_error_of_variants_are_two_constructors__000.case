@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t3_the_unnamed_error_and_the_error_of_variants_are_two_constructors [#0]
+
+context c: bool;
+context a: Error<u8>;
+context v: Error{A(u8)};
+let x = if @c { @a } else { @v };
+
+assert refused HeadConflict;

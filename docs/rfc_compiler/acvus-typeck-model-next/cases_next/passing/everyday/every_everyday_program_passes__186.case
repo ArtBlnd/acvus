@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#186]
+
+enum E { Bad }
+extern fn parse(&str) -> Result<u8, E>;
+fn f(s: &str) -> Result<u8, _> { let v = match parse(s) { Ok(v) => v, Err(e) => { return Err(e); } }; Ok(v) }
+
+assert accepted;
+assert fn_sig(f) == (&str) -> Result<u8, E>;

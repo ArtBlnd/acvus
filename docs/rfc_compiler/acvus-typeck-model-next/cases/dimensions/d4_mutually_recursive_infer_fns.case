@@ -1,0 +1,18 @@
+// Dimension 4 (`P7-2`, `P7-3`): Mutually recursive `fn` declarations with `_` holes solve together in a single recursive binding group.
+extern fn eq(a: u16, b: u16) -> bool;
+extern fn sub(a: u16, b: u16) -> u16;
+
+fn even(n: _) -> _ {
+    if n == 0u16 { true } else { odd(n - 1u16) }
+}
+
+fn odd(n: _) -> _ {
+    if n == 0u16 { false } else { even(n - 1u16) }
+}
+
+let b = even(10u16);
+
+assert accepted;
+assert fn_sig(even) == (u16) -> bool;
+assert fn_sig(odd) == (u16) -> bool;
+assert typeof(b) == bool;

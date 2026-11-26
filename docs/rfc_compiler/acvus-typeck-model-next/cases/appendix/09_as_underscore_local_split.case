@@ -1,0 +1,12 @@
+// Appendix #9: `as _` isolates Stage-2 decision on `a` while giving `&a as _` a Stage-1 `&Vec<u8>` head (B4, B2).
+extern type Vec<T>;
+#[conversion] extern fn as_slice<T>(v: &Vec<T>) -> &[T];
+extern fn g(s: &[u8]);
+extern fn h(v: &Vec<u8>);
+
+let a;
+h(&a);
+g(&a as _);
+
+assert accepted;
+assert typeof(a) == Vec<u8>;

@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p6_1_a_boundary_declaration_writes_every_type_and_no_underscore [#2]
+
+extern type T<X>;
+struct S<T> { v: T }
+let s = S { v: 1u8 };
+
+assert accepted;
+assert typeof(s) == S<u8>;

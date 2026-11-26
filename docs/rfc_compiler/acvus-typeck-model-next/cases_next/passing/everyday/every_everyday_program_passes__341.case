@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#341]
+
+extern fn inc(&mut u8);
+let mut p = #{x: 0, y: 0};
+inc(&mut p.x);
+inc(&mut p.y);
+
+assert accepted;
+assert typeof(p) == {x: u8, y: u8};

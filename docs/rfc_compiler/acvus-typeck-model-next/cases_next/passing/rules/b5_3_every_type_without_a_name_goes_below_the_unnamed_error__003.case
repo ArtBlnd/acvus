@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b5_3_every_type_without_a_name_goes_below_the_unnamed_error [#3]
+
+extern fn g() -> Result<u8, &str>;
+fn f() -> Result<bool, _> { g()?; Ok(true) }
+
+assert accepted;
+assert fn_sig(f) == () -> Result<bool, Error<&str>>;

@@ -1,0 +1,23 @@
+// Dimension 4 (`P10`): Transitive `where` requirement checking succeeds across 2 hops (`Vec<u8>` -> `u8`) and refuses `Vec<NoEq>` when leaf `eq` is missing.
+extern type Vec<T>;
+extern type NoEq;
+extern fn eq(a: &u8, b: &u8) -> bool;
+
+fn eq<T>(a: &Vec<T>, b: &Vec<T>) -> bool where eq(&T, &T) -> bool {
+    true
+}
+
+fn check_eq<U>(x: &U, y: &U) -> bool where eq(&U, &U) -> bool {
+    eq(x, y)
+}
+
+extern fn make_vec_u8() -> Vec<u8>;
+extern fn make_vec_no_eq() -> Vec<NoEq>;
+
+let good = make_vec_u8();
+let ok = check_eq(&good, &good);
+
+let bad = make_vec_no_eq();
+'fail_call: check_eq(&bad, &bad);
+
+assert refused UnsatisfiedRequirement at 'fail_call;

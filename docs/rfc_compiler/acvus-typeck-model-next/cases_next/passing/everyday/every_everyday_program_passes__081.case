@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#81]
+
+struct Counter { n: u8 }
+extern fn add(u8, u8) -> u8;
+impl Counter {
+    fn new() -> Counter { Counter { n: 0 } }
+    fn bump(&mut self) { self.n = self.n + 1; }
+    fn get(&self) -> u8 { self.n }
+}
+let mut c = Counter::new();
+c.bump();
+let n = c.get();
+
+assert accepted;
+assert typeof(c) == Counter;
+assert typeof(n) == u8;

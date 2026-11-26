@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/settled.rs :: b6_the_target_of_an_added_reference_is_a_type_vertex [#2]
+// Observed model-next diff: 8:1: expected refusal `HeadConflict`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(7), causes: {OriginId(2), OriginId(7)}, detail: "no method candidate `call` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 8:1: refusal kinds {AmbiguousAlternative} != expected {HeadConflict}
+//@ check_orders: 8
+
+extern fn call(&mut Fn(u8) -> u8) -> u8;
+let f = |x| x;
+let r = f.call();
+
+assert refused HeadConflict;

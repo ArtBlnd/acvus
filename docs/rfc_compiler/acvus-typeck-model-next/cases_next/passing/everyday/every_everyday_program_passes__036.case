@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#36]
+
+struct W<T> { v: T }
+impl<T> W<T> {
+    fn get(&self) -> &T { &self.v }
+    fn put(&mut self, v: T) { self.v = v; }
+}
+let mut w = W { v: 1u8 };
+w.put(2);
+let r = w.get();
+
+assert accepted;
+assert typeof(w) == W<u8>;
+assert typeof(r) == &u8;

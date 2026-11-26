@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#321]
+// Observed model-next diff: 9:1: `assert accepted` failed; refusals: [Refusal { kind: InvalidDeclaration, site: OriginId(3), causes: {OriginId(1), OriginId(2), OriginId(3)}, detail: "`impl` for `S` omits struct `where` requirement `show` (P8)" }]
+
+extern fn show(&u8) -> String;
+struct S<T> where show(&T) -> String { x: T }
+impl<T> S<T> where show(&T) {
+    fn get(&self) -> u8 { 1u8 }
+}
+
+assert accepted;

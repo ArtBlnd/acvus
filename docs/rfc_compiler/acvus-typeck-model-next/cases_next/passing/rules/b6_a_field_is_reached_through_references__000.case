@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_a_field_is_reached_through_references [#0]
+
+context r: &&{f: u8, g: bool};
+let x = @r.f;
+let y = @r.g;
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == bool;

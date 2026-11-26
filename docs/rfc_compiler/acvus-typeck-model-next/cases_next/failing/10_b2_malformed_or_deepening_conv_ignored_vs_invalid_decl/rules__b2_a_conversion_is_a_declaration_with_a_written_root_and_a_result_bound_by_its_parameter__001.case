@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_a_conversion_is_a_declaration_with_a_written_root_and_a_result_bound_by_its_parameter [#1]
+// Observed model-next diff: 5:1: `assert accepted` failed; refusals: [Refusal { kind: InvalidDeclaration, site: OriginId(0), causes: {OriginId(0)}, detail: "conversion `bad` violates `B2` signature restrictions" }]
+
+#[conversion] extern fn bad<T, U>(&T) -> U;
+
+assert accepted;

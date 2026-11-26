@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p10_the_same_requirement_is_checked_once_and_rejected_at_each_call_that_has_it [#1]
+
+extern fn show(&u8) -> String;
+extern fn show(&u16) -> String;
+extern fn rd(&u8) -> u8;
+extern fn print<T>(T) where show(&T) -> String;
+extern fn peek<T>(T) where rd(T) -> u8;
+print(1u8);
+print(2u16);
+context m: &mut u8;
+peek(@m);
+
+assert accepted;

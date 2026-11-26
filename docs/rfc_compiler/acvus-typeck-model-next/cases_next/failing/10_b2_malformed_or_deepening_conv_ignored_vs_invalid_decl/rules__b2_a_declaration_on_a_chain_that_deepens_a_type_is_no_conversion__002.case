@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_a_declaration_on_a_chain_that_deepens_a_type_is_no_conversion [#2]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: InvalidDeclaration, site: OriginId(3), causes: {OriginId(3)}, detail: "declared conversions form a depth-increasing cycle (B2)" }]
+
+extern type A;
+extern type B<T>;
+#[conversion] extern fn ab<T>(B<T>) -> A;
+#[conversion] extern fn ba(A) -> B<B<A>>;
+
+assert accepted;

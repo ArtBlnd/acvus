@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_a_method_no_adjustment_reaches_is_rejected_at_the_call [#0]
+// Observed model-next diff: 7:1: expected refusal `Unassignable`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(4), causes: {OriginId(4), OriginId(5)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 7:1: refusal kinds {AmbiguousAlternative} != expected {Unassignable}
+
+extern type Vec<T>;
+extern fn len(&Vec<u8>) -> u32;
+let n = 1u8.len();
+
+assert refused Unassignable;

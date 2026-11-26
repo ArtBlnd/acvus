@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/settled.rs :: s8_two_arguments_that_share_a_type_parameter_below_mut_do_not_wait_for_each_other [#1]
+// Observed model-next diff: 9:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(7), causes: {OriginId(2), OriginId(7)}, detail: "no method candidate `swap` accepting 1 arguments (B6)" }]
+//@ check_orders: 8
+
+extern fn swap<T>(&mut T, &mut T);
+let mut a = 1u8;
+let mut b = 2u8;
+a.swap(&mut b);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

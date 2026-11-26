@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t3_a_variant_of_one_name_has_one_payload_position [#1]
+
+enum E { A(u8), B }
+context c: bool;
+let e = if @c { E::A(1) } else { E::A(2) };
+
+assert accepted;
+assert typeof(e) == enum E { A(u8) };

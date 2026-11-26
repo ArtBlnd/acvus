@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#23]
+
+context c: bool;
+let x;
+if @c { x = 1u8; } else { x = 2; };
+
+assert accepted;
+assert typeof(x) == u8;

@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#93]
+// Observed model-next diff: 11:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(8), causes: {OriginId(4), OriginId(8)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 12:1: `typeof(log)` is `Vec<!>`, expected `Vec<u8>`
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+let mut log = Vec::new();
+let note = |m| log.push(m);
+note(1u8);
+note(2);
+
+assert accepted;
+assert typeof(log) == Vec<u8>;
+assert scheme(note);

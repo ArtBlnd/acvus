@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#48]
+
+struct P { x: u8 }
+impl P {
+    fn get(&self) -> u8 { self.x }
+}
+let p = P { x: 1 };
+let q = &p;
+let r = q.get();
+
+assert accepted;
+assert typeof(p) == P;
+assert typeof(q) == &P;
+assert typeof(r) == u8;

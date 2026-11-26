@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p6_1_a_boundary_declaration_writes_every_type_and_no_underscore [#0]
+
+extern fn f(Option<_>) -> u8;
+enum E { A(_) }
+
+assert refused InvalidDeclaration;

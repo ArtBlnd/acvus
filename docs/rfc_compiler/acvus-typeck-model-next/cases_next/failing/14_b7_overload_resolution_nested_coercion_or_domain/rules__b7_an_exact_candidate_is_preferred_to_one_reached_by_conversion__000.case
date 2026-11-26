@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b7_an_exact_candidate_is_preferred_to_one_reached_by_conversion [#0]
+// Observed model-next diff: 12:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(12), causes: {OriginId(2), OriginId(3), OriginId(12), OriginId(13)}, detail: "multiple candidate signatures tie or disagree across arguments (B7-3)" }]
+// Observed model-next diff: 14:1: target `b` has no solved type
+
+extern type Vec<T>;
+#[conversion] extern fn as_slice<T>(&Vec<T>) -> &[T];
+extern fn len(&Vec<u8>) -> u32;
+extern fn len(&[u8]) -> u8;
+context v: Vec<u8>;
+context s: &[u8];
+let a = len(&@v);
+let b = len(@s);
+
+assert accepted;
+assert typeof(a) == u32;
+assert typeof(b) == u8;

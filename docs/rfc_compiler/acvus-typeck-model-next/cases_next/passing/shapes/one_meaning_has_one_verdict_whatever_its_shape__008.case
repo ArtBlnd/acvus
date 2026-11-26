@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#8]
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn first<T>(&Vec<T>) -> T;
+extern fn want(u8) -> u8;
+let mut v = Vec::new();
+push(&mut v, true);
+let r = want(first(&v));
+
+assert refused Unassignable;

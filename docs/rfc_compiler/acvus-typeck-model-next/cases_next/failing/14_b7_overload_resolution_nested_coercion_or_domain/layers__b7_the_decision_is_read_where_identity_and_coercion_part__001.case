@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/layers.rs :: b7_the_decision_is_read_where_identity_and_coercion_part [#1]
+// Observed model-next diff: 9:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(6), causes: {OriginId(0), OriginId(1), OriginId(6), OriginId(7)}, detail: "multiple candidate signatures tie or disagree across arguments (B7-3)" }]
+// Observed model-next diff: 11:1: target `r` has no solved type
+//@ check_orders: 8
+
+extern fn f(Option<&u8>) -> u8;
+extern fn f(Option<&mut u8>) -> bool;
+let mut x = 1u8;
+let r = f(Some(&mut x));
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(r) == bool;

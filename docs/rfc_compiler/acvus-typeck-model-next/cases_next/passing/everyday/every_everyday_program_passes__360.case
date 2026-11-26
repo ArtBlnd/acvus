@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#360]
+
+enum E { A(u8), B }
+extern fn want(u8);
+let e = E::B;
+match e { E::A(n) => want(n), E::B => () };
+
+assert accepted;
+assert typeof(e) == enum E { B };

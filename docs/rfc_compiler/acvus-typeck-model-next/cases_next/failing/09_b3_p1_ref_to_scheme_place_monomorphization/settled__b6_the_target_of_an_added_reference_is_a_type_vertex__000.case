@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/settled.rs :: b6_the_target_of_an_added_reference_is_a_type_vertex [#0]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: HeadConflict, site: OriginId(2), causes: {OriginId(2), OriginId(3), OriginId(7)}, detail: "general lower-bound head `scheme{c#0}` is not `<=` `Fn/1` (S2-2, S6)" }]
+//@ check_orders: 8
+
+extern fn call(&mut Fn(u8) -> u8) -> u8;
+let f = |x| x;
+let r = call(&mut f);
+
+assert accepted;
+assert typeof(f) == Fn(u8) -> u8;
+assert typeof(r) == u8;

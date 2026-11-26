@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b3_2_a_return_and_the_last_expression_go_to_the_one_result_vertex_of_the_body [#0]
+
+fn f() -> u8 { true }
+fn g() -> u8 { return true; }
+
+assert refused Unassignable;

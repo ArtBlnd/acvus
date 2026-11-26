@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#118]
+// Observed model-next diff: 10:1: `typeof(q)` is `(String, (u8, bool))`, expected `(&str, (u8, bool))`
+
+let pair = |a, b| (a, b);
+let p = pair(1u8, true);
+let q = pair("x", p);
+
+assert accepted;
+assert scheme(pair);
+assert typeof(p) == (u8, bool);
+assert typeof(q) == (&str, (u8, bool));

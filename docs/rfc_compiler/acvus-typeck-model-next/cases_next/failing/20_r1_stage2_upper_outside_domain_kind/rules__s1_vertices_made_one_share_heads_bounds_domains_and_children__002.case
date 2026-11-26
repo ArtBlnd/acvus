@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s1_vertices_made_one_share_heads_bounds_domains_and_children [#2]
+// Observed model-next diff: 7:1: expected refusal `AmbiguousUpperBounds`, got [Refusal { kind: DomainViolation, site: OriginId(1), causes: {OriginId(2), OriginId(5)}, detail: "upper bound lies outside vertex domain (S6 Stage 2)" }]
+// Observed model-next diff: 7:1: refusal kinds {DomainViolation} != expected {AmbiguousUpperBounds}
+
+let x = 300;
+let y = x;
+let z: u8 = y;
+
+assert refused AmbiguousUpperBounds;

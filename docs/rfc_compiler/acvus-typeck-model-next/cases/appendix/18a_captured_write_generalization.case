@@ -1,0 +1,7 @@
+// Appendix #18a: Captured vertex write generalization (`let mut last = None; let rem = |x| last = Some(x); rem(1u8);`, P2, P3, P4).
+let mut last = None;
+let rem = |x| last = Some(x);
+rem(1u8);
+
+assert accepted;
+assert typeof(last) == Option<u8>;

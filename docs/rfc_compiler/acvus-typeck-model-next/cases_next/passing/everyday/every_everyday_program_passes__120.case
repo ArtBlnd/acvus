@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#120]
+
+let choose = |c| if c { |x| x } else { |y| y };
+let f = choose(true);
+let r = f(1u8);
+
+assert accepted;
+assert scheme(choose);
+assert scheme(f);
+assert typeof(r) == u8;

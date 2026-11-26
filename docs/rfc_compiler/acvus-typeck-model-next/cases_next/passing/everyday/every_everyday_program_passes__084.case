@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#84]
+
+context r: Result<u8, bool>;
+let x = match @r { Ok(v) => v, Err(e) => 0 };
+
+assert accepted;
+assert typeof(x) == u8;

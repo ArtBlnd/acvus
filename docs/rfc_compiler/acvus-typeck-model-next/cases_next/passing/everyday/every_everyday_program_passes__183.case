@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#183]
+
+context c: bool;
+fn early(n: u8) -> u8 { if @c { return n; } else {}; let m = n; m }
+
+assert accepted;

@@ -1,0 +1,5 @@
+// Appendix #10: Infinite type cycle across `as _` (`x -> x as _ -> payload -> Some(..) -> x`, B4, S7).
+let mut x;
+x = Some(x as _);
+
+assert refused OccursCycle;

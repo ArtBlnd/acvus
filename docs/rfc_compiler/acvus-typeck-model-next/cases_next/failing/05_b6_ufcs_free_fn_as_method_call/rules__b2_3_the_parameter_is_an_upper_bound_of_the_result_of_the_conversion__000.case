@@ -1,0 +1,19 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_3_the_parameter_is_an_upper_bound_of_the_result_of_the_conversion [#0]
+// Observed model-next diff: 12:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(16), causes: {OriginId(3), OriginId(16)}, detail: "no method candidate `first` accepting 0 arguments (B6)" }, Refusal { kind: Unassignable, site: OriginId(13), causes: {OriginId(9), OriginId(13)}, detail: "`Vec` (Stage1Lower) is not assignable to `[_]` (B1, B8-2, S6)" }]
+// Observed model-next diff: 15:1: `typeof(b)` is `!`, expected `u8`
+// Observed model-next diff: 16:1: target `d` has no solved type
+
+extern type Vec<T>;
+#[conversion] extern fn as_slice<T>(&Vec<T>) -> &[T];
+extern fn first<U>(&[U]) -> U;
+context v: Vec<u8>;
+let a = first(&@v);
+let r = &@v;
+let b = first(r);
+let d = @v.first();
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(r) == &Vec<u8>;
+assert typeof(b) == u8;
+assert typeof(d) == u8;

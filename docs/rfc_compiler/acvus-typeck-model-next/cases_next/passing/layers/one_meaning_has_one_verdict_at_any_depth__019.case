@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#19]
+
+let mut s;
+let a = |x| { s = x; };
+let ap = |f, y| f(y);
+let ap2 = |g, z| ap(g, z);
+ap2(a, 1u8);
+ap2(a, true);
+
+assert refused HeadConflict;

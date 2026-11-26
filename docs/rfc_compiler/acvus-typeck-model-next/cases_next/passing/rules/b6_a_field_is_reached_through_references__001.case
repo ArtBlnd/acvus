@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_a_field_is_reached_through_references [#1]
+
+context r: &{f: u8};
+let y = @r.h;
+
+assert refused Unassignable;

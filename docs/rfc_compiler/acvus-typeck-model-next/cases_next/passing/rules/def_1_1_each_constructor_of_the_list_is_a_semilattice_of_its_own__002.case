@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: def_1_1_each_constructor_of_the_list_is_a_semilattice_of_its_own [#2]
+
+enum E1 { V }
+enum E2 { V }
+context c: bool;
+let x = if @c { E1::V } else { E2::V };
+
+assert refused HeadConflict;

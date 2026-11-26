@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g4_an_alternative_records_nothing_before_it_is_the_one [#1]
+// Observed model-next diff: 11:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(6), causes: {OriginId(4), OriginId(6)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 12:1: `typeof(v)` is `String`, expected `&str`
+// Observed model-next diff: 13:1: target `n` has no solved type
+//@ check_orders: 8
+
+extern type Vec<T>;
+extern fn len(&Vec<u8>) -> u32;
+extern fn len(&str) -> u8;
+let v;
+let n = v.len();
+v = "s";
+
+assert accepted;
+assert typeof(v) == &str;
+assert typeof(n) == u8;

@@ -1,0 +1,11 @@
+// Appendix #19: Existential brand escaping lexical scope via outer `Option<Handle<; B>>` (T4, T6, S6).
+extern type Handle<; B>;
+extern fn open<; B>(id: u8) -> Handle<; B>;
+
+let mut x;
+{
+    let h = open(1);
+    x = Some(h);
+};
+
+assert refused DomainViolation;

@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#12]
+
+extern fn want(u8) -> u8;
+let p = #{n: 1};
+let r = want(p.n);
+
+assert accepted;
+assert typeof(p) == {n: u8};
+assert typeof(r) == u8;

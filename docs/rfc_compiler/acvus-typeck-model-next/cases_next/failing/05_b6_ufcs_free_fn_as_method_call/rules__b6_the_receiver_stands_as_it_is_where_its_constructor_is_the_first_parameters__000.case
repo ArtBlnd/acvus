@@ -1,0 +1,20 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_the_receiver_stands_as_it_is_where_its_constructor_is_the_first_parameters [#0]
+// Observed model-next diff: 13:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(14), causes: {OriginId(5), OriginId(14)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(11), causes: {OriginId(4), OriginId(11)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(8), causes: {OriginId(3), OriginId(8)}, detail: "no method candidate `take` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 14:1: target `a` has no solved type
+// Observed model-next diff: 15:1: target `b` has no solved type
+// Observed model-next diff: 16:1: target `d` has no solved type
+
+extern type Vec<T>;
+extern fn len<T>(&Vec<T>) -> u32;
+extern fn take<T>(Vec<T>) -> u8;
+context v: Vec<u8>;
+context r: &Vec<u8>;
+context m: &mut Vec<u8>;
+let a = @v.take();
+let b = @r.len();
+let d = @m.len();
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u32;
+assert typeof(d) == u32;

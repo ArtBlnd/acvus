@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#129]
+
+extern fn open(&str) -> Result<u8, bool>;
+extern fn close(u8) -> Result<(), bool>;
+fn cycle(p: &str) -> Result<(), _> { let h = open(p)?; close(h)?; Ok(()) }
+
+assert accepted;
+assert fn_sig(cycle) == (&str) -> Result<(), Error<bool>>;

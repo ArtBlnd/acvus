@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#306]
+
+extern fn show(&u8) -> String;
+extern fn show(&i32) -> String;
+struct S<T> where show(&T) -> String { x: T }
+let s = S { x: 1 };
+
+assert accepted;
+assert typeof(s) == S<i32>;

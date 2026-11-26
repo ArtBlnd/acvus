@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b8_3_the_result_of_the_signature_is_connected_to_the_call_expression [#1]
+
+extern fn one() -> u8;
+let x: u16 = one();
+
+assert refused Unassignable;

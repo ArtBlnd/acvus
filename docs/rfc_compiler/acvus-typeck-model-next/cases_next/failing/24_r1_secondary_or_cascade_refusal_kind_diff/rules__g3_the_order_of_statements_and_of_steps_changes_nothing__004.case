@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g3_the_order_of_statements_and_of_steps_changes_nothing [#4]
+// Observed model-next diff: 9:1: expected refusal `AmbiguousUpperBounds`, got [Refusal { kind: HeadConflict, site: OriginId(3), causes: {OriginId(6), OriginId(7), OriginId(9), OriginId(10)}, detail: "lower-bound heads have no least upper bound (S6 Stage 1)" }, Refusal { kind: Unassignable, site: OriginId(12), causes: {OriginId(12), OriginId(13)}, detail: "no declared conversion from `u16` to `u8` (B2, B8-2)" }, Refusal { kind: DomainViolation, site: OriginId(15), causes: {OriginId(14), OriginId(15)}, detail: "upper bound lies outside vertex domain (S6 Stage 2)" }]
+// Observed model-next diff: 9:1: refusal kinds {HeadConflict, DomainViolation, Unassignable} != expected {HeadConflict, AmbiguousUpperBounds, Unassignable}
+//@ check_orders: 8
+
+extern fn want(u8);
+let a = if true { 1u8 } else { true };
+want(1u16);
+let b: u8 = 300;
+
+assert refused AmbiguousUpperBounds, HeadConflict, Unassignable;

@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p9_1_an_argument_type_of_a_requirement_is_a_parameter_a_reference_to_one_or_closed [#0]
+
+extern type Vec<T>;
+extern fn f<T>(T) where g(&T), h(&mut T, u8) -> T, k(T), z(u8, Vec<u8>) -> Option<Vec<T>>;
+
+assert accepted;

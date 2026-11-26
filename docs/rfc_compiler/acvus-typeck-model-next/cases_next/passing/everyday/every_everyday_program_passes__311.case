@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#311]
+
+extern fn each(&Fn(u8) -> u8);
+each(&(|x| x));
+
+assert accepted;

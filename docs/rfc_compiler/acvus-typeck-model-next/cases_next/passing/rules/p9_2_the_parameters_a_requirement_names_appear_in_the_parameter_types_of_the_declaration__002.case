@@ -1,0 +1,5 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p9_2_the_parameters_a_requirement_names_appear_in_the_parameter_types_of_the_declaration [#2]
+
+extern fn f<T>() -> T where g(T);
+
+assert refused InvalidDeclaration;

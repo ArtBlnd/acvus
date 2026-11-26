@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#204]
+
+extern type Vec<T>;
+extern fn mk() -> Vec<u16>;
+extern fn g<T>(&mut Vec<T>) -> T;
+let a = mk();
+let r = g(&mut (a as _));
+let s: u16 = r;
+
+assert accepted;
+assert typeof(a) == Vec<u16>;
+assert typeof(r) == u16;
+assert typeof(s) == u16;

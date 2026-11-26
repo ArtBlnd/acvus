@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#146]
+
+fn area(r: {w: u8, h: u8}) -> u8 { r.w }
+let a = area(#{w: 1, h: 2});
+let b = area(#{w: 1, h: 2, d: 3});
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

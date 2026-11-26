@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s2_a_parameter_upper_bound_and_an_as_edge_share_no_constructor [#0]
+
+extern fn f(u8) -> u8;
+extern fn f(u16) -> u16;
+extern fn want(u8);
+let a;
+want(a);
+let r = f(a);
+
+assert refused AmbiguousAlternative;

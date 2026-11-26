@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#44]
+
+struct P { x: u8 }
+impl P {
+    fn get(&self) -> u8 { self.x }
+}
+let p = P { x: 1 };
+let r: bool = p.get();
+
+assert refused Unassignable;

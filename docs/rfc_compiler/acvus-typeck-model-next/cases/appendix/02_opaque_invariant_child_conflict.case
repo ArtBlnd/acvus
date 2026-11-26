@@ -1,0 +1,10 @@
+// Appendix #2: Opaque type invariant child mismatch (`Vec<&mut A>` vs `Vec<&A>`, S8, S6, R1).
+extern type Vec<T>;
+extern type A;
+extern fn ms() -> Vec<&mut A>;
+extern fn ss() -> Vec<&A>;
+
+let c = true;
+let v = if c { 'b1: ms() } else { 'b2: ss() };
+
+assert refused HeadConflict;

@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/layers.rs :: g3_a_lambda_applied_to_what_it_returned_passes_under_any_order [#0]
+//@ check_orders: 8
+
+let app = |n| |f| |x| n(f)(x);
+let k = |f| |x| x;
+let a = app(k);
+let b = app(a);
+let r = b(1u8)(2u8);
+
+assert accepted;
+assert scheme(app);
+assert scheme(k);
+assert scheme(a);
+assert scheme(b);
+assert typeof(r) == u8;

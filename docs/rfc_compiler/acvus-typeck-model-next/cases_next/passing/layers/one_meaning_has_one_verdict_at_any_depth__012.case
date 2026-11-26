@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#12]
+
+let app = |n| |f| |x| n(f)(x);
+let k = |f| |x| x;
+let a = app(k);
+let r = a(1u8)(2u8);
+
+assert accepted;
+assert scheme(app);
+assert scheme(k);
+assert scheme(a);
+assert typeof(r) == u8;

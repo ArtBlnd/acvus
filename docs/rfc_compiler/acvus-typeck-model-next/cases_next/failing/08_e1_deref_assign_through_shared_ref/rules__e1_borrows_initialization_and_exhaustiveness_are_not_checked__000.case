@@ -1,0 +1,16 @@
+// Source: acvus-typeck-next/tests/rules.rs :: e1_borrows_initialization_and_exhaustiveness_are_not_checked [#0]
+// Observed model-next diff: 12:1: `assert accepted` failed; refusals: [Refusal { kind: Unassignable, site: OriginId(6), causes: {OriginId(6), OriginId(7)}, detail: "`&` (Stage1Lower) is not assignable to `&mut` (B1, B8-2, S6)" }]
+
+enum E { A, B }
+context r: &u8;
+context e: E;
+*@r = 2u8;
+let x;
+let y = x;
+x = 1u8;
+let n = match @e { E::A => 1u8 };
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == u8;
+assert typeof(n) == u8;

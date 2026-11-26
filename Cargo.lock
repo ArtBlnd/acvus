@@ -175,7 +175,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "acvus-typeck"
+version = "0.1.0"
+dependencies = [
+ "acvus-utils",
+ "rustc-hash",
+]
+
+[[package]]
 name = "acvus-typeck-model"
+version = "0.1.0"
+dependencies = [
+ "lalrpop",
+ "lalrpop-util",
+]
+
+[[package]]
+name = "acvus-typeck-model-next"
 version = "0.1.0"
 dependencies = [
  "lalrpop",

@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_the_receiver_stands_as_it_is_where_its_constructor_is_the_first_parameters [#2]
+// Observed model-next diff: 8:1: expected refusal `Unassignable`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(5), causes: {OriginId(2), OriginId(5)}, detail: "no method candidate `clear` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 8:1: refusal kinds {AmbiguousAlternative} != expected {Unassignable}
+
+extern type Vec<T>;
+extern fn clear<T>(&mut Vec<T>);
+context v: &Vec<u8>;
+@v.clear();
+
+assert refused Unassignable;

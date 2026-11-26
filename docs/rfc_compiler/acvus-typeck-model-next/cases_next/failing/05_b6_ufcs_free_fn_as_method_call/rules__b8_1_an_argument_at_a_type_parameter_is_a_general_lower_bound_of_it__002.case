@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b8_1_an_argument_at_a_type_parameter_is_a_general_lower_bound_of_it [#2]
+// Observed model-next diff: 10:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(8), causes: {OriginId(5), OriginId(8)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn make() -> Vec<u8>;
+extern fn push<T>(&mut Vec<T>, T);
+let mut v: Vec<u8> = Vec::new();
+v.push(1);
+
+assert accepted;
+assert typeof(v) == Vec<u8>;

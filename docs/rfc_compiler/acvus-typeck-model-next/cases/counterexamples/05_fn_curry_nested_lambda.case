@@ -1,0 +1,16 @@
+// Counterexample #5: `fn curry(f: _) -> _ { |a| |b| f(a, b) }` and curried application (`P1`, `P2`, `P7-3`).
+extern fn add(a: u8, b: u16) -> u32;
+
+fn curry(f: _) -> _ {
+    |a| |b| f(a, b)
+}
+
+let c = curry(|x, y| add(x, y));
+let c1 = c(1u8);
+let r = c1(2u16);
+
+assert accepted;
+assert fn_sig(curry) == <T0, T1, T2>(Fn(T0, T1) -> T2) -> Fn(T0) -> Fn(T1) -> T2;
+assert typeof(c) == Fn(u8) -> Fn(u16) -> u32;
+assert typeof(c1) == Fn(u16) -> u32;
+assert typeof(r) == u32;

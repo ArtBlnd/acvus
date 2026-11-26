@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#219]
+
+extern fn eq(u8, u8) -> bool;
+extern fn sub(u8, u8) -> u8;
+let fact = |n| if n == 0 { 1u8 } else { fact(n - 1) };
+let r = fact(4);
+
+assert accepted;
+assert scheme(fact);
+assert typeof(r) == u8;

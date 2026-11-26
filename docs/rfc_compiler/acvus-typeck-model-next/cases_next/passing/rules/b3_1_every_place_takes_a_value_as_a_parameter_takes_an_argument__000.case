@@ -1,0 +1,20 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b3_1_every_place_takes_a_value_as_a_parameter_takes_an_argument [#0]
+
+context k: u8;
+@k = 2;
+let r = #{f: 1u8};
+r.f = 2;
+let p = &mut 1u8;
+*p = 3;
+let x;
+x = 4u8;
+let y: u16 = 5;
+context c: bool;
+let j = if @c { 6u8 } else { 7 };
+
+assert accepted;
+assert typeof(r) == {f: u8};
+assert typeof(p) == &mut u8;
+assert typeof(x) == u8;
+assert typeof(y) == u16;
+assert typeof(j) == u8;

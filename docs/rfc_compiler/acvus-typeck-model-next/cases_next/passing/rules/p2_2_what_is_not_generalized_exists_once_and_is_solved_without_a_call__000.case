@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p2_2_what_is_not_generalized_exists_once_and_is_solved_without_a_call [#0]
+
+let y;
+let n = 1;
+let f = |x| { y = 1u8; let m: u16 = n; x };
+
+assert accepted;
+assert typeof(y) == u8;
+assert typeof(n) == u16;
+assert scheme(f);

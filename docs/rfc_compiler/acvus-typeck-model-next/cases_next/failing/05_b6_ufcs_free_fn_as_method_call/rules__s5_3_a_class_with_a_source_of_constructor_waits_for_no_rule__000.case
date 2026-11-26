@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s5_3_a_class_with_a_source_of_constructor_waits_for_no_rule [#0]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(10), causes: {OriginId(2), OriginId(10)}, detail: "no method candidate `clone` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 9:1: target `x` has no solved type
+
+extern fn clone<T>(&T) -> T;
+let x;
+x = 1u8;
+x = x.clone();
+
+assert accepted;
+assert typeof(x) == u8;

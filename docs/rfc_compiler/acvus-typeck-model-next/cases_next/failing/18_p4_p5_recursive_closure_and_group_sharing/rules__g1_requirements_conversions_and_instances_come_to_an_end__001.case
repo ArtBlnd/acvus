@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g1_requirements_conversions_and_instances_come_to_an_end [#1]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: Deadlock, site: OriginId(15), causes: {OriginId(1), OriginId(11), OriginId(15)}, detail: "dependency strongly connected component deadlocked (S9-3)" }]
+// Observed model-next diff: 9:1: expected `f` to be a polymorphic function scheme, got `<undecided>`
+
+let f;
+f = |x| f(x);
+let a = f(1u8);
+let b = f(true);
+
+assert accepted;
+assert scheme(f);
+assert typeof(a) == !;
+assert typeof(b) == !;

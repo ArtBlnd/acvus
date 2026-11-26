@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s5_2_a_child_vertex_is_decided_after_the_vertex_above_it [#0]
+
+context p: (u8, (u16, bool));
+let (a, (b, d)) = @p;
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u16;
+assert typeof(d) == bool;

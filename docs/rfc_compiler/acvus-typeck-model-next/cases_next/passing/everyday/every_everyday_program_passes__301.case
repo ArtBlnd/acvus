@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#301]
+
+fn h(c: bool, f: _, g: _) -> _ { let h = if c { f } else { g }; h(1u8) }
+
+assert accepted;
+assert fn_sig(h) == <X1>(bool, Fn(u8) -> X1, Fn(u8) -> X1) -> X1;

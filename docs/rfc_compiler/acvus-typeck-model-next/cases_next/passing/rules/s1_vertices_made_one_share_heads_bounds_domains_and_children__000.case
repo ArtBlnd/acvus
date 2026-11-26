@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s1_vertices_made_one_share_heads_bounds_domains_and_children [#0]
+
+let (a, b): (u8, u16) = (1, 2);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == u16;

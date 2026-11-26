@@ -1,0 +1,17 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p7_an_underscore_is_replaced_by_what_the_body_alone_decides [#0]
+
+extern fn add(u8, u8) -> u8;
+fn inc(x: _) -> _ { x + 1u8 }
+fn id2(x: _) -> _ { x }
+fn lit() -> _ { 1 }
+let a = inc(1);
+let b = id2(true);
+let c = id2(2u16);
+
+assert accepted;
+assert fn_sig(id2) == <X1>(X1) -> X1;
+assert fn_sig(inc) == (u8) -> u8;
+assert fn_sig(lit) == () -> i32;
+assert typeof(a) == u8;
+assert typeof(b) == bool;
+assert typeof(c) == u16;

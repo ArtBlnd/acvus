@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/settled.rs :: p4_a_closure_no_call_can_instantiate_records_on_nothing [#0]
+//@ check_orders: 8
+
+extern fn f(u8) -> u8;
+extern fn f(u16) -> u16;
+let b;
+let d;
+d = f(b);
+d = |n| { b = n; };
+
+assert refused AmbiguousAlternative;

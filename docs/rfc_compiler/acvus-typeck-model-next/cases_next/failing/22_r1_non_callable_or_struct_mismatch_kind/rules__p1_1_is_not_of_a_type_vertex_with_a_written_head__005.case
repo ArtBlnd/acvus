@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p1_1_is_not_of_a_type_vertex_with_a_written_head [#5]
+// Observed model-next diff: 6:1: expected refusal `AmbiguousAlternative`, got [Refusal { kind: Unassignable, site: OriginId(3), causes: {OriginId(3), OriginId(4)}, detail: "type `u8` is not callable (P1, P3)" }]
+// Observed model-next diff: 6:1: refusal kinds {Unassignable} != expected {AmbiguousAlternative}
+
+context k: u8;
+let a = @k(1);
+
+assert refused AmbiguousAlternative;

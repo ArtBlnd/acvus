@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_each_coercion_of_b1_may_come_once_before_the_conversions [#0]
+
+extern type Vec<T>;
+#[conversion] extern fn as_slice<T>(&Vec<T>) -> &[T];
+extern fn sum(&[u8]) -> u8;
+context v: Vec<u8>;
+let s = sum(&mut @v);
+
+assert accepted;
+assert typeof(s) == u8;

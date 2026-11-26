@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g2_nothing_is_settled_twice_and_no_decision_is_taken_back [#2]
+//@ check_orders: 8
+
+let mut last = None;
+let rem = |x| { last = Some(x); };
+rem(1u8);
+
+assert accepted;
+assert typeof(last) == Option<u8>;
+assert scheme(rem);

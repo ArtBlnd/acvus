@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p1_a_vertex_made_one_with_a_type_vertex_is_a_callee_as_it_is [#7]
+// Observed model-next diff: 6:1: expected refusal `HeadConflict`, got [Refusal { kind: Unassignable, site: OriginId(7), causes: {OriginId(1), OriginId(7)}, detail: "`Fn` expects 1 arguments, got 2 (P1-3)" }]
+// Observed model-next diff: 6:1: refusal kinds {Unassignable} != expected {HeadConflict}
+//@ check_orders: 8
+
+fn h(p: _) -> _ { let f = p; f(1u8); f(2u8, 3u8) }
+
+assert refused HeadConflict;

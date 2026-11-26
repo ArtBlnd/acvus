@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#38]
+
+context o: Option<u8>;
+let x = match @o { Some(v) => v, None => 0 };
+
+assert accepted;
+assert typeof(x) == u8;

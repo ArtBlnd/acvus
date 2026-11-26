@@ -1,0 +1,6 @@
+// Dimension 1 (`T5`, `S6`, `B8-2`, `R1`): Unsuffixed integer `256` lies outside the domain of `u8`.
+extern fn take_u8(x: u8);
+
+'call: take_u8('lit: 256);
+
+assert refused AmbiguousUpperBounds at 'lit causes ['call];

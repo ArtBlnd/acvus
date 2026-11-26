@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/properties.rs :: the_programs_of_the_table_do_not_depend_on_the_order [#15]
+//@ check_orders: 8
+
+let w = |g| g(g);
+w(w);
+
+assert refused OccursCycle;

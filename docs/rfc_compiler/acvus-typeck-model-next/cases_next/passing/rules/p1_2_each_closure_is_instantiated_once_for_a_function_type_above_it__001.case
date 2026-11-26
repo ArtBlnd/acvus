@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p1_2_each_closure_is_instantiated_once_for_a_function_type_above_it [#1]
+
+extern fn ap(Fn(u8) -> u8) -> u8;
+context c: bool;
+let f = if @c { |x| x } else { |y| 1u8 };
+let r = ap(f);
+
+assert accepted;
+assert scheme(f);
+assert typeof(r) == u8;

@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p1_1_a_type_vertex_without_a_head_that_is_called_or_passed_a_scheme_has_the_head_fn [#2]
+
+let p = (|x| x, 1u8);
+let (f, n) = p;
+let a = f(2u8);
+let b = f(3u8);
+
+assert accepted;
+assert typeof(p) == (Fn(u8) -> u8, u8);
+assert typeof(f) == Fn(u8) -> u8;
+assert typeof(n) == u8;
+assert typeof(a) == u8;
+assert typeof(b) == u8;

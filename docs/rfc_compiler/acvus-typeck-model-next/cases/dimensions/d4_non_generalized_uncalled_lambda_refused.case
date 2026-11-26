@@ -1,0 +1,9 @@
+// Dimension 4 (`P2-2`): Non-generalized expression inside an uncalled lambda body is solved once in the outer graph and refuses if ill-typed.
+extern fn bad_call(x: u8);
+
+let unused_lambda = |p| {
+    bad_call("not_a_u8");
+    p
+};
+
+assert refused Unassignable;

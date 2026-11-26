@@ -1,0 +1,11 @@
+// Appendix #8: Stage-2 decided vertex permits neither coercion nor conversion (`[u8]` vs `Vec<u8>`, S6).
+extern type Vec<T>;
+#[conversion] extern fn as_slice<T>(v: &Vec<T>) -> &[T];
+extern fn g(s: &[u8]);
+extern fn h(v: &Vec<u8>);
+
+'a: let a;
+g(&a);
+h(&a);
+
+assert refused AmbiguousUpperBounds at 'a;

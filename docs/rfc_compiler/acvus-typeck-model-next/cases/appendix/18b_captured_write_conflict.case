@@ -1,0 +1,7 @@
+// Appendix #18b: Captured vertex write conflict across two polymorphic calls (`rem(1u8); rem(1u16);`, P2, P3, S6).
+let mut last = None;
+let rem = |x| last = Some(x);
+rem(1u8);
+rem(1u16);
+
+assert refused HeadConflict;

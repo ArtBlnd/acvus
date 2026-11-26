@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p1_2_each_closure_is_instantiated_once_for_a_function_type_above_it [#0]
+
+let g = |x| x;
+let add = |h| h(1u8);
+let a = add(g);
+let b = g(true);
+
+assert accepted;
+assert scheme(g);
+assert scheme(add);
+assert typeof(a) == u8;
+assert typeof(b) == bool;

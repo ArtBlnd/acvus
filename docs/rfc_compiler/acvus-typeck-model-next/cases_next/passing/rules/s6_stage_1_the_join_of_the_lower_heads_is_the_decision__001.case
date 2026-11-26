@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s6_stage_1_the_join_of_the_lower_heads_is_the_decision [#1]
+
+let x;
+x = 1u8;
+x = true;
+
+assert refused HeadConflict;

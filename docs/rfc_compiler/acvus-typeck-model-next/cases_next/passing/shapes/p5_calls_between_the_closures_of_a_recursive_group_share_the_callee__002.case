@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: p5_calls_between_the_closures_of_a_recursive_group_share_the_callee [#2]
+
+let id = |x| x;
+let two = |y| (id(y), id((y, y)));
+let r = two(1u8);
+
+assert accepted;
+assert scheme(id);
+assert scheme(two);
+assert typeof(r) == (u8, (u8, u8));

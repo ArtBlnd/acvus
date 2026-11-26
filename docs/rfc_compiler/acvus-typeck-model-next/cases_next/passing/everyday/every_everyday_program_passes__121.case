@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#121]
+
+extern fn add(u8, u8) -> u8;
+fn make_adder(k: u8) -> _ { |x| x + k }
+let add5 = make_adder(5);
+let r = add5(1);
+
+assert accepted;
+assert fn_sig(make_adder) == (u8) -> Fn(u8) -> u8;
+assert typeof(add5) == Fn(u8) -> u8;
+assert typeof(r) == u8;

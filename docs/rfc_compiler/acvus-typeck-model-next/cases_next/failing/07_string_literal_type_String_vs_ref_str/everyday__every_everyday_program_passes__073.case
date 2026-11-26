@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#73]
+// Observed model-next diff: 7:1: `assert accepted` failed; refusals: [Refusal { kind: Unassignable, site: OriginId(7), causes: {OriginId(3), OriginId(7)}, detail: "no declared conversion from `String` to `&str` (B2, B8-2)" }]
+
+extern fn parse(&str) -> Result<u8, bool>;
+let run = |s| { let v = parse(s)?; Ok(v) };
+let r = run("1");
+
+assert accepted;
+assert scheme(run);
+assert typeof(r) == Result<u8, Error<bool>>;

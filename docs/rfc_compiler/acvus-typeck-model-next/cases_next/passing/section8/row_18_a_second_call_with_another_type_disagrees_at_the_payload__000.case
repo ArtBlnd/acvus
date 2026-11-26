@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/section8.rs :: row_18_a_second_call_with_another_type_disagrees_at_the_payload [#0]
+
+let mut last = None;
+let rem = |x| { last = Some(x); };
+rem(1u8);
+rem(1u16);
+
+assert refused HeadConflict;

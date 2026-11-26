@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s6_stage_3_the_default_of_the_domain_is_the_decision [#0]
+
+let a;
+let x = 1;
+let y = 1.5;
+
+assert accepted;
+assert typeof(a) == !;
+assert typeof(x) == i32;
+assert typeof(y) == f64;

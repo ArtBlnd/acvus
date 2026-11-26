@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#24]
+
+extern fn lt(u8, u8) -> bool;
+let a = 1u8;
+let m = if a < 2 { a } else { 2 };
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(m) == u8;

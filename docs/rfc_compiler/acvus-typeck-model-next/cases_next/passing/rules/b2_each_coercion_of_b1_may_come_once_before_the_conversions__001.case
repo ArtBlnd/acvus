@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_each_coercion_of_b1_may_come_once_before_the_conversions [#1]
+
+enum E { A(u8), B }
+extern type T;
+#[conversion] extern fn to_t(E) -> T;
+extern fn want(T);
+want(E::B);
+want(E::A(1));
+
+assert accepted;

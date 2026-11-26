@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#75]
+
+enum E { A }
+enum F { B }
+extern fn f() -> Result<u8, E>;
+extern fn g() -> Result<u8, F>;
+fn both() -> Result<u8, _> { let a = f()?; let b = g()?; Ok(a) }
+fn outer() -> Result<u8, _> { let x = both()?; Ok(x) }
+
+assert accepted;
+assert fn_sig(both) == () -> Result<u8, Error{E(E), F(F)}>;
+assert fn_sig(outer) == () -> Result<u8, Error{E(E), F(F)}>;

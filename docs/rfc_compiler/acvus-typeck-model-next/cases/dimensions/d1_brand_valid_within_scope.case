@@ -1,0 +1,12 @@
+// Dimension 1 (`T6`): Branded handle stays valid within its creating lexical scope when passed to matching `&Handle<; B>` operations.
+extern type Handle<; B>;
+extern fn open<; B>(id: u8) -> Handle<; B>;
+extern fn read_byte<B>(h: &Handle<; B>) -> u8;
+
+let out = {
+    let h = open(1);
+    read_byte(&h)
+};
+
+assert accepted;
+assert typeof(out) == u8;

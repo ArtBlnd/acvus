@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#292]
+// Observed model-next diff: 9:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(10), causes: {OriginId(0), OriginId(1), OriginId(5), OriginId(10)}, detail: "multiple candidate signatures tie or disagree across arguments (B7-3)" }]
+// Observed model-next diff: 12:1: target `r` has no solved type
+
+extern fn f(Option<&u8>) -> u8;
+extern fn f(Option<&mut u8>) -> bool;
+let mut x = 1u8;
+let o = Some(&mut x);
+let r = f(o);
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(o) == Option<&mut u8>;
+assert typeof(r) == bool;

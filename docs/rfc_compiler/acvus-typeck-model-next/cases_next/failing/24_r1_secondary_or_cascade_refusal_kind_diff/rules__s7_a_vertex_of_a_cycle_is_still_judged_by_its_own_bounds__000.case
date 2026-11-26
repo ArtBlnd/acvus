@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s7_a_vertex_of_a_cycle_is_still_judged_by_its_own_bounds [#0]
+// Observed model-next diff: 12:1: expected refusal `OccursCycle`, got [Refusal { kind: HeadConflict, site: OriginId(3), causes: {OriginId(16), OriginId(18), OriginId(21), OriginId(23)}, detail: "lower-bound heads have no least upper bound (S6 Stage 1)" }]
+// Observed model-next diff: 12:1: refusal kinds {HeadConflict} != expected {HeadConflict, OccursCycle}
+//@ check_orders: 8
+
+let a;
+let b;
+let d;
+b = |x| { a = x; };
+d = &mut a;
+d = 1u8;
+a = b(d);
+
+assert refused HeadConflict, OccursCycle;

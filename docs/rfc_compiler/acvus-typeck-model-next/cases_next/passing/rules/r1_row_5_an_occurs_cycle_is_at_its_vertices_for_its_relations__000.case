@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: r1_row_5_an_occurs_cycle_is_at_its_vertices_for_its_relations [#0]
+
+let x;
+x = &x;
+
+assert refused OccursCycle;

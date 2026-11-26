@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g4_an_alternative_records_nothing_before_it_is_the_one [#0]
+//@ check_orders: 8
+
+extern fn f(u8) -> u8;
+extern fn f(u16) -> u16;
+let a;
+let r = f(a);
+a = 1u16;
+
+assert accepted;
+assert typeof(a) == u16;
+assert typeof(r) == u16;

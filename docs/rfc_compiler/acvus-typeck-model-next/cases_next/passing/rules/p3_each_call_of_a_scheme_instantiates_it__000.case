@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p3_each_call_of_a_scheme_instantiates_it [#0]
+
+let f = |x| x;
+let a = f(1u8);
+let b = f(true);
+
+assert accepted;
+assert scheme(f);
+assert typeof(a) == u8;
+assert typeof(b) == bool;

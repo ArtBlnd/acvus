@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: b3_a_returned_value_is_generalized_as_a_last_expression_is [#2]
+
+fn f(x: _) -> _ { let y = x; return y; }
+let a = f(1u8);
+let b = f(true);
+
+assert accepted;
+assert fn_sig(f) == <X1>(X1) -> X1;
+assert typeof(a) == u8;
+assert typeof(b) == bool;

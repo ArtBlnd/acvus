@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g3_the_order_of_statements_and_of_steps_changes_nothing [#7]
+// Observed model-next diff: 8:1: expected refusal `Deadlock`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(6), causes: {OriginId(2), OriginId(6)}, detail: "no method candidate `clone` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 8:1: refusal kinds {AmbiguousAlternative} != expected {Deadlock}
+//@ check_orders: 8
+
+extern fn clone<T>(&T) -> T;
+let x;
+x = x.clone();
+
+assert refused Deadlock;

@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#246]
+
+let v = #{n: 1u8};
+let r = (&v).n;
+
+assert accepted;
+assert typeof(v) == {n: u8};
+assert typeof(r) == u8;

@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#20]
+
+extern fn add(u8, u8) -> u8;
+let apply = |f, x| f(x);
+let a = apply(|n| n + 1, 1);
+let b = apply(|t| t, true);
+
+assert accepted;
+assert scheme(apply);
+assert typeof(a) == u8;
+assert typeof(b) == bool;

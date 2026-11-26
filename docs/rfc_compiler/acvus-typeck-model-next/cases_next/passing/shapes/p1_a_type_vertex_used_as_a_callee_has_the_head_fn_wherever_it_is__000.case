@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: p1_a_type_vertex_used_as_a_callee_has_the_head_fn_wherever_it_is [#0]
+
+fn plain(f: _, x: u8) -> _ { f(x) }
+fn behind_a_reference(f: &_, x: u8) -> _ { (*f)(x) }
+
+assert accepted;
+assert fn_sig(behind_a_reference) == <X1>(&Fn(u8) -> X1, u8) -> X1;
+assert fn_sig(plain) == <X1>(Fn(u8) -> X1, u8) -> X1;

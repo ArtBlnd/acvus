@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#126]
+// Observed model-next diff: 7:1: `typeof(x)` is `Result<u8, String>`, expected `Result<u8, &str>`
+
+context c: bool;
+let x = if @c { Err("no") } else { Ok(1u8) };
+
+assert accepted;
+assert typeof(x) == Result<u8, &str>;

@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g3_the_order_of_statements_and_of_steps_changes_nothing [#0]
+//@ check_orders: 8
+
+let x;
+x = 1u8;
+let y = x;
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == u8;

@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p6_an_underscore_in_a_boundary_declaration_is_rejected_there [#0]
+
+extern fn f(_);
+context k: _;
+struct S { x: _ }
+
+assert refused InvalidDeclaration;

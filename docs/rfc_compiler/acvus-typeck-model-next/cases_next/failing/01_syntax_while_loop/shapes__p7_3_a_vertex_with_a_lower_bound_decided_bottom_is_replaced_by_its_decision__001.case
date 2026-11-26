@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: p7_3_a_vertex_with_a_lower_bound_decided_bottom_is_replaced_by_its_decision [#1]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `{` found at 3:27:3:28
+
+fn f() -> _ { return loop {}; }
+
+assert accepted;
+assert fn_sig(f) == () -> !;

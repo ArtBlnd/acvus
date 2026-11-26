@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_a_field_is_read_of_the_first_vertex_that_is_no_reference [#2]
+// Observed model-next diff: 6:1: expected refusal `Unassignable`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(3), causes: {OriginId(3), OriginId(4)}, detail: "base type has no field `f` (B6)" }]
+// Observed model-next diff: 6:1: refusal kinds {AmbiguousAlternative} != expected {Unassignable}
+
+context r: u8;
+let x = @r.f;
+
+assert refused Unassignable;

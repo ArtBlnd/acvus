@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#62]
+
+extern fn show(&u8) -> u8;
+extern fn show(&i32) -> u8;
+extern fn pr<T>(T) -> u8 where show(&T) -> u8;
+let x = 1;
+let r = pr(x);
+
+assert accepted;
+assert typeof(x) == i32;
+assert typeof(r) == u8;

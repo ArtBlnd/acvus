@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s8_a_reference_goes_through_the_slice_signature_wherever_it_stands [#2]
+
+extern fn sum(&[u8]) -> u8;
+let mut a = [0; 4];
+let r = &mut a;
+sum(r);
+
+assert accepted;
+assert typeof(a) == [u8; 4];
+assert typeof(r) == &mut [u8; 4];

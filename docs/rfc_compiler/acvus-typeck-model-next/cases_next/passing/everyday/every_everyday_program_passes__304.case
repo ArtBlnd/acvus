@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#304]
+
+extern fn show(&u8) -> String;
+extern fn show(&i32) -> String;
+extern fn pr<T>(T) where show(&T) -> String;
+pr(1);
+
+assert accepted;

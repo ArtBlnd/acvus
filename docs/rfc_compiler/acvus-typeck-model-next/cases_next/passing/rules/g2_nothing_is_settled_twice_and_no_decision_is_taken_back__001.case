@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/rules.rs :: g2_nothing_is_settled_twice_and_no_decision_is_taken_back [#1]
+//@ check_orders: 8
+
+extern fn f(u8) -> u8;
+extern fn f(u16) -> u16;
+let a;
+let r = f(a);
+a = 1u16;
+
+assert accepted;
+assert typeof(a) == u16;
+assert typeof(r) == u16;

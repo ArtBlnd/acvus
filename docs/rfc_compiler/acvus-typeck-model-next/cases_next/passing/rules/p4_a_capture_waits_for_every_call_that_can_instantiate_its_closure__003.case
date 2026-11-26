@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p4_a_capture_waits_for_every_call_that_can_instantiate_its_closure [#3]
+
+let mut last = None;
+let rem = |x| { last = Some(x); };
+let seen = last;
+
+assert accepted;
+assert typeof(last) == Option<!>;
+assert scheme(rem);
+assert typeof(seen) == Option<!>;

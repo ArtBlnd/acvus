@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#225]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `{` found at 3:24:3:25
+
+fn never() -> _ { loop {}; }
+let a: u8 = never();
+let b: bool = never();
+
+assert accepted;
+assert fn_sig(never) == <X1>() -> X1;
+assert typeof(a) == u8;
+assert typeof(b) == bool;

@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b8_1_an_argument_is_connected_to_a_parameter_without_a_written_head [#0]
+
+extern fn id<T>(T) -> T;
+let a = id(1u8);
+let f = id(|x| x);
+let b = f(2u8);
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(f) == Fn(u8) -> u8;
+assert typeof(b) == u8;

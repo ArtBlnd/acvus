@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b2_the_paths_are_counted_over_the_coercions_too [#0]
+
+extern type T;
+#[conversion] extern fn px({x: u8}) -> T;
+#[conversion] extern fn py({y: bool}) -> T;
+extern fn want(T);
+want(#{x: 1u8, y: true});
+
+assert refused Unassignable;

@@ -1,0 +1,9 @@
+// Dimension 4 (`P9`): `where` requirement with nested generic argument `Vec<T>` violates finiteness restriction `P9-1` and is refused.
+extern type Vec<T>;
+extern fn show<T>(x: &T) -> String;
+
+'bad_fn: fn dump<T>(v: Vec<T>) -> String where show(&Vec<T>) -> String {
+    show(&v)
+}
+
+assert refused InvalidDeclaration at 'bad_fn;

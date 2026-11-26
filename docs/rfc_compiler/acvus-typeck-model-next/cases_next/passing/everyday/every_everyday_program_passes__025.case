@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#25]
+
+extern fn parse(&str) -> Result<u8, u16>;
+fn twice(s: &str) -> Result<u8, _> { let a = parse(s)?; Ok(a) }
+
+assert accepted;
+assert fn_sig(twice) == (&str) -> Result<u8, Error<u16>>;

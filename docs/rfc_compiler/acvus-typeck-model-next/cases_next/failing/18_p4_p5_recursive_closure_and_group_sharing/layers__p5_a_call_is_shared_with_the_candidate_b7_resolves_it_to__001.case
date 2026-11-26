@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p5_a_call_is_shared_with_the_candidate_b7_resolves_it_to [#1]
+// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: Unassignable, site: OriginId(2), causes: {OriginId(0), OriginId(2), OriginId(3)}, detail: "no declared conversion from `bool` to `u8` (B2, B8-2)" }]
+// Observed model-next diff: 9:1: `fn_sig(f)` is `<__G0>(u8) -> __G0`, expected `<>(u8) -> u16`
+// Observed model-next diff: 10:1: `typeof(r)` is `!`, expected `u16`
+//@ check_orders: 8
+
+fn f(x: u8) -> _ { f(true) }
+fn f(x: bool) -> u16 { 1u16 }
+let r = f(1u8);
+
+assert accepted;
+assert fn_sig(f) == (u8) -> u16;
+assert typeof(r) == u16;

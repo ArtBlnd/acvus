@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#193]
+
+let (a, b): (u8, bool) = (1, true);
+let (c, _): (u16, _) = (2, a);
+let _: bool = b;
+
+assert accepted;
+assert typeof(a) == u8;
+assert typeof(b) == bool;
+assert typeof(c) == u16;

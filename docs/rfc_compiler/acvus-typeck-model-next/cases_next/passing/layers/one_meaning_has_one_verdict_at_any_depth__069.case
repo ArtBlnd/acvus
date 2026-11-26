@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#69]
+
+extern fn f(&u8) -> u8;
+extern fn f(&mut u8) -> bool;
+let mut x = 1u8;
+let r = f(&mut x);
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(r) == bool;

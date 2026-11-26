@@ -1,0 +1,24 @@
+// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#52]
+// Observed model-next diff: 14:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(16), causes: {OriginId(5), OriginId(16)}, detail: "no method candidate `first` accepting 0 arguments (B6)" }, Refusal { kind: AmbiguousAlternative, site: OriginId(12), causes: {OriginId(5), OriginId(12)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 15:1: `typeof(v)` is `Vec<!>`, expected `Vec<Fn(u8) -> u8>`
+// Observed model-next diff: 17:1: target `h` has no solved type
+// Observed model-next diff: 18:1: target `k` has no solved type
+// Observed model-next diff: 19:1: target `r` has no solved type
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+extern fn first<T>(&Vec<T>) -> T;
+let mut v = Vec::new();
+let g = |x| x;
+v.push(g);
+let h = v.first();
+let k = h;
+let r = k(1u8);
+
+assert accepted;
+assert typeof(v) == Vec<Fn(u8) -> u8>;
+assert scheme(g);
+assert typeof(h) == Fn(u8) -> u8;
+assert typeof(k) == Fn(u8) -> u8;
+assert typeof(r) == u8;

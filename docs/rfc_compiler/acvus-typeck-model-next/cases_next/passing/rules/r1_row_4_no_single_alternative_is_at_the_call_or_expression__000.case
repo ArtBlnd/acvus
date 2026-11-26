@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: r1_row_4_no_single_alternative_is_at_the_call_or_expression [#0]
+
+extern type Vec<T>;
+extern fn len(Vec<u8>) -> u32;
+extern fn len(Vec<u16>) -> u32;
+let n = true.len();
+
+assert refused AmbiguousAlternative;

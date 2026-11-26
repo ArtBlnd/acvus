@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s4_a_failed_input_is_absorbed_without_a_rejection_of_its_own [#0]
+
+let a = if true { 1u8 } else { true };
+let b = a;
+extern fn want(u16);
+want(b);
+let c = (b, 1u8);
+
+assert refused HeadConflict;

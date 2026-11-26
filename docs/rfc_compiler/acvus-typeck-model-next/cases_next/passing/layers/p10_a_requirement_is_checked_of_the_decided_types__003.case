@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p10_a_requirement_is_checked_of_the_decided_types [#3]
+//@ check_orders: 8
+
+extern type A;
+extern fn show(&A);
+extern fn show(&u8);
+extern fn pr<T>(&T) where show(&T);
+extern fn want(&A);
+let x;
+want(&x);
+pr(&x);
+
+assert accepted;
+assert typeof(x) == A;

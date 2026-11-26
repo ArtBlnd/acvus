@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p1_3_a_callee_with_the_head_fn_is_called_by_its_one_signature [#2]
+
+let f: Fn(u8) -> u8 = |x| x;
+let a = f(1);
+let b = f(true);
+
+assert refused Unassignable;

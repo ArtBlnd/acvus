@@ -1,0 +1,21 @@
+// Appendix #16: Lambda body result stays a polymorphic scheme (`B3-2`, `P2-1`), whereas `fn` result `_` monomorphizes (`P1`, `P7`).
+fn id() -> _ {
+    |x| x
+}
+
+let mk = |k| |x| (k, x);
+let f1 = mk(1u8);
+let a = f1(true);
+let b = f1("hi");
+
+let mono_id = id();
+let c = mono_id(42u16);
+
+assert accepted;
+assert scheme(mk);
+assert scheme(f1);
+assert typeof(a) == (u8, bool);
+assert typeof(b) == (u8, &str);
+assert fn_sig(id) == <T0>() -> Fn(T0) -> T0;
+assert typeof(mono_id) == Fn(u16) -> u16;
+assert typeof(c) == u16;

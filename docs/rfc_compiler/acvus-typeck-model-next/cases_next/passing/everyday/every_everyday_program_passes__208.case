@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#208]
+
+let mut last = None;
+let h = |z| { last = Some(z); };
+let g = |x| h(x);
+g(1u8);
+g(2);
+
+assert accepted;
+assert typeof(last) == Option<u8>;
+assert scheme(h);
+assert scheme(g);

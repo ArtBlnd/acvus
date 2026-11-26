@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s5_1_a_decision_waits_for_its_lower_bounds_and_reads_upper_bounds_only_without_them [#2]
+
+extern fn g(u8);
+let a = 1u16;
+g(a);
+
+assert refused Unassignable;

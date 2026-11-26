@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p1_a_callee_has_its_head_where_its_vertex_is_however_deep_the_call [#1]
+//@ check_orders: 8
+
+fn app(n: _) -> _ { |f| |x| n(f) }
+
+assert accepted;
+assert fn_sig(app) == <X1, X2, X3>(Fn(X1) -> X2) -> Fn(X1) -> Fn(X3) -> X2;

@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p6_2_a_struct_is_opaque_and_invariant_in_its_type_parameters [#4]
+
+struct P<T> { a: T }
+struct L { next: Option<&L>, v: u8 }
+struct G { p: P<u8> }
+context p: P<&mut u8>;
+let q: P<&u8> = @p;
+
+assert refused HeadConflict;

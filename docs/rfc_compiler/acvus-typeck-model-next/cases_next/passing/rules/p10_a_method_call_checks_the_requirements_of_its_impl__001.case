@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p10_a_method_call_checks_the_requirements_of_its_impl [#1]
+
+extern type A;
+extern fn show(&A) -> String;
+context a: A;
+struct B<T> where show(&T) -> String { v: T }
+impl<T> B<T> where show(&T) -> String {
+    fn get(&self) -> u8 { 1 }
+}
+context b: B<u8>;
+let n = @b.get();
+
+assert refused UnsatisfiedRequirement;

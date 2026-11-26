@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#64]
+// Observed model-next diff: 9:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(6), causes: {OriginId(3), OriginId(6)}, detail: "no method candidate `len` accepting 0 arguments (B6)" }, Refusal { kind: Unassignable, site: OriginId(9), causes: {OriginId(3), OriginId(9)}, detail: "no declared conversion from `String` to `&str` (B2, B8-2)" }, Refusal { kind: Unassignable, site: OriginId(9), causes: {OriginId(9), OriginId(11)}, detail: "no declared conversion from `String` to `&str` (B2, B8-2)" }]
+// Observed model-next diff: 10:1: `typeof(a)` is `String`, expected `&str`
+// Observed model-next diff: 11:1: target `n` has no solved type
+
+extern fn len(&str) -> u32;
+extern fn concat(&str, &str) -> String;
+let a = "x";
+let n = a.len();
+let c = concat(a, "y");
+
+assert accepted;
+assert typeof(a) == &str;
+assert typeof(n) == u32;
+assert typeof(c) == String;

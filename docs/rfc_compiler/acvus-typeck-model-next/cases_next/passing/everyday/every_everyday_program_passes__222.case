@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#222]
+
+context c: bool;
+let f = |x| if @c { g(x) } else { x };
+let g = |y| f(y);
+let r = f(1u8);
+let s = g(true);
+
+assert accepted;
+assert scheme(f);
+assert scheme(g);
+assert typeof(r) == u8;
+assert typeof(s) == bool;

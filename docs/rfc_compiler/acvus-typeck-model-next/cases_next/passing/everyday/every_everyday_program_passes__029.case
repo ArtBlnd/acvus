@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#29]
+
+fn id(x: _) -> _ { x }
+let a = id(1u8);
+let b = id(true);
+
+assert accepted;
+assert fn_sig(id) == <X1>(X1) -> X1;
+assert typeof(a) == u8;
+assert typeof(b) == bool;

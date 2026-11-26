@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#48]
+
+let mut x = 1;
+x = 2;
+let y: u16 = x;
+
+assert accepted;
+assert typeof(x) == u16;
+assert typeof(y) == u16;

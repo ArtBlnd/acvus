@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s6_stage_2_the_one_head_of_the_upper_bounds_is_the_decision [#0]
+
+extern fn g(u8);
+extern fn h(u8);
+let a;
+g(a);
+h(a);
+
+assert accepted;
+assert typeof(a) == u8;

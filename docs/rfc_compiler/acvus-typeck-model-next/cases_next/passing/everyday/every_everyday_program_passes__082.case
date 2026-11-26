@@ -1,0 +1,15 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#82]
+
+struct Pair<A, B> { a: A, b: B }
+impl<A, B> Pair<A, B> {
+    fn first(&self) -> &A { &self.a }
+    fn swap(self) -> Pair<B, A> { Pair { a: self.b, b: self.a } }
+}
+let p = Pair { a: 1u8, b: true };
+let f = p.first();
+let q = p.swap();
+
+assert accepted;
+assert typeof(p) == Pair<u8, bool>;
+assert typeof(f) == &u8;
+assert typeof(q) == Pair<bool, u8>;

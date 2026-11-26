@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/settled.rs :: p6_1_an_external_function_writes_no_underscore [#0]
+//@ check_orders: 8
+
+extern fn show(&u8) -> String;
+extern fn pr<T>(T) where show(_) -> String;
+
+assert refused InvalidDeclaration;

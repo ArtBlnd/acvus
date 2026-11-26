@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#278]
+// Observed model-next diff: 7:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(5), causes: {OriginId(2), OriginId(5)}, detail: "no method candidate `show` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 9:1: target `r` has no solved type
+
+extern fn show<T>(T) -> u8;
+let x = true;
+let r = x.show();
+
+assert accepted;
+assert typeof(x) == bool;
+assert typeof(r) == u8;

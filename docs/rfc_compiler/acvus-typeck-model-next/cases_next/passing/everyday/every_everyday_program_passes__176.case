@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#176]
+
+context c: bool;
+let f = if @c { |x| x } else { |y| y };
+let a = f(1u8);
+let b = f(true);
+
+assert accepted;
+assert scheme(f);
+assert typeof(a) == u8;
+assert typeof(b) == bool;

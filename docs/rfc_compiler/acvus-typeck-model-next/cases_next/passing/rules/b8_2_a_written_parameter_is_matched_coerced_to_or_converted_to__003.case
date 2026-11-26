@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b8_2_a_written_parameter_is_matched_coerced_to_or_converted_to [#3]
+
+context s: &u8;
+extern fn want(&mut u8);
+let r = @s;
+want(r);
+
+assert refused Unassignable;

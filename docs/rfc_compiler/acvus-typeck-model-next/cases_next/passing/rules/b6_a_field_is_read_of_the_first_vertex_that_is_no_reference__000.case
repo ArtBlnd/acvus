@@ -1,0 +1,17 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b6_a_field_is_read_of_the_first_vertex_that_is_no_reference [#0]
+
+context r: {f: u8};
+context p: &{f: u8};
+context q: &mut &{f: u8};
+let x = @r.f;
+let y = @p.f;
+let z = @q.f;
+let l = @p;
+let w = l.f;
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == u8;
+assert typeof(z) == u8;
+assert typeof(l) == &{f: u8};
+assert typeof(w) == u8;

@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b4_the_result_of_as_takes_the_decision_of_the_operand_and_gives_nothing_back [#1]
+
+let a = (1u8, &mut 2u8);
+let b = a as _;
+let c: (u8, &u8) = b;
+
+assert accepted;
+assert typeof(a) == (u8, &mut u8);
+assert typeof(b) == (u8, &mut u8);
+assert typeof(c) == (u8, &u8);

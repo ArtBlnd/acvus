@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/properties.rs :: the_programs_of_the_table_do_not_depend_on_the_order [#13]
+//@ check_orders: 8
+
+extern fn sub(u8, u8) -> u8;
+fn f(n: u8) -> Result<u8, _> { let v = f(n - 1)?; Ok(v) }
+
+assert refused Deadlock;

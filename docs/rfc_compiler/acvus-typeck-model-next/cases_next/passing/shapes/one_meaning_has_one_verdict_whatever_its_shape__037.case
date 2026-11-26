@@ -1,0 +1,5 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#37]
+
+let r: u8 = true;
+
+assert refused Unassignable;

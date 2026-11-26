@@ -1,0 +1,14 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#100]
+// Observed model-next diff: 9:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(7), causes: {OriginId(4), OriginId(7)}, detail: "no method candidate `push` accepting 1 arguments (B6)" }]
+// Observed model-next diff: 10:1: `fn_sig(build)` is `<__G0>() -> Vec<__G0>`, expected `<>() -> Vec<u8>`
+// Observed model-next diff: 11:1: `typeof(v)` is `Vec<!>`, expected `Vec<u8>`
+
+extern type Vec<T>;
+extern fn Vec::new<T>() -> Vec<T>;
+extern fn push<T>(&mut Vec<T>, T);
+fn build() -> _ { let mut v = Vec::new(); v.push(1u8); v }
+let v = build();
+
+assert accepted;
+assert fn_sig(build) == () -> Vec<u8>;
+assert typeof(v) == Vec<u8>;

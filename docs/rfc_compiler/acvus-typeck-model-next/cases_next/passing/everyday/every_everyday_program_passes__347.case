@@ -1,0 +1,11 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#347]
+
+extern fn fst(&(u8, bool)) -> u8;
+let n = fst(&(1, true));
+let t = (2, false);
+let m = fst(&t);
+
+assert accepted;
+assert typeof(n) == u8;
+assert typeof(t) == (u8, bool);
+assert typeof(m) == u8;

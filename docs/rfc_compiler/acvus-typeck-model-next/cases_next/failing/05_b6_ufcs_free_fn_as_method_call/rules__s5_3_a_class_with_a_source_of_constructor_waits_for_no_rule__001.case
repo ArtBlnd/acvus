@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s5_3_a_class_with_a_source_of_constructor_waits_for_no_rule [#1]
+// Observed model-next diff: 7:1: expected refusal `Deadlock`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(6), causes: {OriginId(2), OriginId(6)}, detail: "no method candidate `clone` accepting 0 arguments (B6)" }]
+// Observed model-next diff: 7:1: refusal kinds {AmbiguousAlternative} != expected {Deadlock}
+
+extern fn clone<T>(&T) -> T;
+let x;
+x = x.clone();
+
+assert refused Deadlock;

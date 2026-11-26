@@ -1,0 +1,9 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#19]
+
+let twice = |f, x| f(f(x));
+extern fn add(u8, u8) -> u8;
+let r = twice(|n| n + 1, 0);
+
+assert accepted;
+assert scheme(twice);
+assert typeof(r) == u8;

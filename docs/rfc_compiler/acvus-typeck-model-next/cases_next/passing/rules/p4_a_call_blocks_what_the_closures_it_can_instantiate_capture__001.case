@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p4_a_call_blocks_what_the_closures_it_can_instantiate_capture [#1]
+
+let mut last = None;
+let rem = |x| { last = Some(x); };
+let f;
+f(1u8);
+f = rem;
+
+assert accepted;
+assert typeof(last) == Option<u8>;
+assert scheme(rem);
+assert scheme(f);

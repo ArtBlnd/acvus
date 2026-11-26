@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/rules.rs :: s6_stage_1_the_join_of_the_lower_heads_is_the_decision [#0]
+// Observed model-next diff: (parse/type-resolve): Unrecognized token `{` found at 9:10:9:11
+
+context c: bool;
+context m: &mut u8;
+context s: &u8;
+let y;
+y = @m;
+y = @s;
+y = loop {};
+
+assert accepted;
+assert typeof(y) == &u8;

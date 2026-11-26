@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#184]
+
+context o: Option<u8>;
+fn get() -> u8 { match @o { Some(v) => { return v; }, None => { return 0; } } }
+
+assert accepted;

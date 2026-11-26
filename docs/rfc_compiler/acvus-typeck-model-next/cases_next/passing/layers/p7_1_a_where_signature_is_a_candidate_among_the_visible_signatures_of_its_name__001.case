@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p7_1_a_where_signature_is_a_candidate_among_the_visible_signatures_of_its_name [#1]
+//@ check_orders: 8
+
+extern fn show(&u8) -> String;
+fn f<T>(x: T) -> String where show(&T) -> String { show(&x) }
+
+assert accepted;

@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: b3_a_returned_value_is_generalized_as_a_last_expression_is [#4]
+
+fn pick(c: bool, a: _, b: _) -> _ { if c { return a; } else {}; b }
+let r = pick(true, 1u8, 2);
+
+assert accepted;
+assert fn_sig(pick) == <X1>(bool, X1, X1) -> X1;
+assert typeof(r) == u8;

@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/rules.rs :: b1_1_the_builtin_signatures_hold_at_a_parameter_upper_bound_and_no_other_does [#6]
+
+let a = [0u8; 4];
+extern fn wr(&[u16]);
+wr(&a);
+
+assert refused Unassignable;

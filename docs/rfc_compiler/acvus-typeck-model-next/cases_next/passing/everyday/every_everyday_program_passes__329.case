@@ -1,0 +1,13 @@
+// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#329]
+
+extern fn swap<T>(&mut T, &mut T);
+fn rotate<T>(a: &mut T, b: &mut T, c: &mut T) { swap(a, b); swap(b, c); }
+let mut x = 1u8;
+let mut y = 2;
+let mut z = 3;
+rotate(&mut x, &mut y, &mut z);
+
+assert accepted;
+assert typeof(x) == u8;
+assert typeof(y) == u8;
+assert typeof(z) == u8;

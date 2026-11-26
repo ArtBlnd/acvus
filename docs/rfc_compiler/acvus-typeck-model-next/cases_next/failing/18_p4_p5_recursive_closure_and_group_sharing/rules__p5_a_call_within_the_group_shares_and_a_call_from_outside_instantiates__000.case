@@ -1,0 +1,12 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p5_a_call_within_the_group_shares_and_a_call_from_outside_instantiates [#0]
+// Observed model-next diff: 7:1: `assert accepted` failed; refusals: [Refusal { kind: Deadlock, site: OriginId(15), causes: {OriginId(1), OriginId(15)}, detail: "dependency strongly connected component deadlocked (S9-3)" }]
+// Observed model-next diff: 8:1: expected `f` to be a polymorphic function scheme, got `<undecided>`
+// Observed model-next diff: 9:1: `typeof(r)` is `!`, expected `u8`
+
+let f;
+f = |x, n| { f(x, 1u8); n };
+let r = f(true, 2u8);
+
+assert accepted;
+assert scheme(f);
+assert typeof(r) == u8;

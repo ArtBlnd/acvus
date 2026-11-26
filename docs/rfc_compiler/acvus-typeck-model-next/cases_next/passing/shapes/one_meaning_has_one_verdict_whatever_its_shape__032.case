@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#32]
+
+let f = |x| x;
+let (g, _) = (f, 1u8);
+let r = g(1u8);
+
+assert accepted;
+assert scheme(f);
+assert typeof(g) == Fn(u8) -> u8;
+assert typeof(r) == u8;

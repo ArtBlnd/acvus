@@ -1,0 +1,7 @@
+// Source: acvus-typeck-next/tests/layers.rs :: p1_a_vertex_made_one_with_a_type_vertex_is_a_callee_as_it_is [#4]
+//@ check_orders: 8
+
+fn h(c: bool, f: _, g: _) -> _ { let h = if c { f } else { g }; h(1u8) }
+
+assert accepted;
+assert fn_sig(h) == <X1>(bool, Fn(u8) -> X1, Fn(u8) -> X1) -> X1;

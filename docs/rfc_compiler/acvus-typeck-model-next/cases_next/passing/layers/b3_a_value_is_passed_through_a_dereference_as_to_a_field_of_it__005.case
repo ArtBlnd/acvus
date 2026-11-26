@@ -1,0 +1,8 @@
+// Source: acvus-typeck-next/tests/layers.rs :: b3_a_value_is_passed_through_a_dereference_as_to_a_field_of_it [#5]
+//@ check_orders: 8
+
+let r = #{n: 1u8};
+let m = &r;
+(*m).n = true;
+
+assert refused HeadConflict;

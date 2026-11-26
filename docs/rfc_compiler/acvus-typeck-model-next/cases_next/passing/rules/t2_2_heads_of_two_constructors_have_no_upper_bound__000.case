@@ -1,0 +1,6 @@
+// Source: acvus-typeck-next/tests/rules.rs :: t2_2_heads_of_two_constructors_have_no_upper_bound [#0]
+
+context c: bool;
+let x = if @c { 1u8 } else { true };
+
+assert refused HeadConflict;

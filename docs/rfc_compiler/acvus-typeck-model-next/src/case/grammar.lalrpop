@@ -1,0 +1,936 @@
+use std::collections::BTreeMap;
+
+use lalrpop_util::ParseError;
+
+use crate::case::ast::{
+    Assertion, AstWhereReq, BinOp, Block, CaseFile, Expr, ExprKind, FnItem, Item, ItemKind, Lit,
+    Pat, PatKind, SelfReceiver, Span, Stmt, StmtKind,
+};
+use crate::case::parse::{LineIndex, TopEntryKind, parse_float_token, parse_int_token};
+use crate::primitive::Name;
+use crate::primitive::refusal::RefusalKind;
+use crate::primitive::ty::{Mutability, Scalar, Type};
+use crate::store::id::Arena;
+
+grammar(lines: &LineIndex);
+
+extern {
+    type Error = String;
+}
+
+match {
+    r"\s*" => { },
+    r"//[^\n\r]*" => { },
+    r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/" => { },
+    "::",
+    "..",
+    "==",
+    "!=",
+    "<=",
+    "->",
+    "=>",
+    "||",
+    "#{" ,
+    "#[conversion]",
+    "_",
+    "extern",
+    "type",
+    "enum",
+    "context",
+    "struct",
+    "impl",
+    "fn",
+    "where",
+    "script",
+    "let",
+    "mut",
+    "self",
+    "if",
+    "else",
+    "while",
+    "loop",
+    "match",
+    "return",
+    "as",
+    "true",
+    "false",
+    "assert",
+    "accepted",
+    "refused",
+    "typeof",
+    "scheme",
+    "fn_sig",
+    "at",
+    "causes",
+    "String",
+    "str",
+    "Fn",
+    "Option",
+    "Result",
+    "Error",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "usize",
+    "f32",
+    "f64",
+    "bool",
+    "char",
+    r"'([^'\\]|\\.)'" => CHAR_LIT,
+    r#""([^"\\]|\\.)*""# => STR_LIT,
+    r"'[a-zA-Z_][a-zA-Z0-9_]*" => LABEL,
+    r"[0-9][0-9_]*\.[0-9][0-9_]*[a-zA-Z0-9_]*" => FLOAT_LIT,
+    r"[0-9][0-9_]*f(32|64)" => FLOAT_SUFFIX_LIT,
+    r"[0-9][0-9_]*([iu](8|16|32|64|usize))?" => INT_LIT,
+    r"[a-z_][a-zA-Z0-9_]*" => LOWER,
+    r"[A-Z][a-zA-Z0-9_]*" => UPPER,
+    _
+}
+
+pub CaseFile: CaseFile = <entries:TopEntry*> <tail:Expr?> => {
+    let mut file = CaseFile {
+        check_orders: 4,
+        items: Vec::new(),
+        script_return: None,
+        script_stmts: Vec::new(),
+        script_tail: tail,
+        script_decl_errors: Vec::new(),
+        assertions: Vec::new(),
+    };
+    for entry in entries {
+        match entry {
+            TopEntryKind::Item(item) => file.items.push(item),
+            TopEntryKind::Script(ret, blk) => {
+                file.script_return = ret;
+                file.script_stmts.extend(blk.stmts);
+                if let Some(t) = blk.tail {
+                    file.script_tail = Some(*t);
+                }
+            }
+            TopEntryKind::Stmt(stmt) => file.script_stmts.push(stmt),
+            TopEntryKind::Assertion(a) => file.assertions.push(a),
+        }
+    }
+    file
+};
+
+TopEntry: TopEntryKind = {
+    <lbl:OptLabel> <pos:@L> <kind:ItemCore> => TopEntryKind::Item(Item {
+        label: lbl,
+        span: lines.span(pos),
+        decl_errors: Vec::new(),
+        kind,
+    }),
+    "script" <ret:("->" <Type>)?> <blk:Block> => TopEntryKind::Script(ret, blk),
+    Stmt => TopEntryKind::Stmt(<>),
+    Assertion => TopEntryKind::Assertion(<>),
+};
+
+#[inline]
+OptLabel: Option<String> = (<LabelName> ":")?;
+
+LabelName: String = <s:LABEL> => s[1..].to_owned();
+
+ItemCore: ItemKind = {
+    "extern" "type" <name:UpperName> <tp:ExternTypeParams?> ";" => {
+        let (type_params, brand_param) = tp.unwrap_or_default();
+        ItemKind::ExternType { name, type_params, brand_param }
+    },
+    "#[conversion]" "extern" "fn" <sig:ExternFnBody> ";" => {
+        let (assoc_type, name, type_params, brand_params, params, result, where_reqs) = sig;
+        ItemKind::ExternFn {
+            is_conversion: true,
+            assoc_type,
+            name,
+            type_params,
+            brand_params,
+            params,
+            result,
+            where_reqs,
+        }
+    },
+    "extern" "fn" <sig:ExternFnBody> ";" => {
+        let (assoc_type, name, type_params, brand_params, params, result, where_reqs) = sig;
+        ItemKind::ExternFn {
+            is_conversion: false,
+            assoc_type,
+            name,
+            type_params,
+            brand_params,
+            params,
+            result,
+            where_reqs,
+        }
+    },
+    "enum" <name:UpperName> "{" <variants:Comma<EnumVariantDecl>> "}" ";"? => {
+        ItemKind::Enum { name, variants }
+    },
+    "context" <name:LowerName> ":" <ty:Type> ";" => {
+        ItemKind::Context { name, ty }
+    },
+    "struct" <name:UpperName> <type_params:TypeParams?> <where_reqs:WhereClause?> "{" <fields:Comma<StructFieldDecl>> "}" ";"? => {
+        ItemKind::Struct {
+            name,
+            type_params: type_params.unwrap_or_default(),
+            where_reqs: where_reqs.unwrap_or_default(),
+            fields,
+        }
+    },
+    "impl" <gp:GenParams?> <struct_name:UpperName> <target_args:ImplTargetArgs?> <where_reqs:WhereClause?> "{" <methods:ImplMethod*> "}" => {
+        let (type_params, brand_params) = gp.unwrap_or_default();
+        let (struct_args, struct_brand) = target_args.unwrap_or_default();
+        ItemKind::Impl {
+            type_params,
+            brand_params,
+            struct_name,
+            struct_args,
+            struct_brand,
+            where_reqs: where_reqs.unwrap_or_default(),
+            methods,
+        }
+    },
+    <pos:@L> "fn" <name:LowerName> <gp:GenParams?> "(" <params:Comma<TypedParam>> ")" <result:("->" <Type>)?> <where_reqs:WhereClause?> <body:Block> => {
+        let (type_params, brand_params) = gp.unwrap_or_default();
+        ItemKind::Fn(FnItem {
+            label: None,
+            span: lines.span(pos),
+            decl_errors: Vec::new(),
+            name,
+            type_params,
+            brand_params,
+            self_receiver: None,
+            params,
+            result: result.unwrap_or(Type::Unit),
+            where_reqs: where_reqs.unwrap_or_default(),
+            body,
+        })
+    },
+};
+
+ExternFnBody: (Option<Name>, Name, Vec<Name>, Vec<Name>, Vec<Type>, Type, Vec<AstWhereReq>) = {
+    <owner:(<AnyTypeOwner> "::")?> <name:LowerName> <gp:GenParams?> "(" <params:Comma<ExternParam>> ")" <ret:("->" <Type>)?> <wh:WhereClause?> => {
+        let (tps, bps) = gp.unwrap_or_default();
+        (
+            owner,
+            name,
+            tps,
+            bps,
+            params,
+            ret.unwrap_or(Type::Unit),
+            wh.unwrap_or_default(),
+        )
+    },
+};
+
+#[inline]
+AnyTypeOwner: Name = {
+    UpperName => <>,
+    "Option" => Name::new("Option"),
+    "Result" => Name::new("Result"),
+    "String" => Name::new("String"),
+};
+
+ExternParam: Type = {
+    LowerName ":" <Type> => <>,
+    "self" ":" <Type> => <>,
+    Type => <>,
+};
+
+EnumVariantDecl: (Name, Type) = {
+    <v:UpperName> "(" <t:Type> ")" => (v, t),
+    <v:UpperName> => (v, Type::Unit),
+};
+
+StructFieldDecl: (Name, Type) = <f:LowerName> ":" <t:Type> => (f, t);
+
+ImplMethod: FnItem = {
+    <lbl:OptLabel> <pos:@L> "fn" <name:LowerName> <gp:GenParams?> "(" <ps:MethodParams> ")" <ret:("->" <Type>)?> <wh:WhereClause?> <body:Block> => {
+        let (tps, bps) = gp.unwrap_or_default();
+        FnItem {
+            label: lbl,
+            span: lines.span(pos),
+            decl_errors: Vec::new(),
+            name,
+            type_params: tps,
+            brand_params: bps,
+            self_receiver: ps.0,
+            params: ps.1,
+            result: ret.unwrap_or(Type::Unit),
+            where_reqs: wh.unwrap_or_default(),
+            body,
+        }
+    },
+};
+
+MethodParams: (Option<SelfReceiver>, Vec<(Name, Type)>) = {
+    => (None, Vec::new()),
+    <sr:SelfParam> => (Some(sr), Vec::new()),
+    <sr:SelfParam> "," => (Some(sr), Vec::new()),
+    <sr:SelfParam> "," <rest:CommaNonEmpty<TypedParam>> => (Some(sr), rest),
+    <rest:CommaNonEmpty<TypedParam>> => (None, rest),
+};
+
+SelfParam: SelfReceiver = {
+    "&" "mut" "self" => SelfReceiver::Exclusive,
+    "&" "self" => SelfReceiver::Shared,
+    "mut" "self" => SelfReceiver::Value,
+    "self" => SelfReceiver::Value,
+};
+
+TypedParam: (Name, Type) = {
+    "mut" <n:LowerName> ":" <t:Type> => (n, t),
+    <n:LowerName> ":" <t:Type> => (n, t),
+    "mut" "self" ":" <t:Type> => (Name::new("self"), t),
+    "self" ":" <t:Type> => (Name::new("self"), t),
+};
+
+ExternTypeParams: (Vec<Name>, Option<Name>) = {
+    "<" ">" => (Vec::new(), None),
+    "<" ";" <b:UpperName> ">" => (Vec::new(), Some(b)),
+    "<" <tps:CommaNonEmpty<UpperName>> ";" <b:UpperName> ">" => (tps, Some(b)),
+    "<" <tps:CommaNonEmpty<UpperName>> ">" => (tps, None),
+};
+
+GenParams: (Vec<Name>, Vec<Name>) = {
+    "<" ">" => (Vec::new(), Vec::new()),
+    "<" ";" <bs:CommaNonEmpty<UpperName>> ">" => (Vec::new(), bs),
+    "<" <tps:CommaNonEmpty<UpperName>> ";" <bs:CommaNonEmpty<UpperName>> ">" => (tps, bs),
+    "<" <tps:CommaNonEmpty<UpperName>> ">" => (tps, Vec::new()),
+};
+
+ImplTargetArgs: (Vec<Type>, Option<Type>) = {
+    "<" ">" => (Vec::new(), None),
+    "<" ";" <b:BrandTypeArg> ">" => (Vec::new(), Some(b)),
+    "<" <args:CommaNonEmpty<Type>> ";" <b:BrandTypeArg> ">" => (args, Some(b)),
+    "<" <args:CommaNonEmpty<Type>> ">" => (args, None),
+};
+
+TypeParams: Vec<Name> = "<" <Comma<UpperName>> ">";
+
+WhereClause: Vec<AstWhereReq> = "where" <CommaNonEmpty<WhereReq>>;
+
+WhereReq: AstWhereReq = <lbl:OptLabel> <pos:@L> <func:LowerName> "(" <args:Comma<Type>> ")" <ret:("->" <Type>)?> => AstWhereReq {
+    label: lbl,
+    span: lines.span(pos),
+    func,
+    args,
+    result: ret.unwrap_or(Type::Unit),
+};
+
+// --- Types ---
+
+pub Type: Type = {
+    "_" => Type::Infer,
+    "!" => Type::Never,
+    "&" <t:Type> => Type::Ref(Mutability::Shared, Box::new(t)),
+    "&" "mut" <t:Type> => Type::Ref(Mutability::Exclusive, Box::new(t)),
+    "(" ")" => Type::Unit,
+    "(" <first:Type> ")" => first,
+    "(" <first:Type> "," <rest:Comma<Type>> ")" => {
+        Type::Tuple([first].into_iter().chain(rest).collect())
+    },
+    "[" <elem:Type> ";" <n:IntUsize> "]" => Type::Array(n, Box::new(elem)),
+    "[" <elem:Type> "]" => Type::Slice(Box::new(elem)),
+    "{" <fields:UniqueFields> "}" => Type::Object(fields),
+    "Fn" "(" <params:Comma<Type>> ")" <ret:("->" <Type>)?> => {
+        Type::Fn(params, Box::new(ret.unwrap_or(Type::Unit)))
+    },
+    "Option" "<" <t:Type> ">" => Type::Option(Box::new(t)),
+    "Result" "<" <ok:Type> "," <err:Type> ">" => Type::Result(Box::new(ok), Box::new(err)),
+    "Error" "{" <vs:UniqueVariants> "}" => Type::VariantError(vs),
+    "Error" "<" <e:Type> ">" => Type::AnonError(Box::new(e)),
+    "String" => Type::String,
+    "str" => Type::Str,
+    ScalarTok => Type::Scalar(<>),
+    "enum" <name:UpperName> "{" <vs:UniqueVariants> "}" => Type::Enum(name, vs),
+    <name:UpperName> "<" ">" => Type::Extern {
+        name,
+        args: Vec::new(),
+        brand: None,
+    },
+    <name:UpperName> "<" ";" <b:BrandTypeArg> ">" => Type::Extern {
+        name,
+        args: Vec::new(),
+        brand: Some(Box::new(b)),
+    },
+    <name:UpperName> "<" <args:CommaNonEmpty<Type>> ";" <b:BrandTypeArg> ">" => Type::Extern {
+        name,
+        args,
+        brand: Some(Box::new(b)),
+    },
+    <name:UpperName> "<" <args:CommaNonEmpty<Type>> ">" => Type::Extern {
+        name,
+        args,
+        brand: None,
+    },
+    <name:UpperName> => Type::Param(name),
+};
+
+BrandTypeArg: Type = {
+    "#" <n:IntUsize> => Type::Brand(Arena::<crate::primitive::BrandId, ()>::id_at(n)),
+    Type => <>,
+};
+
+UniqueFields: BTreeMap<Name, Type> = <items:Comma<StructFieldDecl>> =>? {
+    let mut map = BTreeMap::new();
+    for (k, v) in items {
+        if map.insert(k.clone(), v).is_some() {
+            return Err(ParseError::User {
+                error: format!("duplicate field `{k}` in object type"),
+            });
+        }
+    }
+    Ok(map)
+};
+
+UniqueVariants: BTreeMap<Name, Type> = <items:Comma<EnumVariantDecl>> =>? {
+    let mut map = BTreeMap::new();
+    for (k, v) in items {
+        if map.insert(k.clone(), v).is_some() {
+            return Err(ParseError::User {
+                error: format!("duplicate variant `{k}` in enum/error type"),
+            });
+        }
+    }
+    Ok(map)
+};
+
+// --- Blocks, Statements, Patterns, Expressions ---
+
+Block: Block = <pos:@L> "{" <stmts:Stmt*> <tail:Expr?> "}" => Block {
+    stmts,
+    tail: tail.map(Box::new),
+    span: lines.span(pos),
+};
+
+Stmt: Stmt = {
+    <lbl:OptLabel> <pos:@L> "let" <pat:Pat> <ty:(":" <Type>)?> <init:("=" <Expr>)?> ";" => Stmt {
+        label: lbl,
+        span: lines.span(pos),
+        kind: StmtKind::Let { pat, ty, init },
+    },
+    <pos:@L> <e:Expr> ";" => Stmt {
+        label: e.label.clone(),
+        span: lines.span(pos),
+        kind: StmtKind::Expr(e),
+    },
+};
+
+Pat: Pat = {
+    <pos:@L> "_" => Pat { span: lines.span(pos), kind: PatKind::Wildcard },
+    <pos:@L> "(" ")" => Pat { span: lines.span(pos), kind: PatKind::Unit },
+    "(" <p:Pat> ")" => p,
+    <pos:@L> "(" <first:Pat> "," <rest:Comma<Pat>> ")" => Pat {
+        span: lines.span(pos),
+        kind: PatKind::Tuple([first].into_iter().chain(rest).collect()),
+    },
+    <pos:@L> "None" => Pat { span: lines.span(pos), kind: PatKind::None },
+    <pos:@L> "Some" "(" <p:Pat> ")" => Pat {
+        span: lines.span(pos),
+        kind: PatKind::Some(Box::new(p)),
+    },
+    <pos:@L> "Ok" "(" <p:Pat> ")" => Pat {
+        span: lines.span(pos),
+        kind: PatKind::Ok(Box::new(p)),
+    },
+    <pos:@L> "Err" "(" <p:Pat> ")" => Pat {
+        span: lines.span(pos),
+        kind: PatKind::Err(Box::new(p)),
+    },
+    <pos:@L> "Error" "::" <v:UpperName> "(" <p:Pat> ")" => Pat {
+        span: lines.span(pos),
+        kind: PatKind::ErrorVariant(v, Box::new(p)),
+    },
+    <pos:@L> <en:UpperName> "::" <v:UpperName> "(" <p:Pat> ")" => Pat {
+        span: lines.span(pos),
+        kind: PatKind::EnumVariant(en, v, Some(Box::new(p))),
+    },
+    <pos:@L> <en:UpperName> "::" <v:UpperName> => Pat {
+        span: lines.span(pos),
+        kind: PatKind::EnumVariant(en, v, None),
+    },
+    <pos:@L> "mut" <name:LowerName> => Pat {
+        span: lines.span(pos),
+        kind: PatKind::Bind(name),
+    },
+    <pos:@L> <name:LowerName> => Pat {
+        span: lines.span(pos),
+        kind: PatKind::Bind(name),
+    },
+};
+
+pub Expr: Expr = ExprGen<"S">;
+ExprNoStruct: Expr = ExprGen<"">;
+
+ExprGen<S>: Expr = <lbl:OptLabel> <mut e:AssignExpr<S>> => {
+    if let Some(l) = lbl {
+        if e.label.is_none() {
+            e.label = Some(l);
+        } else {
+            let sp = e.span;
+            e = Expr {
+                label: Some(l),
+                span: sp,
+                kind: ExprKind::Paren(Box::new(e)),
+            };
+        }
+    }
+    e
+};
+
+AssignExpr<S>: Expr = {
+    <lhs:CmpExpr<S>> "=" <rhs:ExprGen<S>> => {
+        let sp = lhs.span;
+        Expr {
+            label: None,
+            span: sp,
+            kind: ExprKind::Assign {
+                place: Box::new(lhs),
+                value: Box::new(rhs),
+            },
+        }
+    },
+    <pos:@L> "return" <val:ExprGen<S>> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Return(Some(Box::new(val))),
+    },
+    <pos:@L> "return" if S != "" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Return(None),
+    },
+    <pos:@L> "||" <body:ExprGen<S>> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Lambda {
+            params: Vec::new(),
+            body: Box::new(body),
+        },
+    },
+    <pos:@L> "|" <params:Comma<LambdaParam>> "|" <body:ExprGen<S>> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Lambda {
+            params,
+            body: Box::new(body),
+        },
+    },
+    CmpExpr<S>,
+};
+
+LambdaParam: (Name, Option<Type>) = {
+    "mut" <n:LowerName> <t:(":" <Type>)?> => (n, t),
+    <n:LowerName> <t:(":" <Type>)?> => (n, t),
+};
+
+CmpExpr<S>: Expr = {
+    <lhs:CmpExpr<S>> <op:CmpOp> <rhs:AddExpr<S>> => {
+        let sp = lhs.span;
+        Expr {
+            label: None,
+            span: sp,
+            kind: ExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        }
+    },
+    AddExpr<S>,
+};
+
+CmpOp: BinOp = {
+    "==" => BinOp::Eq,
+    "!=" => BinOp::Ne,
+    "<" => BinOp::Lt,
+    "<=" => BinOp::Le,
+};
+
+AddExpr<S>: Expr = {
+    <lhs:AddExpr<S>> "+" <rhs:MulExpr<S>> => {
+        let sp = lhs.span;
+        Expr {
+            label: None,
+            span: sp,
+            kind: ExprKind::Binary {
+                op: BinOp::Add,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        }
+    },
+    <lhs:AddExpr<S>> "-" <rhs:MulExpr<S>> => {
+        let sp = lhs.span;
+        Expr {
+            label: None,
+            span: sp,
+            kind: ExprKind::Binary {
+                op: BinOp::Sub,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        }
+    },
+    MulExpr<S>,
+};
+
+MulExpr<S>: Expr = {
+    <lhs:MulExpr<S>> "*" <rhs:CastExpr<S>> => {
+        let sp = lhs.span;
+        Expr {
+            label: None,
+            span: sp,
+            kind: ExprKind::Binary {
+                op: BinOp::Mul,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        }
+    },
+    <lhs:MulExpr<S>> "/" <rhs:CastExpr<S>> => {
+        let sp = lhs.span;
+        Expr {
+            label: None,
+            span: sp,
+            kind: ExprKind::Binary {
+                op: BinOp::Div,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+        }
+    },
+    CastExpr<S>,
+};
+
+CastExpr<S>: Expr = {
+    <e:CastExpr<S>> "as" "_" => {
+        let sp = e.span;
+        Expr { label: None, span: sp, kind: ExprKind::AsUnderscore(Box::new(e)) }
+    },
+    PrefixExpr<S>,
+};
+
+PrefixExpr<S>: Expr = {
+    <pos:@L> "&" "mut" <e:PrefixExpr<S>> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Ref(Mutability::Exclusive, Box::new(e)),
+    },
+    <pos:@L> "&" <e:PrefixExpr<S>> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Ref(Mutability::Shared, Box::new(e)),
+    },
+    <pos:@L> "*" <e:PrefixExpr<S>> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Deref(Box::new(e)),
+    },
+    <pos:@L> "-" <raw:INT_LIT> =>? {
+        let lit = parse_int_token(raw, true).map_err(|error| ParseError::User { error })?;
+        Ok(Expr {
+            label: None,
+            span: lines.span(pos),
+            kind: ExprKind::Lit(lit),
+        })
+    },
+    PostfixExpr<S>,
+};
+
+PostfixExpr<S>: Expr = {
+    <e:PostfixExpr<S>> "?" => {
+        let sp = e.span;
+        Expr { label: None, span: sp, kind: ExprKind::Try(Box::new(e)) }
+    },
+    <e:PostfixExpr<S>> "." <f:LowerName> => {
+        let sp = e.span;
+        Expr { label: None, span: sp, kind: ExprKind::Field(Box::new(e), f) }
+    },
+    <e:PostfixExpr<S>> "." <idx:IntUsize> => {
+        let sp = e.span;
+        Expr { label: None, span: sp, kind: ExprKind::TupleIndex(Box::new(e), idx) }
+    },
+    <e:PostfixExpr<S>> "(" <args:Comma<Expr>> ")" =>? {
+        let sp = e.span;
+        match e.kind {
+            ExprKind::Field(receiver, method) if e.label.is_none() => Ok(Expr {
+                label: None,
+                span: sp,
+                kind: ExprKind::MethodCall { receiver, method, args },
+            }),
+            ExprKind::EnumVariant {
+                enum_name,
+                variant,
+                payload: None,
+            } if e.label.is_none() => {
+                if args.len() != 1 {
+                    return Err(ParseError::User {
+                        error: format!(
+                            "enum variant `{enum_name}::{variant}` expects 1 payload argument, got {}",
+                            args.len()
+                        ),
+                    });
+                }
+                let arg = args.into_iter().next().unwrap();
+                Ok(Expr {
+                    label: None,
+                    span: sp,
+                    kind: ExprKind::EnumVariant {
+                        enum_name,
+                        variant,
+                        payload: Some(Box::new(arg)),
+                    },
+                })
+            }
+            other => Ok(Expr {
+                label: None,
+                span: sp,
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        label: e.label,
+                        span: sp,
+                        kind: other,
+                    }),
+                    args,
+                },
+            }),
+        }
+    },
+    PrimaryExpr<S>,
+};
+
+PrimaryExpr<S>: Expr = {
+    <pos:@L> "true" => Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(Lit::Bool) },
+    <pos:@L> "false" => Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(Lit::Bool) },
+    <pos:@L> <raw:INT_LIT> =>? {
+        let lit = parse_int_token(raw, false).map_err(|error| ParseError::User { error })?;
+        Ok(Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(lit) })
+    },
+    <pos:@L> <raw:FLOAT_LIT> =>? {
+        let lit = parse_float_token(raw).map_err(|error| ParseError::User { error })?;
+        Ok(Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(lit) })
+    },
+    <pos:@L> <raw:FLOAT_SUFFIX_LIT> =>? {
+        let lit = parse_float_token(raw).map_err(|error| ParseError::User { error })?;
+        Ok(Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(lit) })
+    },
+    <pos:@L> CHAR_LIT => Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(Lit::Char) },
+    <pos:@L> STR_LIT => Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(Lit::String) },
+    <pos:@L> "@" <c:LowerName> => Expr { label: None, span: lines.span(pos), kind: ExprKind::Context(c) },
+    <pos:@L> "self" => Expr { label: None, span: lines.span(pos), kind: ExprKind::Var(Name::new("self")) },
+    <pos:@L> <v:LowerName> => Expr { label: None, span: lines.span(pos), kind: ExprKind::Var(v) },
+    <pos:@L> "(" ")" => Expr { label: None, span: lines.span(pos), kind: ExprKind::Lit(Lit::Unit) },
+    <pos:@L> "(" <e:Expr> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Paren(Box::new(e)),
+    },
+    <pos:@L> "(" <first:Expr> "," <rest:Comma<Expr>> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Tuple([first].into_iter().chain(rest).collect()),
+    },
+    <pos:@L> "[" "]" => Expr { label: None, span: lines.span(pos), kind: ExprKind::ArrayList(Vec::new()) },
+    <pos:@L> "[" <elem:Expr> ";" <n:IntUsize> "]" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::ArrayRepeat(Box::new(elem), n),
+    },
+    <pos:@L> "[" <first:Expr> "]" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::ArrayList(vec![first]),
+    },
+    <pos:@L> "[" <first:Expr> "," <rest:Comma<Expr>> "]" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::ArrayList([first].into_iter().chain(rest).collect()),
+    },
+    <pos:@L> "None" => Expr { label: None, span: lines.span(pos), kind: ExprKind::None },
+    <pos:@L> "Some" "(" <e:Expr> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Some(Box::new(e)),
+    },
+    <pos:@L> "Ok" "(" <e:Expr> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Ok(Box::new(e)),
+    },
+    <pos:@L> "Err" "(" <e:Expr> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Err(Box::new(e)),
+    },
+    <pos:@L> "Error" "::" <v:UpperName> "(" <e:Expr> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::ErrorVariant(v, Box::new(e)),
+    },
+    <pos:@L> "Error" "(" <e:Expr> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::AnonError(Box::new(e)),
+    },
+    <pos:@L> <owner:AnyTypeOwner> "::" <func:LowerName> "(" <args:Comma<Expr>> ")" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::AssocCall { owner, func, args },
+    },
+    <pos:@L> <en:UpperName> "::" <v:UpperName> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::EnumVariant { enum_name: en, variant: v, payload: None },
+    },
+    <pos:@L> <sname:UpperName> "{" <fields:Comma<FieldExprInit>> "}" if S != "" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::StructLit { name: sname, fields },
+    },
+    <pos:@L> "#{" <fields:Comma<FieldExprInit>> "}" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Object(fields),
+    },
+    <blk:Block> => {
+        let sp = blk.span;
+        Expr { label: None, span: sp, kind: ExprKind::Block(blk) }
+    },
+    <pos:@L> <ie:IfExpr> => Expr { label: None, span: lines.span(pos), kind: ie },
+    <pos:@L> "while" <cond:ExprNoStruct> <body:Block> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::While { cond: Box::new(cond), body },
+    },
+    <pos:@L> "loop" <body:Block> => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Loop(body),
+    },
+    <pos:@L> "match" <scrutinee:ExprNoStruct> "{" <arms:Comma<MatchArm>> "}" => Expr {
+        label: None,
+        span: lines.span(pos),
+        kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms },
+    },
+};
+
+IfExpr: ExprKind = {
+    "if" <cond:ExprNoStruct> <then_block:Block> => ExprKind::If {
+        cond: Box::new(cond),
+        then_block,
+        else_expr: None,
+    },
+    "if" <cond:ExprNoStruct> <then_block:Block> "else" <else_blk:Block> => ExprKind::If {
+        cond: Box::new(cond),
+        then_block,
+        else_expr: Some(Box::new(Expr {
+            label: None,
+            span: else_blk.span,
+            kind: ExprKind::Block(else_blk),
+        })),
+    },
+    "if" <cond:ExprNoStruct> <then_block:Block> "else" <pos:@L> <nested:IfExpr> => ExprKind::If {
+        cond: Box::new(cond),
+        then_block,
+        else_expr: Some(Box::new(Expr {
+            label: None,
+            span: lines.span(pos),
+            kind: nested,
+        })),
+    },
+};
+
+MatchArm: (Pat, Expr) = <p:Pat> "=>" <e:Expr> => (p, e);
+
+FieldExprInit: (Name, Expr) = <f:LowerName> ":" <e:Expr> => (f, e);
+
+// --- Assertions ---
+
+Assertion: Assertion = {
+    <pos:@L> "assert" "accepted" ";" => Assertion::Accepted(lines.span(pos)),
+    <pos:@L> "assert" "refused" ";" => Assertion::RefusedAny(lines.span(pos)),
+    <pos:@L> "assert" "refused" ".." ";" => Assertion::RefusedAny(lines.span(pos)),
+    <pos:@L> "assert" "refused" <first:RefusalKindTok> <rest:("," <RefusalKindTok>)*> <others:("," "..")?> <site:("at" <LabelName>)?> <causes:("causes" "[" <Comma<LabelName>> "]")?> ";" => Assertion::Refused {
+        kinds: [first].into_iter().chain(rest).collect(),
+        allow_others: others.is_some(),
+        site_label: site,
+        cause_labels: causes,
+        span: lines.span(pos),
+    },
+    <pos:@L> "assert" "typeof" "(" <target:TargetRef> ")" "==" <expected:Type> ";" => Assertion::TypeOf {
+        target,
+        expected,
+        span: lines.span(pos),
+    },
+    <pos:@L> "assert" "scheme" "(" <target:TargetRef> ")" ";" => Assertion::IsScheme {
+        target,
+        span: lines.span(pos),
+    },
+    <pos:@L> "assert" "fn_sig" "(" <owner:(<AnyTypeOwner> "::")?> <name:LowerName> ")" "==" <gp:GenParams?> "(" <params:Comma<Type>> ")" <ret:("->" <Type>)?> ";" => {
+        let (tps, bps) = gp.unwrap_or_default();
+        Assertion::FnSig {
+            assoc_type: owner,
+            name,
+            type_params: tps,
+            brand_params: bps,
+            params,
+            result: ret.unwrap_or(Type::Unit),
+            span: lines.span(pos),
+        }
+    },
+};
+
+TargetRef: String = {
+    <l:LABEL> => l.to_owned(),
+    <n:LOWER> => n.to_owned(),
+    "self" => "self".to_owned(),
+};
+
+RefusalKindTok: RefusalKind = <u:UPPER> =>? RefusalKind::from_name(u).ok_or_else(|| ParseError::User {
+    error: format!("unknown RefusalKind `{u}`"),
+});
+
+// --- Helpers & Terminals ---
+
+Comma<T>: Vec<T> = {
+    <items:(<T> ",")*> <last:T?> => items.into_iter().chain(last).collect(),
+};
+
+CommaNonEmpty<T>: Vec<T> = {
+    <first:T> <rest:("," <T>)*> ","? => [first].into_iter().chain(rest).collect(),
+};
+
+ScalarTok: Scalar = {
+    "i8" => Scalar::I8,
+    "i16" => Scalar::I16,
+    "i32" => Scalar::I32,
+    "i64" => Scalar::I64,
+    "u8" => Scalar::U8,
+    "u16" => Scalar::U16,
+    "u32" => Scalar::U32,
+    "u64" => Scalar::U64,
+    "usize" => Scalar::Usize,
+    "f32" => Scalar::F32,
+    "f64" => Scalar::F64,
+    "bool" => Scalar::Bool,
+    "char" => Scalar::Char,
+};
+
+IntUsize: usize = <raw:INT_LIT> =>? {
+    raw.replace('_', "").parse::<usize>().map_err(|_| ParseError::User {
+        error: format!("invalid non-negative integer `{raw}`"),
+    })
+};
+
+LowerName: Name = <s:LOWER> => Name::new(s);
+UpperName: Name = <s:UPPER> => Name::new(s);

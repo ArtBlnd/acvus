@@ -1,0 +1,10 @@
+// Source: acvus-typeck-next/tests/rules.rs :: p6_the_fields_of_a_struct_are_reached_inside_its_own_impl_only [#0]
+
+struct H<T> { r: &mut T, n: u8 }
+impl<T> H<T> {
+    fn n(&self) -> u8 { self.n }
+    fn get(&self) -> _ { self.r }
+}
+
+assert accepted;
+assert fn_sig(H::get) == <T>(&H<T>) -> &mut T;
