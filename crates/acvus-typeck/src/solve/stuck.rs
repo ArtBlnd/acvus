@@ -1,0 +1,822 @@
+//! Being stuck: finding what waits for itself, and letting a rule go on with
+//! less, or refusing it.
+//!
+//! # Terms
+//!
+//! - A *variable* stands for one type that is not yet known. It is *open*,
+//!   or it has *become a whole*, or it was *refused*. An open variable is
+//!   *at* a level and *reads* some of the bonds it is an end of.
+//! - A *group* is the variables whose shared categories are kept as one. Its
+//!   shared category is *unknown* until it is known.
+//! - A *rule* is *deferred* until it fires or fails. A deferred rule that
+//!   asked a question whose answer was not known *awaits* the outcome of a
+//!   variable, or the shared category of a group.
+//! - A *thing* is an open variable, a group whose shared category is
+//!   unknown, or a deferred rule.
+//! - One thing *waits for* another in these cases, and in no other.
+//!   - An open variable waits for the open variable at the other end of a
+//!     bond it reads at its level or a lower one and that was not dropped.
+//!   - An open variable waits for whatever keeps pending at it a kind it
+//!     reads at its level or a lower one.
+//!   - A group waits for whatever makes due, at one of its members, a kind
+//!     that shares a category.
+//!   - A rule waits for the open variable whose outcome it awaits, or for
+//!     the group whose shared category it awaits.
+//! - What *keeps a kind pending* at a variable is: a deferred rule whose
+//!   role there has the kind; and, where the variable is a part of a whole,
+//!   whatever keeps pending at that whole a kind for which the table of the
+//!   part gives the kind, together with the open variable at the other end
+//!   of a bond that waits at that whole and brings it such a kind. What
+//!   *makes a kind due* is the same.
+//! - *Nothing can go on* when no open variable can be settled, no two
+//!   variables are to be made one, no group can be closed, and no deferred
+//!   rule has an answer it has not been given.
+//! - A *knot* is a set of things each of which waits, directly or through
+//!   others, for each of the others, to which no thing can be added with
+//!   that still true, in which some thing waits for a thing of the set, and
+//!   no thing of which waits for a thing outside it.
+//! - An answer is *withheld* from a rule when the rule is asked what it does
+//!   next and told, of a question, that its answer is not known and will
+//!   not be before it or a rule of its knot fires or fails.
+//!
+//! # Operation
+//!
+//! `stuck` is called when nothing can go on. It deals with every knot there
+//! is.
+//!
+//! # What is done with a knot
+//!
+//! Every rule of the knot is asked what it does next, with the answers it
+//! was given and with every further question it asks answered where the
+//! answer is known and withheld where what the answer waits for is in the
+//! knot. A rule that asks a question whose answer is unknown and waits for
+//! a thing outside the knot waits for that thing as well: the knots are
+//! found again with that, and nothing is done yet.
+//!
+//! | What the rules of the knot say                     | What is done                               |
+//! |----------------------------------------------------|--------------------------------------------|
+//! | some fire, are refused, or meet what failed        | each of those fires, is refused with its refusal met, or fails; the rest of the knot is left |
+//! | all are stuck, or there is no rule                 | one refusal is met; every open variable of the knot is refused, every rule fails, and every group is closed as failed |
+//!
+//! The refusal names no thing of the domain. Its origins are those of the
+//! bonds through which things of the knot wait for things of the knot, and
+//! those the stuck rules gave.
+//!
+//! `stuck` answers whether it changed anything. Where asking a rule made a
+//! part that was not there, it stops at once and answers that it did:
+//! something can go on.
+//!
+//! # Why a knot cannot come undone by itself
+//!
+//! A thing stops waiting for another only when that other goes on: a
+//! variable is settled, a group gets its shared category, a rule fires or
+//! fails. Nothing done elsewhere takes such a wait away. Each thing of a
+//! knot waits for a thing of the knot, so none of them goes on first, and
+//! so none ever does, unless a rule of the knot fires or fails without the
+//! answer it awaits. That is the only way out, and it is the one tried.
+//!
+//! # Why an answer that is withheld is withheld truly
+//!
+//! The answer waits for a thing of the knot. By the above that thing goes
+//! on only after a rule of the knot fires or fails. Since no thing of the
+//! knot waits for a thing outside it, nothing outside changes that.
+//!
+//! # Why the order does not matter
+//!
+//! When nothing can go on, what is recorded is the same whatever order was
+//! taken to get there. The knots, the answers withheld and what the rules
+//! say follow from what is recorded. Two knots share no thing and neither
+//! waits for the other, so dealing with one changes nothing the other was
+//! asked with; and the rules of one knot that go on all do, so none of them
+//! is asked again with what another of them recorded.
+//!
+//! # Why something is always done
+//!
+//! When nothing can go on, every thing waits for some thing. There are
+//! finitely many, so following waits from any thing returns to a thing
+//! already met: if there is a thing, there is a knot. Each call makes a
+//! rule fire or fail, or refuses a knot, or adds a wait of a rule for a
+//! thing it did not wait for; none of those can be done without end.
+//!
+//! # Panics
+//!
+//! `stuck` is called while something can go on: an open variable, a group
+//! or a deferred rule waits for nothing, a rule is firing, or what a rule
+//! awaits is known. Or the domain says a rule is stuck from which no answer
+//! was withheld, or has a rule ask a question twice.
+
+use crate::declared::{read_below, some_shares};
+use crate::domain::{Answer, Ask, Domain, Record, Step};
+use crate::graph::ask::{Found, Probed};
+use crate::graph::rule::{Awaited, Stage};
+use crate::graph::share::Closed;
+use crate::graph::store::{BondId, Cause, Life, RuleId, Store, Var};
+use crate::solve::ready::{Levels, reads};
+use crate::structure::components::{Arrow, Marks, components};
+use crate::structure::pending::{Kinds, Table};
+use acvus_utils::LocalIdOps;
+
+/// A thing that can wait and be waited for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Thing {
+    Variable(Var),
+    /// The group whose shared category is kept under this variable.
+    Group(Var),
+    Rule(RuleId),
+}
+
+/// One wait: who waits, for what, and the bond it waits through, if one.
+type Wait = (Thing, Thing, Option<BondId>);
+
+/// Whether the two kind sets have a kind in common.
+fn meet(left: Kinds, right: Kinds) -> bool {
+    !left.without(left.without(right)).is_empty()
+}
+
+/// The kinds for which `holds`.
+fn kinds_where<F>(holds: F) -> Kinds
+where
+    F: Fn(usize) -> bool,
+{
+    (0..Kinds::COUNT)
+        .filter(|&kind| holds(kind))
+        .fold(Kinds::NONE, |kinds, kind| kinds.with(Kinds::only(kind)))
+}
+
+/// What keeps kinds pending, laid out by variable as it was when `stuck`
+/// was called.
+struct Held {
+    variables: usize,
+    /// The deferred rules with a role at the variable, each with that role.
+    roles: Vec<Vec<(RuleId, Kinds)>>,
+    /// The bonds that wait at the variable, which has become a whole: the
+    /// bond, the kinds it brings to the variable, and its other end.
+    waiting: Vec<Vec<(BondId, Kinds, Var)>>,
+    /// The wholes the variable is a part of, each with the table of the
+    /// part.
+    above: Vec<Vec<(Var, Table)>>,
+}
+
+impl Held {
+    fn of<D>(store: &Store<D>) -> Self
+    where
+        D: Domain,
+    {
+        let variables = store.variable_count();
+        let mut held = Held {
+            variables,
+            roles: vec![Vec::new(); variables],
+            waiting: vec![Vec::new(); variables],
+            above: vec![Vec::new(); variables],
+        };
+        for index in 0..store.rule_count() {
+            let rule = RuleId::from_raw(index);
+            if store.stage(rule) != Stage::Deferred {
+                continue;
+            }
+            for (operand, role, _) in store.operands(rule) {
+                held.roles[store.named(operand).to_raw()].push((rule, role));
+            }
+        }
+        for index in 0..store.bond_count() {
+            let bond = BondId::from_raw(index);
+            if !matches!(store.life(bond), Life::Holding(_)) {
+                continue;
+            }
+            let (source, target) = store.ends(bond);
+            let (source, target) = (store.named(source), store.named(target));
+            let brought = |end| D::brings(store.bond(bond).bond, end);
+            let (whole, kinds, other) = if store.outcome(source).is_some() {
+                (source, brought(crate::domain::End::Source), target)
+            } else {
+                (target, brought(crate::domain::End::Target), source)
+            };
+            held.waiting[whole.to_raw()].push((bond, kinds, other));
+        }
+        for (above, below, table) in store.steps() {
+            held.above[below.to_raw()].push((above, table));
+        }
+        held
+    }
+
+    fn index(&self, thing: Thing) -> usize {
+        match thing {
+            Thing::Variable(variable) => variable.to_raw(),
+            Thing::Group(variable) => self.variables + variable.to_raw(),
+            Thing::Rule(rule) => 2 * self.variables + rule.to_raw(),
+        }
+    }
+
+    fn thing(&self, index: usize) -> Thing {
+        if index < self.variables {
+            Thing::Variable(Var::from_raw(index))
+        } else if index < 2 * self.variables {
+            Thing::Group(Var::from_raw(index - self.variables))
+        } else {
+            Thing::Rule(RuleId::from_raw(index - 2 * self.variables))
+        }
+    }
+
+    /// Adds to `found` what keeps a kind of `wanted` pending at `at`, each
+    /// with the bond it does so through. The bonds that wait at `at` itself
+    /// are counted only where `own` says so.
+    fn keeps(&self, at: Var, wanted: Kinds, own: bool, found: &mut Vec<(Thing, Option<BondId>)>) {
+        let rules = self.roles[at.to_raw()].iter();
+        found.extend(
+            rules
+                .filter(|&&(_, role)| meet(role, wanted))
+                .map(|&(rule, _)| (Thing::Rule(rule), None)),
+        );
+        if own {
+            let bonds = self.waiting[at.to_raw()].iter();
+            found.extend(
+                bonds
+                    .filter(|&&(_, kinds, _)| meet(kinds, wanted))
+                    .map(|&(bond, _, other)| (Thing::Variable(other), Some(bond))),
+            );
+        }
+        for &(above, table) in &self.above[at.to_raw()] {
+            let wanted_above = kinds_where(|kind| meet(table.gives(kind), wanted));
+            if !wanted_above.is_empty() {
+                self.keeps(above, wanted_above, true, found);
+            }
+        }
+    }
+}
+
+/// A question a rule was asked with here: what was found for it, or nothing
+/// where the answer was withheld.
+type Looked<D> = (
+    Ask<<D as crate::domain::Wholes>::Position>,
+    Option<Found<<D as crate::domain::Wholes>::Category>>,
+);
+
+/// What the rules of the knot that is the component with this index say.
+type OfKnot<D> = (usize, Vec<(RuleId, Said<D>)>);
+
+/// What a rule of a knot says, asked with answers withheld.
+enum Said<D>
+where
+    D: Domain,
+{
+    Fires(Vec<Record<D>>),
+    Refused {
+        origins: Vec<D::Origin>,
+        refusal: D::Refusal,
+    },
+    /// A variable an answer depends on was refused, or a shared category it
+    /// asked for failed.
+    Failed,
+    Stuck(Vec<D::Origin>),
+    /// It asked a question whose answer waits for this, outside the knot.
+    Outside(Awaited),
+}
+
+/// The thing that what `awaited` stands for waits on.
+fn awaited_thing<D>(store: &Store<D>, awaited: Awaited) -> Thing
+where
+    D: Domain,
+{
+    match awaited {
+        Awaited::Outcome(variable) => {
+            assert!(
+                store.outcome(variable).is_none(),
+                "the outcome a rule awaits is not known"
+            );
+            Thing::Variable(store.named(variable))
+        }
+        Awaited::Category(variable) => {
+            assert!(
+                store.shared(variable).is_none(),
+                "the shared category a rule awaits is not known"
+            );
+            Thing::Group(store.cell(variable))
+        }
+    }
+}
+
+/// Asks `rule` what it does next, withholding the answers that wait for
+/// what `within` says is in its knot.
+fn say<D, F>(store: &mut Store<D>, domain: &D, rule: RuleId, within: F) -> Said<D>
+where
+    D: Domain,
+    F: Fn(&Store<D>, Awaited) -> bool,
+{
+    let mut looked: Vec<Looked<D>> = Vec::new();
+    loop {
+        let next = {
+            let mut known = store.known(rule);
+            known.extend(looked.iter().map(|(ask, found)| {
+                let answer = match found {
+                    Some(found) => store.answer(found),
+                    None => Answer::Withheld,
+                };
+                (ask, answer)
+            }));
+            domain.poll(store.handed_over(rule), &known)
+        };
+        match next {
+            Step::Ask(ask) => {
+                let asked_before = looked.iter().any(|(asked, _)| *asked == ask)
+                    || store.answered(rule).iter().any(|(asked, _)| *asked == ask);
+                assert!(!asked_before, "a rule asks for a fact once");
+                match store.probe(domain, rule, &ask) {
+                    Probed::Found(found) => looked.push((ask, Some(found))),
+                    Probed::Failed => return Said::Failed,
+                    Probed::Unknown(awaited) if within(store, awaited) => looked.push((ask, None)),
+                    Probed::Unknown(awaited) => return Said::Outside(awaited),
+                }
+            }
+            Step::Fire(records) => return Said::Fires(records),
+            Step::Refuse { origins, refusal } => return Said::Refused { origins, refusal },
+            Step::Stuck { origins } => {
+                assert!(
+                    looked.iter().any(|(_, found)| found.is_none()),
+                    "a rule is stuck only when an answer was withheld"
+                );
+                return Said::Stuck(origins);
+            }
+        }
+    }
+}
+
+/// Deals with every knot. Answers whether it changed anything.
+///
+/// # Panics
+/// Something can go on.
+pub fn stuck<D>(store: &mut Store<D>, domain: &D, levels: &Levels) -> bool
+where
+    D: Domain,
+{
+    let held = Held::of(store);
+    let total = 2 * held.variables + store.rule_count();
+    let mut present = vec![false; total];
+    let mut waits: Vec<Wait> = Vec::new();
+    let shares = kinds_where(|kind| some_shares::<D>(Kinds::only(kind)));
+
+    for index in 0..held.variables {
+        let variable = Var::from_raw(index);
+        if store.named(variable) == variable && store.outcome(variable).is_none() {
+            let from = Thing::Variable(variable);
+            present[held.index(from)] = true;
+            let level = levels.at(variable);
+            for read in reads(store, variable, level) {
+                let live = store.life(read.bond) != Life::Dropped;
+                if live && store.outcome(read.other).is_none() {
+                    waits.push((from, Thing::Variable(read.other), Some(read.bond)));
+                }
+            }
+            let read = kinds_where(|kind| read_below::<D>(Kinds::only(kind), level));
+            let mut keeping = Vec::new();
+            held.keeps(variable, read, false, &mut keeping);
+            waits.extend(keeping.into_iter().map(|(to, bond)| (from, to, bond)));
+        }
+        if store.cell(variable) == variable && store.shared(variable).is_none() {
+            let from = Thing::Group(variable);
+            present[held.index(from)] = true;
+            let mut keeping = Vec::new();
+            for member in store.sharers(variable) {
+                held.keeps(store.named(member), shares, false, &mut keeping);
+            }
+            waits.extend(keeping.into_iter().map(|(to, bond)| (from, to, bond)));
+        }
+    }
+    for index in 0..store.rule_count() {
+        let rule = RuleId::from_raw(index);
+        match store.stage(rule) {
+            Stage::Deferred => {}
+            Stage::Firing => panic!("no rule is firing when nothing can go on"),
+            Stage::Done | Stage::Failed => continue,
+        }
+        let from = Thing::Rule(rule);
+        present[held.index(from)] = true;
+        let awaited = store.awaits(rule);
+        let awaited = awaited.expect("a deferred rule awaits something when nothing can go on");
+        waits.push((from, awaited_thing(store, awaited), None));
+    }
+
+    let mut waiting = vec![false; total];
+    for &(from, to, _) in &waits {
+        waiting[held.index(from)] = true;
+        assert!(
+            present[held.index(to)],
+            "what is waited for is an open variable, a group that is not closed, or a deferred rule"
+        );
+    }
+    assert!(
+        present
+            .iter()
+            .zip(&waiting)
+            .all(|(&present, &waiting)| !present || waiting),
+        "everything waits for something when nothing can go on"
+    );
+
+    loop {
+        let arrows: Vec<Arrow> = waits
+            .iter()
+            .map(|&(from, to, _)| Arrow {
+                from: held.index(from),
+                to: held.index(to),
+                marks: Marks::only(0),
+            })
+            .collect();
+        let found = components(total, &arrows);
+        let mut component_of = vec![usize::MAX; total];
+        for (at, component) in found.iter().enumerate() {
+            for &member in &component.members {
+                component_of[member] = at;
+            }
+        }
+        let mut waits_outside = vec![false; found.len()];
+        for arrow in &arrows {
+            if component_of[arrow.from] != component_of[arrow.to] {
+                waits_outside[component_of[arrow.from]] = true;
+            }
+        }
+
+        // What the rules of each knot say.
+        let mut said: Vec<OfKnot<D>> = Vec::new();
+        let mut found_more = false;
+        for (at, component) in found.iter().enumerate() {
+            if component.inside.is_none() || waits_outside[at] {
+                continue;
+            }
+            let mut of_knot = Vec::new();
+            for &member in &component.members {
+                let Thing::Rule(rule) = held.thing(member) else {
+                    continue;
+                };
+                let within = |store: &Store<D>, awaited: Awaited| {
+                    component_of[held.index(awaited_thing(store, awaited))] == at
+                };
+                let says = say(store, domain, rule, within);
+                if store.variable_count() != held.variables {
+                    // Asking made a part: something can go on.
+                    return true;
+                }
+                match says {
+                    Said::Outside(awaited) => {
+                        waits.push((Thing::Rule(rule), awaited_thing(store, awaited), None));
+                        found_more = true;
+                    }
+                    says => of_knot.push((rule, says)),
+                }
+            }
+            said.push((at, of_knot));
+        }
+        if found_more {
+            continue;
+        }
+
+        let changed = !said.is_empty();
+        for (at, of_knot) in said {
+            let goes_on = of_knot
+                .iter()
+                .any(|(_, says)| !matches!(says, Said::Stuck(_)));
+            if goes_on {
+                for (rule, says) in of_knot {
+                    match says {
+                        Said::Fires(records) => store.apply(domain, rule, records),
+                        Said::Refused { origins, refusal } => {
+                            store.refused(origins, Cause::Domain(refusal));
+                            store.fail(rule);
+                        }
+                        Said::Failed => store.fail(rule),
+                        Said::Stuck(_) => {}
+                        Said::Outside(_) => {
+                            unreachable!("a knot whose rule waits outside is not dealt with")
+                        }
+                    }
+                }
+                continue;
+            }
+            let inside = |thing: Thing| component_of[held.index(thing)] == at;
+            let mut through: Vec<BondId> = waits
+                .iter()
+                .filter(|&&(from, to, _)| inside(from) && inside(to))
+                .filter_map(|&(_, _, bond)| bond)
+                .collect();
+            through.sort_unstable_by_key(|bond| bond.to_raw());
+            through.dedup();
+            let mut origins: Vec<D::Origin> = through
+                .into_iter()
+                .map(|bond| store.bond(bond).origin)
+                .collect();
+            for (_, says) in of_knot {
+                let Said::Stuck(of_rule) = says else {
+                    unreachable!("every rule of a knot that is refused is stuck");
+                };
+                origins.extend(of_rule);
+            }
+            store.refused(origins, Cause::Deadlock);
+            for &member in &found[at].members {
+                match held.thing(member) {
+                    Thing::Variable(variable) => {
+                        store.refuse(variable);
+                    }
+                    Thing::Group(group) => store.close(group, Closed::Failed),
+                    Thing::Rule(rule) => store.fail(rule),
+                }
+            }
+        }
+        return changed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stuck;
+    use crate::graph::rule::Stage;
+    use crate::graph::store::{Cause, Life, Outcome, Shared, Store, Var, Waiter};
+    use crate::graph::toy::{CAST, Cast, Choose, First, Flow, LOWER, Pick, Toy, UPPER, Whole};
+    use crate::solve::absent::absent;
+    use crate::solve::contract::attempt;
+    use crate::solve::poll::{Polled, poll};
+    use crate::solve::ready::Levels;
+    use crate::solve::shape::shape;
+    use crate::structure::pending::Kinds;
+    use acvus_utils::LocalIdOps;
+
+    /// Goes on until nothing can go on.
+    fn settle(store: &mut Store<Toy>, levels: &mut Levels) {
+        loop {
+            let mut changed = false;
+            for waiter in store.take_woken() {
+                let Waiter::Rule(rule) = waiter else {
+                    panic!("only rules are woken");
+                };
+                let polled = poll(store, &Toy, rule);
+                changed |= !matches!(polled, Polled::NotDeferred | Polled::Waiting);
+            }
+            for bond in store.take_sames() {
+                let (left, right) = store.ends(bond);
+                let open = store.outcome(left).is_none() && store.outcome(right).is_none();
+                if open && store.life(bond) == Life::Recorded {
+                    changed |= store.join(left, right).is_some();
+                }
+            }
+            changed |= shape(store, levels);
+            for index in 0..store.variable_count() {
+                let variable = Var::from_raw(index);
+                if store.named(variable) == variable && store.outcome(variable).is_none() {
+                    let before = levels.at(variable);
+                    changed |= attempt(store, &Toy, levels, variable);
+                    changed |= store.outcome(variable).is_none() && levels.at(variable) != before;
+                }
+            }
+            changed |= absent(store);
+            if !changed {
+                return;
+            }
+        }
+    }
+
+    /// Goes on, dealing with knots, until there is nothing left to do.
+    fn solve(store: &mut Store<Toy>, levels: &mut Levels) {
+        loop {
+            settle(store, levels);
+            if !stuck(store, &Toy, levels) {
+                return;
+            }
+        }
+    }
+
+    fn became(store: &Store<Toy>, variable: Var) -> Option<Whole> {
+        match store.outcome(variable)? {
+            Outcome::Whole(entry) => Some(*store.whole(entry)),
+            Outcome::Refused => None,
+        }
+    }
+
+    #[test]
+    fn with_nothing_left_nothing_is_done() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        let open = store.open(0);
+        let number = store.born(&Toy, Whole::Number, Vec::new());
+        store.relate(&Toy, number, Flow, open, 0);
+        settle(&mut store, &mut levels);
+        assert!(!stuck(&mut store, &Toy, &levels));
+        assert_eq!(became(&store, open), Some(Whole::Number));
+    }
+
+    #[test]
+    fn a_variable_that_waits_for_itself_is_refused_with_the_bond_it_waits_through() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        let variable = store.open(0);
+        store.relate(&Toy, variable, Cast, variable, 4);
+        settle(&mut store, &mut levels);
+        assert_eq!(store.outcome(variable), None);
+        assert!(stuck(&mut store, &Toy, &levels));
+        assert_eq!(store.outcome(variable), Some(Outcome::Refused));
+        let met = store.take_refusals();
+        let [refused] = met.as_slice() else {
+            panic!("one refusal is met for the knot");
+        };
+        assert_eq!(refused.origins, [4]);
+        assert_eq!(refused.cause, Cause::Deadlock);
+        settle(&mut store, &mut levels);
+        assert!(!stuck(&mut store, &Toy, &levels));
+    }
+
+    #[test]
+    fn what_waits_for_a_knot_fails_with_it_without_a_refusal_of_its_own() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        // Two variables that wait for each other, one through a bond that
+        // does not make them one; and a third that waits for the first.
+        let (first, second, behind) = (store.open(0), store.open(0), store.open(0));
+        store.relate(&Toy, first, Cast, second, 1);
+        store.relate(&Toy, second, Flow, first, 2);
+        store.relate(&Toy, first, Flow, behind, 3);
+        solve(&mut store, &mut levels);
+        for variable in [first, second, behind] {
+            assert_eq!(store.outcome(variable), Some(Outcome::Refused));
+        }
+        let met = store.take_refusals();
+        let [refused] = met.as_slice() else {
+            panic!("one refusal is met for the knot");
+        };
+        assert_eq!(refused.origins, [1, 2]);
+        assert_eq!(refused.cause, Cause::Deadlock);
+    }
+
+    #[test]
+    fn a_rule_and_the_category_it_would_give_wait_for_each_other_and_are_refused() {
+        // Once with the group kept under the variable the rule records at,
+        // and once with it kept under a third variable.
+        for with_third in [false, true] {
+            let mut store = Store::<Toy>::new();
+            let mut levels = Levels::new();
+            // The rule reads the category of what its own result goes into.
+            let (read, result) = (store.open(0), store.open(0));
+            store.relate(&Toy, result, Flow, read, 1);
+            if with_third {
+                let third = store.open(0);
+                store.relate(&Toy, third, Flow, read, 2);
+                assert_eq!(store.cell(read), third);
+            } else {
+                assert_eq!(store.cell(read), result);
+            }
+            let roles = vec![(read, Kinds::NONE), (result, LOWER.with(CAST))];
+            let rule = store.defer(Choose(7), roles);
+            solve(&mut store, &mut levels);
+            assert_eq!(store.stage(rule), Stage::Failed);
+            assert_eq!(store.shared(read), Some(&Shared::Failed));
+            let met = store.take_refusals();
+            let [refused] = met.as_slice() else {
+                panic!("one refusal is met for the knot");
+            };
+            // The variables are behind the knot, not of it: the relations
+            // between them are not among the origins.
+            assert_eq!(refused.origins, [7]);
+            assert_eq!(refused.cause, Cause::Deadlock);
+            for variable in [read, result] {
+                assert_eq!(store.outcome(variable), Some(Outcome::Refused));
+            }
+        }
+    }
+
+    #[test]
+    fn a_variable_does_not_wait_for_a_rule_that_can_bring_it_only_what_it_does_not_read_yet() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        // The variable waits for itself. The rule waits for the variable,
+        // and could bring it only what it would read at a later level.
+        let (variable, recorded) = (store.open(0), store.open(0));
+        store.relate(&Toy, variable, Cast, variable, 4);
+        let rule = store.defer(First(9), vec![(variable, UPPER), (recorded, LOWER)]);
+        solve(&mut store, &mut levels);
+        // The knot is the variable alone; the rule is behind it and fails
+        // with it.
+        let met = store.take_refusals();
+        let [refused] = met.as_slice() else {
+            panic!("one refusal is met for the knot");
+        };
+        assert_eq!(refused.origins, [4]);
+        assert_eq!(refused.cause, Cause::Deadlock);
+        assert_eq!(store.stage(rule), Stage::Failed);
+        for open in [variable, recorded] {
+            assert_eq!(store.outcome(open), Some(Outcome::Refused));
+        }
+    }
+
+    #[test]
+    fn a_rule_that_can_go_on_without_the_answer_it_awaits_fires() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        let (read, result) = (store.open(0), store.open(0));
+        let number = store.born(&Toy, Whole::Number, Vec::new());
+        store.relate(&Toy, result, Flow, read, 1);
+        let roles = vec![(read, Kinds::NONE), (result, LOWER), (number, Kinds::NONE)];
+        let rule = store.defer(Pick(7), roles);
+        settle(&mut store, &mut levels);
+        assert_eq!(store.stage(rule), Stage::Deferred);
+        // The third operand is a number: one way is left.
+        assert!(stuck(&mut store, &Toy, &levels));
+        assert_eq!(store.stage(rule), Stage::Done);
+        solve(&mut store, &mut levels);
+        assert_eq!(became(&store, result), Some(Whole::Number));
+        assert_eq!(became(&store, read), Some(Whole::Number));
+        assert!(store.take_refusals().is_empty());
+    }
+
+    #[test]
+    fn a_rule_that_is_left_no_way_is_refused_and_not_its_knot() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        let (read, result) = (store.open(0), store.open(0));
+        let boxed = store.born(&Toy, Whole::Boxed, Vec::new());
+        store.relate(&Toy, result, Flow, read, 1);
+        let roles = vec![(read, Kinds::NONE), (result, LOWER), (boxed, Kinds::NONE)];
+        let rule = store.defer(Pick(7), roles);
+        solve(&mut store, &mut levels);
+        assert_eq!(store.stage(rule), Stage::Failed);
+        let met = store.take_refusals();
+        let [refused] = met.as_slice() else {
+            panic!("one refusal is met");
+        };
+        assert_eq!(refused.origins, [7]);
+        let refusal = "there is no way to pick".to_string();
+        assert_eq!(refused.cause, Cause::Domain(refusal));
+    }
+
+    #[test]
+    fn a_rule_from_which_both_answers_are_withheld_is_stuck_and_its_knot_refused() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        let (read, result) = (store.open(0), store.open(0));
+        store.relate(&Toy, result, Flow, read, 1);
+        let roles = vec![(read, Kinds::NONE), (result, LOWER), (read, Kinds::NONE)];
+        let rule = store.defer(Pick(7), roles);
+        solve(&mut store, &mut levels);
+        assert_eq!(store.stage(rule), Stage::Failed);
+        let met = store.take_refusals();
+        let [refused] = met.as_slice() else {
+            panic!("one refusal is met");
+        };
+        assert_eq!(refused.origins, [7]);
+        assert_eq!(refused.cause, Cause::Deadlock);
+    }
+
+    #[test]
+    fn a_knot_whose_rule_asks_about_another_knot_waits_for_that_one() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        // The second knot: a rule and the category it would give.
+        let (other_read, other_result) = (store.open(0), store.open(0));
+        store.relate(&Toy, other_result, Flow, other_read, 1);
+        let roles = vec![(other_read, Kinds::NONE), (other_result, LOWER.with(CAST))];
+        let other = store.defer(Choose(8), roles);
+        // The first knot: its rule, asked without its first answer, asks
+        // for the category the second knot would give.
+        let (read, result) = (store.open(0), store.open(0));
+        store.relate(&Toy, result, Flow, read, 2);
+        let roles = vec![
+            (read, Kinds::NONE),
+            (result, LOWER),
+            (other_read, Kinds::NONE),
+        ];
+        let rule = store.defer(Pick(7), roles);
+        settle(&mut store, &mut levels);
+        // Only the second knot is dealt with: the first waits for it.
+        assert!(stuck(&mut store, &Toy, &levels));
+        assert_eq!(store.stage(other), Stage::Failed);
+        assert_eq!(store.stage(rule), Stage::Deferred);
+        let met = store.take_refusals();
+        let [refused] = met.as_slice() else {
+            panic!("one refusal is met for the second knot");
+        };
+        assert_eq!(refused.origins, [8]);
+        // The first rule then meets the category that failed, and fails
+        // with it: no second refusal.
+        solve(&mut store, &mut levels);
+        assert_eq!(store.stage(rule), Stage::Failed);
+        assert!(store.take_refusals().is_empty());
+        for variable in [read, result, other_read, other_result] {
+            assert_eq!(store.outcome(variable), Some(Outcome::Refused));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "everything waits for something when nothing can go on")]
+    fn it_is_not_called_while_a_variable_can_be_settled() {
+        let mut store = Store::<Toy>::new();
+        let levels = Levels::new();
+        store.open(0);
+        stuck(&mut store, &Toy, &levels);
+    }
+
+    #[test]
+    #[should_panic(expected = "a deferred rule awaits something when nothing can go on")]
+    fn it_is_not_called_while_a_rule_is_yet_to_be_asked() {
+        let mut store = Store::<Toy>::new();
+        let mut levels = Levels::new();
+        let variable = store.open(0);
+        store.relate(&Toy, variable, Cast, variable, 0);
+        settle(&mut store, &mut levels);
+        store.defer(Choose(7), vec![(variable, Kinds::NONE)]);
+        stuck(&mut store, &Toy, &levels);
+    }
+}

@@ -1,0 +1,328 @@
+//! What follows from the natures a domain declares for its kinds.
+//!
+//! # Terms
+//!
+//! - A *kind* is a number in `0..16`, and a *kind set* is a set of kinds. A
+//!   *bond* between two variables, its *ends*, *brings* a kind set to each.
+//! - Every kind has a *nature*, declared by the domain: a *level* at which
+//!   what is of the kind is *read*, or none; whether it *shares a category*;
+//!   and whether it *contracts*.
+//! - A variable *reads* a bond at a level when a kind the bond brings to it
+//!   is read at that level or a lower one.
+//!
+//! # What each function answers
+//!
+//! - `lowest`: the lowest level at which a kind of a kind set is read, or
+//!   none when none of them is read.
+//! - `read_below`: whether a kind of a kind set is read at a level or a
+//!   lower one.
+//! - `levels`: one more than the highest level at which any kind is read,
+//!   plus one for the level after all of them; 1 when no kind is read.
+//! - `some_shares`: whether some kind of a kind set shares a category.
+//! - `shares`: whether a bond brings a kind that shares a category to its
+//!   ends. It brings one to both or to neither.
+//! - `contracts`: whether every kind a bond brings to one end, and that is
+//!   read at a level or a lower one, contracts. It is asked of a bond the
+//!   variable at that end reads at that level.
+//! - `asks_nothing_of_itself`: whether every kind a bond brings to either
+//!   end, and that is read at some level, contracts. A bond whose two ends
+//!   are one variable makes the type of that variable come from itself; it
+//!   asks nothing exactly when that is so of every kind it brings.
+//! - `check`: nothing.
+//!
+//! These functions keep nothing and change nothing.
+//!
+//! # Panics
+//!
+//! `check` panics when a kind that contracts does not share a category, or
+//! when being the same brings no kind to an end or brings a kind that does
+//! not contract. `shares` panics when the bond brings a kind that shares a
+//! category to one end and none to the other.
+
+use crate::domain::{Bond, Domain, End};
+use crate::structure::pending::Kinds;
+
+/// The lowest level at which a kind of `kinds` is read.
+pub fn lowest<D>(kinds: Kinds) -> Option<usize>
+where
+    D: Domain,
+{
+    kinds.each().filter_map(|kind| D::nature(kind).level).min()
+}
+
+/// Whether some kind of `kinds` is read at `level` or a lower one.
+pub fn read_below<D>(kinds: Kinds, level: usize) -> bool
+where
+    D: Domain,
+{
+    lowest::<D>(kinds).is_some_and(|at| at <= level)
+}
+
+/// How many levels there are: those at which a kind is read, and one after
+/// them.
+pub fn levels<D>() -> usize
+where
+    D: Domain,
+{
+    let highest = (0..Kinds::COUNT)
+        .filter_map(|kind| D::nature(kind).level)
+        .max();
+    highest.map_or(1, |highest| highest + 2)
+}
+
+/// Whether some kind of `kinds` shares a category.
+pub fn some_shares<D>(kinds: Kinds) -> bool
+where
+    D: Domain,
+{
+    kinds.each().any(|kind| D::nature(kind).shares)
+}
+
+/// Whether `bond` brings a kind that shares a category to its ends.
+///
+/// # Panics
+/// It brings one to one end and none to the other.
+pub fn shares<D>(bond: Bond<D::Label>) -> bool
+where
+    D: Domain,
+{
+    let at = |end| some_shares::<D>(D::brings(bond, end));
+    let (source, target) = (at(End::Source), at(End::Target));
+    assert!(
+        source == target,
+        "a bond brings a kind that shares a category to both ends or to neither"
+    );
+    source
+}
+
+/// Whether every kind `bond` brings to `end` that is read at `level` or a
+/// lower one contracts.
+pub fn contracts<D>(bond: Bond<D::Label>, end: End, level: usize) -> bool
+where
+    D: Domain,
+{
+    D::brings(bond, end)
+        .each()
+        .map(D::nature)
+        .filter(|nature| nature.level.is_some_and(|at| at <= level))
+        .all(|nature| nature.contracts)
+}
+
+/// Whether a bond like `bond` from a variable to that same variable asks
+/// nothing of it.
+pub fn asks_nothing_of_itself<D>(bond: Bond<D::Label>) -> bool
+where
+    D: Domain,
+{
+    [End::Source, End::Target]
+        .into_iter()
+        .flat_map(|end| D::brings(bond, end).each())
+        .map(D::nature)
+        .filter(|nature| nature.level.is_some())
+        .all(|nature| nature.contracts)
+}
+
+/// Checks what the solver relies on of the natures of the kinds.
+///
+/// # Panics
+/// A kind that contracts does not share a category; or being the same
+/// brings no kind to an end, or brings one that does not contract.
+pub fn check<D>()
+where
+    D: Domain,
+{
+    for kind in 0..Kinds::COUNT {
+        let nature = D::nature(kind);
+        assert!(
+            !nature.contracts || nature.shares,
+            "a kind that contracts shares a category"
+        );
+    }
+    for end in [End::Source, End::Target] {
+        let brought = D::brings(Bond::Same, end);
+        assert!(
+            !brought.is_empty() && brought.each().all(|kind| D::nature(kind).contracts),
+            "what being the same brings contracts"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        asks_nothing_of_itself, check, contracts, levels, lowest, read_below, shares, some_shares,
+    };
+    use crate::domain::{
+        Bond, Contracts, Declared, End, HandedDown, Input, Known, Last, Nature, Place, Rules, Step,
+        Verdict, Wholes,
+    };
+    use crate::graph::store::Store;
+    use crate::graph::toy::{CAST, Cast, Flow, LOWER, SAME, Toy, UPPER};
+    use crate::structure::pending::Kinds;
+
+    #[test]
+    fn what_follows_from_the_natures_of_the_small_domain() {
+        check::<Toy>();
+        assert_eq!(levels::<Toy>(), 3);
+        assert_eq!(lowest::<Toy>(LOWER.with(UPPER)), Some(0));
+        assert_eq!(lowest::<Toy>(UPPER), Some(1));
+        assert_eq!(lowest::<Toy>(Kinds::only(9)), None);
+        assert_eq!(lowest::<Toy>(Kinds::NONE), None);
+        assert!(read_below::<Toy>(SAME, 0));
+        assert!(!read_below::<Toy>(UPPER, 0));
+        assert!(read_below::<Toy>(UPPER, 1));
+        assert!(!read_below::<Toy>(Kinds::only(9), 2));
+        assert!(shares::<Toy>(Bond::Relation(Flow)));
+        assert!(shares::<Toy>(Bond::Same));
+        assert!(!shares::<Toy>(Bond::Relation(Cast)));
+        assert!(some_shares::<Toy>(CAST.with(UPPER)));
+        assert!(!some_shares::<Toy>(CAST));
+        assert!(!some_shares::<Toy>(Kinds::NONE));
+        assert!(contracts::<Toy>(Bond::Relation(Flow), End::Target, 0));
+        assert!(contracts::<Toy>(Bond::Relation(Flow), End::Source, 1));
+        assert!(contracts::<Toy>(Bond::Same, End::Source, 0));
+        assert!(!contracts::<Toy>(Bond::Relation(Cast), End::Target, 0));
+        assert_eq!(Toy::brings(Bond::Relation(Cast), End::Target), CAST);
+        assert!(asks_nothing_of_itself::<Toy>(Bond::Relation(Flow)));
+        assert!(asks_nothing_of_itself::<Toy>(Bond::Same));
+        assert!(!asks_nothing_of_itself::<Toy>(Bond::Relation(Cast)));
+    }
+
+    /// A domain that declares its kinds in the way `N` says, wrongly for `N`
+    /// below 4, and answers nothing else.
+    ///
+    /// - 0: kind 0 contracts and does not share a category.
+    /// - 1: being the same brings kind 0, which does not contract.
+    /// - 2: being the same brings nothing.
+    /// - 3: a relation brings kind 1, which shares a category, to its
+    ///   target alone.
+    /// - 4: no kind is read.
+    /// - 5: a relation brings kinds 0 and 1 to each end; kind 0 is read at
+    ///   level 0, and kind 1, which does not contract, at level 1.
+    struct Odd<const N: u8>;
+
+    impl<const N: u8> Declared for Odd<N> {
+        type Label = ();
+
+        fn brings(bond: Bond<()>, end: End) -> Kinds {
+            match (N, bond, end) {
+                (2, Bond::Same, _) | (3, Bond::Relation(()), End::Source) => Kinds::NONE,
+                (_, Bond::Same, _) => Kinds::only(0),
+                (5, Bond::Relation(()), _) => Kinds::only(0).with(Kinds::only(1)),
+                (_, Bond::Relation(()), _) => Kinds::only(1),
+            }
+        }
+
+        fn nature(kind: usize) -> Nature {
+            let level = match N {
+                4 => None,
+                5 => Some(kind),
+                _ => Some(0),
+            };
+            let (shares, contracts) = match (N, kind) {
+                (0, 0) => (false, true),
+                (1, 0) | (_, 1) => (true, false),
+                (_, 0) => (true, true),
+                _ => {
+                    return Nature {
+                        level: None,
+                        shares: false,
+                        contracts: false,
+                    };
+                }
+            };
+            Nature {
+                level,
+                shares,
+                contracts,
+            }
+        }
+    }
+
+    impl<const N: u8> Wholes for Odd<N> {
+        type Whole = ();
+        type Position = ();
+        type Category = ();
+        type Content = ();
+        type Origin = ();
+        type Refusal = ();
+
+        fn category(&self, (): &()) {}
+
+        fn position(&self, (): &(), (): &()) -> Option<Place<()>> {
+            None
+        }
+
+        fn hand_down(&self, _: Bond<()>, (): &(), (): &()) -> HandedDown<Self> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl<const N: u8> Contracts for Odd<N> {
+        fn contract(&self, _: usize, _: &[()], _: &[Input<'_, Self>]) -> Verdict<(), ()> {
+            Verdict::Next
+        }
+
+        fn contract_last(&self, _: &[()], _: &[Input<'_, Self>]) -> Last<(), ()> {
+            Last::Whole(())
+        }
+    }
+
+    impl<const N: u8> Rules for Odd<N> {
+        type Rule = ();
+
+        fn poll(&self, (): &(), _: &[Known<'_, Self>]) -> Step<Self> {
+            Step::Fire(Vec::new())
+        }
+    }
+
+    #[test]
+    fn with_no_kind_read_there_is_one_level() {
+        check::<Odd<4>>();
+        assert_eq!(levels::<Odd<4>>(), 1);
+        assert!(asks_nothing_of_itself::<Odd<4>>(Bond::Relation(())));
+    }
+
+    #[test]
+    fn a_bond_contracts_at_a_level_by_the_kinds_read_up_to_that_level() {
+        check::<Odd<5>>();
+        assert_eq!(levels::<Odd<5>>(), 3);
+        let relation = Bond::Relation(());
+        assert!(shares::<Odd<5>>(relation));
+        assert!(contracts::<Odd<5>>(relation, End::Source, 0));
+        assert!(!contracts::<Odd<5>>(relation, End::Source, 1));
+        assert!(!asks_nothing_of_itself::<Odd<5>>(relation));
+    }
+
+    #[test]
+    #[should_panic(expected = "a kind that contracts shares a category")]
+    fn a_kind_that_contracts_and_does_not_share_is_not_accepted() {
+        check::<Odd<0>>();
+    }
+
+    #[test]
+    #[should_panic(expected = "what being the same brings contracts")]
+    fn being_the_same_does_not_bring_what_does_not_contract() {
+        check::<Odd<1>>();
+    }
+
+    #[test]
+    #[should_panic(expected = "what being the same brings contracts")]
+    fn being_the_same_does_not_bring_nothing() {
+        check::<Odd<2>>();
+    }
+
+    #[test]
+    #[should_panic(expected = "a kind that contracts shares a category")]
+    fn nothing_is_recorded_for_a_domain_whose_kinds_fail_the_check() {
+        Store::<Odd<0>>::new();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a bond brings a kind that shares a category to both ends or to neither"
+    )]
+    fn a_bond_does_not_share_a_category_at_one_end_alone() {
+        shares::<Odd<3>>(Bond::Relation(()));
+    }
+}

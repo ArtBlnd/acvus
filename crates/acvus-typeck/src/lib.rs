@@ -1,15 +1,14 @@
-//! Data structures a type solver is built from.
+//! A type solver, built from parts that each keep one statement true.
 //!
-//! Each module of this crate is one data structure. A module keeps the
-//! statements listed at its top true, states them in terms it defines there,
-//! and uses no other module of this crate.
+//! The crate is divided into folders. Each folder says at the top of its
+//! `mod.rs` what a module must be to belong to it, and each module says at
+//! its own top what it keeps true.
 
-pub mod components;
-pub mod entries;
-pub mod ground;
-pub mod partition;
-pub mod pending;
-pub mod relations;
+pub mod declared;
+pub mod domain;
+pub mod graph;
+pub mod solve;
+pub mod structure;
 
 #[cfg(test)]
 mod sample;

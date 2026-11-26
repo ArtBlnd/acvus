@@ -29,6 +29,11 @@
 //! - `step` adds a step.
 //! - `absorb` absorbs one node into another.
 //! - `of` gives the pending set of a node.
+//! - `named` gives the key under which what is kept for a node is kept.
+//! - `watch` starts noting what becomes pending, and `watched` stops and
+//!   gives what was noted.
+//! - `steps` lists the steps.
+//! - `holds` lists the live holds.
 //!
 //! # What the caller keeps true
 //!
@@ -48,7 +53,24 @@
 //!    pending at the node before the release and is not after it, each pair
 //!    exactly once, and reports nothing else. The node of a pair is given as
 //!    a node that was not absorbed into another.
-//! 4. Nodes and holds are each issued in sequence: the first has the key of
+//! 4. `steps` yields every step that was added exactly once, with the node
+//!    above it, the node below it and its table, and yields nothing else.
+//!    Each of the two nodes is given as a node that was not absorbed into
+//!    another.
+//! 5. `holds` yields every live hold exactly once, with its key, the node it
+//!    is placed on and its kind set, and yields no hold that was released.
+//!    The node is given as a node that was not absorbed into another.
+//! 6. Two keys name one node exactly when `named` gives the same key for
+//!    both. `named` of a key changes only when `absorb` absorbs the node it
+//!    names, and is then the key `absorb` was told to keep.
+//! 7. Between a `watch` and the `watched` after it, every operation notes
+//!    each pair of a node and a kind such that the kind was not pending at
+//!    the node before the operation and is after it, each pair once per
+//!    operation, and notes nothing else. For `absorb`, the pairs noted are
+//!    the one node the two have become with each kind that was pending at
+//!    exactly one of the two. The node of a pair is given as a node that was
+//!    not absorbed into another. Outside a `watch` nothing is noted.
+//! 8. Nodes and holds are each issued in sequence: the first has the key of
 //!    index 0, the next the key of index 1, and so on.
 //!
 //! # How it is held
@@ -67,7 +89,8 @@
 //! # Panics
 //!
 //! A hold is released twice; a step goes from a node to itself; a node is
-//! absorbed into itself.
+//! absorbed into itself; `watch` is called while noting, or `watched` while
+//! not.
 
 use acvus_utils::{LocalFactory, LocalIdOps, LocalVec};
 
@@ -85,17 +108,13 @@ impl Kinds {
     ///
     /// # Panics
     /// `kind` is not below `COUNT`.
-    pub fn only(kind: usize) -> Kinds {
-        assert!(
-            kind < Self::COUNT,
-            "a kind is a number below {}",
-            Self::COUNT
-        );
+    pub const fn only(kind: usize) -> Kinds {
+        assert!(kind < Self::COUNT, "a kind is a number below 16");
         Kinds(1 << kind)
     }
 
     #[must_use]
-    pub fn with(self, other: Kinds) -> Kinds {
+    pub const fn with(self, other: Kinds) -> Kinds {
         Kinds(self.0 | other.0)
     }
 
@@ -120,7 +139,7 @@ impl Kinds {
 }
 
 /// A kind set for every kind.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Table([Kinds; Kinds::COUNT]);
 
 impl Table {
@@ -194,6 +213,8 @@ where
 {
     nodes: LocalVec<N, Node<N>>,
     holds: LocalVec<H, Hold<N>>,
+    /// What became pending since `watch`; absent outside a watch.
+    noted: Option<Vec<(N, usize)>>,
 }
 
 impl<N, H> Default for Pending<N, H>
@@ -215,6 +236,7 @@ where
         Self {
             nodes: LocalFactory::new().build_vec(|| unreachable!("no node was issued")),
             holds: LocalFactory::new().build_vec(|| unreachable!("no hold was issued")),
+            noted: None,
         }
     }
 
@@ -236,6 +258,11 @@ where
         at
     }
 
+    /// The key under which what is kept for the node `node` names is kept.
+    pub fn named(&self, node: N) -> N {
+        self.current(node)
+    }
+
     fn pending_at(&self, current: N) -> Kinds {
         let counts = &self.nodes[current].counts;
         (0..Kinds::COUNT)
@@ -249,6 +276,49 @@ where
         self.pending_at(self.current(node))
     }
 
+    /// Starts noting what becomes pending.
+    ///
+    /// # Panics
+    /// It is noting already.
+    pub fn watch(&mut self) {
+        assert!(self.noted.is_none(), "one watch is open at a time");
+        self.noted = Some(Vec::new());
+    }
+
+    /// Stops noting, and gives each pair of a node and a kind that became
+    /// pending there since `watch`.
+    ///
+    /// # Panics
+    /// It is not noting.
+    pub fn watched(&mut self) -> Vec<(N, usize)> {
+        self.noted.take().expect("a watch that ends was begun")
+    }
+
+    /// Every live hold: its key, the node it is placed on, and its kind set.
+    pub fn holds(&self) -> impl Iterator<Item = (H, N, Kinds)> + '_ {
+        // Keys are issued in sequence, so a new factory issues the same keys
+        // in the same order.
+        let mut keys = LocalFactory::<H>::new();
+        self.holds.iter().filter_map(move |hold| {
+            let key = keys.next();
+            hold.live
+                .then(|| (key, self.current(hold.node), hold.kinds))
+        })
+    }
+
+    /// Every step: the node above it, the node below it, and its table.
+    pub fn steps(&self) -> impl Iterator<Item = (N, N, Table)> + '_ {
+        // Keys are issued in sequence, so a new factory issues the same keys
+        // in the same order.
+        let mut keys = LocalFactory::<N>::new();
+        self.nodes.iter().flat_map(move |node| {
+            let above = keys.next();
+            node.steps
+                .iter()
+                .map(move |step| (above, self.current(step.below), step.table))
+        })
+    }
+
     /// Adds one to each count in `work`; where a count leaves zero, the kind
     /// has become pending there, and what the steps below give for it is
     /// added to the work.
@@ -259,6 +329,9 @@ where
             *count += 1;
             if *count != 1 {
                 continue;
+            }
+            if let Some(noted) = &mut self.noted {
+                noted.push((node, kind));
             }
             for step in &self.nodes[node].steps {
                 work.extend(
@@ -352,6 +425,12 @@ where
             kept_pending.without(absorbed_pending),
         ));
 
+        if let Some(noted) = &mut self.noted {
+            let one_only = kept_pending
+                .without(absorbed_pending)
+                .with(absorbed_pending.without(kept_pending));
+            noted.extend(one_only.each().map(|kind| (kept, kind)));
+        }
         let moved = self.nodes[absorbed].counts;
         for (count, moved) in self.nodes[kept].counts.iter_mut().zip(moved) {
             *count += moved;
@@ -465,7 +544,15 @@ mod tests {
             let mut lists = Lists::default();
             let mut nodes: Vec<Node> = Vec::new();
             let mut holds: Vec<Hold> = Vec::new();
+            let mut watching = false;
             for _ in 0..80 {
+                // An operation that was skipped leaves its watch open.
+                if std::mem::replace(&mut watching, sample.one_in(2)) {
+                    pending.watched();
+                }
+                if watching {
+                    pending.watch();
+                }
                 let before = lists.pending();
                 let choice = sample.below(10);
                 // Whether the operation may only add kinds, or only remove them.
@@ -527,8 +614,79 @@ mod tests {
                     lists.absorbed_into[absorbed] = Some(kept);
                     true
                 };
+                let mut live: Vec<(usize, usize, Kinds)> = pending
+                    .holds()
+                    .map(|(hold, node, kinds): (Hold, Node, Kinds)| {
+                        (hold.to_raw(), node.to_raw(), kinds)
+                    })
+                    .collect();
+                live.sort_by_key(|&(hold, node, _)| (hold, node));
+                let expected: Vec<(usize, usize, Kinds)> = lists
+                    .holds
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, held)| held.2)
+                    .map(|(hold, &(node, kinds, _))| (hold, lists.current(node), kinds))
+                    .collect();
+                assert_eq!(live, expected, "seed {seed}");
+                let listed = |mut steps: Vec<(usize, usize, Table)>| {
+                    steps.sort_by_key(|&(above, below, table)| {
+                        (
+                            above,
+                            below,
+                            (0..USED)
+                                .map(|kind| table.gives(kind).0)
+                                .collect::<Vec<_>>(),
+                        )
+                    });
+                    steps
+                };
+                let expected = lists
+                    .steps
+                    .iter()
+                    .map(|&(above, below, table)| {
+                        (lists.current(above), lists.current(below), table)
+                    })
+                    .collect();
+                let given = pending
+                    .steps()
+                    .map(|(above, below, table): (Node, Node, Table)| {
+                        (above.to_raw(), below.to_raw(), table)
+                    })
+                    .collect();
+                assert_eq!(listed(given), listed(expected), "seed {seed}");
                 let after = lists.pending();
+                if std::mem::take(&mut watching) {
+                    // What became pending at a node that is not absorbed, for
+                    // any of the keys that name it now.
+                    let mut expected: Vec<(usize, usize)> = (0..nodes.len())
+                        .filter(|&node| lists.current(node) == node)
+                        .flat_map(|node| {
+                            let gained = (0..nodes.len())
+                                .filter(|&key| lists.current(key) == node)
+                                .map(|key| after[node].without(before[key]))
+                                .fold(Kinds::NONE, Kinds::with);
+                            gained
+                                .each()
+                                .map(move |kind| (node, kind))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    let mut noted: Vec<(usize, usize)> = pending
+                        .watched()
+                        .into_iter()
+                        .map(|(node, kind): (Node, usize)| (node.to_raw(), kind))
+                        .collect();
+                    expected.sort_unstable();
+                    noted.sort_unstable();
+                    assert_eq!(noted, expected, "seed {seed}");
+                }
                 for (at, &node) in nodes.iter().enumerate() {
+                    assert_eq!(
+                        pending.named(node).to_raw(),
+                        lists.current(at),
+                        "seed {seed}"
+                    );
                     assert_eq!(pending.of(node), after[at], "seed {seed}");
                     let (grew, shrank) = (
                         contains(after[at], before[at]),
