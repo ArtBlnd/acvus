@@ -1,6 +1,6 @@
 //! A node: one bound on the class that holds it.
 
-use crate::ClassId;
+use super::ClassId;
 
 acvus_utils::declare_local_id!(pub NodeId);
 
@@ -11,6 +11,6 @@ pub struct Node {
     /// The classes below: the class's type is at least each of theirs.
     pub lower_bound: Vec<ClassId>,
     /// The classes above: the class's type has to fit each of theirs, as it
-    /// is or through a conversion. Which, is the domain's to say.
+    /// is or through a conversion. Which, is the type system's to say.
     pub upper_bound: Vec<ClassId>,
 }

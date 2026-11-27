@@ -1,12 +1,10 @@
-//! Solving a graph: asking the domain about the classes whose answers can
-//! have changed, until it has nothing more to say.
+//! Solving a graph: asking the type system about the classes whose answers
+//! can have changed, until it has nothing more to say.
 
 use std::collections::HashMap;
-use std::mem;
 
-use acvus_utils::{LocalFactory, LocalVec};
-
-use crate::{Class, ClassId, Domain, Known, Outcome, Stage, Store};
+use super::graph::Merged;
+use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 
 /// Decides every class of `store` that its bounds decide.
 ///
@@ -28,10 +26,10 @@ use crate::{Class, ClassId, Domain, Known, Outcome, Stage, Store};
 ///
 /// # What is asked
 ///
-/// An answer is a function of the classes the domain read to give it. So a
-/// class is asked only when it is new, or when a class its last answer read
-/// has changed since; and then at most twice, once in each stage. The
-/// result is the same as asking every undecided class in every round.
+/// An answer is a function of the classes the type system read to give it. So
+/// a class is asked only when it is new, or when a class its last answer read
+/// has changed since; and then at most twice, once in each stage. The result
+/// is the same as asking every undecided class in every round.
 ///
 /// A class changes when it is merged, when its quotient is taken, and when
 /// it is given a node. For a graph of `n` classes, `s` of them sets, there
@@ -40,135 +38,60 @@ use crate::{Class, ClassId, Domain, Known, Outcome, Stage, Store};
 /// because a class that has been quotiented is a set again only by being
 /// merged.
 ///
-/// So the domain is asked at most `2s + 2c` times, where `c` counts, over
-/// all changes, the classes whose answers had read the class that changed.
-/// When no class is read by the answers of more than `r` classes, that is
-/// fewer than `2s + 2r(s + 3n)` asks, which is linear in the graph for a
-/// bounded `r`. The worst case, a class that every other class reads and
-/// that is merged again and again, is quadratic.
+/// So the type system is asked at most `2s + 2c` times, where `c` counts,
+/// over all changes, the classes whose answers had read the class that
+/// changed. When no class is read by the answers of more than `r` classes,
+/// that is fewer than `2s + 2r(s + 3n)` asks, which is linear in the graph
+/// for a bounded `r`. The worst case, a class that every other class reads
+/// and that is merged again and again, is quadratic.
 ///
 /// Beyond asking, solving does work in proportion to the classes each
 /// answer read and to the classes each change reaches. It looks at no class
 /// it does not ask about, so solving a graph again after adding to it costs
 /// what the addition reaches.
-pub fn solve<D>(store: &mut Store<D>)
+pub fn solve<V>(store: &mut Store<V>, context: &mut V::Context)
 where
-    D: Domain,
+    V: Value,
 {
     loop {
-        while infer(store) {}
-        if !choose(store) {
+        while infer(store, context) {}
+        if !choose(store, context) {
             break;
         }
     }
 }
 
-/// What solving remembers of a graph between asks.
-pub(crate) struct Progress<D> {
-    marks: LocalVec<ClassId, Mark<D>>,
-    /// The ids whose `stale` is set: classes to be asked in the next round
-    /// of inferring.
-    stale: Vec<ClassId>,
-    /// Classes that a round of inferring left as they were, and that have
-    /// not been asked to choose since.
-    unchosen: Vec<ClassId>,
-    /// Classes whose `choice` is a value that was held back.
-    held: Vec<ClassId>,
-    pub(crate) asked: usize,
-    /// How many times a class has gone from settled to stale.
-    #[cfg(test)]
-    staled: usize,
-}
-
-/// What solving remembers of one class id.
-struct Mark<D> {
-    /// The classes whose answers read this one, each by its representative
-    /// when it was asked. A class is listed once for each answer since this
-    /// class last changed.
-    readers: Vec<ClassId>,
-    /// A class this one's last answer read has changed, or this class is
-    /// new, and it has not been asked since.
-    stale: bool,
-    choice: Choice<D>,
-}
-
-/// What a class has answered in [`Stage::Choose`] since it was last stale.
-enum Choice<D> {
-    Unasked,
-    /// Nothing that is still to be applied.
-    Asked,
-    /// A value, held back because the round it was given in merged classes.
-    Held(Known<D>),
-}
-
-impl<D> Default for Progress<D> {
-    fn default() -> Self {
-        Self {
-            marks: LocalFactory::new()
-                .build_vec(|| unreachable!("the factory has allocated no id")),
-            stale: Vec::new(),
-            unchosen: Vec::new(),
-            held: Vec::new(),
-            asked: 0,
-            #[cfg(test)]
-            staled: 0,
-        }
-    }
-}
-
-impl<D> Progress<D> {
-    /// Makes room for a class; the id is the one the store gives the class.
-    pub(crate) fn add(&mut self) -> ClassId {
-        self.marks.push(Mark {
-            readers: Vec::new(),
-            stale: false,
-            choice: Choice::Unasked,
-        })
-    }
-
-    /// `class`, a representative, has to be asked again: whatever it
-    /// answered was answered about a graph that has changed.
-    pub(crate) fn touch(&mut self, class: ClassId) {
-        let mark = &mut self.marks[class];
-        mark.choice = Choice::Unasked;
-        if !mark.stale {
-            mark.stale = true;
-            self.stale.push(class);
-            #[cfg(test)]
-            {
-                self.staled += 1;
-            }
-        }
-    }
-
-    /// The classes whose answers read `class`, which are no longer listed.
-    pub(crate) fn take_readers(&mut self, class: ClassId) -> Vec<ClassId> {
-        mem::take(&mut self.marks[class].readers)
-    }
-}
-
-/// Asks about `class` and lists it with every class the answer read.
-fn ask<D>(store: &mut Store<D>, class: ClassId, stage: Stage) -> (Outcome<D>, Vec<ClassId>)
+/// Asks the type system about `class`, and returns with the answer the
+/// classes it read, each once, in the order of their ids. The class itself is
+/// among them: an answer about a class depends on that class.
+fn ask<V>(
+    store: &mut Store<V>,
+    context: &mut V::Context,
+    class: ClassId,
+    stage: Stage,
+) -> (Outcome<V>, Vec<ClassId>)
 where
-    D: Domain,
+    V: Value,
 {
-    let (outcome, reads) = store.recorded(|| D::decide(class, store, stage));
-    store.progress.asked += 1;
-    for read in &reads {
-        store.progress.marks[*read].readers.push(class);
-    }
+    let mut view = View::new(&store.graph);
+    view.find(class);
+    let outcome = V::decide(class, &mut view, stage, context);
+    let reads = view.into_reads();
+    store.memo.answered(class, stage, &reads);
     (outcome, reads)
 }
 
 /// Merges every pair and returns the classes that were merged, each by the
 /// id that stood for it before, in the order of their ids.
-fn merge_all<D>(store: &mut Store<D>, pairs: Vec<(ClassId, ClassId)>) -> Vec<ClassId> {
+fn merge_all<V>(store: &mut Store<V>, pairs: Vec<(ClassId, ClassId)>) -> Vec<ClassId>
+where
+    V: Value,
+{
     let mut merged = Vec::new();
     for (a, b) in pairs {
-        let (a, b) = (store.root(a), store.root(b));
-        if store.merge(a, b) {
-            merged.push(a);
-            merged.push(b);
+        if let Some(Merged { into, from }) = store.merge(a, b) {
+            merged.push(into);
+            merged.push(from);
         }
     }
     merged.sort();
@@ -176,38 +99,26 @@ fn merge_all<D>(store: &mut Store<D>, pairs: Vec<(ClassId, ClassId)>) -> Vec<Cla
     merged
 }
 
-fn is_set<D>(store: &Store<D>, class: ClassId) -> bool {
-    matches!(store.class(class), Class::Set { .. })
-}
-
 /// One round of inferring over the classes that are stale; says whether the
 /// graph changed.
-fn infer<D>(store: &mut Store<D>) -> bool
+fn infer<V>(store: &mut Store<V>, context: &mut V::Context) -> bool
 where
-    D: Domain,
+    V: Value,
 {
-    let mut classes = Vec::new();
-    for id in mem::take(&mut store.progress.stale) {
-        store.progress.marks[id].stale = false;
-        let class = store.root(id);
-        if is_set(store, class) {
-            classes.push(class);
-        }
-    }
-    classes.sort();
-    classes.dedup();
-
     let mut pairs = Vec::new();
     let mut decided = Vec::new();
-    for class in &classes {
-        let (outcome, reads) = ask(store, *class, Stage::Infer);
+    for class in store.memo.take_stale() {
+        let (outcome, reads) = ask(store, context, class, Stage::Infer);
         match outcome {
-            Outcome::Decided(known) => decided.push((*class, known, reads)),
+            Outcome::Decided(known) => decided.push((class, known, reads)),
             Outcome::Transfer(more) => pairs.extend(more),
             Outcome::Unknown => {}
         }
     }
 
+    // A value is applied only while its answer is valid. Merging is the only
+    // change so far in the round, and every value was answered about the
+    // same graph, so taking one quotient does not hold back another.
     let merged = merge_all(store, pairs);
     let mut changed = !merged.is_empty();
     for (class, known, reads) in decided {
@@ -216,70 +127,36 @@ where
             changed = true;
         }
     }
-
-    for class in classes {
-        if store.root(class) == class && is_set(store, class) && !store.progress.marks[class].stale
-        {
-            store.progress.unchosen.push(class);
-        }
-    }
     changed
 }
 
 /// One round of choosing, run when no class is stale; says whether the
 /// graph changed.
-fn choose<D>(store: &mut Store<D>) -> bool
+fn choose<V>(store: &mut Store<V>, context: &mut V::Context) -> bool
 where
-    D: Domain,
+    V: Value,
 {
-    let mut classes: Vec<ClassId> = mem::take(&mut store.progress.unchosen)
-        .into_iter()
-        .filter(|class| {
-            store.root(*class) == *class
-                && is_set(store, *class)
-                && matches!(store.progress.marks[*class].choice, Choice::Unasked)
-        })
-        .collect();
-    classes.sort();
-    classes.dedup();
-
     let mut pairs = Vec::new();
-    for class in classes {
-        let (outcome, _) = ask(store, class, Stage::Choose);
-        store.progress.marks[class].choice = match outcome {
-            Outcome::Decided(known) => {
-                store.progress.held.push(class);
-                Choice::Held(known)
-            }
-            Outcome::Transfer(more) => {
-                pairs.extend(more);
-                Choice::Asked
-            }
-            Outcome::Unknown => Choice::Asked,
-        };
+    for class in store.memo.take_inferred() {
+        let (outcome, _) = ask(store, context, class, Stage::Choose);
+        match outcome {
+            Outcome::Decided(known) => store.memo.hold(class, known),
+            Outcome::Transfer(more) => pairs.extend(more),
+            Outcome::Unknown => {}
+        }
     }
 
     if !merge_all(store, pairs).is_empty() {
         return true;
     }
 
-    // A value is still held only by a class that nothing has touched since
-    // it answered; an id that has been merged away may hold one too, and is
-    // passed over. The values are gathered before any is applied: taking one
-    // quotient touches the classes that read it, and what those answered was
-    // answered about the same graph and is applied with it.
-    let mut decided = Vec::new();
-    for class in mem::take(&mut store.progress.held) {
-        let stands = store.root(class) == class;
-        let choice = &mut store.progress.marks[class].choice;
-        match mem::replace(choice, Choice::Asked) {
-            Choice::Held(known) if stands => decided.push((class, known)),
-            Choice::Held(_) => {}
-            other => *choice = other,
-        }
-    }
-    let changed = !decided.is_empty();
-    for (class, known) in decided {
+    // A value is held only by a class whose answer is still valid, whichever
+    // round it was given in. All of them are taken before any is applied:
+    // taking one quotient changes a class the others may have read, and what
+    // they answered was answered about the graph as it is now.
+    let held = store.memo.take_held();
+    let changed = !held.is_empty();
+    for (class, known) in held {
         store.take_quotient(class, known);
     }
     changed
@@ -291,7 +168,10 @@ where
 ///
 /// Merging is never undone, so a class that is infinite stays infinite, and
 /// looking once, after solving, finds every one.
-pub fn infinite<D>(store: &Store<D>) -> Vec<ClassId> {
+pub fn infinite<V>(store: &Store<V>) -> Vec<ClassId>
+where
+    V: Value,
+{
     // A class is finite when all its parts are. `left` counts the parts of a
     // class not yet shown finite; a class with none left is finite, and is
     // then taken off the count of every class it is a part of.
@@ -322,26 +202,29 @@ pub fn infinite<D>(store: &Store<D>) -> Vec<ClassId> {
 
 /// The parts of `class`, one entry for each time a known type of the class
 /// names a part.
-fn parts<D>(store: &Store<D>, class: ClassId) -> Vec<ClassId> {
-    let known = match store.class(class) {
+fn parts<V>(store: &Store<V>, class: ClassId) -> Vec<ClassId>
+where
+    V: Value,
+{
+    let known = match &store[class] {
         Class::Quotient(known) => std::slice::from_ref(known),
         Class::Set { known, .. } => known.as_slice(),
     };
     known
         .iter()
         .flat_map(|known| &known.parts)
-        .map(|part| store.root(*part))
+        .map(|part| store.find(*part))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::toy::{self, Ty};
+    use crate::toy::{self, Open, Ty};
 
     /// Solving, with every undecided class asked in every round and nothing
     /// remembered between rounds. Returns how many times it asked.
-    fn solve_asking_every_class(store: &mut Store<Ty>) -> usize {
+    fn solve_asking_every_class(store: &mut Store<Open>) -> usize {
         let mut asked = 0;
         loop {
             if round(store, Stage::Infer, &mut asked) {
@@ -354,16 +237,18 @@ mod tests {
         asked
     }
 
-    fn round(store: &mut Store<Ty>, stage: Stage, asked: &mut usize) -> bool {
+    fn round(store: &mut Store<Open>, stage: Stage, asked: &mut usize) -> bool {
         let classes: Vec<ClassId> = store
             .classes()
-            .filter(|class| is_set(store, *class))
+            .filter(|class| toy::is_set(store, *class))
             .collect();
         let mut pairs = Vec::new();
         let mut decided = Vec::new();
         for class in classes {
             *asked += 1;
-            let (outcome, reads) = store.recorded(|| Ty::decide(class, store, stage));
+            let mut view = View::new(&store.graph);
+            let outcome = Open::decide(class, &mut view, stage, &mut ());
+            let reads = view.into_reads();
             match outcome {
                 Outcome::Decided(known) => decided.push((class, known, reads)),
                 Outcome::Transfer(more) => pairs.extend(more),
@@ -403,16 +288,16 @@ mod tests {
 
     /// A graph of a few classes with bounds between them at random, and the
     /// id of every class in it.
-    fn random_graph(seed: usize) -> (Store<Ty>, Vec<ClassId>) {
+    fn random_graph(seed: usize) -> (Store<Open>, Vec<ClassId>) {
         const BARE: [Ty; 4] = [Ty::Never, Ty::Literal, Ty::U8, Ty::I32];
         const WITH_A_PART: [Ty; 5] = [Ty::Ref, Ty::RefMut, Ty::Vec, Ty::Slice, Ty::Option];
 
         let mut random = Random::new(seed);
         let mut store = Store::default();
-        let mut classes = vec![store.set()];
+        let mut classes = vec![store.set(Open)];
         for _ in 0..3 + random.below(12) {
             let class = match random.below(4) {
-                0 => store.set(),
+                0 => store.set(Open),
                 1 => toy::ty(&mut store, BARE[random.below(BARE.len())], &[]),
                 _ => {
                     let part = classes[random.below(classes.len())];
@@ -440,18 +325,18 @@ mod tests {
     /// with.
     type Solved = (usize, Option<(Ty, Vec<usize>)>);
 
-    fn outcome(store: &Store<Ty>, classes: &[ClassId]) -> Vec<Solved> {
+    fn outcome(store: &Store<Open>, classes: &[ClassId]) -> Vec<Solved> {
         let first = |class: ClassId| {
-            let root = store.root(class);
+            let root = store.find(class);
             classes
                 .iter()
-                .position(|other| store.root(*other) == root)
+                .position(|other| store.find(*other) == root)
                 .expect("a class is one with itself")
         };
         classes
             .iter()
             .map(|class| {
-                let known = match store.class(*class) {
+                let known = match &store[*class] {
                     Class::Quotient(known) => Some((
                         known.value,
                         known.parts.iter().map(|part| first(*part)).collect(),
@@ -469,7 +354,7 @@ mod tests {
             let (mut remembered, classes) = random_graph(seed);
             let (mut every, _) = random_graph(seed);
 
-            solve(&mut remembered);
+            solve(&mut remembered, &mut ());
             let asked_of_every = solve_asking_every_class(&mut every);
 
             assert_eq!(
@@ -486,13 +371,13 @@ mod tests {
         for seed in 0..2000 {
             let (mut store, _) = random_graph(seed);
 
-            solve(&mut store);
+            solve(&mut store, &mut ());
 
             assert!(
-                store.asked() <= 2 * store.progress.staled,
+                store.asked() <= 2 * store.memo.staled(),
                 "seed {seed}: asked {} times for {} times a class went stale",
                 store.asked(),
-                store.progress.staled,
+                store.memo.staled(),
             );
         }
     }
@@ -501,10 +386,10 @@ mod tests {
     fn solving_a_solved_graph_asks_nothing() {
         for seed in 0..200 {
             let (mut store, _) = random_graph(seed);
-            solve(&mut store);
+            solve(&mut store, &mut ());
             let asked = store.asked();
 
-            solve(&mut store);
+            solve(&mut store, &mut ());
 
             assert_eq!(store.asked(), asked, "seed {seed}");
         }

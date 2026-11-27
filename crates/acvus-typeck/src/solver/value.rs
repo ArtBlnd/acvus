@@ -1,24 +1,54 @@
 //! The type system, as the solver sees it.
 
-use crate::{ClassId, Known, Store};
+use super::{ClassId, Known, View};
 
-/// A type system, as the solver sees it: the value a quotiented class holds,
-/// and one function that decides a class.
+/// A type system, as the solver sees it: what a decided class holds, the
+/// tables it names entries of, and one function that decides a class.
 ///
-/// The implementing type is the value: a type's constructor, or the failure
-/// of a class's bounds to agree on one. The failure is an element of the
-/// type and is not the bottom type; [`Domain::decide`] says why.
-pub trait Domain
+/// The implementing type is what a class that is still to be decided is
+/// given when it is made, and holds until it is decided. The solver keeps it
+/// and never looks at it: what it and the bounds of the class amount to is
+/// for [`Value::decide`] to say each time it is asked.
+pub trait Value
 where
     Self: Sized,
 {
+    /// What a class holds once it is decided, apart from its parts: a type's
+    /// constructor, or the failure of the class's bounds to agree on one. A
+    /// class that is written out as a type holds one from the start.
+    ///
+    /// The failure is an element of this type and is not the bottom type;
+    /// [`Value::decide`] says why.
+    type Decided;
+
+    /// What values name entries of: the declaration a named type stands
+    /// for, a set of fields, the causes of a failure. A value holds the name
+    /// of an entry and not the entry, so a value is small however much it
+    /// stands for, and is copied without copying that.
+    ///
+    /// [`Value::decide`] is given the context to write to, because a value
+    /// it makes may need an entry that is not there yet: the join of two
+    /// sets of fields is a third set. The solver hands the context through
+    /// and never looks at it, so it cannot tell when a change to the context
+    /// puts an answer out of date. Two things are therefore required of
+    /// whoever writes to it, `decide` and the builder of the graph alike:
+    ///
+    /// - An entry is added and never changed. What a name stood for when an
+    ///   answer was given, it stands for ever after.
+    /// - An answer does not depend on which entries other answers added. It
+    ///   is the same answer whether an entry it needs was there already or
+    ///   is added now, up to the name the entry gets.
+    type Context;
+
     /// What is known of `class`, which is still to be decided.
     ///
-    /// `store[class]` is what bounds the class: its nodes, and the known
-    /// types it has been merged with. Every class those name is read through
-    /// `store` too. The answer depends on what the bounds are and on nothing
-    /// else: not on the order of a list, and not on which class id stands
-    /// for a merged class.
+    /// `view.class(class)` is what bounds the class: its nodes, the known
+    /// types it has been merged with, and the values it and the classes
+    /// merged into it were given. Every class those name is read
+    /// through `view` too, and `view` is all of the graph there is to read.
+    /// The answer depends on what was read, on what the names in it stand
+    /// for in `context`, and on nothing else: not on the order of a list,
+    /// and not on which class id stands for a merged class.
     ///
     /// # The two stages
     ///
@@ -82,12 +112,17 @@ where
     /// solving is done. `decide` is given every bound of the class at once,
     /// so a failure can hold all of its causes.
     ///
-    /// [`Class::Set`]: crate::Class::Set
-    /// [`Class::Quotient`]: crate::Class::Quotient
-    fn decide(class: ClassId, store: &Store<Self>, stage: Stage) -> Outcome<Self>;
+    /// [`Class::Set`]: crate::solver::Class::Set
+    /// [`Class::Quotient`]: crate::solver::Class::Quotient
+    fn decide(
+        class: ClassId,
+        view: &mut View<'_, Self>,
+        stage: Stage,
+        context: &mut Self::Context,
+    ) -> Outcome<Self>;
 }
 
-/// What [`Domain::decide`] is allowed to answer.
+/// What [`Value::decide`] is allowed to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     /// Only what holds in every solution.
@@ -96,11 +131,14 @@ pub enum Stage {
     Choose,
 }
 
-/// What [`Domain::decide`] knows of a class.
-pub enum Outcome<D> {
+/// What [`Value::decide`] knows of a class.
+pub enum Outcome<V>
+where
+    V: Value,
+{
     /// The class's type: its value, and the classes of its parts. The parts
     /// are classes the graph already has.
-    Decided(Known<D>),
+    Decided(Known<V::Decided>),
     /// The class has no value yet, and each pair of classes is one type.
     ///
     /// A conversion that takes a lower bound to an upper bound relates the

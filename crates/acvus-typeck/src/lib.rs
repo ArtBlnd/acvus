@@ -1,28 +1,15 @@
-//! A type solver that knows no type system.
+//! The Acvus type checker.
 //!
-//! The solver is given a graph: classes, each one type, and the bounds
-//! between them. Every class and every bound is present before solving
-//! begins; solving merges classes and takes their quotients, and adds
-//! nothing.
-//!
-//! What a value is, how the bounds of a class make its value, and which
-//! classes a conversion makes the same are all the [`Domain`]'s.
+//! [`solver`] solves a graph of classes and the bounds between them, and
+//! knows no type system. [`value`] is the Acvus type system, which is what
+//! the solver is given.
 
-mod class;
-mod domain;
-mod node;
-mod solver;
-mod store;
+pub mod solver;
+pub mod value;
 
-pub use class::{Class, ClassId, Known};
-pub use domain::{Domain, Outcome, Stage};
-pub use node::{Node, NodeId};
-pub use solver::{infinite, solve};
-pub use store::Store;
-
-// The type system the tests under `tests/` solve with, for the unit tests,
-// which compare the solver against one that is inside the crate. The module
-// names the crate from outside, so the crate is given that name here.
+// The type system the tests under `tests/` solve with, for the unit tests of
+// the solver, which compare it against one that is inside the crate. The
+// module names the crate from outside, so the crate is given that name here.
 #[cfg(test)]
 extern crate self as acvus_typeck;
 #[cfg(test)]

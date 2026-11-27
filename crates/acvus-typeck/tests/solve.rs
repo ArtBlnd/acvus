@@ -2,8 +2,10 @@
 
 mod toy;
 
-use acvus_typeck::{Store, infinite, solve};
-use toy::{Ty, add_candidates, call, flow, literal, new_vec, part, pass, ref_slice, ty, value};
+use acvus_typeck::solver::{Store, infinite, solve};
+use toy::{
+    Open, Ty, add_candidates, call, flow, literal, new_vec, part, pass, ref_slice, ty, value,
+};
 
 /// `let r = if c { &mut x } else { &y };`
 #[test]
@@ -13,11 +15,11 @@ fn two_references_join_at_the_shared_one_and_their_targets_are_one_type() {
     let y = ty(&mut store, Ty::U8, &[]);
     let mut_x = ty(&mut store, Ty::RefMut, &[x]);
     let ref_y = ty(&mut store, Ty::Ref, &[y]);
-    let r = store.set();
+    let r = store.set(Open);
     flow(&mut store, mut_x, r);
     flow(&mut store, ref_y, r);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, r), Some(Ty::Ref));
     assert_eq!(value(&store, part(&store, r)), Some(Ty::U8));
@@ -37,11 +39,11 @@ fn two_references_to_different_types_fail_at_the_target() {
     let y = ty(&mut store, Ty::I32, &[]);
     let mut_x = ty(&mut store, Ty::RefMut, &[x]);
     let ref_y = ty(&mut store, Ty::Ref, &[y]);
-    let r = store.set();
+    let r = store.set(Open);
     flow(&mut store, mut_x, r);
     flow(&mut store, ref_y, r);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, x), Some(Ty::Fail));
 }
@@ -54,7 +56,7 @@ fn a_literal_is_the_integer_type_it_is_handed_to() {
     let param = ty(&mut store, Ty::U8, &[]);
     let site = pass(&mut store, one, param);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, one), Some(Ty::U8));
     assert_eq!(value(&store, site), Some(Ty::U8));
@@ -66,7 +68,7 @@ fn a_literal_handed_to_nothing_is_the_default() {
     let mut store = Store::default();
     let one = literal(&mut store);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, one), Some(Ty::I32));
 }
@@ -77,16 +79,16 @@ fn a_literal_handed_to_nothing_is_the_default() {
 fn the_bottom_type_joins_with_any_type_and_fits_any_parameter() {
     let mut store = Store::default();
     let never = ty(&mut store, Ty::Never, &[]);
-    let d = store.set();
+    let d = store.set(Open);
     flow(&mut store, never, d);
     let zero = ty(&mut store, Ty::U8, &[]);
-    let c = store.set();
+    let c = store.set(Open);
     flow(&mut store, zero, c);
     flow(&mut store, d, c);
     let param = ty(&mut store, Ty::U8, &[]);
     let site = pass(&mut store, d, param);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, d), Some(Ty::Never), "`c` gives `d` nothing");
     assert_eq!(value(&store, c), Some(Ty::U8));
@@ -104,7 +106,7 @@ fn a_cast_behind_a_reference_decides_the_element_type() {
     let param = ref_slice(&mut store, u8_);
     let site = pass(&mut store, arg, param);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, x), Some(Ty::Vec));
     assert_eq!(value(&store, elem), Some(Ty::U8));
@@ -123,13 +125,13 @@ fn a_cast_to_a_generic_parameter_takes_the_type_another_argument_gives() {
     let (x, elem) = new_vec(&mut store);
     let ref_x = ty(&mut store, Ty::Ref, &[x]);
     let arg = ty(&mut store, Ty::Ref, &[ref_x]);
-    let t = store.set();
+    let t = store.set(Open);
     let param = ref_slice(&mut store, t);
     pass(&mut store, arg, param);
     let y = ty(&mut store, Ty::U8, &[]);
     flow(&mut store, y, t);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, elem), Some(Ty::U8));
     assert_eq!(store.find(elem), store.find(t));
@@ -143,13 +145,13 @@ fn a_cast_to_a_generic_parameter_takes_a_literal_s_default() {
     let (x, elem) = new_vec(&mut store);
     let ref_x = ty(&mut store, Ty::Ref, &[x]);
     let arg = ty(&mut store, Ty::Ref, &[ref_x]);
-    let t = store.set();
+    let t = store.set(Open);
     let param = ref_slice(&mut store, t);
     pass(&mut store, arg, param);
     let one = literal(&mut store);
     flow(&mut store, one, t);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, elem), Some(Ty::I32));
     assert_eq!(value(&store, one), Some(Ty::I32));
@@ -161,8 +163,8 @@ fn a_cast_to_a_generic_parameter_takes_a_literal_s_default() {
 fn an_unknown_type_handed_to_two_parameters_fails_in_either_order() {
     for g_first in [true, false] {
         let mut store = Store::default();
-        let a = store.set();
-        let call = |store: &mut Store<Ty>, to_g: bool| {
+        let a = store.set(Open);
+        let call = |store: &mut Store<Open>, to_g: bool| {
             let arg = ty(store, Ty::Ref, &[a]);
             let u8_ = ty(store, Ty::U8, &[]);
             let param = if to_g {
@@ -176,7 +178,7 @@ fn an_unknown_type_handed_to_two_parameters_fails_in_either_order() {
         call(&mut store, g_first);
         call(&mut store, !g_first);
 
-        solve(&mut store);
+        solve(&mut store, &mut ());
 
         assert_eq!(value(&store, a), Some(Ty::Fail), "g first: {g_first}");
     }
@@ -187,13 +189,13 @@ fn an_unknown_type_handed_to_two_parameters_fails_in_either_order() {
 #[test]
 fn an_unknown_type_handed_to_one_parameter_is_what_the_parameter_has() {
     let mut store = Store::default();
-    let a = store.set();
+    let a = store.set(Open);
     let arg = ty(&mut store, Ty::Ref, &[a]);
     let u8_ = ty(&mut store, Ty::U8, &[]);
     let param = ref_slice(&mut store, u8_);
     pass(&mut store, arg, param);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, a), Some(Ty::Slice));
 }
@@ -205,7 +207,7 @@ fn an_unknown_type_handed_to_one_parameter_is_what_the_parameter_has() {
 #[test]
 fn a_type_not_known_behind_known_references_takes_no_further_conversion() {
     let mut store = Store::default();
-    let t = store.set();
+    let t = store.set(Open);
     let x = ty(&mut store, Ty::Ref, &[t]);
     let ref_x = ty(&mut store, Ty::Ref, &[x]);
     let arg = ty(&mut store, Ty::Ref, &[ref_x]);
@@ -213,7 +215,7 @@ fn a_type_not_known_behind_known_references_takes_no_further_conversion() {
     let param = ref_slice(&mut store, u8_);
     pass(&mut store, arg, param);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, t), Some(Ty::Slice));
 }
@@ -222,12 +224,12 @@ fn a_type_not_known_behind_known_references_takes_no_further_conversion() {
 #[test]
 fn a_type_among_its_own_parts_is_infinite() {
     let mut store = Store::default();
-    let x = store.set();
+    let x = store.set(Open);
     let some_x = ty(&mut store, Ty::Option, &[x]);
     flow(&mut store, some_x, x);
     let other = ty(&mut store, Ty::U8, &[]);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     let infinite = infinite(&store);
     assert!(infinite.contains(&store.find(x)));
@@ -241,15 +243,15 @@ fn a_type_among_its_own_parts_is_infinite() {
 #[test]
 fn a_type_made_part_of_itself_by_a_call_is_infinite() {
     let mut store = Store::default();
-    let x = store.set();
-    let t = store.set();
+    let x = store.set(Open);
+    let t = store.set(Open);
     let option = ty(&mut store, Ty::Option, &[t]);
     let param = ty(&mut store, Ty::Ref, &[option]);
     let arg = ty(&mut store, Ty::Ref, &[x]);
     pass(&mut store, arg, param);
     flow(&mut store, t, x);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert!(infinite(&store).contains(&store.find(x)));
 }
@@ -263,12 +265,12 @@ fn a_chain_is_solved_by_asking_each_class_twice() {
     let mut below = ty(&mut store, Ty::U8, &[]);
     let mut last = below;
     for _ in 0..n {
-        last = store.set();
+        last = store.set(Open);
         flow(&mut store, below, last);
         below = last;
     }
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, last), Some(Ty::U8));
     assert!(store.asked() <= 2 * n, "asked {} times", store.asked());
@@ -282,7 +284,7 @@ fn classes_that_read_nothing_of_each_other_are_each_asked_twice() {
     let mut store = Store::default();
     let literals: Vec<_> = (0..n).map(|_| literal(&mut store)).collect();
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert!(
         literals
@@ -299,15 +301,15 @@ fn solving_again_after_adding_to_a_graph_asks_only_about_what_was_added() {
     let mut store = Store::default();
     let mut below = ty(&mut store, Ty::U8, &[]);
     for _ in 0..100 {
-        let next = store.set();
+        let next = store.set(Open);
         flow(&mut store, below, next);
         below = next;
     }
-    solve(&mut store);
+    solve(&mut store, &mut ());
     let before = store.asked();
 
     let one = literal(&mut store);
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, one), Some(Ty::I32));
     assert_eq!(store.asked() - before, 2);
@@ -324,7 +326,7 @@ fn a_call_only_one_candidate_can_take_is_a_call_of_that_candidate() {
     let add = add_candidates(&mut store);
     let z = call(&mut store, add, &[zero, one]);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, z), Some(Ty::U8));
     assert_eq!(value(&store, one), Some(Ty::U8));
@@ -340,7 +342,7 @@ fn a_call_two_candidates_can_take_is_decided_by_the_default_of_its_literals() {
     let add = add_candidates(&mut store);
     let z = call(&mut store, add, &[one, two]);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, z), Some(Ty::I32));
     assert_eq!(value(&store, one), Some(Ty::I32));
@@ -357,7 +359,7 @@ fn a_call_no_candidate_can_take_fails_at_its_result() {
     let add = add_candidates(&mut store);
     let z = call(&mut store, add, &[v, one]);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, z), Some(Ty::Fail));
 }
@@ -369,12 +371,12 @@ fn a_call_no_candidate_can_take_fails_at_its_result() {
 #[test]
 fn a_call_nothing_decides_is_left_on_the_graph() {
     let mut store = Store::default();
-    let x = store.set();
-    let y = store.set();
+    let x = store.set(Open);
+    let y = store.set(Open);
     let add = add_candidates(&mut store);
     let z = call(&mut store, add, &[x, y]);
 
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, z), None);
     assert_eq!(value(&store, x), None);
@@ -386,15 +388,15 @@ fn a_call_nothing_decides_is_left_on_the_graph() {
 #[test]
 fn a_call_left_on_the_graph_is_decided_when_an_argument_is() {
     let mut store = Store::default();
-    let x = store.set();
-    let y = store.set();
+    let x = store.set(Open);
+    let y = store.set(Open);
     let add = add_candidates(&mut store);
     let z = call(&mut store, add, &[x, y]);
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     let known = ty(&mut store, Ty::U8, &[]);
     flow(&mut store, known, x);
-    solve(&mut store);
+    solve(&mut store, &mut ());
 
     assert_eq!(value(&store, z), Some(Ty::U8));
     assert_eq!(value(&store, y), Some(Ty::U8));

@@ -1,6 +1,6 @@
 //! A class: one type, quotiented or still a set of bounds.
 
-use crate::NodeId;
+use super::{NodeId, Value};
 
 acvus_utils::declare_local_id!(pub ClassId);
 
@@ -14,22 +14,29 @@ pub struct Known<D> {
 
 /// One type. Whatever refers to a type refers to its class, and learns which
 /// of the two states the class is in only by looking.
-pub enum Class<D> {
+pub enum Class<V>
+where
+    V: Value,
+{
     /// The type is known. A type that is written out is in this state from
     /// the start.
-    Quotient(Known<D>),
+    Quotient(Known<V::Decided>),
     /// The type is still to be decided. Deciding the class takes the
     /// quotient of what is here, which leaves one known type in its place.
     ///
-    /// Neither list has an order that means anything: merging two classes
-    /// appends one's lists to the other's, in an order that depends on which
-    /// was merged into which.
+    /// None of the lists has an order that means anything: merging two
+    /// classes appends one's lists to the other's, in an order that depends
+    /// on which was merged into which.
     Set {
         /// The nodes that bound the class.
         set: Vec<NodeId>,
         /// The known types the class has been merged with. Merging compares
         /// nothing, so these may disagree; whether they do is for
-        /// [`Domain::decide`](crate::Domain::decide) to say.
-        known: Vec<Known<D>>,
+        /// [`Value::decide`](crate::solver::Value::decide) to say.
+        known: Vec<Known<V::Decided>>,
+        /// What the class was given when it was made, and what each class
+        /// that has been merged into it was given. These may disagree too,
+        /// and that is for `decide` to say as well.
+        values: Vec<V>,
     },
 }
