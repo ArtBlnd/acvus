@@ -1,6 +1,7 @@
 //! The values the Acvus type system gives the solver.
 
 mod context;
+mod decide;
 mod decided;
 mod domain;
 mod exact;

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::graph::Merged;
+use super::graph::{Decision, Merged};
 use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 
 /// Decides every class of `store` that its bounds decide.
@@ -110,7 +110,8 @@ where
     for class in store.memo.take_stale() {
         let (outcome, reads) = ask(store, context, class, Stage::Infer);
         match outcome {
-            Outcome::Decided(known) => decided.push((class, known, reads)),
+            Outcome::Decided(known) => decided.push((class, Decision::New(known), reads)),
+            Outcome::DecidedAs(known) => decided.push((class, Decision::Existing(known), reads)),
             Outcome::Transfer(more) => pairs.extend(more),
             Outcome::Unknown => {}
         }
@@ -121,9 +122,9 @@ where
     // same graph, so taking one quotient does not hold back another.
     let merged = merge_all(store, pairs);
     let mut changed = !merged.is_empty();
-    for (class, known, reads) in decided {
+    for (class, decision, reads) in decided {
         if reads.iter().all(|read| merged.binary_search(read).is_err()) {
-            store.take_quotient(class, known);
+            store.take_quotient(class, decision);
             changed = true;
         }
     }
@@ -140,7 +141,8 @@ where
     for class in store.memo.take_inferred() {
         let (outcome, _) = ask(store, context, class, Stage::Choose);
         match outcome {
-            Outcome::Decided(known) => store.memo.hold(class, known),
+            Outcome::Decided(known) => store.memo.hold(class, Decision::New(known)),
+            Outcome::DecidedAs(known) => store.memo.hold(class, Decision::Existing(known)),
             Outcome::Transfer(more) => pairs.extend(more),
             Outcome::Unknown => {}
         }
@@ -156,8 +158,8 @@ where
     // they answered was answered about the graph as it is now.
     let held = store.memo.take_held();
     let changed = !held.is_empty();
-    for (class, known) in held {
-        store.take_quotient(class, known);
+    for (class, decision) in held {
+        store.take_quotient(class, decision);
     }
     changed
 }
@@ -212,7 +214,7 @@ where
     };
     known
         .iter()
-        .flat_map(|known| &known.parts)
+        .flat_map(|known| &store[*known].parts)
         .map(|part| store.find(*part))
         .collect()
 }
@@ -250,20 +252,23 @@ mod tests {
             let outcome = Open::decide(class, &mut view, stage, &mut ());
             let reads = view.into_reads();
             match outcome {
-                Outcome::Decided(known) => decided.push((class, known, reads)),
+                Outcome::Decided(known) => decided.push((class, Decision::New(known), reads)),
+                Outcome::DecidedAs(known) => {
+                    decided.push((class, Decision::Existing(known), reads));
+                }
                 Outcome::Transfer(more) => pairs.extend(more),
                 Outcome::Unknown => {}
             }
         }
         let merged = merge_all(store, pairs);
         let mut changed = !merged.is_empty();
-        for (class, known, reads) in decided {
+        for (class, decision, reads) in decided {
             let apply = match stage {
                 Stage::Infer => reads.iter().all(|read| merged.binary_search(read).is_err()),
                 Stage::Choose => merged.is_empty(),
             };
             if apply {
-                store.take_quotient(class, known);
+                store.take_quotient(class, decision);
                 changed = true;
             }
         }
@@ -338,8 +343,12 @@ mod tests {
             .map(|class| {
                 let known = match &store[*class] {
                     Class::Quotient(known) => Some((
-                        known.value,
-                        known.parts.iter().map(|part| first(*part)).collect(),
+                        store[*known].value,
+                        store[*known]
+                            .parts
+                            .iter()
+                            .map(|part| first(*part))
+                            .collect(),
                     )),
                     Class::Set { .. } => None,
                 };

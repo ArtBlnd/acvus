@@ -98,7 +98,12 @@ mod tests {
     /// Two failures, the one entered first first.
     fn two_failures(context: &mut Context) -> [Decided; 2] {
         [(); 2].map(|()| {
-            let failure = Failure::new(TypeError::DifferentConstructors, Vec::new(), Vec::new());
+            let failure = Failure::new(
+                TypeError::DifferentConstructors,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
             Decided::Failed(context.fail(failure))
         })
     }

@@ -1,7 +1,7 @@
 //! The type of a class whose bounds do not agree.
 
-use super::{Decided, TypeError};
-use crate::solver::{Known, NodeId};
+use super::{Domain, TypeError};
+use crate::solver::{KnownId, NodeId};
 
 acvus_utils::declare_local_id!(pub FailureId);
 
@@ -15,19 +15,28 @@ acvus_utils::declare_local_id!(pub FailureId);
 pub struct Failure {
     error: TypeError,
     nodes: Vec<NodeId>,
-    known: Vec<Known<Decided>>,
+    known: Vec<KnownId>,
+    domains: Vec<Domain>,
 }
 
 impl Failure {
-    /// The failure of a class that was bounded by `nodes` and merged with
-    /// `known`.
-    pub fn new(error: TypeError, mut nodes: Vec<NodeId>, known: Vec<Known<Decided>>) -> Self {
+    /// The failure of a class that was bounded by `nodes`, merged with
+    /// `known`, and made in `domains`.
+    pub fn new(
+        error: TypeError,
+        mut nodes: Vec<NodeId>,
+        mut known: Vec<KnownId>,
+        domains: Vec<Domain>,
+    ) -> Self {
         nodes.sort();
         nodes.dedup();
+        known.sort();
+        known.dedup();
         Self {
             error,
             nodes,
             known,
+            domains,
         }
     }
 
@@ -42,9 +51,16 @@ impl Failure {
         &self.nodes
     }
 
-    /// The known types the class had been merged with, in no order that
-    /// means anything.
-    pub fn known(&self) -> &[Known<Decided>] {
+    /// The known types the class had been merged with, each once, in the
+    /// order of their ids. A known type stays in the graph, and is read
+    /// there.
+    pub fn known(&self) -> &[KnownId] {
         &self.known
+    }
+
+    /// The domains the class and the classes merged into it were made in,
+    /// in no order that means anything.
+    pub fn domains(&self) -> &[Domain] {
+        &self.domains
     }
 }

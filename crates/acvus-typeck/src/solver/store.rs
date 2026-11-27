@@ -2,9 +2,9 @@
 
 use std::ops::Index;
 
-use super::graph::{Graph, Merged};
+use super::graph::{Decision, Graph, Merged};
 use super::memo::Memo;
-use super::{Class, ClassId, Known, Node, NodeId, Value};
+use super::{Class, ClassId, Known, KnownId, Node, NodeId, Value};
 
 /// A graph, and what solving remembers of it.
 ///
@@ -45,7 +45,8 @@ where
 {
     /// Adds a class whose type is known.
     pub fn quotient(&mut self, value: V::Decided, parts: Vec<ClassId>) -> ClassId {
-        self.add(Class::Quotient(Known { value, parts }))
+        let known = self.graph.add_known(Known { value, parts });
+        self.add(Class::Quotient(known))
     }
 
     /// Adds a class whose type is still to be decided, bounded by nothing
@@ -99,9 +100,10 @@ where
         Some(merged)
     }
 
-    /// Takes the quotient of `class`: its bounds are replaced by `known`.
-    pub(crate) fn take_quotient(&mut self, class: ClassId, known: Known<V::Decided>) {
-        let root = self.graph.take_quotient(class, known);
+    /// Takes the quotient of `class`: what it holds is replaced by the
+    /// known type it is decided to.
+    pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) {
+        let root = self.graph.take_quotient(class, decision);
         self.memo.changed(&self.graph, root);
     }
 
@@ -122,6 +124,17 @@ where
     /// The class `id` is in, whichever of its ids `id` is.
     fn index(&self, id: ClassId) -> &Class<V> {
         self.graph.class(id)
+    }
+}
+
+impl<V> Index<KnownId> for Store<V>
+where
+    V: Value,
+{
+    type Output = Known<V::Decided>;
+
+    fn index(&self, id: KnownId) -> &Known<V::Decided> {
+        self.graph.known(id)
     }
 }
 

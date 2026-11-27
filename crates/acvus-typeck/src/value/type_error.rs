@@ -10,4 +10,13 @@ pub enum TypeError {
     DisjointDomains(Domain, Domain),
     /// The class is to be above two types of different constructors.
     DifferentConstructors,
+    /// The class has been made one with two known types that are not the
+    /// same type.
+    NotOneType,
+    /// The class has been made one with a known type, and a type below it
+    /// is not below that type.
+    NotBelowKnown,
+    /// The class is to be in a domain, and what is merged into it or below
+    /// it makes it a type that is not in the domain.
+    OutsideDomain,
 }

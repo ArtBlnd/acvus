@@ -5,8 +5,8 @@ use std::mem;
 
 use acvus_utils::{LocalFactory, LocalVec};
 
-use super::graph::Graph;
-use super::{ClassId, Known, Stage, Value};
+use super::graph::{Decision, Graph};
+use super::{ClassId, Stage, Value};
 
 /// How far a class that is still a set has been asked.
 ///
@@ -33,8 +33,8 @@ where
     /// which is applied. It is asked nothing more.
     Chosen,
     /// The class has, beside its answer in [`Stage::Infer`], a valid answer
-    /// of this value in [`Stage::Choose`], which is not applied yet.
-    Held(Known<V::Decided>),
+    /// of this type in [`Stage::Choose`], which is not applied yet.
+    Held(Decision<V>),
 }
 
 /// What is remembered of one class id.
@@ -189,28 +189,28 @@ where
         }
     }
 
-    /// The answer `class` was just given in [`Stage::Choose`] is `known`,
+    /// The answer `class` was just given in [`Stage::Choose`] is this type,
     /// and is not applied yet.
-    pub(crate) fn hold(&mut self, class: ClassId, known: Known<V::Decided>) {
+    pub(crate) fn hold(&mut self, class: ClassId, decision: Decision<V>) {
         let state = &mut self.marks[class].state;
         debug_assert!(matches!(state, Some(State::Chosen)));
-        *state = Some(State::Held(known));
+        *state = Some(State::Held(decision));
         self.held.push(class);
     }
 
-    /// The classes that are `Held`, each with its value. They are left
+    /// The classes that are `Held`, each with its type. They are left
     /// without a state: whoever takes them takes the quotient of each
     /// before doing anything else.
-    pub(crate) fn take_held(&mut self) -> Vec<(ClassId, Known<V::Decided>)> {
-        let mut values = Vec::new();
+    pub(crate) fn take_held(&mut self) -> Vec<(ClassId, Decision<V>)> {
+        let mut held = Vec::new();
         for class in mem::take(&mut self.held) {
             let state = &mut self.marks[class].state;
             match state.take() {
-                Some(State::Held(known)) => values.push((class, known)),
+                Some(State::Held(decision)) => held.push((class, decision)),
                 other => *state = other,
             }
         }
-        values
+        held
     }
 
     pub(crate) fn asked(&self) -> usize {

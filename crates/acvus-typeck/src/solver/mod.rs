@@ -18,7 +18,7 @@ mod store;
 mod value;
 mod view;
 
-pub use class::{Class, ClassId, Known};
+pub use class::{Class, ClassId, Known, KnownId};
 pub use node::{Node, NodeId};
 pub use solve::{infinite, solve};
 pub use store::Store;

@@ -28,6 +28,10 @@ impl Mutability {
 ///
 /// What says which constructor it is has to be the same for two types to
 /// be of one constructor: the variant here, and for an enum its name.
+///
+/// A type that is indexed by a set of names has one part for each name of
+/// the set, in the order the set has its names in: the type of the field,
+/// the type of what the variant holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Indexed {
     /// A reference, indexed by its mutability.

@@ -3,10 +3,16 @@
 use super::{NodeId, Value};
 
 acvus_utils::declare_local_id!(pub ClassId);
+acvus_utils::declare_local_id!(pub KnownId);
 
 /// A type that is known: one value, and the classes of its parts. With parts
 /// it is a head, such as a reference to another type; without parts it is a
 /// bare constructor, such as an integer type.
+///
+/// A known type is made once and never changed. The graph keeps every one
+/// by id, and whatever holds a known type holds the id: a class that is
+/// decided to a type some class already has holds the same one, and nothing
+/// is copied.
 pub struct Known<D> {
     pub value: D,
     pub parts: Vec<ClassId>,
@@ -18,9 +24,9 @@ pub enum Class<V>
 where
     V: Value,
 {
-    /// The type is known. A type that is written out is in this state from
-    /// the start.
-    Quotient(Known<V::Decided>),
+    /// The type is known, and is this one. A type that is written out is in
+    /// this state from the start.
+    Quotient(KnownId),
     /// The type is still to be decided. Deciding the class takes the
     /// quotient of what is here, which leaves one known type in its place.
     ///
@@ -33,7 +39,7 @@ where
         /// The known types the class has been merged with. Merging compares
         /// nothing, so these may disagree; whether they do is for
         /// [`Value::decide`](crate::solver::Value::decide) to say.
-        known: Vec<Known<V::Decided>>,
+        known: Vec<KnownId>,
         /// What the class was given when it was made, and what each class
         /// that has been merged into it was given. These may disagree too,
         /// and that is for `decide` to say as well.

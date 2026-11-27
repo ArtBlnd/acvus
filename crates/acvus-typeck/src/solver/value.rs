@@ -1,6 +1,6 @@
 //! The type system, as the solver sees it.
 
-use super::{ClassId, Known, View};
+use super::{ClassId, Known, KnownId, View};
 
 /// A type system, as the solver sees it: what a decided class holds, the
 /// tables it names entries of, and one function that decides a class.
@@ -56,7 +56,8 @@ where
     /// decided, under which every bound of every class holds.
     ///
     /// In [`Stage::Infer`] an answer says only what holds in every solution.
-    /// [`Outcome::Decided`] says the class has that value in all of them,
+    /// [`Outcome::Decided`] and [`Outcome::DecidedAs`] say the class has
+    /// that value in all of them,
     /// and [`Outcome::Transfer`] says each pair of classes is one type in
     /// all of them. Such an answer discards no solution, so the answers of
     /// different classes can be applied in any order with the same result.
@@ -136,9 +137,14 @@ pub enum Outcome<V>
 where
     V: Value,
 {
-    /// The class's type: its value, and the classes of its parts. The parts
-    /// are classes the graph already has.
+    /// The class's type, as a known type the graph does not have yet: its
+    /// value, and the classes of its parts. The parts are classes the graph
+    /// already has.
     Decided(Known<V::Decided>),
+    /// The class's type is this known type, which the graph has: one that
+    /// was read while deciding, out of a class that holds it. The class
+    /// then holds the same known type, and none is made.
+    DecidedAs(KnownId),
     /// The class has no value yet, and each pair of classes is one type.
     ///
     /// A conversion that takes a lower bound to an upper bound relates the

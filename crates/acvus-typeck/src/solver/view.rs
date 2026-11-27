@@ -1,7 +1,7 @@
 //! A graph as the type system reads it while it decides one class.
 
 use super::graph::Graph;
-use super::{Class, ClassId, Node, NodeId, Value};
+use super::{Class, ClassId, Known, KnownId, Node, NodeId, Value};
 
 /// A graph, read for one answer.
 ///
@@ -53,6 +53,12 @@ where
     /// the class that holds it, so reading one records nothing.
     pub fn node(&self, id: NodeId) -> &'a Node {
         self.graph.node(id)
+    }
+
+    /// A known type. A known type never changes, and is reached only
+    /// through a class that holds it, so reading one records nothing.
+    pub fn known(&self, id: KnownId) -> &'a Known<V::Decided> {
+        self.graph.known(id)
     }
 
     /// The classes that were read, each once and by its representative, in

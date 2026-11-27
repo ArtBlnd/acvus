@@ -5,7 +5,7 @@ use std::mem;
 
 use acvus_utils::{LocalFactory, LocalVec};
 
-use super::{Class, ClassId, Known, Node, NodeId, Value};
+use super::{Class, ClassId, Known, KnownId, Node, NodeId, Value};
 
 /// Where a class id leads.
 enum Slot<V>
@@ -20,7 +20,7 @@ where
     Merged(ClassId),
 }
 
-/// Every class and every node of one graph, by id.
+/// Every class, every node and every known type of one graph, by id.
 ///
 /// A class that has been merged with another is reached through either id.
 /// The ids of a merged class are followed without being rewritten, and a
@@ -37,6 +37,21 @@ where
     /// Every class id, in the order the classes were added.
     ids: Vec<ClassId>,
     nodes: LocalVec<NodeId, Node>,
+    /// Every known type that a class holds or has held. None is removed: a
+    /// known type that no class holds any more may still be named by what
+    /// explains a failure.
+    knowns: LocalVec<KnownId, Known<V::Decided>>,
+}
+
+/// The known type a class is decided to.
+pub(crate) enum Decision<V>
+where
+    V: Value,
+{
+    /// One the graph does not have yet.
+    New(Known<V::Decided>),
+    /// One the graph has.
+    Existing(KnownId),
 }
 
 /// Two classes that have been made one.
@@ -57,6 +72,8 @@ where
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             ids: Vec::new(),
             nodes: LocalFactory::new()
+                .build_vec(|| unreachable!("the factory has allocated no id")),
+            knowns: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
         }
     }
@@ -110,6 +127,14 @@ where
 
     pub(crate) fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id]
+    }
+
+    pub(crate) fn add_known(&mut self, known: Known<V::Decided>) -> KnownId {
+        self.knowns.push(known)
+    }
+
+    pub(crate) fn known(&self, id: KnownId) -> &Known<V::Decided> {
+        &self.knowns[id]
     }
 
     /// Every class, once each, by the id that stands for it.
@@ -175,9 +200,13 @@ where
         Some(Merged { into, from })
     }
 
-    /// Takes the quotient of `class`: its bounds are replaced by `known`.
-    /// Returns the representative of the class.
-    pub(crate) fn take_quotient(&mut self, class: ClassId, known: Known<V::Decided>) -> ClassId {
+    /// Takes the quotient of `class`: what it holds is replaced by the
+    /// known type it is decided to. Returns the representative of the class.
+    pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) -> ClassId {
+        let known = match decision {
+            Decision::New(known) => self.add_known(known),
+            Decision::Existing(known) => known,
+        };
         let root = self.root(class);
         let Slot::Root { class, .. } = &mut self.slots[root] else {
             unreachable!("`root` returns a representative");
@@ -196,7 +225,7 @@ where
 
 /// The three lists of a class as a set, with a known type counted as the
 /// one thing that is known of it.
-fn bounds<V>(class: Class<V>) -> (Vec<NodeId>, Vec<Known<V::Decided>>, Vec<V>)
+fn bounds<V>(class: Class<V>) -> (Vec<NodeId>, Vec<KnownId>, Vec<V>)
 where
     V: Value,
 {
@@ -239,7 +268,8 @@ mod tests {
         };
         let mut values = values.clone();
         values.sort();
-        (values, known.iter().map(|known| known.value).collect())
+        let known = known.iter().map(|known| graph.known(*known).value);
+        (values, known.collect())
     }
 
     #[test]
@@ -260,10 +290,11 @@ mod tests {
     fn a_known_type_merged_with_a_set_is_known_of_the_set_and_gives_it_nothing() {
         let mut graph = Graph::default();
         let a = set(&mut graph, Given(1));
-        let written = graph.add(Class::Quotient(Known {
+        let written = graph.add_known(Known {
             value: 'w',
             parts: Vec::new(),
-        }));
+        });
+        let written = graph.add(Class::Quotient(written));
 
         graph.merge(written, a);
 
@@ -280,15 +311,15 @@ mod tests {
 
         graph.take_quotient(
             a,
-            Known {
+            Decision::New(Known {
                 value: 'q',
                 parts: Vec::new(),
-            },
+            }),
         );
 
-        assert!(matches!(
-            graph.class(a),
-            Class::Quotient(Known { value: 'q', .. })
-        ));
+        let Class::Quotient(known) = graph.class(a) else {
+            panic!("the class is quotiented");
+        };
+        assert_eq!(graph.known(*known).value, 'q');
     }
 }
