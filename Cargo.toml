@@ -6,8 +6,6 @@ members = [
     "tests/acvus-interpreter-test",
     "crates/acvus-ast",
     "crates/acvus-mir",
-    "docs/rfc_compiler/acvus-typeck-model",
-    "docs/rfc_compiler/acvus-typeck-model-next",
     "crates/acvus-cli",
     "tests/acvus-mir-test",
     "crates/acvus-ext",
