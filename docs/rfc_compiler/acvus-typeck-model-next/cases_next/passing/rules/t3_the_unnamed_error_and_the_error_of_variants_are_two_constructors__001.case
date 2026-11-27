@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t3_the_unnamed_error_and_the_error_of_variants_are_two_constructors [#1]
-
-enum E1 { A }
-extern fn g1() -> Result<u8, E1>;
-extern fn g2() -> Result<u8, u16>;
-fn f() -> Result<u8, _> { g1()?; g2()?; Ok(1) }
-
-assert refused HeadConflict;

@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t1_schemes_join_to_the_union_of_their_closures [#0]
-
-context c: bool;
-let f = if @c { |x| x } else { |y| 1u8 };
-let a = f(2u8);
-
-assert accepted;
-assert scheme(f);
-assert typeof(a) == u8;

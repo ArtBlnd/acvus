@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t1_records_join_to_the_union_of_their_fields [#0]
-
-context c: bool;
-let r = if @c { #{a: 1u8} } else { #{a: 2u8, b: true} };
-let s = match @c { _ => #{x: 1u8}, _ => #{y: 2u16} };
-
-assert accepted;
-assert typeof(r) == {a: u8, b: bool};
-assert typeof(s) == {x: u8, y: u16};

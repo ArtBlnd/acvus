@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: r1_a_rigid_type_deep_in_an_argument_is_an_ordinary_mismatch [#1]
-// Observed model-next diff: 6:1: expected refusal `UnsatisfiedRequirement`, got [Refusal { kind: Unassignable, site: OriginId(2), causes: {OriginId(1), OriginId(2)}, detail: "no declared conversion from `&T` to `&u8` (B2, B8-2)" }]
-// Observed model-next diff: 6:1: refusal kinds {Unassignable} != expected {UnsatisfiedRequirement}
-
-extern fn g(&u8);
-fn f<T>(x: &T) { g(x) }
-
-assert refused UnsatisfiedRequirement;

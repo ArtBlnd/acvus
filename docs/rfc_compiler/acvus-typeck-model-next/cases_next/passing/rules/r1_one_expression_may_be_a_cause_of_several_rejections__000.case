@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: r1_one_expression_may_be_a_cause_of_several_rejections [#0]
-
-extern fn want(u8);
-extern fn wantb(bool);
-let a = 1u16;
-want(a);
-wantb(a);
-
-assert refused Unassignable;

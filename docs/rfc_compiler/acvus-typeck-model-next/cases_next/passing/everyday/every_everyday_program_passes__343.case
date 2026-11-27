@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#343]
-
-extern fn inc(&mut u8);
-let mut r = #{a: #{b: 1}};
-inc(&mut r.a.b);
-
-assert accepted;
-assert typeof(r) == {a: {b: u8}};

@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_12_a_reference_to_itself_is_rejected_by_the_occurs_check [#0]
-
-let x;
-x = &x;
-x.f;
-
-assert refused OccursCycle;

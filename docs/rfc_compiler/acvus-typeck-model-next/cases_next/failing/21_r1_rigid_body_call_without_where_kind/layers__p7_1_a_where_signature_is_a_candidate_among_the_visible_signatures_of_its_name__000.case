@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: p7_1_a_where_signature_is_a_candidate_among_the_visible_signatures_of_its_name [#0]
-// Observed model-next diff: 7:1: expected refusal `UnsatisfiedRequirement`, got [Refusal { kind: AmbiguousAlternative, site: OriginId(3), causes: {OriginId(0), OriginId(2), OriginId(3), OriginId(4)}, detail: "multiple candidate signatures tie or disagree across arguments (B7-3)" }]
-// Observed model-next diff: 7:1: refusal kinds {AmbiguousAlternative} != expected {UnsatisfiedRequirement}
-//@ check_orders: 8
-
-extern fn show<U>(&U) -> String;
-fn f<T>(x: T) -> String where show(&T) -> String { show(&x) }
-
-assert refused UnsatisfiedRequirement;

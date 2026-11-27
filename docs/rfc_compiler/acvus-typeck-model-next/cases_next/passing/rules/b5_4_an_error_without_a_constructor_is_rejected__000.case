@@ -1,5 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b5_4_an_error_without_a_constructor_is_rejected [#0]
-
-fn f() -> Result<u8, u16> { let v = Ok(1u8)?; Ok(v) }
-
-assert refused AmbiguousAlternative;

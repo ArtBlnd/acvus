@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/settled.rs :: p4_a_closure_that_calls_a_function_of_the_group_records_on_its_shared_vertices [#0]
-// Observed model-next diff: 7:1: `fn_sig(f)` is `<__G0>(__G0) -> u8`, expected `<>(u8) -> u8`
-//@ check_orders: 8
-
-fn f(p: _) -> u8 { let g = |x| f(x); g(1u8) }
-
-assert accepted;
-assert fn_sig(f) == (u8) -> u8;

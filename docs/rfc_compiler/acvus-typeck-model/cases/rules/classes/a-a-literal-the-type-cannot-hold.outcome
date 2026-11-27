@@ -1,8 +1,0 @@
-// What the model gives, written by `BLESS=1`.
-run: every order
-outcome 1
-  refused
-  value 256: none
-  value `@n`: u8
-  refusal conflict: {i16, i32, i64, u16, u32, u64} vs Scalar(Int(U8)) {256} by {`256 ~> @n`, `256: Text`, `256: u8`, `256: {i16, i32, i64, u16, u32, u64}`}
-  I* of a final state: []

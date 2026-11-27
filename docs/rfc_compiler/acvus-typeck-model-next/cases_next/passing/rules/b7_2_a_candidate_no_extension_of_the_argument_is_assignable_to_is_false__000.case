@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b7_2_a_candidate_no_extension_of_the_argument_is_assignable_to_is_false [#0]
-
-extern fn f(u8);
-extern fn f(u16);
-extern fn f(bool);
-f("s");
-
-assert refused AmbiguousAlternative;

@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p5_a_call_within_the_group_shares_and_a_call_from_outside_instantiates [#4]
-// Observed model-next diff: 5:1: `assert accepted` failed; refusals: [Refusal { kind: AmbiguousAlternative, site: OriginId(2), causes: {OriginId(2), OriginId(3)}, detail: "no method candidate `f` accepting 0 arguments (B6)" }]
-// Observed model-next diff: 6:1: `fn_sig(f)` is `<__G0>(__G0) -> __G0`, expected `<>(u8) -> u8`
-
-fn f(x: _) -> _ { 1u8.f(); x }
-
-assert accepted;
-assert fn_sig(f) == (u8) -> u8;

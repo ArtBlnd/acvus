@@ -1,8 +1,0 @@
-// Counterexample #1: `@v.push(1)` on `context v: Vec<u8>` succeeds without deadlock (`B3-1`, `B6`, `S6`, `S8`).
-extern type Vec<T>;
-extern fn Vec::push<T>(v: &mut Vec<T>, x: T);
-context v: Vec<u8>;
-
-@v.push(1);
-
-assert accepted;

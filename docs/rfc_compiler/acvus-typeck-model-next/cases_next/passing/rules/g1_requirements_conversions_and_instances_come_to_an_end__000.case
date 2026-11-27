@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: g1_requirements_conversions_and_instances_come_to_an_end [#0]
-
-extern fn lp<T>(T) where lp2(T);
-extern fn lp2<T>(T) where lp(T);
-lp(1u8);
-
-assert accepted;

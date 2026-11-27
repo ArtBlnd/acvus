@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#149]
-
-extern fn to_f(u8) -> f64;
-extern fn add(f64, f64) -> f64;
-let x = to_f(1) + 0.5;
-
-assert accepted;
-assert typeof(x) == f64;

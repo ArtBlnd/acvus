@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p1_1_a_type_vertex_without_a_head_that_is_called_or_passed_a_scheme_has_the_head_fn [#1]
-
-let ap = |f| (f(1u8), f(true));
-let a = ap(|n| n);
-
-assert refused HeadConflict;

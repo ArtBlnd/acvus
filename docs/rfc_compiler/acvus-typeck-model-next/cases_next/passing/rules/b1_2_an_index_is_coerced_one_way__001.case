@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b1_2_an_index_is_coerced_one_way [#1]
-
-context e: Error{A(u8), B(bool)};
-let w: Error{A(u8)} = @e;
-
-assert refused Unassignable;

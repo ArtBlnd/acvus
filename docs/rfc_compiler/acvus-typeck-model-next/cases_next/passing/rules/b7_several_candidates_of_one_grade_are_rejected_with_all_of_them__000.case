@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b7_several_candidates_of_one_grade_are_rejected_with_all_of_them [#0]
-
-extern fn add(u8, u8) -> u8;
-extern fn add(u16, u16) -> u16;
-let y = add(1, 2);
-
-assert refused AmbiguousAlternative;

@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: s3_3_no_constructor_is_read_once_nothing_is_left_that_may_give_one [#2]
-
-let r;
-let x = r.f;
-
-assert accepted;
-assert typeof(r) == {f: !};
-assert typeof(x) == !;

@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#152]
-
-extern fn swap<A, B>((A, B)) -> (B, A);
-let p = swap((1u8, true));
-let q = swap(p);
-
-assert accepted;
-assert typeof(p) == (bool, u8);
-assert typeof(q) == (u8, bool);

@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: s7_a_cycle_with_a_child_edge_is_rejected_at_its_vertices [#1]
-
-let x;
-x = [x; 2];
-
-assert refused OccursCycle;

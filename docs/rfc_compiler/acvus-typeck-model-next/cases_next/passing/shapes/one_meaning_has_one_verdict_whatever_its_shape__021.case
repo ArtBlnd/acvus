@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#21]
-
-fn f(x: _) -> _ { return (x, x); }
-let r = f(1u8);
-
-assert accepted;
-assert fn_sig(f) == <X1>(X1) -> (X1, X1);
-assert typeof(r) == (u8, u8);

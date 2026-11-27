@@ -1,5 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: a_let_annotation_writes_the_target_whatever_the_pattern [#1]
-
-let (a, b): (u8, bool) = (true, 1u8);
-
-assert refused Unassignable;

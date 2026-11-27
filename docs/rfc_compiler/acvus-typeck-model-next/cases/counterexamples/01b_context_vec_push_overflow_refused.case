@@ -1,8 +1,0 @@
-// Counterexample #1b (boundary): `@v.push(256)` on `context v: Vec<u8>` unites `256` with `T = u8` and refuses `DomainViolation` (`T5`, `S6`, `S9-1`).
-extern type Vec<T>;
-extern fn Vec::push<T>(v: &mut Vec<T>, x: T);
-context v: Vec<u8>;
-
-@v.push('bad: 256);
-
-assert refused DomainViolation causes ['bad];

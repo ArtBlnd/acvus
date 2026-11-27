@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#94]
-
-extern fn spawn(Fn() -> u8) -> u8;
-let k = 3u8;
-let r = spawn(|| k);
-
-assert accepted;
-assert typeof(k) == u8;
-assert typeof(r) == u8;

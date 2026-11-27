@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: def_1_1_each_constructor_of_the_list_is_a_semilattice_of_its_own [#3]
-
-context a: Fn(u8) -> u8;
-context b: Fn(u8, u8) -> u8;
-context c: bool;
-let x = if @c { @a } else { @b };
-
-assert refused HeadConflict;

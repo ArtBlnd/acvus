@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_18_a_write_to_a_captured_vertex_is_seen_by_every_call [#0]
-
-let mut last = None;
-let rem = |x| { last = Some(x); };
-rem(1u8);
-
-assert accepted;
-assert typeof(last) == Option<u8>;
-assert scheme(rem);

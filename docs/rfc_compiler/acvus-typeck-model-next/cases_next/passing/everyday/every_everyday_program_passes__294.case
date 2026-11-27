@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#294]
-
-fn app(n: _) -> _ { |f| |x| n(f) }
-
-assert accepted;
-assert fn_sig(app) == <X1, X2, X3>(Fn(X1) -> X2) -> Fn(X1) -> Fn(X3) -> X2;

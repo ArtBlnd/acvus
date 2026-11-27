@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#95]
-
-let x = None;
-let y: Option<u8> = x;
-
-assert accepted;
-assert typeof(x) == Option<u8>;
-assert typeof(y) == Option<u8>;

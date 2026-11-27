@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p1_2_each_closure_is_instantiated_once_for_a_function_type_above_it [#2]
-
-extern fn ap(Fn(u8) -> u8) -> u8;
-context c: bool;
-let f = if @c { |x| x } else { |y| true };
-let r = ap(f);
-
-assert refused Unassignable;

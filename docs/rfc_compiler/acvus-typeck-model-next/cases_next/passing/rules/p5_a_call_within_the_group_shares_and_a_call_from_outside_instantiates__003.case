@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p5_a_call_within_the_group_shares_and_a_call_from_outside_instantiates [#3]
-
-fn f(x: _) -> _ { f(1u8); x }
-
-assert accepted;
-assert fn_sig(f) == (u8) -> u8;

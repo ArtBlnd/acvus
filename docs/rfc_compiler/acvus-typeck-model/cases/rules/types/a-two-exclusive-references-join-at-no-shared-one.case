@@ -1,7 +1,0 @@
-// Only &A → &B is declared. (&mut, A) and (&mut, B) have no cast going up, so
-// they have no common ancestor. So &mut A and &mut B have no join.
-extern type A;
-extern type B;
-#[cast] extern fn a_b(&A) -> &B;
-
-assert join(&mut A, &mut B) == none;

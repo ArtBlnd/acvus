@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#136]
-
-extern fn lt(u8, u8) -> bool;
-fn max(a: _, b: _) -> _ { if a < b { b } else { a } }
-let m = max(1, 2);
-
-assert accepted;
-assert fn_sig(max) == (u8, u8) -> u8;
-assert typeof(m) == u8;

@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_14_the_error_of_a_single_recursive_try_is_not_determined [#0]
-
-extern fn sub(u8, u8) -> u8;
-fn f(n: u8) -> Result<u8, _> { let v = f(n - 1)?; Ok(v) }
-
-assert refused Deadlock;

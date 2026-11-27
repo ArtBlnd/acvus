@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#8]
-
-let c = |f| |a| f(a);
-let r = c(|a| a)(1u8);
-
-assert accepted;
-assert scheme(c);
-assert typeof(r) == u8;

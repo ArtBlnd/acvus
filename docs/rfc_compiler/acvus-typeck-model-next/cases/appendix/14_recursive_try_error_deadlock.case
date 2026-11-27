@@ -1,9 +1,0 @@
-// Appendix #14: Single recursive `?` with inferred result error deadlocks `Constructor(err)` and `?` (B5, P5, S9-3).
-extern fn sub(a: u8, b: u8) -> u8;
-
-fn f(n: u8) -> Result<u8, _> {
-    let v = f(n - 1)?;
-    Ok(v)
-}
-
-assert refused Deadlock;

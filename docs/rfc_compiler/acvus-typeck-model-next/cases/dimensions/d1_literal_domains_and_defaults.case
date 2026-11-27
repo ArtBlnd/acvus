@@ -1,9 +1,0 @@
-// Dimension 1 (`T5`): Unsuffixed integer literal defaults to `i32`, float literal defaults to `f64`, unconstrained defaults to `!`, and `256` refuses `u8`.
-let i = 42;
-let f = 3.5;
-let u: u8 = 255;
-
-assert accepted;
-assert typeof(i) == i32;
-assert typeof(f) == f64;
-assert typeof(u) == u8;

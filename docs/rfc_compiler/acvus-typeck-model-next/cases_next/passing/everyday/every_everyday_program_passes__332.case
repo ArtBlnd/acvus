@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#332]
-
-extern fn replace<T>(&mut T, T) -> T;
-let mut r = #{n: 1u8};
-let old = replace(&mut r.n, 5);
-
-assert accepted;
-assert typeof(r) == {n: u8};
-assert typeof(old) == u8;

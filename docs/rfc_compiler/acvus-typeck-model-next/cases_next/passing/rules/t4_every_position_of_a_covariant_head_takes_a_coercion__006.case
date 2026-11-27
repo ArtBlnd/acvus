@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t4_every_position_of_a_covariant_head_takes_a_coercion [#6]
-
-context v: {a: &mut u8};
-let x: {a: &u8} = @v;
-
-assert accepted;
-assert typeof(x) == {a: &u8};

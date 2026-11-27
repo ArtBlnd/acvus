@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b5_1_every_named_type_becomes_the_one_variant_of_its_name [#0]
-
-enum N { Bad }
-extern fn g() -> Result<u8, N>;
-fn f() -> Result<u8, _> { let v = g()?; Ok(v) }
-
-assert accepted;
-assert fn_sig(f) == () -> Result<u8, Error{N(N)}>;

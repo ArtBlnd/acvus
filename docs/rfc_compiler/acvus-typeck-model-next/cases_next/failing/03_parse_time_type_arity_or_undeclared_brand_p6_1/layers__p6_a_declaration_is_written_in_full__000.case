@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: p6_a_declaration_is_written_in_full [#0]
-// Observed model-next diff: 6:1: expected refusal `InvalidDeclaration`, got []
-// Observed model-next diff: 6:1: refusal kinds {} != expected {InvalidDeclaration}
-//@ check_orders: 8
-
-enum E { A(_) }
-
-assert refused InvalidDeclaration;

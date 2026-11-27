@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b4_the_result_of_as_takes_the_decision_of_the_operand_and_gives_nothing_back [#2]
-
-let a;
-let b = a as _;
-a = 1u8;
-
-assert accepted;
-assert typeof(a) == u8;
-assert typeof(b) == u8;

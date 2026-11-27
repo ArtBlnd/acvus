@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#317]
-
-extern fn peek() -> Option<u8>;
-let peek = 1u8;
-let y: u8 = peek;
-
-assert accepted;
-assert typeof(peek) == u8;
-assert typeof(y) == u8;

@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p3_a_call_instantiates_every_closure_of_the_decided_callee [#2]
-
-context c: bool;
-let f = if @c { |x| 1u8 } else { |y| true };
-let a = f(true);
-
-assert refused HeadConflict;

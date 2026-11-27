@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#57]
-
-extern fn show<T>(T) -> u8;
-let x = true;
-let r = show(x);
-
-assert accepted;
-assert typeof(x) == bool;
-assert typeof(r) == u8;

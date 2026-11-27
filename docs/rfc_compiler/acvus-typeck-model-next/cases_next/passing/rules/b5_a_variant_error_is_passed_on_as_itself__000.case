@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b5_a_variant_error_is_passed_on_as_itself [#0]
-
-extern fn mk() -> Result<u8, Error{Io(u8)}>;
-fn f() -> Result<bool, _> { mk()?; Ok(true) }
-
-assert accepted;
-assert fn_sig(f) == () -> Result<bool, Error{Io(u8)}>;

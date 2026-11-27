@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b8_2_a_written_parameter_is_matched_coerced_to_or_converted_to [#2]
-
-extern fn want(Option<u8>);
-want(Some(1u16));
-
-assert refused Unassignable;

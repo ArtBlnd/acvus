@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: one_meaning_has_one_verdict_at_any_depth [#41]
-
-fn h(p: _) -> _ { let f = p; f(1u8) }
-let r = h(|x| x);
-
-assert accepted;
-assert fn_sig(h) == <X1>(Fn(u8) -> X1) -> X1;
-assert typeof(r) == u8;

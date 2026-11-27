@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b2_the_paths_are_counted_over_the_coercions_too [#1]
-
-extern type Cb;
-#[conversion] extern fn boxed(Fn(u8) -> u8) -> Cb;
-extern fn run(Cb);
-run(|x, y| x);
-
-assert refused Unassignable;

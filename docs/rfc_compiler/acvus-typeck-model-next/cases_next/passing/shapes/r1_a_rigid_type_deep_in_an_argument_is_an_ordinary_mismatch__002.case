@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: r1_a_rigid_type_deep_in_an_argument_is_an_ordinary_mismatch [#2]
-
-extern type Vec<T>;
-extern fn g(&Vec<u8>);
-fn f<T>(v: &Vec<T>) { g(v) }
-
-assert refused Unassignable;

@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b6_a_method_no_adjustment_reaches_is_rejected_at_the_call [#1]
-
-extern type Vec<T>;
-extern fn len(Vec<u8>) -> u32;
-let n = 1u8.len();
-
-assert refused AmbiguousAlternative;

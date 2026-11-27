@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#54]
-
-extern fn not(bool) -> bool;
-let t = not(true);
-let u = if t { 1u8 } else { 2 };
-
-assert accepted;
-assert typeof(t) == bool;
-assert typeof(u) == u8;

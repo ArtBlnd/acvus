@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p2_a_lambda_never_called_still_solves_what_is_not_generalized [#0]
-
-context c: bool;
-let x = 1u8;
-let f = |y| { x = true; y };
-
-assert refused HeadConflict;

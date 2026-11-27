@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#128]
-
-enum E { Bad }
-extern fn check(u8) -> Result<(), E>;
-fn all(a: u8, b: u8) -> Result<u8, _> { check(a)?; check(b)?; Ok(a) }
-
-assert accepted;
-assert fn_sig(all) == (u8, u8) -> Result<u8, Error{E(E)}>;

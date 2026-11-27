@@ -1,6 +1,0 @@
-// Appendix #12: Self-referential borrow dereference (`let x; x = &x; x.f;`, S7).
-let x;
-x = &x;
-x.f;
-
-assert refused OccursCycle;

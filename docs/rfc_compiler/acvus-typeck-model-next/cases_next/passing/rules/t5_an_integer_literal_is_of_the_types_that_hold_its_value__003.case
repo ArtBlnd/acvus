@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t5_an_integer_literal_is_of_the_types_that_hold_its_value [#3]
-
-let x: f32 = 1.5;
-
-assert accepted;
-assert typeof(x) == f32;

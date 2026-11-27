@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/settled.rs :: p7_3_an_underscore_decided_to_a_type_is_substituted_by_that_type [#0]
-//@ check_orders: 8
-
-fn f0(p: _, q: u8) -> _ { f1(p, q) }
-fn f1<T>(p: T, q: u8) -> _ { f0(p, q) }
-
-assert accepted;
-// next sig (non-surface): f0: f0<X1>('f1::T, u8) -> X1
-assert fn_sig(f1) == <T, X1>(T, u8) -> X1;

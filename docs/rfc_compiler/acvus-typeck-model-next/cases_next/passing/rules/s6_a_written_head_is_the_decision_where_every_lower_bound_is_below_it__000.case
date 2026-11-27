@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: s6_a_written_head_is_the_decision_where_every_lower_bound_is_below_it [#0]
-
-extern type Cell<T>;
-extern fn cell<T>(T) -> Cell<T>;
-context m: &mut u8;
-let c: Cell<&u8> = cell(@m);
-
-assert accepted;
-assert typeof(c) == Cell<&u8>;

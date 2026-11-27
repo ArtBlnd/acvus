@@ -1,5 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p7_1_a_declared_type_parameter_is_a_constructor_of_its_own_in_the_body [#1]
-
-fn f<T, U>(x: T, y: U) -> (U, T) { (y, x) }
-
-assert accepted;

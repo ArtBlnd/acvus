@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: r1_row_6_a_deadlock_is_at_the_vertices_and_calls_of_the_component [#0]
-
-extern fn f(u8) -> u8;
-extern fn f(u16) -> u16;
-let x;
-x = f(x);
-
-assert refused Deadlock;

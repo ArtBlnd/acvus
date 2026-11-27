@@ -1,8 +1,0 @@
-// Appendix #13: Sourceless self method call deadlocks `Constructor(x)` and `x.clone()` (S3, S5, S9-3).
-extern type Foo;
-extern fn Foo::clone(self_ref: &Foo) -> Foo;
-
-let x;
-x = x.clone();
-
-assert refused Deadlock;

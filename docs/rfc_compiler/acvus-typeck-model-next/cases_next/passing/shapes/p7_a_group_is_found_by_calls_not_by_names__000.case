@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: p7_a_group_is_found_by_calls_not_by_names [#0]
-
-fn a(x: _) -> _ { let b = 1u8; b }
-fn b(y: _) -> _ { a(1u8); a(true); y }
-
-assert accepted;
-assert fn_sig(a) == <X1>(X1) -> u8;
-assert fn_sig(b) == <X1>(X1) -> X1;

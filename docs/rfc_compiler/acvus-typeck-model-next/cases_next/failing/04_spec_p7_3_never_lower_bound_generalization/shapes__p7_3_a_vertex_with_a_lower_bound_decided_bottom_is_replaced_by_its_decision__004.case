@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: p7_3_a_vertex_with_a_lower_bound_decided_bottom_is_replaced_by_its_decision [#4]
-// Observed model-next diff: 7:1: `fn_sig(unwrap)` is `<__G0>(Option<__G0>) -> __G0`, expected `<>(Option<!>) -> !`
-
-extern fn panic() -> !;
-fn unwrap(o: Option<_>) -> _ { match o { Some(v) => v, None => panic() } }
-
-assert accepted;
-assert fn_sig(unwrap) == (Option<!>) -> !;

@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t5_the_domains_of_one_vertex_intersect_and_an_empty_intersection_is_rejected [#1]
-
-context c: bool;
-let x = if @c { 300 } else { 1 };
-let y: u16 = x;
-
-assert accepted;
-assert typeof(x) == u16;
-assert typeof(y) == u16;

@@ -1,5 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: r1_row_7_not_assignable_is_at_the_boundary_for_the_two_types [#2]
-
-fn f() -> u8 { return true; }
-
-assert refused Unassignable;

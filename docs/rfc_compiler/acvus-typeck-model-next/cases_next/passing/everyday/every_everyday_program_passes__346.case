@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#346]
-
-extern fn len(&{a: u8, b: bool}) -> u8;
-let n = len(&#{a: 1, b: true});
-
-assert accepted;
-assert typeof(n) == u8;

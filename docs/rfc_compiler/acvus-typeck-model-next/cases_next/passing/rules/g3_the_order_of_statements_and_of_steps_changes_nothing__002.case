@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: g3_the_order_of_statements_and_of_steps_changes_nothing [#2]
-//@ check_orders: 8
-
-let x;
-x = 1u8;
-x = true;
-
-assert refused HeadConflict;

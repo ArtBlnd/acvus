@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p7_1_a_declared_type_parameter_is_a_constructor_of_its_own_in_the_body [#2]
-
-extern type A;
-extern fn show(&A) -> String;
-context a: A;
-fn m<T>(x: &mut T) -> String where show(&T) -> String, own(T) -> u8, put(&mut T) { put(x); show(x) }
-
-assert accepted;

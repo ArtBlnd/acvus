@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: p10_a_requirement_is_checked_of_the_decided_types [#0]
-//@ check_orders: 8
-
-extern fn show(&u8) -> String;
-extern fn show(&i32) -> String;
-extern fn pr<T>(T) where show(&T) -> String;
-pr(1);
-
-assert accepted;

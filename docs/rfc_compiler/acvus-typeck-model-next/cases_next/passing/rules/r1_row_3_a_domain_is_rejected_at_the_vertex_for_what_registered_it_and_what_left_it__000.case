@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: r1_row_3_a_domain_is_rejected_at_the_vertex_for_what_registered_it_and_what_left_it [#0]
-
-context c: bool;
-let x = if @c { 1 } else { 1.5 };
-
-assert refused DomainViolation;

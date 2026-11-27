@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p10_a_requirement_is_checked_as_a_call_at_each_call [#1]
-
-extern type A;
-extern fn show(&A) -> String;
-context a: A;
-extern fn print<T>(T) where show(&T) -> String;
-print(1u8);
-
-assert refused UnsatisfiedRequirement;

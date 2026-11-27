@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: p1_a_lambda_passed_to_a_join_that_is_one_with_a_type_vertex_is_rejected [#0]
-//@ check_orders: 8
-
-fn pick(c: bool, p: _) -> _ { if c { p } else { |x| x } }
-
-assert refused DomainViolation;

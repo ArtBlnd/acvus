@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#277]
-
-extern fn show<T>(T) -> u8;
-let x = true;
-let r = show(x);
-
-assert accepted;
-assert typeof(x) == bool;
-assert typeof(r) == u8;

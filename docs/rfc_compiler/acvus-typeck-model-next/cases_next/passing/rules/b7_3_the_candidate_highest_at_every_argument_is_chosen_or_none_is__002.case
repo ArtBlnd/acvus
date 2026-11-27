@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b7_3_the_candidate_highest_at_every_argument_is_chosen_or_none_is [#2]
-
-extern fn f(u8);
-extern fn f(u16);
-extern fn f(bool);
-f(1);
-
-assert refused AmbiguousAlternative;

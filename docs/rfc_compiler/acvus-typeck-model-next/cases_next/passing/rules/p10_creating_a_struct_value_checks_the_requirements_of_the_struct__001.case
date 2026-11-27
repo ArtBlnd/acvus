@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p10_creating_a_struct_value_checks_the_requirements_of_the_struct [#1]
-
-extern type A;
-extern fn show(&A) -> String;
-context a: A;
-struct Boxed<T> where show(&T) -> String { v: T }
-let c = Boxed { v: 1u8 };
-
-assert refused UnsatisfiedRequirement;

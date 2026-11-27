@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b5_an_anonymous_error_becomes_an_unnamed_error [#0]
-
-extern fn mk() -> Result<u8, u16>;
-let s = |u| { let v = mk()?; Ok(v) };
-let r = s(());
-
-assert accepted;
-assert scheme(s);
-assert typeof(r) == Result<u8, Error<u16>>;

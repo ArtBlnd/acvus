@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#32]
-
-extern fn eq(u8, u8) -> bool;
-extern fn sub(u8, u8) -> u8;
-fn count(n: u8) -> u8 { if n == 0 { 0 } else { count(n - 1) } }
-let r = count(3);
-
-assert accepted;
-assert typeof(r) == u8;

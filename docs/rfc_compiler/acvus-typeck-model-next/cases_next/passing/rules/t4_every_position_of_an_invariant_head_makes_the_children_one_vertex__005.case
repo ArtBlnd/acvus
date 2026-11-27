@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t4_every_position_of_an_invariant_head_makes_the_children_one_vertex [#5]
-
-context v: &mut &u8;
-let x: &mut &u8 = @v;
-
-assert accepted;
-assert typeof(x) == &mut &u8;

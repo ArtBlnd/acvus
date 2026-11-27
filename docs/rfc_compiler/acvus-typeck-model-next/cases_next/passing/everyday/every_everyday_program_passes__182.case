@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#182]
-
-context c: bool;
-fn sign(n: u8) -> u8 { if @c { return 0; } else {}; n }
-let r = sign(3);
-
-assert accepted;
-assert typeof(r) == u8;

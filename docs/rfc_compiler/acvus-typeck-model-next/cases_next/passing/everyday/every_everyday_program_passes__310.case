@@ -1,5 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#310]
-
-fn f(q: &&{n: u8}) -> u8 { q.n }
-
-assert accepted;

@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p9_a_requirement_of_another_form_is_rejected_at_the_declaration [#0]
-
-extern type Vec<T>;
-extern fn f<T>(T) where g(Vec<T>);
-
-assert refused InvalidDeclaration;

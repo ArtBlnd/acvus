@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#213]
-
-context c: bool;
-fn or(a: _, b: _) -> _ { if @c { a } else { b } }
-let r = or(1u8, 2);
-
-assert accepted;
-assert fn_sig(or) == <X1>(X1, X1) -> X1;
-assert typeof(r) == u8;

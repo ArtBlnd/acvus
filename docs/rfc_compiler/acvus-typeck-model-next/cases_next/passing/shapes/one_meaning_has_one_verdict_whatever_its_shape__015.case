@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#15]
-
-extern fn want(u8) -> u8;
-let r = match Some(1) { Some(x) => want(x), None => 0 };
-
-assert accepted;
-assert typeof(r) == u8;

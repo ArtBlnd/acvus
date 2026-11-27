@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: p6_a_declaration_is_written_in_full [#3]
-// Observed model-next diff: (parse/type-resolve): extern type `Vec` expects 1 type arguments (branded=false)
-//@ check_orders: 8
-
-extern type Vec<T>;
-context c: Vec;
-
-assert refused InvalidDeclaration;

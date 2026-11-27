@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b2_each_coercion_of_b1_may_come_once_before_the_conversions [#3]
-// Observed model-next diff: 8:1: `assert accepted` failed; refusals: [Refusal { kind: Unassignable, site: OriginId(5), causes: {OriginId(5), OriginId(6)}, detail: "no declared conversion from `{x: i32, y: bool}` to `T` (B2, B8-2)" }]
-
-extern type T;
-#[conversion] extern fn pt({x: u8}) -> T;
-extern fn want(T);
-want(#{x: 1, y: true});
-
-assert accepted;

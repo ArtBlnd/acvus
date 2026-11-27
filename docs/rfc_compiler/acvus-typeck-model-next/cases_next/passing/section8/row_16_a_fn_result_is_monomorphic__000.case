@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_16_a_fn_result_is_monomorphic [#0]
-
-fn id() -> _ { |x| x }
-
-assert accepted;
-assert fn_sig(id) == <X1>() -> Fn(X1) -> X1;

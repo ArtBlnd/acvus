@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#97]
-
-extern fn print<T>(T) where show(&T) -> String;
-extern fn show(&u8) -> String;
-extern fn show(&bool) -> String;
-print(1u8);
-print(true);
-
-assert accepted;

@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#327]
-
-extern fn swap<T>(&mut T, &mut T);
-let mut r = #{a: 1u8, b: 2u8};
-swap(&mut r.a, &mut r.b);
-
-assert accepted;
-assert typeof(r) == {a: u8, b: u8};

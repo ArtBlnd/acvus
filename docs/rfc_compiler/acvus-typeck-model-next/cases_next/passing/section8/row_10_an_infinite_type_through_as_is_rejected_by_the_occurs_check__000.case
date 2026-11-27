@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_10_an_infinite_type_through_as_is_rejected_by_the_occurs_check [#0]
-
-let mut x;
-x = Some(x as _);
-
-assert refused OccursCycle;

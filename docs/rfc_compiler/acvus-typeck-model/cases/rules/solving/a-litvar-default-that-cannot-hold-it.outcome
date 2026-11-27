@@ -1,9 +1,0 @@
-// What the model gives, written by `BLESS=1`.
-run: every order
-outcome 1
-  refused
-  value 3000000000: none
-  value X: none
-  refusal conflict: {i64, u32, u64} vs Scalar(Int(I32)) {3000000000} by {`3000000000 <= X`, `3000000000: Text`, `3000000000: i32`, `3000000000: {i64, u32, u64}`}
-  refusal conflict: {i64, u32, u64} vs Scalar(Int(I32)) {X} by {`3000000000 <= X`, `X: Text`, `X: i32`, `X: {i64, u32, u64}`}
-  I* of a final state: []

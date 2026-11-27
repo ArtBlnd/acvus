@@ -1,5 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: s6_stage_3_the_default_of_the_domain_is_the_decision [#1]
-
-let x = 3000000000;
-
-assert refused DomainViolation;

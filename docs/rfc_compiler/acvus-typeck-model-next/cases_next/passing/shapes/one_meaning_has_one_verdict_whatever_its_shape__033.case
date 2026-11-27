@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: one_meaning_has_one_verdict_whatever_its_shape [#33]
-
-let f = |x| x;
-let r = match f { g => g(1u8) };
-
-assert accepted;
-assert scheme(f);
-assert typeof(r) == u8;

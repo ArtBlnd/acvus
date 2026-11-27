@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b1_an_enum_value_coerces_to_more_variants_and_a_record_to_fewer_fields [#1]
-
-fn f(r: {a: u8}) {}
-f(#{b: 2});
-
-assert refused Unassignable;

@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: r1_row_1_a_head_conflict_is_at_the_vertex_for_its_written_heads_and_all_its_lower_bounds [#0]
-
-let x;
-x = 1u8;
-x = true;
-x = 2u8;
-
-assert refused HeadConflict;

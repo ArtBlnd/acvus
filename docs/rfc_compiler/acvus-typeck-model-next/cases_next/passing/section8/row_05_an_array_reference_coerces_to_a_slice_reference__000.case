@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_05_an_array_reference_coerces_to_a_slice_reference [#0]
-
-extern fn fill(&mut [u8]);
-let mut a = [0; 4];
-fill(&mut a);
-
-assert accepted;
-assert typeof(a) == [u8; 4];

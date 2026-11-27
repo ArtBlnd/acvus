@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: b6_a_method_call_into_its_own_group_shares_as_the_function_call_does [#0]
-
-struct P { x: u8 }
-extern fn add(u8, u8) -> u8;
-impl P {
-    fn f(&self, n: _) -> u8 { add(n, 1u8); self.f(true) }
-}
-
-assert refused Unassignable;

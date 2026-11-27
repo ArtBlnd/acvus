@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b5_a_named_error_becomes_a_variant_of_error [#0]
-
-enum MyErr { Bad }
-extern fn g() -> Result<u8, MyErr>;
-fn f() -> Result<u8, _> { let v = g()?; Ok(v) }
-
-assert accepted;
-assert fn_sig(f) == () -> Result<u8, Error{MyErr(MyErr)}>;

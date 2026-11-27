@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/settled.rs :: s8_two_arguments_that_share_a_type_parameter_below_mut_do_not_wait_for_each_other [#2]
-//@ check_orders: 8
-
-extern fn swap<T>(&mut T, &mut T);
-let f = |x, y| swap(&mut x, &mut y);
-f(1u8, 2u8);
-
-assert accepted;
-assert scheme(f);

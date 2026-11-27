@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: p7_a_new_type_parameter_is_none_of_the_declared_ones [#0]
-
-fn f<X1>(a: X1, b: _) -> u8 { 1u8 }
-let r = f(1u8, true);
-
-assert accepted;
-assert fn_sig(f) == <X1, X2>(X1, X2) -> u8;
-assert typeof(r) == u8;

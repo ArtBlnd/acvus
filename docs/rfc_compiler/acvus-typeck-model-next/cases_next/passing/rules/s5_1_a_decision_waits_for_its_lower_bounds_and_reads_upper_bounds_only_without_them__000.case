@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: s5_1_a_decision_waits_for_its_lower_bounds_and_reads_upper_bounds_only_without_them [#0]
-
-let x;
-let y = x;
-x = 1u8;
-
-assert accepted;
-assert typeof(x) == u8;
-assert typeof(y) == u8;

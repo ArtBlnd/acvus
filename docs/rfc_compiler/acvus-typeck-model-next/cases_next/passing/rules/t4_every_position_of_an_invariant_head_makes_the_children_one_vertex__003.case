@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: t4_every_position_of_an_invariant_head_makes_the_children_one_vertex [#3]
-
-struct W<T> { v: T }
-context v: W<&mut u8>;
-let x: W<&u8> = @v;
-
-assert refused HeadConflict;

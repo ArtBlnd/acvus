@@ -1,7 +1,0 @@
-// Appendix #11: Infinite type cycle across Stage-2 parameter upper bound (`x = peel(&x)`, S9-1, S7).
-extern fn peel<T>(opt: &Option<T>) -> T;
-
-let x;
-x = peel(&x);
-
-assert refused OccursCycle;

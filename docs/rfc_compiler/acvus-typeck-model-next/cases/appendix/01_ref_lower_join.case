@@ -1,8 +1,0 @@
-// Appendix #1: Reference lower-bound join (`&mut` U `&` = `&`, B3, T1).
-let mut x = 1u8;
-let y = 2u8;
-let c = true;
-let r = if c { &mut x } else { &y };
-
-assert accepted;
-assert typeof(r) == &u8;

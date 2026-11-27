@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#275]
-
-extern fn each(&Fn(u8) -> u8) -> u8;
-let r = each(&{ |x| x });
-
-assert accepted;
-assert typeof(r) == u8;

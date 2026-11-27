@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b2_a_path_may_take_one_conversion_at_two_types [#0]
-
-extern type Box<T>;
-#[conversion] extern fn unbox<T>(Box<T>) -> T;
-extern fn want(u8);
-context b: Box<Box<u8>>;
-want(@b);
-
-assert accepted;

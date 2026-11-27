@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: r1_row_8_an_unmet_requirement_is_at_the_call_and_in_a_body_at_the_call_on_the_rigid_type [#0]
-
-extern type A;
-extern fn show(&A) -> String;
-context a: A;
-extern fn print<T>(T) where show(&T) -> String;
-print(1u8);
-
-assert refused UnsatisfiedRequirement;

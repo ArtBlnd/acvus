@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b3_1_every_place_takes_a_value_as_a_parameter_takes_an_argument [#1]
-
-context k: u8;
-@k = true;
-
-assert refused Unassignable;

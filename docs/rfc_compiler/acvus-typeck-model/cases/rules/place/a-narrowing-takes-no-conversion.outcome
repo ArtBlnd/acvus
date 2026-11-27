@@ -1,9 +1,0 @@
-// What the model gives, written by `BLESS=1`.
-run: every order
-outcome 1
-  refused
-  value 1u16: u16
-  value R: ()
-  decision f: undecided
-  check `f.GeneralizedResult <= R`: Ok(Identity)
-  I* of a final state: []

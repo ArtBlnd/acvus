@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/layers.rs :: p1_a_vertex_made_one_with_a_type_vertex_is_a_callee_as_it_is [#2]
-// Observed model-next diff: 6:1: `assert accepted` failed; refusals: [Refusal { kind: Deadlock, site: OriginId(4), causes: {OriginId(0), OriginId(4)}, detail: "dependency strongly connected component deadlocked (S9-3)" }]
-// Observed model-next diff: 7:1: function `h` has no solved signature
-//@ check_orders: 8
-
-fn h(r: {f: _}) -> _ { let g = r.f; g(1u8) }
-
-assert accepted;
-assert fn_sig(h) == <X1>({f: Fn(u8) -> X1}) -> X1;

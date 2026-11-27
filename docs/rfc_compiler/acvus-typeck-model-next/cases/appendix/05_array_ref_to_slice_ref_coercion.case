@@ -1,8 +1,0 @@
-// Appendix #5: Builtin polymorphic coercion `(&mut [T; 4]) -> &mut [T]` unifies literal `0` with `u8` (B1-1, S8).
-extern fn fill(buf: &mut [u8]);
-
-let mut a = [0; 4];
-fill(&mut a);
-
-assert accepted;
-assert typeof(a) == [u8; 4];

@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b2_1_a_conversion_applies_to_the_root_of_the_argument_of_any_call [#1]
-
-extern type Vec<T>;
-#[conversion] extern fn as_slice<T>(&Vec<T>) -> &[T];
-context v: Vec<u8>;
-let x: (&[u8], u8) = (&@v, 1);
-
-assert refused Unassignable;

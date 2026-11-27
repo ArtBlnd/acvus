@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p7_4_a_substituted_function_is_called_by_its_signature_alone [#1]
-
-fn dec(x: _) -> _ { let y: u8 = x; y }
-fn idt(x: _) -> _ { x }
-let a = dec(true);
-
-assert refused Unassignable;

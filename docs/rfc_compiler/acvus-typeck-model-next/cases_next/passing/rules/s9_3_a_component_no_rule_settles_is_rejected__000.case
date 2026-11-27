@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: s9_3_a_component_no_rule_settles_is_rejected [#0]
-
-let x;
-x = x.f;
-
-assert refused Deadlock;

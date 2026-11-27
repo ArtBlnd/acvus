@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b3_the_branches_of_a_match_join_and_its_patterns_take_the_matched_value [#1]
-
-enum E { A(u8), B }
-context e: E;
-let c = match @e { Some(k) => k, _ => 2u8 };
-
-assert refused Unassignable;

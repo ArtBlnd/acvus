@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#350]
-
-extern fn get(&Option<u8>) -> u8;
-let n = get(&Some(1));
-let m = get(&None);
-
-assert accepted;
-assert typeof(n) == u8;
-assert typeof(m) == u8;

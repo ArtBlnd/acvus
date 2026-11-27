@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_04_a_shared_reference_is_not_assignable_to_a_written_field [#0]
-
-struct Holder<T> { r: &mut T }
-impl<T> Holder<T> {
-    fn set(&mut self, x: T) { self.r = &x; }
-}
-
-assert refused Unassignable;

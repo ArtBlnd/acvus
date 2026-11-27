@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: b2_each_coercion_of_b1_may_come_once_before_the_conversions [#2]
-
-#[conversion] extern fn fold(Error{A(u8), B(bool)}) -> u8;
-extern fn want(u8);
-context e: Error{A(u8)};
-want(@e);
-
-assert accepted;

@@ -1,8 +1,0 @@
-// Source: acvus-typeck-next/tests/rules.rs :: p1_3_a_callee_with_the_head_fn_is_called_by_its_one_signature [#1]
-// Observed model-next diff: 6:1: expected refusal `Unassignable`, got [Refusal { kind: HeadConflict, site: OriginId(0), causes: {OriginId(0), OriginId(3), OriginId(5)}, detail: "general lower-bound head `bool` is not `<=` `u8` (S2-2, S6)" }]
-// Observed model-next diff: 6:1: refusal kinds {HeadConflict} != expected {Unassignable}
-
-context g: Fn(u8) -> u16;
-let a = @g(true);
-
-assert refused Unassignable;

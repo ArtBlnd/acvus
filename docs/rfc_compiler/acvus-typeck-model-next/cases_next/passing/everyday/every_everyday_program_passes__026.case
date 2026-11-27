@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#26]
-
-enum E { Bad }
-extern fn parse(&str) -> Result<u8, E>;
-extern fn add(u8, u8) -> u8;
-fn sum(s: &str, t: &str) -> Result<u8, _> { let a = parse(s)?; let b = parse(t)?; Ok(a + b) }
-
-assert accepted;
-assert fn_sig(sum) == (&str, &str) -> Result<u8, Error{E(E)}>;

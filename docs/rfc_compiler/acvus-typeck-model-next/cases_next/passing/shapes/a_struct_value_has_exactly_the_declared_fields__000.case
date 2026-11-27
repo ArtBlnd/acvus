@@ -1,7 +1,0 @@
-// Source: acvus-typeck-next/tests/shapes.rs :: a_struct_value_has_exactly_the_declared_fields [#0]
-
-struct P { x: u8 }
-let p = P { x: 1 };
-
-assert accepted;
-assert typeof(p) == P;

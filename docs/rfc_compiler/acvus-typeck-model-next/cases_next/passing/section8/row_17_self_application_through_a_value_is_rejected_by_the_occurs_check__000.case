@@ -1,6 +1,0 @@
-// Source: acvus-typeck-next/tests/section8.rs :: row_17_self_application_through_a_value_is_rejected_by_the_occurs_check [#0]
-
-let w = |g| g(g);
-w(w);
-
-assert refused OccursCycle;

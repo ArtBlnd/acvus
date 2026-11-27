@@ -1,9 +1,0 @@
-// Source: acvus-typeck-next/tests/everyday.rs :: every_everyday_program_passes [#353]
-
-extern fn eq(u8, u8) -> bool;
-extern fn sub(u8, u8) -> u8;
-fn down(n: u8) -> u8 { let step = |k| down(k - 1); if n == 0 { 0 } else { step(n) } }
-let r = down(3);
-
-assert accepted;
-assert typeof(r) == u8;
