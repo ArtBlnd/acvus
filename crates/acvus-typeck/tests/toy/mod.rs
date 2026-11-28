@@ -93,6 +93,44 @@ pub fn transfer_or(
     }
 }
 
+/// The pairs of `pairs`, which are to be one type each, that the solver is
+/// still to make so; `None` when two classes that have their types are not
+/// one type. Two classes that have their types are one type when their
+/// values are the same and their parts are, pair by pair. A class that is
+/// still to be decided and already holds the type of the other is left out.
+fn still_two(
+    view: &mut View<'_, Open>,
+    mut pairs: Vec<(ClassId, ClassId)>,
+) -> Option<Vec<(ClassId, ClassId)>> {
+    let mut still_two = Vec::new();
+    let mut seen = Vec::new();
+    while let Some((a, b)) = pairs.pop() {
+        let (a, b) = (view.find(a), view.find(b));
+        if a == b || seen.contains(&(a.min(b), a.max(b))) {
+            continue;
+        }
+        seen.push((a.min(b), a.max(b)));
+        match (view.class(a), view.class(b)) {
+            (Class::Quotient(a), Class::Quotient(b)) => {
+                if a == b {
+                    continue;
+                }
+                let (a, b) = (view.known(*a), view.known(*b));
+                if a.value != b.value || a.parts.len() != b.parts.len() {
+                    return None;
+                }
+                pairs.extend(a.parts.iter().copied().zip(b.parts.iter().copied()));
+            }
+            (Class::Set { known, .. }, Class::Quotient(held))
+            | (Class::Quotient(held), Class::Set { known, .. })
+                if known.contains(held) => {}
+            (Class::Set { .. }, _) | (_, Class::Set { .. }) => still_two.push((a, b)),
+        }
+    }
+    still_two.sort();
+    Some(still_two)
+}
+
 /// Whether `class` is still to be decided and nothing gives it a type: it
 /// holds no known type, and nothing is below it but what a literal is before
 /// it is an integer type.
@@ -164,9 +202,12 @@ impl Value for Open {
             .next()
             .map(|known| known.parts.clone())
             .unwrap_or_default();
-        let mut pairs: Vec<(ClassId, ClassId)> = sources
+        let pairs: Vec<(ClassId, ClassId)> = sources
             .flat_map(|known| parts.iter().copied().zip(known.parts.iter().copied()))
             .collect();
+        let Some(mut pairs) = still_two(view, pairs) else {
+            return decided(Ty::Fail, Vec::new());
+        };
 
         if waiting {
             // Once nothing more can be inferred, a class below that nothing

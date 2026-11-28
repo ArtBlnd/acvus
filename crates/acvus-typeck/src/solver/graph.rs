@@ -310,26 +310,89 @@ where
         });
     }
 
-    /// Puts the classes of `lower` below `class`, a part that is still to be
-    /// asked about: its type is at least each of theirs. A class is not put
-    /// below itself.
+    /// `set`, which is still to be decided, comes to hold the known type
+    /// `decided` has, and says whether it did not hold it already. `decided`
+    /// is not changed. A class that was exactly above a set of classes is
+    /// that no more.
     ///
     /// # Panics
-    /// As [`Graph::add_node`] does.
-    pub(crate) fn put_below<W>(&mut self, lower: Vec<ClassId>, class: ClassId, witness: &mut W)
+    /// `set` has its type, or `decided` has none.
+    pub(crate) fn hold<W>(&mut self, set: ClassId, decided: ClassId, witness: &mut W) -> bool
     where
         W: Witness,
     {
-        let root = self.root(class);
+        let root = self.root(set);
+        let Class::Quotient(held) = *self.class(decided) else {
+            panic!("{decided:?} has no type to be held");
+        };
+        let Class::Set { known, .. } = self.class(root) else {
+            panic!("{set:?} has its type and holds no other");
+        };
+        if known.contains(&held) {
+            return false;
+        }
+        let above = self.slots.change(root, witness, |slot| {
+            let Slot::Root {
+                class: Class::Set { known, .. },
+                above,
+                ..
+            } = slot
+            else {
+                unreachable!("the class was just seen to be a set");
+            };
+            known.push(held);
+            above.take()
+        });
+        if let Some(above) = above {
+            self.joins.remove(&above);
+        }
+        true
+    }
+
+    /// The class that is at a place where `part` is and the classes of
+    /// `lower` are below it.
+    ///
+    /// While `part` is still to be asked about, that is `part`, which is
+    /// given the bound. A part that has its type is given none: the class is
+    /// then a new one, which holds that type and is above `lower`. A class
+    /// is not put below itself, and with nothing to put below, the class is
+    /// `part`.
+    ///
+    /// # Panics
+    /// `part` is exactly above a set of classes.
+    pub(crate) fn put_below<W>(
+        &mut self,
+        lower: Vec<ClassId>,
+        part: ClassId,
+        witness: &mut W,
+    ) -> ClassId
+    where
+        W: Witness,
+    {
+        let root = self.root(part);
         let lower_bound: Vec<ClassId> = lower
             .into_iter()
             .filter(|lower| self.root(*lower) != root)
             .collect();
         if lower_bound.is_empty() {
-            return;
+            return part;
         }
         let node = Node { lower_bound };
-        self.add_node(root, node, witness);
+        match *self.class(root) {
+            Class::Set { .. } => {
+                self.add_node(root, node, witness);
+                part
+            }
+            Class::Quotient(held) => {
+                let node = self.nodes.push(node);
+                let class = Class::Set {
+                    set: vec![node],
+                    known: vec![held],
+                    values: Vec::new(),
+                };
+                self.add(class, witness)
+            }
+        }
     }
 
     /// The known type `class` holds, if it holds one: its type, or the first
@@ -623,8 +686,8 @@ mod tests {
         graph.merge(part, same, &mut Told::default());
         let mut told = Told::default();
 
-        graph.put_below(vec![a, same, b], part, &mut told);
-        graph.put_below(vec![part, same], part, &mut told);
+        assert_eq!(graph.put_below(vec![a, same, b], part, &mut told), part);
+        assert_eq!(graph.put_below(vec![part, same], part, &mut told), part);
 
         assert_eq!(below(&graph, part), [a, b]);
         assert_eq!(told.0, [(graph.root(part), true)]);
@@ -642,7 +705,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "has its type and takes no node")]
-    fn a_class_that_has_its_type_takes_no_class_below_it() {
+    fn a_class_that_has_its_type_takes_no_node() {
         let mut graph = Graph::default();
         let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
         let known = graph.add_known(Known {
@@ -651,7 +714,48 @@ mod tests {
         });
         graph.take_quotient(a, known, &mut Told::default());
 
-        graph.put_below(vec![b], a, &mut Told::default());
+        flow(&mut graph, b, a);
+    }
+
+    #[test]
+    fn what_is_put_below_a_part_that_has_its_type_is_below_a_class_that_holds_that_type() {
+        let mut graph = Graph::default();
+        let [part, a] = [1, 2].map(|given| set(&mut graph, Given(given)));
+        let known = graph.add_known(Known {
+            value: 'q',
+            parts: Vec::new(),
+        });
+        graph.take_quotient(part, known, &mut Told::default());
+        let mut told = Told::default();
+
+        assert_eq!(graph.put_below(Vec::new(), part, &mut told), part);
+        let met = graph.put_below(vec![a], part, &mut told);
+
+        assert_ne!(met, part);
+        assert_eq!(given_and_known(&graph, met), (Vec::new(), vec!['q']));
+        assert_eq!(below(&graph, met), [a]);
+        assert!(matches!(graph.class(part), Class::Quotient(_)));
+        assert_eq!(told.0, [(met, true)]);
+    }
+
+    #[test]
+    fn a_set_made_to_hold_the_type_of_a_class_holds_it_once_and_that_class_is_not_changed() {
+        let mut graph = Graph::default();
+        let [a, decided] = [1, 2].map(|given| set(&mut graph, Given(given)));
+        let known = graph.add_known(Known {
+            value: 'q',
+            parts: Vec::new(),
+        });
+        graph.take_quotient(decided, known, &mut Told::default());
+        let mut told = Told::default();
+
+        assert!(graph.hold(a, decided, &mut told));
+        assert!(!graph.hold(a, decided, &mut told));
+
+        assert_eq!(given_and_known(&graph, a), (vec![Given(1)], vec!['q']));
+        assert!(matches!(graph.class(decided), Class::Quotient(_)));
+        assert_ne!(graph.root(a), graph.root(decided));
+        assert_eq!(told.0, [(a, true)]);
     }
 
     #[test]

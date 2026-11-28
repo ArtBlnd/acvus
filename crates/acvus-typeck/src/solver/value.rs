@@ -81,8 +81,10 @@ where
     /// that hold that type, or are above a class that has it, are decided:
     /// their answers may make it one class with others. So `decide` is
     /// given every bound the class will have. A class that is written out
-    /// as a type is asked about like any other, and holds that type until
-    /// it is.
+    /// as a type with a part that is still to be decided is asked about
+    /// like any other, and holds that type until it is. One whose parts all
+    /// have their types has its type from the start, and is never asked
+    /// about.
     ///
     /// # Why a failure is a value and not an `Err`
     ///
@@ -157,8 +159,11 @@ where
     /// type the class holds leaves as they are. The two types a conversion
     /// goes between stay two classes.
     ///
-    /// Both classes of a pair are still to be decided. A class that has its
-    /// type is made one with no class, and the solver panics on such a pair.
+    /// Two classes that are still to be decided are made one class. A class
+    /// that has its type is not changed: a class still to be decided that
+    /// is paired with it comes to hold its type. Two classes that have
+    /// their types are not to be paired. Whether they are one type is for
+    /// the type system to look into, and the solver panics on such a pair.
     Transfer(Vec<(ClassId, ClassId)>),
     /// Nothing can be said of the class from what is known now.
     Unknown,
@@ -171,12 +176,14 @@ pub enum Parts {
     Invariant(Vec<ClassId>),
     /// Each part is above the classes named for it.
     ///
-    /// A class that holds a known type has its parts already and is decided
-    /// to that type: the classes named for a part are put below it, and the
-    /// part is asked about only after that. This is said of such a class
-    /// only once the known types it holds are one type, part for part. The
-    /// rest is about a class that holds none, whose parts are bounded by
-    /// nothing else.
+    /// A class that holds a known type has its parts already: the classes
+    /// named for a part are put below it, and the part is asked about only
+    /// after that. A part that has its type is given no bound: what the
+    /// class has there is then a class of its own, which holds that type and
+    /// is above the classes named. This is said of such a class only once
+    /// the known types it holds are one type, part for part. The rest is
+    /// about a class that holds none, whose parts are bounded by nothing
+    /// else.
     ///
     /// A type that is above several types has, where its part only has to
     /// be above theirs, a part that none of them has: their parts stay what

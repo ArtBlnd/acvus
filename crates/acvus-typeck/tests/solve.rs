@@ -30,7 +30,6 @@ fn two_references_join_at_the_shared_one_and_their_targets_are_one_type() {
 
     assert_eq!(value(&store, r), Some(Ty::Ref));
     assert_eq!(value(&store, part(&store, r)), Some(Ty::U8));
-    assert_eq!(store.find(x), store.find(y));
     assert_eq!(
         value(&store, mut_x),
         Some(Ty::RefMut),
@@ -38,9 +37,10 @@ fn two_references_join_at_the_shared_one_and_their_targets_are_one_type() {
     );
 }
 
-/// The same, with `x: u8` and `y: i32`.
+/// The same, with `x: u8` and `y: i32`: `x` and `y` have their types and are
+/// what they were, and `r` is what is to refer to both as one type.
 #[test]
-fn two_references_to_different_types_fail_at_the_target() {
+fn two_references_to_different_types_fail_the_class_above_them() {
     let mut store = Store::default();
     let x = ty(&mut store, Ty::U8, &[]);
     let y = ty(&mut store, Ty::I32, &[]);
@@ -52,7 +52,9 @@ fn two_references_to_different_types_fail_at_the_target() {
 
     solve(&mut store, &mut ());
 
-    assert_eq!(value(&store, x), Some(Ty::Fail));
+    assert_eq!(value(&store, r), Some(Ty::Fail));
+    assert_eq!(value(&store, x), Some(Ty::U8));
+    assert_eq!(value(&store, y), Some(Ty::I32));
 }
 
 /// `let x = 1;`
@@ -86,7 +88,6 @@ fn the_bottom_type_joins_with_any_type() {
 
 /// `let x1 = 0u8; let x2 = x1; ... let xn = x(n-1);`: each class is asked
 /// when the graph is new, and once more when the class below it is decided.
-/// The `u8` is asked about once.
 #[test]
 fn a_chain_is_solved_by_asking_each_class_twice() {
     let n = 500;
@@ -102,15 +103,13 @@ fn a_chain_is_solved_by_asking_each_class_twice() {
     solve(&mut store, &mut ());
 
     assert_eq!(value(&store, last), Some(Ty::U8));
-    assert!(store.asked() <= 2 * n + 1, "asked {} times", store.asked());
+    assert!(store.asked() <= 2 * n, "asked {} times", store.asked());
 }
 
-/// `let x1 = 1; ... let xn = 1;`: a class is asked no more often for the
-/// classes it has nothing to do with. What a literal is before it is an
-/// integer type is asked about once; the literal is asked when the graph is
-/// new, when that is decided, and when nothing more can be inferred.
+/// `let x1 = 1; ... let xn = 1;`: classes that have nothing to do with each
+/// other are asked once to infer and once to choose.
 #[test]
-fn a_class_is_asked_no_more_often_for_the_classes_it_reads_nothing_of() {
+fn classes_that_read_nothing_of_each_other_are_each_asked_twice() {
     let n = 500;
     let mut store = Store::default();
     let literals: Vec<_> = (0..n).map(|_| literal(&mut store)).collect();
@@ -122,7 +121,7 @@ fn a_class_is_asked_no_more_often_for_the_classes_it_reads_nothing_of() {
             .iter()
             .all(|class| value(&store, *class) == Some(Ty::I32))
     );
-    assert_eq!(store.asked(), 4 * n);
+    assert_eq!(store.asked(), 2 * n);
 }
 
 /// A solved graph that is given one more literal asks about that literal and
@@ -143,7 +142,7 @@ fn solving_again_after_adding_to_a_graph_asks_only_about_what_was_added() {
     solve(&mut store, &mut ());
 
     assert_eq!(value(&store, one), Some(Ty::I32));
-    assert_eq!(store.asked() - before, 4);
+    assert_eq!(store.asked() - before, 2);
 }
 
 /// `let mut a; let mut b; a = b; b = a; a = 0u8;`: each flows into the other,

@@ -2,12 +2,15 @@
 //!
 //! The solver is given a graph: classes, each one type, and the bounds
 //! between them. Every bound the graph is built with is present before
-//! solving begins. Solving merges classes and takes their quotients; the one
-//! thing it adds is a class above classes that are there, where the type a
-//! class is decided to has a part that is only above the parts of the types
-//! below it. Where the class had that part already, those parts are put
-//! below it instead. A class that is a part of a type is asked about only
-//! once the classes that bound it through that type are decided.
+//! solving begins. Solving merges classes and takes their quotients, and a
+//! class that has its type is never changed.
+//!
+//! Where the type a class is decided to has a part that is only above the
+//! parts of the types below it, solving adds a class above them. Where the
+//! class had that part already, those parts are put below it instead; and
+//! where the part it had has its type, they are put below a class that is
+//! added to hold that type. A class that is a part of a type is asked about
+//! only once the classes that bound it through that type are decided.
 //!
 //! What a decided class holds, how the bounds of a class decide it, and
 //! which classes a conversion makes the same are the type system's to say,

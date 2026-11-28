@@ -9,6 +9,7 @@ use acvus_utils::{Interner, QualifiedRef};
 
 const U8: Decided = Decided::Exact(Exact::Scalar(Scalar::U8));
 const I32: Decided = Decided::Exact(Exact::Scalar(Scalar::I32));
+const U16: Decided = Decided::Exact(Exact::Scalar(Scalar::U16));
 const F64: Decided = Decided::Exact(Exact::Scalar(Scalar::F64));
 const STR: Decided = Decided::Exact(Exact::Scalar(Scalar::Str));
 const REF: Decided = Decided::Indexed(Indexed::Ref(Mutability::Shared));
@@ -189,11 +190,13 @@ fn two_references_to_different_types_fail_at_what_the_join_refers_to() {
     assert_eq!(value(&store, y), Some(I32));
 }
 
-/// `let r = if c { &mut x } else { &mut y };`: what a `&mut` refers to is
-/// the same type as what a reference below it refers to, so `x` and `y` are
-/// one type.
+/// `let r = if c { &mut x } else { &mut y };`, for `x: u8` and for `y` a `u8`
+/// and an `i32`: what a `&mut` refers to is the same type as what a `&mut`
+/// below it refers to. `x` and `y` have their types. Where those are one
+/// type, `r` refers to it; where they are not, `r` fails, and `x` and `y`
+/// are what they were.
 #[test]
-fn two_mutable_references_join_when_their_targets_are_one_type() {
+fn two_mutable_references_join_when_what_they_refer_to_is_one_type() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let [same, different] = [U8, I32].map(|other| {
         let x = ty(&mut store, U8, &[]);
@@ -201,28 +204,27 @@ fn two_mutable_references_join_when_their_targets_are_one_type() {
         let mut_x = ty(&mut store, REF_MUT, &[x]);
         let mut_y = ty(&mut store, REF_MUT, &[y]);
         let r = above(&mut store, &[mut_x, mut_y]);
-        (r, x, y)
+        (r, x, y, mut_y)
     });
 
     solve(&mut store, &mut context);
 
-    for (r, x, y) in [same, different] {
-        assert_eq!(value(&store, r), Some(REF_MUT));
-        assert_eq!(parts(&store, r), [store.find(x)]);
-        assert_eq!(store.find(x), store.find(y));
-    }
-    assert_eq!(value(&store, same.1), Some(U8));
-    assert_eq!(
-        error(&store, &context, different.1),
-        Some(TypeError::NotOneType)
-    );
+    let (r, x, y, _) = same;
+    assert_eq!(value(&store, r), Some(REF_MUT));
+    assert_eq!(parts(&store, r), [store.find(x)]);
+    assert_ne!(store.find(x), store.find(y));
+    let (r, x, y, mut_y) = different;
+    assert_eq!(error(&store, &context, r), Some(TypeError::NotOneType));
+    assert_eq!(value(&store, x), Some(U8));
+    assert_eq!(value(&store, y), Some(I32));
+    assert_eq!(value(&store, mut_y), Some(REF_MUT));
 }
 
 /// `let t = if c { v } else { w };`, for `v: Vec<(&mut u8,)>` and for `w` a
 /// `Vec<(&mut u8,)>` and a `Vec<(&u8,)>`: what a `struct` holds is the same
-/// type as what a `struct` below it holds, so the two tuples are one class,
-/// and in a class that is one type every part is one type too, a tuple's as
-/// well.
+/// type as what a `struct` below it holds. The tuples have their types, and
+/// are one type when every part is, all the way in. Where they are not,
+/// `t` fails, and they are what they were.
 #[test]
 fn what_a_struct_holds_is_one_type_with_what_is_below_all_the_way_in() {
     let interner = Interner::new();
@@ -236,22 +238,20 @@ fn what_a_struct_holds_is_one_type_with_what_is_below_all_the_way_in() {
         let [of_a, of_b] = [mut_a, to_b].map(|part| written(&mut store, tuple(1), &[part]));
         let [v, w] = [of_a, of_b].map(|element| ty(&mut store, vec, &[element]));
         let t = above(&mut store, &[v, w]);
-        (t, of_a, of_b, mut_a, to_b)
+        (t, of_a, of_b, to_b)
     });
 
     solve(&mut store, &mut context);
 
-    for (t, of_a, of_b, mut_a, to_b) in [same, different] {
-        assert_eq!(value(&store, t), Some(vec));
-        assert_eq!(parts(&store, t), [store.find(of_a)]);
-        assert_eq!(store.find(of_a), store.find(of_b));
-        assert_eq!(store.find(mut_a), store.find(to_b));
-    }
-    assert_eq!(value(&store, same.3), Some(REF_MUT));
-    assert_eq!(
-        error(&store, &context, different.3),
-        Some(TypeError::NotOneType)
-    );
+    let (t, of_a, of_b, _) = same;
+    assert_eq!(value(&store, t), Some(vec));
+    assert_eq!(parts(&store, t), [store.find(of_a)]);
+    assert_ne!(store.find(of_a), store.find(of_b));
+    let (t, of_a, of_b, to_b) = different;
+    assert_eq!(error(&store, &context, t), Some(TypeError::NotOneType));
+    assert_eq!(value(&store, of_a), Some(tuple(1)));
+    assert_eq!(value(&store, of_b), Some(tuple(1)));
+    assert_eq!(value(&store, to_b), Some(REF));
 }
 
 /// `let t = if c { (&mut x,) } else { (&y,) };`, with the two tuples below
@@ -860,12 +860,13 @@ fn a_class_above_what_is_at_a_place_of_a_type_reads_it_whatever_is_put_below_the
 
 /// `let mut x: u8; let mut y: i32; let r = if c { &mut x } else { &mut y };
 /// let w = x; let v = if d { x } else { "s" };`, with the `&mut y` reaching
-/// `r` through `steps` classes. `x` and `y` are what the two `&mut` refer
-/// to, so they wait for `r` though each was written out as a type, and are
-/// decided once, as one class that fails. `w` and `v` are above that class
-/// and are that failure, however late `r` is decided.
+/// `r` through `steps` classes. `x` and `y` have their types and are not
+/// changed, and neither are the two `&mut`: `r` is what is to refer to both
+/// as one type, and fails. `w` is a `u8`, `v` fails for itself, and the
+/// `&mut x` is handed to an `f(&mut u8)` as it is, however late `r` is
+/// decided.
 #[test]
-fn a_class_written_as_a_type_waits_for_the_class_that_makes_it_one_with_another() {
+fn types_that_are_not_one_type_fail_the_class_that_is_to_refer_to_both_and_stay_what_they_are() {
     for steps in 0..4 {
         let (mut store, mut context) = (Store::default(), Context::default());
         let x = ty(&mut store, U8, &[]);
@@ -877,19 +878,72 @@ fn a_class_written_as_a_type_waits_for_the_class_that_makes_it_one_with_another(
         let w = above(&mut store, &[x]);
         let s = ty(&mut store, STR, &[]);
         let v = above(&mut store, &[x, s]);
+        // `f(&mut x);`, for `f(&mut u8)`.
+        let target = written(&mut store, U8, &[]);
+        let param = written(&mut store, REF_MUT, &[target]);
+        let handed = store.holding(param);
+        flow(&mut store, to_x, handed);
 
         solve(&mut store, &mut context);
 
-        assert_eq!(value(&store, r), Some(REF_MUT), "steps: {steps}");
-        assert_eq!(store.find(x), store.find(y), "steps: {steps}");
         assert_eq!(
-            error(&store, &context, x),
+            error(&store, &context, r),
             Some(TypeError::NotOneType),
             "steps: {steps}",
         );
-        assert_eq!(known(&store, w), known(&store, x), "steps: {steps}");
-        assert_eq!(known(&store, v), known(&store, x), "steps: {steps}");
+        assert_eq!(value(&store, handed), Some(REF_MUT), "steps: {steps}");
+        assert_eq!(value(&store, x), Some(U8), "steps: {steps}");
+        assert_eq!(value(&store, y), Some(I32), "steps: {steps}");
+        assert_eq!(value(&store, to_x), Some(REF_MUT), "steps: {steps}");
+        assert_eq!(value(&store, w), Some(U8), "steps: {steps}");
+        assert_eq!(
+            error(&store, &context, v),
+            Some(TypeError::DifferentConstructors),
+            "steps: {steps}",
+        );
     }
+}
+
+/// `let a = { target: 0u8 }; let b = { target: 0u16 }; let x = if c {
+/// f8(a); a } else { f16(b); b };`, for `f8({ target: u8 })` and `f16({
+/// target: u16 })`: each record is handed to its function as it is, and is
+/// what it was. `x` is a record, and what it has at `target` is above a
+/// `u8` and a `u16`: the failure is there and nowhere else.
+#[test]
+fn what_fails_is_the_part_above_two_types_and_not_the_types_that_were_handed_on() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let interner = Interner::new();
+    let record = Decided::Indexed(Indexed::Object(
+        context.name_set([interner.intern("target")]),
+    ));
+    let [(a, handed_a), (b, handed_b)] = [U8, U16].map(|scalar| {
+        let zero = ty(&mut store, scalar, &[]);
+        let value = ty(&mut store, record, &[zero]);
+        let declared = written(&mut store, scalar, &[]);
+        let param = written(&mut store, record, &[declared]);
+        let handed = store.holding(param);
+        flow(&mut store, value, handed);
+        (value, handed)
+    });
+    let x = above(&mut store, &[a, b]);
+
+    solve(&mut store, &mut context);
+
+    for (class, scalar) in [(a, U8), (b, U16), (handed_a, U8), (handed_b, U16)] {
+        assert_eq!(value(&store, class), Some(record));
+        let [at_target] = parts(&store, class)[..] else {
+            panic!("the record has one field");
+        };
+        assert_eq!(value(&store, at_target), Some(scalar));
+    }
+    assert_eq!(value(&store, x), Some(record));
+    let [at_target] = parts(&store, x)[..] else {
+        panic!("the record has one field");
+    };
+    assert_eq!(
+        error(&store, &context, at_target),
+        Some(TypeError::DifferentConstructors),
+    );
 }
 
 /// `x` above `(&a,)` is made one with a `(&mut b,)`, `steps` classes late,
@@ -922,29 +976,72 @@ fn a_class_above_a_written_class_is_above_what_that_class_is_made_one_with() {
     }
 }
 
-/// `let x: &u8 = &mut a; let y: &mut u8 = &b;`: a class that is written out
-/// as a type is that type when what flows into it is below that type, and
-/// fails when it is not.
+/// `let x: &u8 = &mut a; let y: &mut u8 = &b;`: the type that is written out
+/// has its type and is given no bound. `x` holds that type and has the value
+/// below it: it is that type when the value is below it, and fails when it
+/// is not. The type that was written is what it was either way.
 #[test]
-fn a_class_written_as_a_type_is_that_type_when_what_is_below_it_is_below_that_type() {
+fn a_class_that_holds_a_written_type_is_that_type_when_what_is_below_it_is_below_that_type() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let [mut_below_shared, shared_below_mut] =
         [(REF_MUT, REF), (REF, REF_MUT)].map(|(below, declared)| {
             let a = ty(&mut store, U8, &[]);
             let ref_a = ty(&mut store, below, &[a]);
             let target = ty(&mut store, U8, &[]);
-            let x = ty(&mut store, declared, &[target]);
+            let declared = written(&mut store, declared, &[target]);
+            let x = store.holding(declared);
             flow(&mut store, ref_a, x);
-            x
+            (x, declared)
         });
 
     solve(&mut store, &mut context);
 
-    assert_eq!(value(&store, mut_below_shared), Some(REF));
+    assert_eq!(value(&store, mut_below_shared.0), Some(REF));
+    assert_eq!(value(&store, mut_below_shared.1), Some(REF));
     assert_eq!(
-        error(&store, &context, shared_below_mut),
+        error(&store, &context, shared_below_mut.0),
         Some(TypeError::NotBelowKnown),
     );
+    assert_eq!(value(&store, shared_below_mut.1), Some(REF_MUT));
+}
+
+/// `let x: X = v;`, for `X = &Y`, `Y = &mut Z` and `Z = u8`, and for `v` a
+/// `&&mut b` and a `&&b`. `X`, `Y` and `Z` have their types and nothing is
+/// put below them. `x` holds `X` and has `v` below it; what `v` refers to
+/// meets `Y` in a class of its own, which holds `Y`. A `&` there is not
+/// below `Y`: that class fails, `x` is a `&` to it, and `Y` is what it was.
+#[test]
+fn what_is_below_a_class_that_holds_a_written_type_meets_each_part_in_a_class_of_its_own() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [fits, does_not] = [REF_MUT, REF].map(|inner| {
+        let z = written(&mut store, U8, &[]);
+        let y = written(&mut store, REF_MUT, &[z]);
+        let declared = written(&mut store, REF, &[y]);
+        let b = ty(&mut store, U8, &[]);
+        let to_b = ty(&mut store, inner, &[b]);
+        let v = ty(&mut store, REF, &[to_b]);
+        let x = store.holding(declared);
+        flow(&mut store, v, x);
+        (x, declared, y)
+    });
+
+    solve(&mut store, &mut context);
+
+    for (x, declared, y) in [fits, does_not] {
+        assert_eq!(value(&store, x), Some(REF));
+        assert_eq!(value(&store, declared), Some(REF));
+        assert_eq!(parts(&store, declared), [store.find(y)]);
+        assert_eq!(value(&store, y), Some(REF_MUT));
+    }
+    let [met] = parts(&store, fits.0)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_ne!(met, store.find(fits.2));
+    assert_eq!(known(&store, met), known(&store, fits.2));
+    let [met] = parts(&store, does_not.0)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_eq!(error(&store, &context, met), Some(TypeError::NotBelowKnown),);
 }
 
 /// `let mut x = &mut a; let mut y = &b; let r = if c { &mut x } else { &mut
@@ -1007,14 +1104,16 @@ fn what_the_parts_of_a_type_refer_to_waits_for_the_part_that_is_above_them() {
 }
 
 /// `x` is above `(&mut a,)` and above `(l,)`, where `l` is a `&mut c` that is
-/// known `steps` classes later, and `x` is made one with a written `(&mut
-/// b,)`. The part of `x` is above the three `&mut` and makes `a`, `b` and
-/// `c` one type; until it is decided, each of them waits for it.
+/// known `steps` classes later, and `x` is made one with a `(&mut b,)`, for
+/// `b: u8`. The part of `x` is above the three `&mut` and makes what they
+/// refer to one type: `a` and `c`, which are still to be decided, wait for
+/// it and are the `u8` that `b` is.
 #[test]
-fn what_a_written_part_and_the_parts_below_refer_to_waits_for_the_part_above_them() {
+fn what_the_parts_at_a_place_refer_to_waits_for_the_part_above_them() {
     for steps in 0..6 {
         let (mut store, mut context) = (Store::default(), Context::default());
-        let [a, b, c] = [(); 3].map(|()| ty(&mut store, U8, &[]));
+        let [a, c] = [(); 2].map(|()| store.set(Domain::Any));
+        let b = ty(&mut store, U8, &[]);
         let p = ty(&mut store, REF_MUT, &[a]);
         let mut_c = ty(&mut store, REF_MUT, &[c]);
         let late = through(&mut store, mut_c, steps);
@@ -1029,19 +1128,22 @@ fn what_a_written_part_and_the_parts_below_refer_to_waits_for_the_part_above_the
         solve(&mut store, &mut context);
 
         assert_eq!(value(&store, z), Some(REF_MUT), "steps: {steps}");
-        assert_eq!(store.find(a), store.find(b), "steps: {steps}");
-        assert_eq!(store.find(b), store.find(c), "steps: {steps}");
+        assert_eq!(store.find(a), store.find(c), "steps: {steps}");
         assert_eq!(value(&store, a), Some(U8), "steps: {steps}");
+        assert_eq!(value(&store, b), Some(U8), "steps: {steps}");
+        assert_ne!(store.find(a), store.find(b), "steps: {steps}");
     }
 }
 
-/// `x` above `(&mut a,)` made one with a written `(&mut b,)`: the part of `x`
-/// is above both `&mut`, which stay what they were, and what a `&mut` refers
-/// to is one type with what a `&mut` below it refers to.
+/// `x` above `(&mut a,)` made one with a `(&mut b,)`, for `b: u8`: the part
+/// of `x` is above both `&mut`, which stay what they were, and what a `&mut`
+/// refers to is one type with what a `&mut` below it refers to. `a` is that
+/// type, and `b`, which has its type, is not changed.
 #[test]
-fn what_a_written_mutable_reference_and_one_below_refer_to_is_one_type() {
+fn what_a_mutable_reference_refers_to_is_the_type_that_one_below_it_refers_to() {
     let (mut store, mut context) = (Store::default(), Context::default());
-    let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+    let a = store.set(Domain::Any);
+    let b = ty(&mut store, U8, &[]);
     let p = ty(&mut store, REF_MUT, &[a]);
     let z = ty(&mut store, REF_MUT, &[b]);
     let of_p = ty(&mut store, tuple(1), &[p]);
@@ -1054,7 +1156,8 @@ fn what_a_written_mutable_reference_and_one_below_refer_to_is_one_type() {
     assert_eq!(value(&store, z), Some(REF_MUT));
     assert_eq!(value(&store, p), Some(REF_MUT));
     assert_ne!(store.find(p), store.find(z));
-    assert_eq!(store.find(a), store.find(b));
+    assert_eq!(known(&store, a), known(&store, b));
+    assert_ne!(store.find(a), store.find(b));
 }
 
 /// `let a = &mut x; let b = a; let c = b;`: what `b` refers to is the same
@@ -1251,7 +1354,6 @@ fn a_class_that_something_decides_is_not_made_one_with_the_class_it_is_below() {
 
     solve(&mut store, &mut context);
 
-    assert_eq!(store.find(one_with_a_type), store.find(written));
     assert_ne!(store.find(above_a_class), store.find(r));
     assert_ne!(store.find(one_with_a_type), store.find(s));
     assert_eq!(value(&store, r), None);

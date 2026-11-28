@@ -25,7 +25,9 @@ where
     V: Value,
 {
     /// The class is decided, and its type is this one. It is decided once:
-    /// from then on it is given no bound and is made one with no class.
+    /// from then on it is given no bound and is made one with no class. A
+    /// type that is written out with parts that all have their types is in
+    /// this state from the start.
     Quotient(KnownId),
     /// The type is still to be decided. Deciding the class takes the
     /// quotient of what is here, which leaves one known type in its place.
@@ -37,7 +39,9 @@ where
         /// The nodes that bound the class.
         set: Vec<NodeId>,
         /// The known types the class holds: the one it was written out as,
-        /// and those of the classes merged into it. Merging compares
+        /// those of the classes merged into it, and those of the classes
+        /// that have their types and that it is to be one type with. Merging
+        /// compares
         /// nothing, so these may disagree; whether they do is for
         /// [`Value::decide`](crate::solver::Value::decide) to say.
         known: Vec<KnownId>,

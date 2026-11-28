@@ -1,7 +1,7 @@
 //! Solving a graph: asking the type system about the classes whose answers
 //! can have changed, until it has nothing more to say.
 
-use super::graph::{Decision, Merged};
+use super::graph::Decision;
 use super::{ClassId, Outcome, Stage, Store, Value};
 
 /// Decides every class of `store` that its bounds decide.
@@ -22,11 +22,11 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 /// asked about the same graph, and only then are the answers applied, so no
 /// answer depends on which class was asked first.
 ///
-/// A round of [`Stage::Infer`] merges every pair it is given, and then takes
-/// the quotient of each class that answered with a value, unless a class
-/// that answer read was merged in the same round. A value that names classes
-/// for parts the class had already puts them below those parts. Such rounds
-/// are run until one changes nothing.
+/// A round of [`Stage::Infer`] makes every pair it is given one type, and
+/// then takes the quotient of each class that answered with a value, unless
+/// a class that answer read was changed by that in the same round. A value
+/// that names classes for parts the class had already puts them below those
+/// parts. Such rounds are run until one changes nothing.
 ///
 /// Classes that are below one another by way of lower bounds are then made
 /// one class, and inferring goes on from that. Being below is an order, so
@@ -50,14 +50,18 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 /// result is the same as going through every class that holds bounds in
 /// every round.
 ///
-/// A class changes when it is merged, when its quotient is taken, and when
-/// classes are put below it: fewer than `3n + p` times in all, for `n`
-/// classes in the solved graph and `p` parts of the types that were written
-/// out. There are fewer than `n` merges, each of which changes two classes;
-/// the quotient of a class is taken once; and classes are put below a part
-/// of a written type once, when the class that holds that type is decided.
-/// `n` is bounded by the graph that was built: a class is added only above
-/// a set of classes that were not added.
+/// A class changes when it is merged, when its quotient is taken, when
+/// classes are put below it, and when it comes to hold a type. The first
+/// three happen fewer than `3n + p` times in all, for `n` classes in the
+/// solved graph and `p` parts of the types that classes hold: there are
+/// fewer than `n` merges, each of which changes two classes; the quotient of
+/// a class is taken once; and classes are put below a part once, when the
+/// class that holds its type is decided. A class comes to hold a type once
+/// for each type it is to be one type with.
+///
+/// A class is added above a set of classes that were not added, and, where
+/// classes are put below a part that has its type, to hold that type: once
+/// for each such part of each class that is decided.
 ///
 /// The type system is asked at most twice about a class that is added, and
 /// twice about a class each time a class its answer had read has changed. The worst case, a class that every other class reads and that
@@ -86,18 +90,15 @@ where
     );
 }
 
-/// Merges every pair and returns the classes that were merged, each by the
-/// id that stood for it before, in the order of their ids.
+/// Makes every pair one type and returns the classes that changed, each by
+/// the id that stood for it before, in the order of their ids.
 fn merge_all<V>(store: &mut Store<V>, pairs: Vec<(ClassId, ClassId)>) -> Vec<ClassId>
 where
     V: Value,
 {
     let mut merged = Vec::new();
     for (a, b) in pairs {
-        if let Some(Merged { into, from }) = store.merge(a, b) {
-            merged.push(into);
-            merged.push(from);
-        }
+        merged.extend(store.make_one(a, b));
     }
     merged.sort();
     merged.dedup();
@@ -289,7 +290,9 @@ mod tests {
         for _ in 0..random.below(2 * classes.len()) {
             let a = classes[random.below(classes.len())];
             let b = classes[random.below(classes.len())];
-            toy::flow(&mut store, a, b);
+            if toy::is_set(&store, b) {
+                toy::flow(&mut store, a, b);
+            }
         }
         (store, classes)
     }

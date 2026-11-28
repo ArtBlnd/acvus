@@ -12,17 +12,19 @@ use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value, View};
 
 /// A graph, and what solving keeps beside it.
 ///
-/// A graph is built with [`Store::written`], [`Store::set`] and
-/// [`Store::node`], and is then solved. Solving merges classes and takes
-/// their quotients. It adds the classes that the types it decides have as
-/// parts and the graph did not have, and puts classes below the parts the
-/// graph did have. The quotient of a class is taken once:
-/// a class that has its type is given no bound and is made one with no
-/// other class.
+/// A graph is built with [`Store::written`], [`Store::holding`],
+/// [`Store::set`] and [`Store::node`], and is then solved. Solving merges
+/// classes and takes their quotients. It adds the classes that the types it
+/// decides have as parts and the graph did not have, and puts classes below
+/// the parts the graph did have.
+///
+/// A class that has its type is never changed: it is given no bound, and
+/// it is made one class with no other. What is to be one type with it comes
+/// to hold its type, and what is to be below it is put below a class that
+/// holds its type.
 ///
 /// A graph that has been solved can be built further and solved again, and
-/// is then asked only about what the addition reaches. What is added is not
-/// to make a class that is decided one class with another.
+/// is then asked only about what the addition reaches.
 ///
 /// Two things are kept beside the graph, and both are told of every change
 /// to a class by the graph itself, which changes none without a witness:
@@ -87,11 +89,42 @@ impl<V> Store<V>
 where
     V: Value,
 {
-    /// Adds a class that is written out as a type. It holds that type and
-    /// is still to be asked about, as any class is: a class that has it as
-    /// a hole may make it one class with another before it is.
+    /// Adds a class that is written out as a type.
+    ///
+    /// A type whose parts all have their types is a type with nothing left
+    /// to decide, and the class has it from the start. With a part that is
+    /// still to be decided, the class holds the type and is asked about like
+    /// any other: a class that has it as a hole may make it one class with
+    /// another before it is.
     pub fn written(&mut self, value: V::Decided, parts: Vec<ClassId>) -> ClassId {
+        let decided = parts
+            .iter()
+            .all(|part| matches!(self.graph.class(*part), Class::Quotient(_)));
         let known = self.graph.add_known(Known { value, parts });
+        let class = if decided {
+            Class::Quotient(known)
+        } else {
+            Class::Set {
+                set: Vec::new(),
+                known: vec![known],
+                values: Vec::new(),
+            }
+        };
+        let (graph, mut told) = self.changing();
+        graph.add(class, &mut told)
+    }
+
+    /// Adds a class that holds the type `class` has and is still to be asked
+    /// about: `let x: T = e;` puts `e` below such a class and not below `T`,
+    /// which is given no bound. Whether what is below fits the type is said
+    /// of this class.
+    ///
+    /// # Panics
+    /// `class` does not have its type.
+    pub fn holding(&mut self, class: ClassId) -> ClassId {
+        let Class::Quotient(known) = *self.graph.class(class) else {
+            panic!("{class:?} is still to be decided and has no type to hold");
+        };
         let class = Class::Set {
             set: Vec::new(),
             known: vec![known],
@@ -227,11 +260,38 @@ where
         self.memo.take_held()
     }
 
-    /// Makes the classes of `a` and `b` one class, and says which became
-    /// which, or `None` when they are one already.
-    pub(crate) fn merge(&mut self, a: ClassId, b: ClassId) -> Option<Merged> {
+    /// Makes the classes of `a` and `b` one type, and returns the ids that
+    /// stood for the classes this changed.
+    ///
+    /// Two classes that are still to be decided are made one class. A class
+    /// that has its type is not changed: a class still to be decided that
+    /// is to be one type with it comes to hold that type.
+    ///
+    /// # Panics
+    /// The two are two classes that have their types. Whether those are one
+    /// type is for the type system to see, and nothing here makes them so.
+    pub(crate) fn make_one(&mut self, a: ClassId, b: ClassId) -> Vec<ClassId> {
+        let (a, b) = (self.graph.root(a), self.graph.root(b));
+        if a == b {
+            return Vec::new();
+        }
         let (graph, mut told) = self.changing();
-        graph.merge(a, b, &mut told)
+        let (set, decided) = match (graph.is_root_with_bounds(a), graph.is_root_with_bounds(b)) {
+            (true, true) => {
+                return match graph.merge(a, b, &mut told) {
+                    Some(Merged { into, from }) => vec![into, from],
+                    None => Vec::new(),
+                };
+            }
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            (false, false) => panic!("two classes that have their types are not made one class"),
+        };
+        if graph.hold(set, decided, &mut told) {
+            vec![set]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Makes one class of each group of classes that are below one another
@@ -249,7 +309,7 @@ where
         let merged = !found.groups.is_empty();
         for group in found.groups {
             for pair in group.windows(2) {
-                self.merge(pair[0], pair[1]);
+                self.make_one(pair[0], pair[1]);
             }
         }
         // The classes these merges changed are on no cycle. Were two of them
@@ -262,15 +322,11 @@ where
     /// Takes the quotient of `class`: what it holds is replaced by the
     /// known type it is decided to.
     ///
-    /// Parts that are above the classes named for them are the parts of the
-    /// known type the class holds, if it holds one: it is decided to that
-    /// type, and the classes are put below the parts, which are asked about
-    /// only after this. Otherwise each part is the class exactly above its
-    /// classes, which is added here if the graph does not have it.
-    ///
-    /// # Panics
-    /// A part of the known type the class holds has its type: it was asked
-    /// about before the class it is a part of was.
+    /// Parts that are above the classes named for them are, for a class that
+    /// holds a known type, what is at the places of that type once the
+    /// classes are put below its parts: see [`Graph::put_below`]. Otherwise
+    /// each part is the class exactly above its classes, which is added here
+    /// if the graph does not have it.
     pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) {
         let known = match decision {
             Decision::Existing(known) => known,
@@ -283,17 +339,22 @@ where
                 parts: Parts::Covariant { below, like },
             } => match self.graph.held_known(class) {
                 Some(held) => {
-                    let parts = self.graph.known(held).parts.clone();
+                    let held_parts = self.graph.known(held).parts.clone();
                     assert_eq!(
-                        parts.len(),
+                        held_parts.len(),
                         below.len(),
                         "the type a class holds has the parts of the type it is decided to",
                     );
+                    let mut parts = Vec::with_capacity(held_parts.len());
                     let (graph, mut told) = self.changing();
-                    for (part, below) in parts.into_iter().zip(below) {
-                        graph.put_below(below, part, &mut told);
+                    for (part, below) in held_parts.iter().zip(below) {
+                        parts.push(graph.put_below(below, *part, &mut told));
                     }
-                    held
+                    if parts == held_parts {
+                        held
+                    } else {
+                        self.graph.add_known(Known { value, parts })
+                    }
                 }
                 None => {
                     let parts: Vec<ClassId> = below.iter().map(|below| self.above(below)).collect();

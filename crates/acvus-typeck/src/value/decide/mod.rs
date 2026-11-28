@@ -7,6 +7,8 @@
 mod bounds;
 mod parts;
 
+use std::collections::HashSet;
+
 use parts::Places;
 
 use super::{Context, Decided, Domain, Failure, TypeError};
@@ -122,8 +124,10 @@ impl Value for Domain {
         if parts::is_covariant(value) {
             // The known types the class holds are one type, so what they
             // have at a place is one class.
-            let mut pairs = places.pairs_of_held();
-            pairs.retain(|(a, b)| view.find(*a) != view.find(*b));
+            let pairs = match still_two(view, places.pairs_of_held()) {
+                Ok(pairs) => pairs,
+                Err(error) => return fail(context, error),
+            };
             if !pairs.is_empty() {
                 return Outcome::Transfer(pairs);
             }
@@ -152,8 +156,10 @@ impl Value for Domain {
         // The part of a type whose parts are the same type as the parts
         // below, as what a `&mut` refers to is, is one class with everything
         // at its place: what the class holds and what is below it alike.
-        let mut pairs = places.pairs();
-        pairs.retain(|(a, b)| view.find(*a) != view.find(*b));
+        let pairs = match still_two(view, places.pairs()) {
+            Ok(pairs) => pairs,
+            Err(error) => return fail(context, error),
+        };
         if !pairs.is_empty() {
             return Outcome::Transfer(pairs);
         }
@@ -175,6 +181,49 @@ impl Value for Domain {
             },
         }
     }
+}
+
+/// The pairs of `pairs`, which are to be one type each, that the solver is
+/// still to make so, in the order of their ids.
+///
+/// Two classes that have their types are one type when their values are the
+/// same and their parts are one type, pair by pair: the solver makes
+/// nothing of them, and they are looked into here. A class that is still to
+/// be decided and already holds the type of the other is that type once it
+/// is decided, and is left out.
+///
+/// # Errors
+/// Two classes that have their types are not one type.
+fn still_two(
+    view: &mut View<'_, Domain>,
+    mut pairs: Vec<(ClassId, ClassId)>,
+) -> Result<Vec<(ClassId, ClassId)>, TypeError> {
+    let mut still_two = Vec::new();
+    let mut seen = HashSet::new();
+    while let Some((a, b)) = pairs.pop() {
+        let (a, b) = (view.find(a), view.find(b));
+        if a == b || !seen.insert((a.min(b), a.max(b))) {
+            continue;
+        }
+        match (view.class(a), view.class(b)) {
+            (Class::Quotient(a), Class::Quotient(b)) => {
+                if a == b {
+                    continue;
+                }
+                let (a, b) = (view.known(*a), view.known(*b));
+                if a.value != b.value || a.parts.len() != b.parts.len() {
+                    return Err(TypeError::NotOneType);
+                }
+                pairs.extend(a.parts.iter().copied().zip(b.parts.iter().copied()));
+            }
+            (Class::Set { known, .. }, Class::Quotient(held))
+            | (Class::Quotient(held), Class::Set { known, .. })
+                if known.contains(held) => {}
+            (Class::Set { .. }, _) | (_, Class::Set { .. }) => still_two.push((a, b)),
+        }
+    }
+    still_two.sort();
+    Ok(still_two)
 }
 
 /// Whether `class` is still to be decided and has nothing to be decided
