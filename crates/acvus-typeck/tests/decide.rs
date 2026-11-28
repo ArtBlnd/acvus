@@ -64,7 +64,7 @@ fn make_one(store: &mut Store<Domain>, a: ClassId, b: ClassId) {
 /// The known type `class` holds, if it is decided.
 fn known(store: &Store<Domain>, class: ClassId) -> Option<KnownId> {
     match &store[class] {
-        Class::Quotient(known) | Class::Decided { known, .. } => Some(*known),
+        Class::Quotient(known) => Some(*known),
         Class::Set { .. } => None,
     }
 }
@@ -80,19 +80,6 @@ fn parts(store: &Store<Domain>, class: ClassId) -> Vec<ClassId> {
         .parts
         .iter()
         .map(|part| store.find(*part))
-        .collect()
-}
-
-/// The classes `class` holds as below it, each by the id that stands for
-/// it. A class that is quotiented holds none.
-fn below(store: &Store<Domain>, class: ClassId) -> Vec<ClassId> {
-    let set = match &store[class] {
-        Class::Set { set, .. } | Class::Decided { set, .. } => set.as_slice(),
-        Class::Quotient(_) => &[],
-    };
-    set.iter()
-        .flat_map(|node| &store[*node].lower_bound)
-        .map(|lower| store.find(*lower))
         .collect()
 }
 
@@ -537,68 +524,47 @@ fn a_class_made_one_with_a_type_is_that_type_when_what_is_below_it_is_below_that
 }
 
 /// `let mut x = (&mut a,); let r = if c { &mut x } else { &mut d };`, for
-/// `d: (&u8,)`: `x` is the written tuple, and what the tuple below `x` has is
-/// below what the written tuple has. The `&mut` is below the `&` and is no
-/// part of `x`.
+/// `d: (&u8,)`, and the same for `x = (&a,)` and `d: (&mut u8,)`: `x` and `d`
+/// are one type, and its part is above the part `d` was written with and
+/// above the part of the tuple below `x`. Both stay what they were.
 #[test]
-fn what_is_below_a_class_made_one_with_a_written_type_is_below_that_type_part_for_part() {
-    let (mut store, mut context) = (Store::default(), Context::default());
-    let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
-    let p = ty(&mut store, REF_MUT, &[a]);
-    let z = ty(&mut store, REF, &[b]);
-    let of_p = ty(&mut store, tuple(1), &[p]);
-    let x = above(&mut store, &[of_p]);
-    let d = ty(&mut store, tuple(1), &[z]);
-    let written = known(&store, d);
-    make_one(&mut store, x, d);
+fn the_part_of_a_class_made_one_with_a_written_type_is_above_what_was_written_and_what_is_below() {
+    for (below, written) in [(REF_MUT, REF), (REF, REF_MUT)] {
+        let (mut store, mut context) = (Store::default(), Context::default());
+        let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+        let p = ty(&mut store, below, &[a]);
+        let z = ty(&mut store, written, &[b]);
+        let of_p = ty(&mut store, tuple(1), &[p]);
+        let x = above(&mut store, &[of_p]);
+        let d = ty(&mut store, tuple(1), &[z]);
+        make_one(&mut store, x, d);
 
-    solve(&mut store, &mut context);
+        solve(&mut store, &mut context);
 
-    assert_eq!(store.find(x), store.find(d));
-    assert_eq!(known(&store, x), written);
-    assert_eq!(parts(&store, x), [store.find(z)]);
-    assert_eq!(value(&store, z), Some(REF));
-    assert_eq!(value(&store, p), Some(REF_MUT));
-    assert_ne!(store.find(p), store.find(z));
-    assert_eq!(value(&store, b), Some(U8));
-    assert_ne!(store.find(a), store.find(b));
-}
-
-/// The same, for `x = (&a,)` and `d: (&mut u8,)`: the `&` is not below the
-/// `&mut`, which fails with the `&` as what was below it.
-#[test]
-fn a_written_part_that_is_not_above_what_is_put_below_it_fails() {
-    let (mut store, mut context) = (Store::default(), Context::default());
-    let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
-    let p = ty(&mut store, REF, &[a]);
-    let z = ty(&mut store, REF_MUT, &[b]);
-    let of_p = ty(&mut store, tuple(1), &[p]);
-    let x = above(&mut store, &[of_p]);
-    let d = ty(&mut store, tuple(1), &[z]);
-    make_one(&mut store, x, d);
-
-    solve(&mut store, &mut context);
-
-    assert_eq!(value(&store, x), Some(tuple(1)));
-    assert_eq!(error(&store, &context, z), Some(TypeError::NotBelowKnown));
-    let Some(Decided::Failed(failure)) = value(&store, z) else {
-        panic!("the part failed");
-    };
-    let named: Vec<ClassId> = context
-        .failure(failure)
-        .nodes()
-        .iter()
-        .flat_map(|node| store[*node].lower_bound.iter().copied())
-        .collect();
-    assert_eq!(named, [p]);
-    assert_eq!(value(&store, p), Some(REF));
+        assert_eq!(store.find(x), store.find(d));
+        assert_eq!(value(&store, x), Some(tuple(1)));
+        let [part] = parts(&store, x)[..] else {
+            panic!("the tuple has one part");
+        };
+        assert_eq!(value(&store, part), Some(REF), "{written:?} written");
+        assert_ne!(part, store.find(p));
+        assert_ne!(part, store.find(z));
+        assert_eq!(value(&store, p), Some(below));
+        assert_eq!(value(&store, z), Some(written));
+        let [target] = parts(&store, part)[..] else {
+            panic!("a reference has one part");
+        };
+        assert_eq!(value(&store, target), Some(U8));
+        assert_ne!(store.find(a), store.find(b));
+    }
 }
 
 /// `x.y.z = 0u8`, written as `x` above `{ y: { z: u8 } }`, and `x` made one
-/// with a written `{ y: { z: u8, w: str } }`: the record of one field is
-/// below the written record of two and stays what it was.
+/// with a written `{ y: { z: u8, w: str } }`: what `x` has at `y` is above
+/// the record of one field and the written record of two, which stay what
+/// they were.
 #[test]
-fn a_record_below_a_written_record_of_more_fields_is_below_it_field_for_field() {
+fn the_part_of_a_class_made_one_with_a_written_record_has_the_fields_written_and_below() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let interner = Interner::new();
     let [y, z, w] = ["y", "z", "w"].map(|name| interner.intern(name));
@@ -625,24 +591,76 @@ fn a_record_below_a_written_record_of_more_fields_is_below_it_field_for_field() 
 
     solve(&mut store, &mut context);
 
-    assert_eq!(parts(&store, x), [store.find(inner_written)]);
-    assert_eq!(
-        value(&store, inner_written),
-        Some(Decided::Indexed(Indexed::Object(z_and_w))),
-    );
-    assert_ne!(store.find(inner_below), store.find(inner_written));
+    let two = Some(Decided::Indexed(Indexed::Object(z_and_w)));
+    let [part] = parts(&store, x)[..] else {
+        panic!("the record has one field");
+    };
+    assert_eq!(value(&store, part), two);
+    assert_ne!(part, store.find(inner_written));
+    assert_ne!(part, store.find(inner_below));
+    let types: Vec<Option<Decided>> = parts(&store, part)
+        .iter()
+        .map(|field| value(&store, *field))
+        .collect();
+    let written: Vec<Option<Decided>> = fields.iter().map(|field| value(&store, *field)).collect();
+    assert_eq!(types, written);
+    assert_eq!(value(&store, inner_written), two);
+    assert_eq!(parts(&store, inner_written), fields);
     assert_eq!(value(&store, inner_below), Some(only_z));
     assert_eq!(parts(&store, inner_below), [store.find(assigned)]);
     assert_ne!(store.find(assigned), store.find(written_z));
-    assert_eq!(value(&store, written_z), Some(U8));
-    assert_eq!(value(&store, written_w), Some(STR));
+}
+
+/// `x.z = 0u8`, written as `x` above `{ z: u8 }`, and `x` made one with a
+/// written `{ z: u8, w: str }`: nothing is below what `x` has at `w`, which
+/// is the class that was written there, and what it has at `z` is above
+/// what was assigned and what was written.
+#[test]
+fn a_part_of_a_class_made_one_with_a_written_type_with_nothing_else_below_it_is_what_was_written() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let interner = Interner::new();
+    let [z, w] = ["z", "w"].map(|name| interner.intern(name));
+    let only_z = Decided::Indexed(Indexed::Object(context.name_set([z])));
+    let z_and_w = context.name_set([z, w]);
+    let [assigned, written_z] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+    let written_w = ty(&mut store, STR, &[]);
+    let below = ty(&mut store, only_z, &[assigned]);
+    let x = above(&mut store, &[below]);
+    let fields: Vec<ClassId> = context
+        .names(z_and_w)
+        .iter()
+        .map(|name| if *name == z { written_z } else { written_w })
+        .collect();
+    let d = ty(
+        &mut store,
+        Decided::Indexed(Indexed::Object(z_and_w)),
+        &fields,
+    );
+    make_one(&mut store, x, d);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(
+        value(&store, x),
+        Some(Decided::Indexed(Indexed::Object(z_and_w)))
+    );
+    for (name, field) in context.names(z_and_w).iter().zip(parts(&store, x)) {
+        if *name == z {
+            assert_eq!(value(&store, field), Some(U8));
+            assert_ne!(field, store.find(written_z));
+            assert_ne!(field, store.find(assigned));
+        } else {
+            assert_eq!(field, store.find(written_w));
+        }
+    }
 }
 
 /// `let mut x = if c { (&mut a,) } else { (&b,) };`, and `x` made one with a
-/// written `(_,)`: the part that was left out is decided from what the
-/// tuples below `x` have there.
+/// written `(_,)`: nothing decides the part that was left out, so it is the
+/// type of the part of `x`, which is above it and above what the tuples
+/// below `x` have there.
 #[test]
-fn a_written_part_that_is_still_to_be_decided_is_decided_from_what_is_put_below_it() {
+fn a_written_part_that_nothing_decides_is_the_part_above_it() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
     let p = ty(&mut store, REF_MUT, &[a]);
@@ -663,70 +681,6 @@ fn a_written_part_that_is_still_to_be_decided_is_decided_from_what_is_put_below_
     };
     assert_eq!(value(&store, target), Some(U8));
     assert_eq!(value(&store, p), Some(REF_MUT));
-}
-
-/// `p` is above the written `&b` and, late, above another reference; `x`
-/// above `(p,)` is made one with the written `(&b,)`, which puts `p` below
-/// the `&b` while `p` is still to be decided. The `&b` has its type whatever
-/// is below it, so `p` does not wait for it.
-#[test]
-fn a_class_above_a_written_part_and_put_below_it_is_decided() {
-    let (mut store, mut context) = (Store::default(), Context::default());
-    let [b, other] = [(); 2].map(|()| ty(&mut store, U8, &[]));
-    let z = ty(&mut store, REF, &[b]);
-    let mut_other = ty(&mut store, REF_MUT, &[other]);
-    let late = above(&mut store, &[mut_other]);
-    let late = above(&mut store, &[late]);
-    let late = above(&mut store, &[late]);
-    let p = above(&mut store, &[z, late]);
-    let of_p = ty(&mut store, tuple(1), &[p]);
-    let x = above(&mut store, &[of_p]);
-    let d = ty(&mut store, tuple(1), &[z]);
-    make_one(&mut store, x, d);
-
-    solve(&mut store, &mut context);
-
-    assert_eq!(value(&store, p), Some(REF));
-    assert_eq!(value(&store, z), Some(REF));
-    assert_ne!(store.find(p), store.find(z));
-    assert_eq!(parts(&store, x), [store.find(z)]);
-}
-
-/// A written `&b` holds a class that was put below it and is never decided:
-/// a class above that class is not looked at. `w`, above the `&b` and, late,
-/// above a `&mut`, is asked once the `&b` holds it, and reads the type the
-/// `&b` has all the same.
-#[test]
-fn a_class_above_a_decided_class_reads_its_type_whatever_that_class_holds() {
-    let (mut store, mut context) = (Store::default(), Context::default());
-    let [b, other, another, param] = [(); 4].map(|()| ty(&mut store, U8, &[]));
-    let z = ty(&mut store, REF, &[b]);
-    let mut_other = ty(&mut store, REF_MUT, &[other]);
-    let held_up = store.set(Domain::Any);
-    store.node(
-        held_up,
-        Node {
-            lower_bound: vec![mut_other],
-            upper_bound: vec![param],
-        },
-    );
-    let of_it = ty(&mut store, tuple(1), &[held_up]);
-    let x = above(&mut store, &[of_it]);
-    let d = ty(&mut store, tuple(1), &[z]);
-    make_one(&mut store, x, d);
-    let mut_another = ty(&mut store, REF_MUT, &[another]);
-    let late = above(&mut store, &[mut_another]);
-    let late = above(&mut store, &[late]);
-    let late = above(&mut store, &[late]);
-    let late = above(&mut store, &[late]);
-    let w = above(&mut store, &[z, late]);
-
-    solve(&mut store, &mut context);
-
-    assert_eq!(value(&store, held_up), None);
-    assert_eq!(below(&store, z), [store.find(held_up)]);
-    assert_eq!(value(&store, z), Some(REF));
-    assert_eq!(value(&store, w), Some(REF));
 }
 
 /// `let mut a; let mut b; a = b; b = a; b = 0u8;`, and three classes in a
@@ -786,10 +740,10 @@ fn classes_that_a_merge_puts_below_one_another_are_one_type() {
 }
 
 /// `let mut x = (&a,); let r = if c { &mut x } else { &mut (e,) };`, where
-/// `e` is a `&mut b` that reaches the tuple through `steps` classes. The part
-/// `h` of the written tuple is above `e`, and the `&a` is put below it once
-/// `x` and the tuple are one type. `h` waits for that: it is the `&` above
-/// both however early `e` is known, and so is a class above `h`.
+/// `e` is a `&mut b` that reaches the tuple through `steps` classes. `x` and
+/// the tuple are one type, whose part is above the part `h` the tuple was
+/// written with and above the `&a`: it is a `&` however early `e` is known.
+/// `h` is above `e` alone, and is a `&mut`.
 #[test]
 fn a_part_is_decided_from_all_that_is_below_it_whenever_each_comes_to_be_there() {
     for steps in 0..5 {
@@ -803,13 +757,40 @@ fn a_part_is_decided_from_all_that_is_below_it_whenever_each_comes_to_be_there()
         let h = above(&mut store, &[e]);
         let d = ty(&mut store, tuple(1), &[h]);
         make_one(&mut store, x, d);
-        let w = above(&mut store, &[h]);
 
         solve(&mut store, &mut context);
 
-        assert_eq!(parts(&store, x), [store.find(h)], "steps: {steps}");
-        assert_eq!(value(&store, h), Some(REF), "steps: {steps}");
-        assert_eq!(value(&store, w), Some(REF), "steps: {steps}");
+        let [part] = parts(&store, x)[..] else {
+            panic!("the tuple has one part");
+        };
+        assert_eq!(value(&store, part), Some(REF), "steps: {steps}");
+        assert_eq!(value(&store, h), Some(REF_MUT), "steps: {steps}");
+    }
+}
+
+/// `x` above `(&a,)` is made one with a written `(&mut b,)`, and `w` is above
+/// the written `&mut b` and above a `&mut c` that reaches it through `steps`
+/// classes. The `&` is below the part of `x` and not below the `&mut b`,
+/// which is a `&mut` whenever `w` is asked about.
+#[test]
+fn a_class_above_a_written_part_is_above_the_type_that_was_written_whenever_it_is_asked_about() {
+    for steps in 0..6 {
+        let (mut store, mut context) = (Store::default(), Context::default());
+        let [a, b, c] = [(); 3].map(|()| ty(&mut store, U8, &[]));
+        let p = ty(&mut store, REF, &[a]);
+        let z = ty(&mut store, REF_MUT, &[b]);
+        let of_p = ty(&mut store, tuple(1), &[p]);
+        let x = above(&mut store, &[of_p]);
+        let d = ty(&mut store, tuple(1), &[z]);
+        make_one(&mut store, x, d);
+        let mut_c = ty(&mut store, REF_MUT, &[c]);
+        let late = through(&mut store, mut_c, steps);
+        let w = above(&mut store, &[z, late]);
+
+        solve(&mut store, &mut context);
+
+        assert_eq!(value(&store, z), Some(REF_MUT), "steps: {steps}");
+        assert_eq!(value(&store, w), Some(REF_MUT), "steps: {steps}");
     }
 }
 
@@ -874,10 +855,10 @@ fn what_the_parts_of_a_type_refer_to_waits_for_the_part_that_is_above_them() {
 
 /// `x` is above `(&mut a,)` and above `(l,)`, where `l` is a `&mut c` that is
 /// known `steps` classes later, and `x` is made one with a written `(&mut
-/// b,)`. The written `&mut b` is asked once both are below it, and makes
-/// `a`, `b` and `c` one type; until then `a` waits for it.
+/// b,)`. The part of `x` is above the three `&mut` and makes `a`, `b` and
+/// `c` one type; until it is decided, each of them waits for it.
 #[test]
-fn what_is_put_below_a_written_part_waits_with_its_own_parts_for_that_part() {
+fn what_a_written_part_and_the_parts_below_refer_to_waits_for_the_part_above_them() {
     for steps in 0..6 {
         let (mut store, mut context) = (Store::default(), Context::default());
         let [a, b, c] = [(); 3].map(|()| ty(&mut store, U8, &[]));
@@ -901,11 +882,11 @@ fn what_is_put_below_a_written_part_waits_with_its_own_parts_for_that_part() {
     }
 }
 
-/// `x` above `(&mut a,)` made one with a written `(&mut b,)`: the `&mut a` is
-/// put below the written `&mut b`, which keeps its type, and what a `&mut`
-/// refers to is one type with what a `&mut` below it refers to.
+/// `x` above `(&mut a,)` made one with a written `(&mut b,)`: the part of `x`
+/// is above both `&mut`, which stay what they were, and what a `&mut` refers
+/// to is one type with what a `&mut` below it refers to.
 #[test]
-fn what_a_mutable_reference_put_below_a_written_one_refers_to_is_one_type_with_its_target() {
+fn what_a_written_mutable_reference_and_one_below_refer_to_is_one_type() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
     let p = ty(&mut store, REF_MUT, &[a]);

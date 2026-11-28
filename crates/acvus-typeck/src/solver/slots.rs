@@ -48,12 +48,12 @@ where
     V: Value,
 {
     /// Whether the id is the representative of a class that holds bounds: a
-    /// set, or a class that has been given bounds since it was decided.
+    /// set.
     pub(crate) fn holds_bounds(&self) -> bool {
         matches!(
             self,
             Slot::Root {
-                class: Class::Set { .. } | Class::Decided { .. },
+                class: Class::Set { .. },
                 ..
             }
         )

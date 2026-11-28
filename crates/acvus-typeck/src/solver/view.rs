@@ -66,23 +66,27 @@ where
 
     /// The holes of `class`, each by its representative: the parts of the
     /// types it holds and of the types of the classes below it, and the
-    /// parts of a hole that is a type with nothing below it. They are what
-    /// the class, when it is decided, puts classes below and makes one class
-    /// with others. A class that holds no bound has none.
+    /// parts of a hole that is a type with nothing below it. Deciding the
+    /// class may make each one class with others: by its own answer, or by
+    /// the answer of a part that is added above holes. A class that holds
+    /// no bound has none.
     ///
     /// Each hole leads to the class whose type it was found a part of:
     /// `class`, a class below it, or another hole.
     pub(crate) fn holes(&mut self, class: ClassId) -> HashMap<ClassId, ClassId> {
-        let (nodes, held): (&[NodeId], &[KnownId]) = match self.class(class) {
-            Class::Set { set, known, .. } => (set, known),
-            Class::Decided { known, set } => (set, std::slice::from_ref(known)),
-            Class::Quotient(_) => return HashMap::new(),
+        let Class::Set {
+            set: nodes,
+            known: held,
+            ..
+        } = self.class(class)
+        else {
+            return HashMap::new();
         };
         let whole = self.find(class);
         let mut types: Vec<(ClassId, KnownId)> = held.iter().map(|known| (whole, *known)).collect();
         for node in nodes {
             for lower in &self.node(*node).lower_bound {
-                if let Class::Quotient(known) | Class::Decided { known, .. } = self.class(*lower) {
+                if let Class::Quotient(known) = self.class(*lower) {
                     types.push((self.find(*lower), *known));
                 }
             }

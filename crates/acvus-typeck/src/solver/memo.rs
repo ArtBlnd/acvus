@@ -394,7 +394,7 @@ mod tests {
         let (mut memo, ids) = memo(1);
         let [a] = ids[..] else { unreachable!() };
 
-        // `a` is quotiented and then given a bound, before it is asked.
+        // `a` is quotiented and then merged, before it is asked.
         memo.changed(a, false);
         memo.changed(a, true);
 

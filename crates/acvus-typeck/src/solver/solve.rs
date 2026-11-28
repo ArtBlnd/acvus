@@ -9,10 +9,9 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 /// # Which classes are asked about
 ///
 /// A class waits for each class that holds bounds and has it as a hole: a
-/// part of a type that class holds, or that a class below it has. That
-/// class, when it is decided, puts classes below the part and makes it one
-/// class with others. A class is asked about once it waits for none, and so
-/// with every bound it will have.
+/// part of a type that class holds, or that a class below it has. Deciding
+/// that class may make the part one class with others. A class is asked
+/// about once it waits for none, and so with every bound it will have.
 ///
 /// Classes that wait for one another are not asked about, and stay as they
 /// are.
@@ -25,9 +24,8 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 ///
 /// A round of [`Stage::Infer`] merges every pair it is given, and then takes
 /// the quotient of each class that answered with a value, unless a class
-/// that answer read was merged in the same round. A value that names classes
-/// for parts the class had already puts them below those parts. Such rounds
-/// are run until one changes nothing.
+/// that answer read was merged in the same round. Such rounds are run until
+/// one changes nothing.
 ///
 /// Classes that are below one another by way of lower bounds are then made
 /// one class, and inferring goes on from that. Being below is an order, so
@@ -51,12 +49,12 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 /// result is the same as going through every class that holds bounds in
 /// every round.
 ///
-/// A class changes when it is merged, when its quotient is taken, and when
-/// it is given a bound: fewer than `3n + 2b` times in all, for `n` classes
-/// in the solved graph and `b` classes put below parts. Both are bounded by
-/// the graph that was built: a class is added only above a set of classes
-/// that were not added, and classes are put below parts only when a class
-/// that holds them is decided.
+/// A class changes when it is merged and when its quotient is taken: fewer
+/// than `4n` times in all, for `n` classes in the solved graph. There are
+/// fewer than `n` merges, each of which changes two classes, and a quotient
+/// is taken at most once for each time a class comes to hold bounds: when
+/// it is added, and when it is merged. `n` is bounded by the graph that was
+/// built: a class is added only above a set of classes that were not added.
 ///
 /// The type system is asked at most twice for each time a class comes to
 /// hold bounds, and twice for each class whose answer had read a class that
@@ -316,7 +314,7 @@ mod tests {
             .iter()
             .map(|class| {
                 let known = match &store[*class] {
-                    Class::Quotient(known) | Class::Decided { known, .. } => Some((
+                    Class::Quotient(known) => Some((
                         store[*known].value,
                         store[*known]
                             .parts

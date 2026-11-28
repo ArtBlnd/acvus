@@ -41,17 +41,15 @@ where
     ///   is added now, up to the name the entry gets.
     type Context;
 
-    /// What is known of `class`, which is still to be decided, or has its
-    /// type and has been given bounds since.
+    /// What is known of `class`, which is still to be decided.
     ///
     /// `view.class(class)` is what bounds the class: its nodes, the known
     /// types it has been merged with, and the values it and the classes
-    /// merged into it were given. A class that has its type holds that type
-    /// and its nodes. Every class those name is read through `view` too,
-    /// and `view` is all of the graph there is to read. The answer depends
-    /// on what was read, on what the names in it stand for in `context`, and
-    /// on nothing else: not on the order of a list, and not on which class
-    /// id stands for a merged class.
+    /// merged into it were given. Every class those name is read through
+    /// `view` too, and `view` is all of the graph there is to read. The
+    /// answer depends on what was read, on what the names in it stand for in
+    /// `context`, and on nothing else: not on the order of a list, and not
+    /// on which class id stands for a merged class.
     ///
     /// # The two stages
     ///
@@ -81,16 +79,8 @@ where
     ///
     /// A class that is a part of a type is asked about once the classes
     /// that hold that type, or are above a class that has it, are decided:
-    /// their answers put classes below the part and make it one class with
-    /// others. So `decide` is given every bound the class will have.
-    ///
-    /// # A class that has its type
-    ///
-    /// Such a class is asked whether its type is above what has been put
-    /// below it. An answer that names the type it has leaves it that type,
-    /// and says through pairs and parts what the bounds make of other
-    /// classes. An answer of any other value is a failure, which the class
-    /// is decided to.
+    /// their answers may make it one class with others. So `decide` is
+    /// given every bound the class will have.
     ///
     /// # Why a failure is a value and not an `Err`
     ///
@@ -174,14 +164,11 @@ where
 pub enum Parts {
     /// Each part is this class.
     Invariant(Vec<ClassId>),
-    /// Each part is above the classes named for it.
-    ///
-    /// A class that holds a known type has its parts already and is decided
-    /// to that type: the classes named for a part are put below it. A part
-    /// that has its type keeps it, holds them, and is asked whether it is
-    /// above them. This is said of such a class only once the known types it
-    /// has been merged with are one type, part for part. The rest is about a
-    /// class that holds none, whose parts are bounded by nothing else.
+    /// Each part is above the classes named for it. For a class that holds a
+    /// known type, what that type has at the place is one more class the
+    /// part is above; where no class is named, it is the part. This is said
+    /// of such a class only once the known types it has been merged with
+    /// are one type, part for part.
     ///
     /// A type that is above several types has, where its part only has to
     /// be above theirs, a part that none of them has: their parts stay what
@@ -211,8 +198,7 @@ pub enum Parts {
         /// out as its parts, the class holds it and no known type is made.
         /// Which classes the parts are is known only once the answer is
         /// applied, so whether they are the same is not for the type system
-        /// to see; that the value is the same, is. Not looked at for a class
-        /// that holds a known type.
+        /// to see; that the value is the same, is.
         like: Option<KnownId>,
     },
 }

@@ -11,8 +11,6 @@
 mod bounds;
 mod parts;
 
-use std::slice;
-
 use bounds::Bounds;
 use parts::Places;
 
@@ -32,12 +30,8 @@ impl Value for Domain {
         stage: Stage,
         context: &mut Context,
     ) -> Outcome<Domain> {
-        // A class that has its type holds it as a class that was merged with
-        // a known type does: what is below it has to be below that type.
-        let (set, known, values) = match view.class(class) {
-            Class::Set { set, known, values } => (set, known.as_slice(), values.as_slice()),
-            Class::Decided { known, set } => (set, slice::from_ref(known), [].as_slice()),
-            Class::Quotient(_) => unreachable!("the solver asks about classes that hold bounds"),
+        let Class::Set { set, known, values } = view.class(class) else {
+            unreachable!("the solver asks about classes that hold bounds");
         };
         let me = view.find(class);
         let bounds = Bounds::read(view, set, me);
@@ -50,9 +44,7 @@ impl Value for Domain {
         let mut waiting = false;
         for lower in &bounds.lower {
             match view.class(*lower) {
-                Class::Quotient(known) | Class::Decided { known, .. } => {
-                    below.push((*known, view.known(*known)));
-                }
+                Class::Quotient(known) => below.push((*known, view.known(*known))),
                 Class::Set { .. } => waiting = true,
             }
         }
