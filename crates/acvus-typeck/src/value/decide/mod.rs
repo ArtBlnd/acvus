@@ -4,6 +4,9 @@
 //! The classes above a class are not looked at here. A class that has one
 //! is answered [`Outcome::Unknown`], unless what it holds and what is below
 //! it already fail.
+//!
+//! Of a class below it a class says one thing: once nothing more can be
+//! inferred, one that nothing decides is the type of the class above it.
 
 mod bounds;
 mod parts;
@@ -84,7 +87,23 @@ impl Value for Domain {
         // `&mut` refers to is one type with what is below, and what a `&`
         // refers to is only above it. So nothing is said of the parts yet.
         if waiting {
-            return Outcome::Unknown;
+            // Once nothing more can be inferred, a class below that nothing
+            // decides is the type of this class. Left to itself it would
+            // fall back to what its domain says, whatever this class is.
+            let pairs: Vec<(ClassId, ClassId)> = match stage {
+                Stage::Infer => Vec::new(),
+                Stage::Choose => bounds
+                    .lower
+                    .iter()
+                    .filter(|lower| is_decided_by_nothing(view, **lower))
+                    .map(|lower| (*lower, me))
+                    .collect(),
+            };
+            return if pairs.is_empty() {
+                Outcome::Unknown
+            } else {
+                Outcome::Transfer(pairs)
+            };
         }
         let Some(value) = value else {
             // Nothing says what the class is: it falls back to what its
@@ -156,6 +175,16 @@ impl Value for Domain {
             },
         }
     }
+}
+
+/// Whether `class` is still to be decided and has nothing to be decided
+/// from: it has been merged with no known type, and no class is below it.
+fn is_decided_by_nothing(view: &mut View<'_, Domain>, class: ClassId) -> bool {
+    let Class::Set { set, known, .. } = view.class(class) else {
+        return false;
+    };
+    let me = view.find(class);
+    known.is_empty() && Bounds::read(view, set, me).lower.is_empty()
 }
 
 /// What a class holds by itself: the domain it is in, and the type it has

@@ -46,6 +46,14 @@ fn above(store: &mut Store<Domain>, from: &[ClassId]) -> ClassId {
     to
 }
 
+/// `if c { &mut a } else { &mut b }`: what a `&mut` refers to is the same
+/// type as what a `&mut` below it refers to, so `a` and `b` are one type.
+fn make_one(store: &mut Store<Domain>, a: ClassId, b: ClassId) {
+    let to_a = ty(store, REF_MUT, &[a]);
+    let to_b = ty(store, REF_MUT, &[b]);
+    above(store, &[to_a, to_b]);
+}
+
 // Reading a solved graph.
 
 /// The known type `class` holds, if it is decided.
@@ -663,6 +671,109 @@ fn a_class_in_a_domain_is_a_type_of_the_domain_that_is_below_it_or_fails() {
         Some(I32),
         "the bottom type leaves the literal to its domain",
     );
+}
+
+/// `let r = if c { 1 } else { 0u8 };`, the same with `"s"` for `0u8`, and
+/// `let x; let r = if c { x } else { 0u8 };`: nothing is below the literal
+/// and nothing is below `x`, so each is the type of `r`.
+#[test]
+fn a_class_nothing_decides_is_the_type_of_the_class_it_is_below() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [literal_and_u8, literal_and_str, any_and_u8] = [
+        (Domain::Integer, U8),
+        (Domain::Integer, STR),
+        (Domain::Any, U8),
+    ]
+    .map(|(domain, other)| {
+        let undecided = store.set(domain);
+        let other = ty(&mut store, other, &[]);
+        let r = above(&mut store, &[undecided, other]);
+        (undecided, r)
+    });
+
+    solve(&mut store, &mut context);
+
+    for (undecided, r) in [literal_and_u8, literal_and_str, any_and_u8] {
+        assert_eq!(store.find(undecided), store.find(r));
+    }
+    assert_eq!(value(&store, literal_and_u8.1), Some(U8));
+    assert_eq!(
+        error(&store, &context, literal_and_str.1),
+        Some(TypeError::OutsideDomain),
+    );
+    assert_eq!(value(&store, any_and_u8.1), Some(U8));
+}
+
+/// `let a = 1; let r = if c { a } else { 0u8 }; let s = if d { a } else {
+/// 0i32 };`: the literal is the type of `r` and the type of `s`, so the two
+/// are one class, and that class is above a `u8` and an `i32`.
+#[test]
+fn a_class_nothing_decides_makes_the_classes_it_is_below_one_type() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let a = store.set(Domain::Integer);
+    let zero = ty(&mut store, U8, &[]);
+    let other = ty(&mut store, I32, &[]);
+    let r = above(&mut store, &[a, zero]);
+    let s = above(&mut store, &[a, other]);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(store.find(r), store.find(s));
+    assert_eq!(store.find(a), store.find(r));
+    assert_eq!(
+        error(&store, &context, r),
+        Some(TypeError::DifferentConstructors),
+    );
+}
+
+/// `let mut x = 1; let r = if c { &mut x } else { &mut y };`, for `y: u8`:
+/// `x` is made one with a written type while the literal below it is still
+/// to be decided, and the literal is that type.
+#[test]
+fn a_class_nothing_decides_below_a_class_made_one_with_a_type_is_that_type() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let literal = store.set(Domain::Integer);
+    let x = above(&mut store, &[literal]);
+    let y = ty(&mut store, U8, &[]);
+    let ref_x = ty(&mut store, REF_MUT, &[x]);
+    let ref_y = ty(&mut store, REF_MUT, &[y]);
+    above(&mut store, &[ref_x, ref_y]);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, x), Some(U8));
+    assert_eq!(value(&store, literal), Some(U8));
+}
+
+/// Two classes still to be decided when nothing more can be inferred, each
+/// held up by a class above it. One has a class below it and the other has
+/// been made one with a written type: each has something to be decided
+/// from, so neither is taken to be the type of the class it is below.
+#[test]
+fn a_class_that_something_decides_is_not_made_one_with_the_class_it_is_below() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [zero, param, written] = [(); 3].map(|()| ty(&mut store, U8, &[]));
+    let [above_a_class, one_with_a_type] = [vec![zero], Vec::new()].map(|lower_bound| {
+        let held_up = store.set(Domain::Any);
+        store.node(
+            held_up,
+            Node {
+                lower_bound,
+                upper_bound: vec![param],
+            },
+        );
+        held_up
+    });
+    make_one(&mut store, one_with_a_type, written);
+    let [r, s] = [above_a_class, one_with_a_type].map(|below| above(&mut store, &[below]));
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(store.find(one_with_a_type), store.find(written));
+    assert_ne!(store.find(above_a_class), store.find(r));
+    assert_ne!(store.find(one_with_a_type), store.find(s));
+    assert_eq!(value(&store, r), None);
+    assert_eq!(value(&store, s), None);
 }
 
 /// `let r = if c { &mut 1 } else { &mut 1.0 };`: the two literals are one
