@@ -741,6 +741,99 @@ fn a_class_above_a_written_part_and_put_below_it_is_decided() {
     assert_eq!(parts(&store, x), [store.find(z)]);
 }
 
+/// A written `&b` holds a class that was put below it and is never decided:
+/// a class above that class is not looked at. `w`, above the `&b` and, late,
+/// above a `&mut`, is asked once the `&b` holds it, and reads the type the
+/// `&b` has all the same.
+#[test]
+fn a_class_above_a_decided_class_reads_its_type_whatever_that_class_holds() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [b, other, another, param] = [(); 4].map(|()| ty(&mut store, U8, &[]));
+    let z = ty(&mut store, REF, &[b]);
+    let mut_other = ty(&mut store, REF_MUT, &[other]);
+    let held_up = store.set(Domain::Any);
+    store.node(
+        held_up,
+        Node {
+            lower_bound: vec![mut_other],
+            upper_bound: vec![param],
+        },
+    );
+    let of_it = ty(&mut store, tuple(1), &[held_up]);
+    let x = above(&mut store, &[of_it]);
+    let d = ty(&mut store, tuple(1), &[z]);
+    make_one(&mut store, x, d);
+    let mut_another = ty(&mut store, REF_MUT, &[another]);
+    let late = above(&mut store, &[mut_another]);
+    let late = above(&mut store, &[late]);
+    let late = above(&mut store, &[late]);
+    let late = above(&mut store, &[late]);
+    let w = above(&mut store, &[z, late]);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, held_up), None);
+    assert_eq!(below(&store, z), [store.find(held_up)]);
+    assert_eq!(value(&store, z), Some(REF));
+    assert_eq!(value(&store, w), Some(REF));
+}
+
+/// `let mut a; let mut b; a = b; b = a; b = 0u8;`, and three classes in a
+/// ring with a `&mut x` below one and a `&y` below another: classes that are
+/// below one another are one class, above everything that was below any of
+/// them.
+#[test]
+fn classes_that_are_below_one_another_are_one_type() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let zero = ty(&mut store, U8, &[]);
+    let [a, b] = [(); 2].map(|()| store.set(Domain::Any));
+    flow(&mut store, a, b);
+    flow(&mut store, b, a);
+    flow(&mut store, zero, b);
+    let [x, y] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+    let mut_x = ty(&mut store, REF_MUT, &[x]);
+    let ref_y = ty(&mut store, REF, &[y]);
+    let [c, d, e] = [(); 3].map(|()| store.set(Domain::Any));
+    flow(&mut store, c, d);
+    flow(&mut store, d, e);
+    flow(&mut store, e, c);
+    flow(&mut store, mut_x, c);
+    flow(&mut store, ref_y, e);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(store.find(a), store.find(b));
+    assert_eq!(value(&store, a), Some(U8));
+    assert_eq!(store.find(c), store.find(d));
+    assert_eq!(store.find(d), store.find(e));
+    assert_eq!(value(&store, c), Some(REF));
+    let [target] = parts(&store, c)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_eq!(value(&store, target), Some(U8));
+    assert_ne!(store.find(x), store.find(y));
+}
+
+/// `f` is above `g`, and `h` is above `f`; `g` and `h` are made one type
+/// while the graph is solved. That puts `f` and the class of `g` and `h`
+/// below one another, and they are one class.
+#[test]
+fn classes_that_a_merge_puts_below_one_another_are_one_type() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let zero = ty(&mut store, U8, &[]);
+    let [f, g, h] = [(); 3].map(|()| store.set(Domain::Any));
+    flow(&mut store, g, f);
+    flow(&mut store, f, h);
+    flow(&mut store, zero, g);
+    make_one(&mut store, g, h);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(store.find(f), store.find(g));
+    assert_eq!(store.find(g), store.find(h));
+    assert_eq!(value(&store, f), Some(U8));
+}
+
 /// A written `(h,)` whose part `h` is decided in the round in which a `&a`
 /// is put below it: `h` is above a `&mut` only, through a class of its own,
 /// so it is a `&mut` by an answer that was given without the `&a`. The `&a`

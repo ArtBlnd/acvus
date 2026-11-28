@@ -4,7 +4,8 @@ mod toy;
 
 use acvus_typeck::solver::{Store, infinite, solve};
 use toy::{
-    Open, Ty, add_candidates, call, flow, literal, new_vec, part, pass, ref_slice, ty, value,
+    Open, Ty, add_candidates, call, flow, is_set, literal, new_vec, part, pass, ref_slice, ty,
+    value,
 };
 
 /// `let r = if c { &mut x } else { &y };`
@@ -313,6 +314,123 @@ fn solving_again_after_adding_to_a_graph_asks_only_about_what_was_added() {
 
     assert_eq!(value(&store, one), Some(Ty::I32));
     assert_eq!(store.asked() - before, 2);
+}
+
+/// `let mut a; let mut b; a = b; b = a; a = 0u8;`: each flows into the other,
+/// so they are one type.
+#[test]
+fn classes_that_flow_into_one_another_are_one_type() {
+    let mut store = Store::default();
+    let zero = ty(&mut store, Ty::U8, &[]);
+    let a = store.set(Open);
+    let b = store.set(Open);
+    flow(&mut store, a, b);
+    flow(&mut store, b, a);
+    flow(&mut store, zero, a);
+
+    solve(&mut store, &mut ());
+
+    assert_eq!(store.find(a), store.find(b));
+    assert_eq!(value(&store, b), Some(Ty::U8));
+}
+
+/// Two classes that flow into one another and are never decided, because
+/// the call below them is not; beside them a class that is decided. When
+/// nothing more can be inferred, the classes still to be decided are gone
+/// through, once: the class the two are made is not gone through again,
+/// since making one class of classes that are below one another leaves none
+/// that are.
+#[test]
+fn the_class_made_of_classes_below_one_another_is_not_gone_through_again() {
+    let mut store = Store::default();
+    let x = store.set(Open);
+    let y = store.set(Open);
+    let add = add_candidates(&mut store);
+    let held_up = call(&mut store, add, &[x, y]);
+    let a = store.set(Open);
+    let b = store.set(Open);
+    flow(&mut store, a, b);
+    flow(&mut store, b, a);
+    flow(&mut store, held_up, a);
+    let zero = ty(&mut store, Ty::U8, &[]);
+    let decided = store.set(Open);
+    flow(&mut store, zero, decided);
+    let sets = store
+        .classes()
+        .filter(|class| is_set(&store, *class))
+        .count();
+
+    solve(&mut store, &mut ());
+
+    assert_eq!(store.find(a), store.find(b));
+    assert_eq!(value(&store, a), None);
+    assert_eq!(value(&store, decided), Some(Ty::U8));
+    assert_eq!(store.walked(), sets - 1);
+}
+
+/// The chain again: every class of it is decided by inferring, so none is
+/// left to go through in search of classes that are below one another. A
+/// literal that is added is still to be decided when nothing more can be
+/// inferred, and is gone through.
+#[test]
+fn only_classes_that_inferring_leaves_undecided_are_gone_through() {
+    let n = 500;
+    let mut store = Store::default();
+    let mut below = ty(&mut store, Ty::U8, &[]);
+    for _ in 0..n {
+        let next = store.set(Open);
+        flow(&mut store, below, next);
+        below = next;
+    }
+
+    solve(&mut store, &mut ());
+    assert_eq!(store.walked(), 0);
+
+    literal(&mut store);
+    solve(&mut store, &mut ());
+    assert_eq!(store.walked(), 1);
+}
+
+/// A chain of `n` classes that is never decided, because the call at its
+/// bottom is not; and at its top a class that is made one with another in
+/// each of `k` rounds. The chain is gone through once, when nothing more can
+/// be inferred, however many times the bounds of its top changed before
+/// that: the chain, the call's result and the call's two arguments.
+#[test]
+fn what_is_left_undecided_is_gone_through_once_however_often_its_bounds_changed() {
+    let (n, k) = (200, 20);
+    let mut store = Store::default();
+    let x = store.set(Open);
+    let y = store.set(Open);
+    let add = add_candidates(&mut store);
+    let mut below = call(&mut store, add, &[x, y]);
+    for _ in 0..n {
+        let next = store.set(Open);
+        flow(&mut store, below, next);
+        below = next;
+    }
+    let mut top = below;
+    for round in 0..k {
+        // The reference to `top` reaches the join through `round` classes,
+        // so the join makes `top` and `other` one class that many rounds in.
+        let other = store.set(Open);
+        let mut to_top = ty(&mut store, Ty::RefMut, &[top]);
+        for _ in 0..round {
+            let next = store.set(Open);
+            flow(&mut store, to_top, next);
+            to_top = next;
+        }
+        let to_other = ty(&mut store, Ty::RefMut, &[other]);
+        let join = store.set(Open);
+        flow(&mut store, to_top, join);
+        flow(&mut store, to_other, join);
+        top = other;
+    }
+
+    solve(&mut store, &mut ());
+
+    assert_eq!(value(&store, top), None);
+    assert_eq!(store.walked(), n + 3);
 }
 
 /// `let z = 0u8 + 1;`, for `add(u8, u8) -> u8` and `add(i32, i32) -> i32`:

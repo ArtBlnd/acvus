@@ -75,8 +75,15 @@ where
     stale: Vec<ClassId>,
     inferred: Vec<ClassId>,
     held: Vec<ClassId>,
+    /// The classes that hold bounds and have changed since
+    /// [`Memo::take_rebounded`]. A cycle of lower bounds that was not there
+    /// then goes through one of them.
+    rebounded: Vec<ClassId>,
     /// How many times the type system has been asked.
     asked: usize,
+    /// How many classes have been gone through in search of cycles of lower
+    /// bounds.
+    walked: usize,
     /// How many times a class has entered `Stale`.
     #[cfg(test)]
     staled: usize,
@@ -93,7 +100,9 @@ where
             stale: Vec::new(),
             inferred: Vec::new(),
             held: Vec::new(),
+            rebounded: Vec::new(),
             asked: 0,
+            walked: 0,
             #[cfg(test)]
             staled: 0,
         }
@@ -131,10 +140,24 @@ where
             }
         }
         if graph.is_root_with_bounds(class) {
+            self.rebounded.push(class);
             self.enter_stale(class);
         } else {
             self.marks[class].state = None;
         }
+    }
+
+    /// The classes that hold bounds and have changed since this was last
+    /// taken, in no order, some more than once, some no longer standing for
+    /// a class.
+    pub(crate) fn take_rebounded(&mut self) -> Vec<ClassId> {
+        mem::take(&mut self.rebounded)
+    }
+
+    /// `classes` more classes were gone through in search of cycles of lower
+    /// bounds.
+    pub(crate) fn walked_more(&mut self, classes: usize) {
+        self.walked += classes;
     }
 
     fn enter_stale(&mut self, class: ClassId) {
@@ -219,6 +242,10 @@ where
 
     pub(crate) fn asked(&self) -> usize {
         self.asked
+    }
+
+    pub(crate) fn walked(&self) -> usize {
+        self.walked
     }
 
     #[cfg(test)]

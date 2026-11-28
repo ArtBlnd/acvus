@@ -102,6 +102,12 @@ where
         self.memo.asked()
     }
 
+    /// How many classes solving has gone through in search of classes that
+    /// are below one another.
+    pub fn walked(&self) -> usize {
+        self.memo.walked()
+    }
+
     /// Makes the classes of `a` and `b` one class, and says which became
     /// which, or `None` when they are one already.
     pub(crate) fn merge(&mut self, a: ClassId, b: ClassId) -> Option<Merged> {
@@ -109,6 +115,31 @@ where
         self.memo.changed(&self.graph, merged.from);
         self.memo.changed(&self.graph, merged.into);
         Some(merged)
+    }
+
+    /// Makes one class of each group of classes that are below one another
+    /// by way of lower bounds, and says whether there was one. Being below
+    /// is an order, so such classes are one type whatever the type system
+    /// is. After this no two classes that hold bounds are below one another.
+    ///
+    /// The groups are looked for below the classes that have changed since
+    /// this was last done: a cycle that was not there then needs a bound or
+    /// a merge that was not there, and so goes through one of them.
+    pub(crate) fn merge_cycles(&mut self) -> bool {
+        let changed = self.memo.take_rebounded();
+        let found = self.graph.below_one_another(&changed);
+        self.memo.walked_more(found.walked);
+        let merged = !found.groups.is_empty();
+        for group in found.groups {
+            for pair in group.windows(2) {
+                self.merge(pair[0], pair[1]);
+            }
+        }
+        // The classes these merges changed are on no cycle. Were two of them
+        // on one, or one of them and a class below it, they were below one
+        // another before, and are one class now.
+        self.memo.take_rebounded();
+        merged
     }
 
     /// Takes the quotient of `class`: what it holds is replaced by the

@@ -19,7 +19,15 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 /// that answer read was merged in the same round. A value that names classes
 /// for parts the class had already puts them below those parts, once the
 /// quotients of the round are taken. Such rounds are run until
-/// one changes nothing. Then one round of [`Stage::Choose`] is run. If it is
+/// one changes nothing.
+///
+/// Classes that are below one another by way of lower bounds are then made
+/// one class, and inferring goes on from that. Being below is an order, so
+/// they are one type whatever the type system is. Each waits for the other,
+/// so they are among the classes still to be decided when nothing more can
+/// be inferred, which is where they are looked for.
+///
+/// When there are none, one round of [`Stage::Choose`] is run. If it is
 /// given pairs that merge, it merges them and holds the values back, so that
 /// taking the type above comes before taking a default; otherwise it takes
 /// the quotients. Inferring then starts again from what was chosen, and
@@ -64,15 +72,20 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 /// quadratic.
 ///
 /// Beyond asking, solving does work in proportion to the classes each
-/// answer read and to the classes each change reaches. It looks at no class
-/// it does not ask about, so solving a graph again after adding to it costs
-/// what the addition reaches.
+/// answer read and to the classes each change reaches. Classes that are
+/// below one another are looked for when nothing more can be inferred, and
+/// only below the classes whose bounds have changed since they were last
+/// looked for, among the classes that still hold bounds then. A graph whose
+/// classes are all decided by inferring is not gone through at all.
 pub fn solve<V>(store: &mut Store<V>, context: &mut V::Context)
 where
     V: Value,
 {
     loop {
         while infer(store, context) {}
+        if store.merge_cycles() {
+            continue;
+        }
         if !choose(store, context) {
             break;
         }
@@ -271,6 +284,9 @@ mod tests {
         let mut asked = 0;
         loop {
             if round(store, Stage::Infer, &mut asked) {
+                continue;
+            }
+            if store.merge_cycles() {
                 continue;
             }
             if !round(store, Stage::Choose, &mut asked) {

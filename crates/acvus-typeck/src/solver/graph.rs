@@ -366,10 +366,157 @@ where
             .any(|below| self.root(*below) == lower)
     }
 
+    /// The cycles of lower bounds among the classes that are below `from`:
+    /// each group of two classes or more of which every one is below every
+    /// other, by way of the lower bounds of classes that hold bounds. They
+    /// are the strongly connected components of those bounds, found with
+    /// Tarjan's algorithm.
+    ///
+    /// A class that is quotiented holds no bound and is in no group, and a
+    /// class that is below itself alone is no group.
+    pub(crate) fn below_one_another(&self, from: &[ClassId]) -> Cycles {
+        let mut search = Search::default();
+        for start in from {
+            self.search_below(self.root(*start), &mut search);
+        }
+        Cycles {
+            groups: search.groups,
+            walked: search.reached.len(),
+        }
+    }
+
+    /// Goes through every class below `start` that `search` has not reached,
+    /// and closes the groups among them.
+    fn search_below(&self, start: ClassId, search: &mut Search) {
+        if search.reached.contains_key(&start) || !self.is_root_with_bounds(start) {
+            return;
+        }
+        // The classes on the way down from `start`, each with the classes
+        // below it that are still to be gone into.
+        let mut path = vec![(start, self.bounded_below(start))];
+        search.reach(start);
+        while let Some((class, below)) = path.last_mut() {
+            let class = *class;
+            match below.pop() {
+                Some(lower) => match search.reached.get(&lower) {
+                    None => {
+                        search.reach(lower);
+                        path.push((lower, self.bounded_below(lower)));
+                    }
+                    // A class that is still open is above `class` on the
+                    // path, or in a group with one that is.
+                    Some(reached) if reached.open => {
+                        let order = reached.order;
+                        search.reaches(class, order);
+                    }
+                    Some(_) => {}
+                },
+                None => {
+                    path.pop();
+                    let Reached { order, least, .. } = search.reached[&class];
+                    if let Some((above, _)) = path.last() {
+                        search.reaches(*above, least);
+                    }
+                    if least == order {
+                        search.close(class);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The classes below `root` that hold bounds, by their representatives.
+    fn bounded_below(&self, root: ClassId) -> Vec<ClassId> {
+        let nodes = match self.class(root) {
+            Class::Set { set, .. } | Class::Decided { set, .. } => set.as_slice(),
+            Class::Quotient(_) => &[],
+        };
+        nodes
+            .iter()
+            .flat_map(|node| &self.nodes[*node].lower_bound)
+            .map(|lower| self.root(*lower))
+            .filter(|lower| self.is_root_with_bounds(*lower))
+            .collect()
+    }
+
     fn size(&self, root: ClassId) -> u32 {
         match &self.slots[root] {
             Slot::Root { size, .. } => *size,
             Slot::Merged(_) => unreachable!("`root` returns a representative"),
+        }
+    }
+}
+
+/// What [`Graph::below_one_another`] found.
+pub(crate) struct Cycles {
+    /// The groups of classes that are below one another.
+    pub(crate) groups: Vec<Vec<ClassId>>,
+    /// How many classes were gone through to find them.
+    pub(crate) walked: usize,
+}
+
+/// A search for the classes that are below one another.
+#[derive(Default)]
+struct Search {
+    reached: HashMap<ClassId, Reached>,
+    /// The classes reached that are in no closed group yet, in the order
+    /// they were reached.
+    open: Vec<ClassId>,
+    groups: Vec<Vec<ClassId>>,
+}
+
+/// What a search knows of a class it has reached.
+#[derive(Clone, Copy)]
+struct Reached {
+    /// How many classes were reached before it.
+    order: usize,
+    /// The least `order` of an open class that is known to be below it. If
+    /// this is its own once everything below it is gone through, no class
+    /// reached before it is below it, and its group is closed.
+    least: usize,
+    open: bool,
+}
+
+impl Search {
+    fn reach(&mut self, class: ClassId) {
+        let order = self.reached.len();
+        self.reached.insert(
+            class,
+            Reached {
+                order,
+                least: order,
+                open: true,
+            },
+        );
+        self.open.push(class);
+    }
+
+    /// `class` is above a class whose `order` or `least` this is.
+    fn reaches(&mut self, class: ClassId, order: usize) {
+        let reached = self
+            .reached
+            .get_mut(&class)
+            .expect("a class on the path is reached");
+        reached.least = reached.least.min(order);
+    }
+
+    /// Closes the group of `class`: every class reached since `class` that
+    /// is still open.
+    fn close(&mut self, class: ClassId) {
+        let mut group = Vec::new();
+        loop {
+            let member = self.open.pop().expect("`class` is open");
+            self.reached
+                .get_mut(&member)
+                .expect("an open class is reached")
+                .open = false;
+            group.push(member);
+            if member == class {
+                break;
+            }
+        }
+        if group.len() > 1 {
+            self.groups.push(group);
         }
     }
 }
@@ -588,5 +735,91 @@ mod tests {
         assert_eq!(graph.put_below(b, above), Some(above));
         assert_eq!(graph.above(&[a]), None);
         assert_eq!(below(&graph, above), [b]);
+    }
+
+    /// Puts `lower` below `class`, which is a set.
+    fn flow(graph: &mut Graph<Given>, lower: ClassId, class: ClassId) {
+        let node = Node {
+            lower_bound: vec![lower],
+            upper_bound: Vec::new(),
+        };
+        graph.add_node(class, node);
+    }
+
+    /// The groups found below `from`, each in the order of the ids, and the
+    /// groups in the order of their first ids.
+    fn groups(graph: &Graph<Given>, from: &[ClassId]) -> Vec<Vec<ClassId>> {
+        let mut groups = graph.below_one_another(from).groups;
+        for group in &mut groups {
+            group.sort();
+        }
+        groups.sort();
+        groups
+    }
+
+    #[test]
+    fn classes_in_a_ring_of_lower_bounds_are_a_group_and_classes_in_a_chain_are_not() {
+        let mut graph = Graph::default();
+        let [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6].map(|given| set(&mut graph, Given(given)));
+        // `a` and `b` are below one another; `c`, `d`, `e` are in a ring,
+        // and `a` is below `d`; `f` is above the ring and above `a`, and
+        // nothing is above `f`.
+        flow(&mut graph, a, b);
+        flow(&mut graph, b, a);
+        flow(&mut graph, c, d);
+        flow(&mut graph, d, e);
+        flow(&mut graph, e, c);
+        flow(&mut graph, a, d);
+        flow(&mut graph, e, f);
+        flow(&mut graph, a, f);
+
+        let both = [vec![a, b], vec![c, d, e]];
+        assert_eq!(groups(&graph, &[f]), both);
+        assert_eq!(
+            groups(&graph, &[a, d]),
+            both,
+            "the group below is closed first"
+        );
+        assert_eq!(groups(&graph, &[b]), [vec![a, b]]);
+        assert_eq!(graph.below_one_another(&[f]).walked, 6);
+        assert_eq!(graph.below_one_another(&[a, b, a]).walked, 2);
+    }
+
+    #[test]
+    fn a_class_below_itself_alone_is_no_group() {
+        let mut graph = Graph::default();
+        let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
+        flow(&mut graph, a, a);
+        flow(&mut graph, a, b);
+
+        assert!(groups(&graph, &[a, b]).is_empty());
+    }
+
+    #[test]
+    fn a_quotiented_class_holds_no_bound_and_is_in_no_group() {
+        let mut graph = Graph::default();
+        let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
+        flow(&mut graph, a, b);
+        flow(&mut graph, b, a);
+        let known = graph.add_known(Known {
+            value: 'q',
+            parts: Vec::new(),
+        });
+        graph.take_quotient(b, known);
+
+        assert!(groups(&graph, &[a, b]).is_empty());
+    }
+
+    #[test]
+    fn a_decided_class_and_a_class_it_holds_that_is_above_it_are_a_group() {
+        let mut graph = Graph::default();
+        let a = set(&mut graph, Given(1));
+        let above = written(&mut graph, 'w');
+        flow(&mut graph, above, a);
+        assert!(groups(&graph, &[a]).is_empty());
+
+        graph.put_below(a, above);
+
+        assert_eq!(groups(&graph, &[above]), [vec![a, above]]);
     }
 }
