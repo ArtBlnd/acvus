@@ -64,7 +64,6 @@ fn flow(store: &mut Store<Domain>, from: ClassId, to: ClassId) {
         to,
         Node {
             lower_bound: vec![from],
-            upper_bound: Vec::new(),
         },
     );
 }
@@ -1231,23 +1230,20 @@ fn a_class_nothing_decides_below_a_class_made_one_with_a_type_is_that_type() {
     assert_eq!(value(&store, literal), Some(U8));
 }
 
-/// Two classes still to be decided when nothing more can be inferred, each
-/// held up by a class above it. One has a class below it and the other has
-/// been made one with a written type: each has something to be decided
-/// from, so neither is taken to be the type of the class it is below.
+/// Two classes still to be decided when nothing more can be inferred: each
+/// is what a `&mut` refers to, below a class that is above it too, and so
+/// waits for a class that waits for it. One has a class below it and the
+/// other has been made one with a written type: each has something to be
+/// decided from, so neither is taken to be the type of the class it is
+/// below.
 #[test]
 fn a_class_that_something_decides_is_not_made_one_with_the_class_it_is_below() {
     let (mut store, mut context) = (Store::default(), Context::default());
-    let [zero, param, written] = [(); 3].map(|()| ty(&mut store, U8, &[]));
-    let [above_a_class, one_with_a_type] = [vec![zero], Vec::new()].map(|lower_bound| {
-        let held_up = store.set(Domain::Any);
-        store.node(
-            held_up,
-            Node {
-                lower_bound,
-                upper_bound: vec![param],
-            },
-        );
+    let [zero, written] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+    let [above_a_class, one_with_a_type] = [vec![zero], Vec::new()].map(|below| {
+        let held_up = above(&mut store, &below);
+        let to_it = ty(&mut store, REF_MUT, &[held_up]);
+        above(&mut store, &[to_it, held_up]);
         held_up
     });
     make_one(&mut store, one_with_a_type, written);
@@ -1322,27 +1318,4 @@ fn two_records_join_at_the_record_of_the_fields_of_both_with_each_field_above_wh
         assert_ne!(store.find(x), store.find(y));
         assert!(!fields.contains(&store.find(x)) && !fields.contains(&store.find(y)));
     }
-}
-
-/// A class with a class above it: what is above is not looked at, so the
-/// class is left as it is, and so is what waits for it.
-#[test]
-fn a_class_with_a_class_above_it_is_left_undecided() {
-    let (mut store, mut context) = (Store::default(), Context::default());
-    let zero = ty(&mut store, U8, &[]);
-    let param = ty(&mut store, U8, &[]);
-    let site = store.set(Domain::Any);
-    store.node(
-        site,
-        Node {
-            lower_bound: vec![zero],
-            upper_bound: vec![param],
-        },
-    );
-    let after = above(&mut store, &[site]);
-
-    solve(&mut store, &mut context);
-
-    assert_eq!(value(&store, site), None);
-    assert_eq!(value(&store, after), None);
 }

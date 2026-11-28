@@ -2,17 +2,16 @@
 
 mod toy;
 
-use acvus_typeck::solver::{ClassId, Node, Store, solve};
-use toy::{Open, Ty, flow, literal, part, pass, ty, value};
+use acvus_typeck::solver::{ClassId, Store, solve};
+use toy::{Open, Ty, flow, literal, part, ty, value};
 
-/// `class` is above `lower`, which is told nothing of it: `lower` does not
-/// take the type of `class` when nothing else decides it.
-fn put_below(store: &mut Store<Open>, lower: ClassId, class: ClassId) {
-    let node = Node {
-        lower_bound: vec![lower],
-        upper_bound: Vec::new(),
-    };
-    store.node(class, node);
+/// A class that is never decided: it is above a type it is a part of, and
+/// waits for itself.
+fn held_up(store: &mut Store<Open>) -> ClassId {
+    let class = store.set(Open);
+    let some = ty(store, Ty::Option, &[class]);
+    flow(store, some, class);
+    class
 }
 
 /// `let r = if c { &mut x } else { &y };`
@@ -67,10 +66,9 @@ fn a_literal_handed_to_nothing_is_the_default() {
     assert_eq!(value(&store, one), Some(Ty::I32));
 }
 
-/// `let d = panic!(); let c = if x { 0u8 } else { d }; take(d);`, for
-/// `take(u8)`.
+/// `let d = panic!(); let c = if x { 0u8 } else { d };`
 #[test]
-fn the_bottom_type_joins_with_any_type_and_fits_any_parameter() {
+fn the_bottom_type_joins_with_any_type() {
     let mut store = Store::default();
     let never = ty(&mut store, Ty::Never, &[]);
     let d = store.set(Open);
@@ -79,14 +77,11 @@ fn the_bottom_type_joins_with_any_type_and_fits_any_parameter() {
     let c = store.set(Open);
     flow(&mut store, zero, c);
     flow(&mut store, d, c);
-    let param = ty(&mut store, Ty::U8, &[]);
-    let site = pass(&mut store, d, param);
 
     solve(&mut store, &mut ());
 
     assert_eq!(value(&store, d), Some(Ty::Never), "`c` gives `d` nothing");
     assert_eq!(value(&store, c), Some(Ty::U8));
-    assert_eq!(value(&store, site), Some(Ty::Never));
 }
 
 /// `let x1 = 0u8; let x2 = x1; ... let xn = x(n-1);`: each class is asked
@@ -170,20 +165,20 @@ fn classes_that_flow_into_one_another_are_one_type() {
 }
 
 /// Two classes that flow into one another and are never decided, because
-/// the class below them is a parameter; beside them a class that is decided.
-/// When nothing more can be inferred, the classes still to be decided are
-/// gone through, once: the class the two are made is not gone through again,
+/// the class below them is not; beside them a class that is decided. When
+/// nothing more can be inferred, the classes still to be decided are gone
+/// through, once: the class the two are made is not gone through again,
 /// since making one class of classes that are below one another leaves none
 /// that are.
 #[test]
 fn the_class_made_of_classes_below_one_another_is_not_gone_through_again() {
     let mut store = Store::default();
-    let parameter = store.set(Open);
+    let held_up = held_up(&mut store);
     let a = store.set(Open);
     let b = store.set(Open);
     flow(&mut store, a, b);
     flow(&mut store, b, a);
-    put_below(&mut store, parameter, a);
+    flow(&mut store, held_up, a);
     let zero = ty(&mut store, Ty::U8, &[]);
     let decided = store.set(Open);
     flow(&mut store, zero, decided);
@@ -193,7 +188,11 @@ fn the_class_made_of_classes_below_one_another_is_not_gone_through_again() {
     assert_eq!(store.find(a), store.find(b));
     assert_eq!(value(&store, a), None);
     assert_eq!(value(&store, decided), Some(Ty::U8));
-    assert_eq!(store.walked(), 3, "the parameter and the two classes");
+    assert_eq!(
+        store.walked(),
+        3,
+        "the class that is held up and the two classes"
+    );
 }
 
 /// The chain again: every class of it is decided by inferring, so none is
@@ -220,18 +219,16 @@ fn only_classes_that_inferring_leaves_undecided_are_gone_through() {
 }
 
 /// A chain of `n` classes that is never decided, because the class at its
-/// bottom is a parameter; and at its top a class that is made one with
-/// another in each of `k` rounds. The chain is gone through once, when
-/// nothing more can be inferred, however many times the bounds of its top
-/// changed before that: the chain and the parameter.
+/// bottom is not; and at its top a class that is made one with another in
+/// each of `k` rounds. The chain is gone through once, when nothing more can
+/// be inferred, however many times the bounds of its top changed before
+/// that: the chain and the class at its bottom.
 #[test]
 fn what_is_left_undecided_is_gone_through_once_however_often_its_bounds_changed() {
     let (n, k) = (200, 20);
     let mut store = Store::default();
-    let parameter = store.set(Open);
-    let mut below = store.set(Open);
-    put_below(&mut store, parameter, below);
-    for _ in 1..n {
+    let mut below = held_up(&mut store);
+    for _ in 0..n {
         let next = store.set(Open);
         flow(&mut store, below, next);
         below = next;

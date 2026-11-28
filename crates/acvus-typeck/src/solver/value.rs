@@ -86,8 +86,8 @@ where
     ///
     /// # Why a failure is a value and not an `Err`
     ///
-    /// Bounds can fail to agree: two constructors meet in one class, a lower
-    /// bound fits an upper bound neither as it is nor through a conversion.
+    /// Bounds can fail to agree: two constructors meet in one class, a type
+    /// below a class is not below the type the class holds.
     /// `decide` answers each of these with `Outcome::Decided` of a value.
     /// Each reason below is a way the solver breaks if it answers with `Err`
     /// instead.
@@ -105,8 +105,8 @@ where
     ///    system.
     ///
     /// 3. A class that is never quotiented is a parameter of the solved
-    ///    graph, and its upper bounds are what the graph requires of that
-    ///    parameter. If a failure left its class a set, the failed class
+    ///    graph, and the classes it is below are what the graph requires of
+    ///    that parameter. If a failure left its class a set, the failed class
     ///    would be read as a parameter, and a body that fails would come out
     ///    as a signature that asks something of its caller. With the failure
     ///    quotiented, nothing is left to misread.
@@ -153,9 +153,9 @@ where
     DecidedAs(KnownId),
     /// The class has no value yet, and each pair of classes is one type:
     /// the parts of a type and of a type below it that are the same type,
-    /// or the parts that a conversion from a lower bound to an upper bound
-    /// leaves as they are. The two types a conversion goes between stay two
-    /// classes.
+    /// or the parts that a conversion from a type below the class to the
+    /// type the class holds leaves as they are. The two types a conversion
+    /// goes between stay two classes.
     ///
     /// Both classes of a pair are still to be decided. A class that has its
     /// type is made one with no class, and the solver panics on such a pair.

@@ -271,7 +271,6 @@ where
     {
         let node = self.nodes.push(Node {
             lower_bound: set.clone(),
-            upper_bound: Vec::new(),
         });
         let set: Box<[ClassId]> = set.into();
         let slot = Slot::Root {
@@ -329,10 +328,7 @@ where
         if lower_bound.is_empty() {
             return;
         }
-        let node = Node {
-            lower_bound,
-            upper_bound: Vec::new(),
-        };
+        let node = Node { lower_bound };
         self.add_node(root, node, witness);
     }
 
@@ -699,7 +695,6 @@ mod tests {
 
         let node = Node {
             lower_bound: vec![a],
-            upper_bound: Vec::new(),
         };
         graph.add_node(b, node, &mut told);
         assert_eq!(mem::take(&mut told.0), [(b, true)]);
@@ -718,7 +713,6 @@ mod tests {
     fn flow(graph: &mut Graph<Given>, lower: ClassId, class: ClassId) {
         let node = Node {
             lower_bound: vec![lower],
-            upper_bound: Vec::new(),
         };
         graph.add_node(class, node, &mut Told::default());
     }

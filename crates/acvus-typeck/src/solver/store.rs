@@ -469,7 +469,6 @@ mod tests {
         for (class, below) in [(r, decided), (r, undecided), (store.set(Nothing), x)] {
             let node = Node {
                 lower_bound: vec![below],
-                upper_bound: Vec::new(),
             };
             store.node(class, node);
         }

@@ -1,17 +1,12 @@
 //! Deciding a class: what the domains it was made in, the known types it
 //! holds and the classes below it amount to.
 //!
-//! The classes above a class are not looked at here. A class that has one
-//! is answered [`Outcome::Unknown`], unless what it holds and what is below
-//! it already fail.
-//!
 //! Of a class below it a class says one thing: once nothing more can be
 //! inferred, one that nothing decides is the type of the class above it.
 
 mod bounds;
 mod parts;
 
-use bounds::Bounds;
 use parts::Places;
 
 use super::{Context, Decided, Domain, Failure, TypeError};
@@ -34,7 +29,7 @@ impl Value for Domain {
             unreachable!("the solver asks about classes that hold bounds");
         };
         let me = view.find(class);
-        let bounds = Bounds::read(view, set, me);
+        let lower = bounds::below(view, set, me);
 
         let merged: Vec<Source<'_>> = known
             .iter()
@@ -42,7 +37,7 @@ impl Value for Domain {
             .collect();
         let mut below: Vec<Source<'_>> = Vec::new();
         let mut waiting = false;
-        for lower in &bounds.lower {
+        for lower in &lower {
             match view.class(*lower) {
                 Class::Quotient(known) => below.push((*known, view.known(*known))),
                 Class::Set { .. } => waiting = true,
@@ -92,8 +87,7 @@ impl Value for Domain {
             // fall back to what its domain says, whatever this class is.
             let pairs: Vec<(ClassId, ClassId)> = match stage {
                 Stage::Infer => Vec::new(),
-                Stage::Choose => bounds
-                    .lower
+                Stage::Choose => lower
                     .iter()
                     .filter(|lower| is_decided_by_nothing(view, **lower))
                     .map(|lower| (*lower, me))
@@ -107,13 +101,15 @@ impl Value for Domain {
         }
         let Some(value) = value else {
             // Nothing says what the class is: it falls back to what its
-            // domain says, once nothing more can be inferred.
+            // domain says, once nothing more can be inferred. A class above
+            // it that takes it for its own type says so in the same round,
+            // and that is applied first.
             return match stage {
-                Stage::Choose if bounds.upper.is_empty() => Outcome::Decided {
+                Stage::Choose => Outcome::Decided {
                     value: domain.default(),
                     parts: Parts::Invariant(Vec::new()),
                 },
-                Stage::Infer | Stage::Choose => Outcome::Unknown,
+                Stage::Infer => Outcome::Unknown,
             };
         };
 
@@ -134,9 +130,7 @@ impl Value for Domain {
             // The class is above the types below it and is none of them, and
             // so is each of its parts: a part is above what the types below
             // have at its place, and they keep the parts they have.
-            if !bounds.upper.is_empty() {
-                return Outcome::Unknown;
-            }
+            //
             // A type below that the solver decided has such parts already,
             // and a type that was written out has the classes it was written
             // with; so of the types below of this value, the one made last
@@ -162,9 +156,6 @@ impl Value for Domain {
         pairs.retain(|(a, b)| view.find(*a) != view.find(*b));
         if !pairs.is_empty() {
             return Outcome::Transfer(pairs);
-        }
-        if !bounds.upper.is_empty() {
-            return Outcome::Unknown;
         }
         // A known type the class holds is its type. Without one, a known
         // type of this value below it is: it has the same places, and the
@@ -193,7 +184,7 @@ fn is_decided_by_nothing(view: &mut View<'_, Domain>, class: ClassId) -> bool {
         return false;
     };
     let me = view.find(class);
-    known.is_empty() && Bounds::read(view, set, me).lower.is_empty()
+    known.is_empty() && bounds::below(view, set, me).is_empty()
 }
 
 /// What a class holds by itself: the domain it is in, and the type it
