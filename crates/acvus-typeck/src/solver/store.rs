@@ -1,5 +1,7 @@
 //! A graph together with what solving keeps beside it.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem;
 use std::ops::Index;
 
@@ -14,8 +16,11 @@ use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value, View};
 /// [`Store::node`], and is then solved. Solving merges classes and takes
 /// their quotients. It adds the classes that the types it decides have as
 /// parts and the graph did not have, and puts classes below the parts the
-/// graph did have. A graph that has been solved can be built further and
-/// solved again, and is then asked only about what the addition reaches.
+/// graph did have.
+///
+/// A graph that has been solved can be built further and solved again, and
+/// is then asked only about what the addition reaches. What is added is not
+/// to bound a class that is decided, nor to make it one class with another.
 ///
 /// Two things are kept beside the graph, and both are told of every change
 /// to a class by the graph itself, which changes none without a witness:
@@ -59,16 +64,6 @@ impl<D> Witness for Told<'_, D> {
             self.rebounded.push(class);
         }
     }
-}
-
-/// What taking the quotient of a class did, and what it left to do.
-pub(crate) struct Taken {
-    /// Whether the class changed. A class that was decided to the type
-    /// already did not.
-    pub(crate) changed: bool,
-    /// The bounds left to put with [`Store::put_below`]: each a class and
-    /// the part of the type that is to be above it.
-    pub(crate) bounds: Vec<(ClassId, ClassId)>,
 }
 
 impl<V> Default for Store<V>
@@ -156,11 +151,14 @@ where
         View::new(&self.graph)
     }
 
-    /// Has `ask` asked about every class that has no valid answer, each
-    /// once, in the order of the ids, and records what each answer read.
-    /// Returns each class with its answer and the classes the answer read,
-    /// each once, in the order of their ids; the class itself is among
-    /// them, an answer about a class depending on that class.
+    /// Has `ask` asked about every class that has no valid answer and waits
+    /// for no class, each once, in the order of the ids. Returns each with
+    /// its answer and the classes the answer read, each once, in the order
+    /// of their ids, the class itself among them.
+    ///
+    /// A class waits for a class that has it as a hole. Every class reads
+    /// its holes before any is asked about, so a class finds what it waits
+    /// for among its readers, and is asked about once that has changed.
     ///
     /// `ask` reads the graph through the view it is given and through
     /// nothing else, and what it returns holds nothing of the view.
@@ -169,10 +167,27 @@ where
         F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> R,
     {
         let (graph, asked) = (&self.graph, &mut self.asked);
-        self.memo.ask_stale(|class| {
-            *asked += 1;
-            answer(graph, class, &mut ask)
-        })
+        let holes = RefCell::new(Holes::new());
+        let before = |class| {
+            let mut view = View::new(graph);
+            let found = view.holes(class);
+            holes.borrow_mut().insert(class, found);
+            view.into_reads()
+        };
+        let answers = self.memo.ask_stale(before, |class, readers| {
+            match waits(graph, &mut holes.borrow_mut(), class, readers) {
+                Some(reads) => (None, reads),
+                None => {
+                    *asked += 1;
+                    let (answer, reads) = answer(graph, class, &mut ask);
+                    (Some(answer), reads)
+                }
+            }
+        });
+        answers
+            .into_iter()
+            .filter_map(|(class, answer, reads)| Some((class, answer?, reads)))
+            .collect()
     }
 
     /// Has `ask` asked about every class that has a valid answer in
@@ -184,11 +199,18 @@ where
         F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> (R, Option<Decision<V>>),
     {
         let (graph, asked) = (&self.graph, &mut self.asked);
-        self.memo.ask_inferred(|class| {
-            *asked += 1;
-            let ((answer, decision), reads) = answer(graph, class, &mut ask);
-            (answer, reads, decision)
-        })
+        let mut holes = Holes::new();
+        let answers = self.memo.ask_inferred(|class, readers| {
+            match waits(graph, &mut holes, class, readers) {
+                Some(reads) => (None, reads, None),
+                None => {
+                    *asked += 1;
+                    let ((answer, decision), reads) = answer(graph, class, &mut ask);
+                    (Some(answer), reads, decision)
+                }
+            }
+        });
+        answers.into_iter().flatten().collect()
     }
 
     /// The decisions that were kept, each with its class, whose answers are
@@ -234,10 +256,10 @@ where
     ///
     /// Parts that are above the classes named for them are the parts of the
     /// known type the class holds, if it holds one: it is decided to that
-    /// type, and the classes are left to put below the parts. Otherwise each
-    /// part is the class exactly above its classes, which is added here if
-    /// the graph does not have it.
-    pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) -> Taken {
+    /// type, and the classes are put below the parts. Otherwise each part is
+    /// the class exactly above its classes, which is added here if the graph
+    /// does not have it.
+    pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) {
         let mut bounds = Vec::new();
         let known = match decision {
             Decision::Existing(known) => known,
@@ -273,15 +295,10 @@ where
             },
         };
         let (graph, mut told) = self.changing();
-        let changed = graph.take_quotient(class, known, &mut told);
-        Taken { changed, bounds }
-    }
-
-    /// Puts `lower` below `class`, and says whether that changed the class:
-    /// it does not when `lower` is below it already.
-    pub(crate) fn put_below(&mut self, lower: ClassId, class: ClassId) -> bool {
-        let (graph, mut told) = self.changing();
-        graph.put_below(lower, class, &mut told)
+        graph.take_quotient(class, known, &mut told);
+        for (lower, part) in bounds {
+            graph.put_below(lower, part, &mut told);
+        }
     }
 
     /// The class above exactly `below`, added now if the graph does not have
@@ -343,6 +360,47 @@ where
     (answer, view.into_reads())
 }
 
+/// The holes of the classes looked at while classes are asked about, which
+/// the graph does not change during: what [`View::holes`] says of each.
+type Holes = HashMap<ClassId, HashMap<ClassId, ClassId>>;
+
+/// What was read to find that `class`, a representative, waits for one of
+/// `readers`: a class that has it as a hole. `None` when it waits for none.
+///
+/// What was read is the class, the reader, and the classes between them:
+/// each one's type has the one before as a part.
+fn waits<V>(
+    graph: &Graph<V>,
+    holes: &mut Holes,
+    class: ClassId,
+    readers: &[ClassId],
+) -> Option<Vec<ClassId>>
+where
+    V: Value,
+{
+    let mut readers: Vec<ClassId> = readers.iter().map(|reader| graph.root(*reader)).collect();
+    readers.sort();
+    readers.dedup();
+    readers.into_iter().find_map(|reader| {
+        let of_reader = holes
+            .entry(reader)
+            .or_insert_with(|| View::new(graph).holes(reader));
+        let mut reads = vec![reader, class];
+        let mut whole = of_reader.get(&class)?;
+        // A class that is among its own holes is on the way to itself.
+        while !reads.contains(whole) {
+            reads.push(*whole);
+            let Some(next) = of_reader.get(whole) else {
+                break;
+            };
+            whole = next;
+        }
+        reads.sort();
+        reads.dedup();
+        Some(reads)
+    })
+}
+
 impl<V> Index<ClassId> for Store<V>
 where
     V: Value,
@@ -374,5 +432,54 @@ where
 
     fn index(&self, id: NodeId) -> &Node {
         self.graph.node(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::{Outcome, Stage};
+
+    /// A value that says nothing.
+    struct Nothing;
+
+    impl Value for Nothing {
+        type Decided = char;
+        type Context = ();
+
+        fn decide(_: ClassId, _: &mut View<'_, Nothing>, _: Stage, _: &mut ()) -> Outcome<Nothing> {
+            Outcome::Unknown
+        }
+    }
+
+    /// `r` is above a type whose part is a type whose part is `x`, and
+    /// `other` is above `x`.
+    #[test]
+    fn a_class_waits_for_a_reader_it_is_a_hole_of_and_reads_the_classes_between() {
+        let mut store = Store::<Nothing>::default();
+        let x = store.set(Nothing);
+        let inner = store.quotient('i', vec![x]);
+        let outer = store.quotient('o', vec![inner]);
+        let [r, other] = [outer, x].map(|below| {
+            let class = store.set(Nothing);
+            let node = Node {
+                lower_bound: vec![below],
+                upper_bound: Vec::new(),
+            };
+            store.node(class, node);
+            class
+        });
+        let mut holes = Holes::new();
+        let mut waits =
+            |class, readers: &[ClassId]| waits(&store.graph, &mut holes, class, readers);
+
+        assert_eq!(waits(x, &[other, r]), Some(vec![x, inner, outer, r]));
+        assert_eq!(waits(inner, &[r]), Some(vec![inner, outer, r]));
+        assert_eq!(
+            waits(x, &[other]),
+            None,
+            "it is below `other`, and no hole of it"
+        );
+        assert_eq!(waits(r, &[r, other]), None);
     }
 }

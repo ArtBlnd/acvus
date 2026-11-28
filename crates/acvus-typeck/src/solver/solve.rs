@@ -1,12 +1,21 @@
 //! Solving a graph: asking the type system about the classes whose answers
 //! can have changed, until it has nothing more to say.
 
-use std::collections::HashMap;
-
 use super::graph::{Decision, Merged};
-use super::{Class, ClassId, Outcome, Stage, Store, Value};
+use super::{ClassId, Outcome, Stage, Store, Value};
 
 /// Decides every class of `store` that its bounds decide.
+///
+/// # Which classes are asked about
+///
+/// A class waits for each class that holds bounds and has it as a hole: a
+/// part of a type that class holds, or that a class below it has. That
+/// class, when it is decided, puts classes below the part and makes it one
+/// class with others. A class is asked about once it waits for none, and so
+/// with every bound it will have.
+///
+/// Classes that wait for one another are not asked about, and stay as they
+/// are.
 ///
 /// # What is done
 ///
@@ -17,9 +26,8 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value};
 /// A round of [`Stage::Infer`] merges every pair it is given, and then takes
 /// the quotient of each class that answered with a value, unless a class
 /// that answer read was merged in the same round. A value that names classes
-/// for parts the class had already puts them below those parts, once the
-/// quotients of the round are taken. Such rounds are run until
-/// one changes nothing.
+/// for parts the class had already puts them below those parts. Such rounds
+/// are run until one changes nothing.
 ///
 /// Classes that are below one another by way of lower bounds are then made
 /// one class, and inferring goes on from that. Being below is an order, so
@@ -32,51 +40,33 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value};
 /// taking the type above comes before taking a default; otherwise it takes
 /// the quotients. Inferring then starts again from what was chosen, and
 /// solving ends when a round of choosing changes nothing either. A class
-/// that is still a set then is one its bounds do not decide.
+/// that still holds bounds then is one its bounds do not decide, or one
+/// that waits.
 ///
 /// # What is asked
 ///
-/// An answer is a function of the classes the type system read to give it. So
-/// a class is asked only when it is new, or when a class its last answer read
-/// has changed since; and then at most twice, once in each stage. The result
-/// is the same as asking every class that holds bounds in every round.
+/// An answer is a function of the classes that were read to give it. So a
+/// class is asked about only when it is new, or when a class its last answer
+/// read has changed since; and then at most twice, once in each stage. The
+/// result is the same as going through every class that holds bounds in
+/// every round.
 ///
 /// A class changes when it is merged, when its quotient is taken, and when
-/// it is given a bound. Let `n` be the classes of the graph once it is
-/// solved, `s` of them sets when they were added: the classes it was built
-/// with, and the classes solving added. Let `b` be the classes solving puts
-/// below parts. There are fewer than `s + 3n + 2b` such changes in solving:
-/// fewer than `n` merges, each of which changes two classes; `b` bounds; and
-/// fewer than `s + n + b` quotients, because a class that has been
-/// quotiented is quotiented again only after it is merged or given a bound.
+/// it is given a bound: fewer than `3n + 2b` times in all, for `n` classes
+/// in the solved graph and `b` classes put below parts. Both are bounded by
+/// the graph that was built: a class is added only above a set of classes
+/// that were not added, and classes are put below parts only when a class
+/// that holds them is decided.
 ///
-/// Solving adds a class only as a part that [`Parts::Covariant`] names, and
-/// there is one such class for each set of classes that were not added. So
-/// `n` is bounded by the graph that was built, whether or not a type is
-/// among its own parts. For types that are not, a class is added only for a
-/// place of a type that is decided from the types below it.
+/// The type system is asked at most twice for each time a class comes to
+/// hold bounds, and twice for each class whose answer had read a class that
+/// changed. The worst case, a class that every other class reads and that
+/// is merged again and again, is quadratic.
 ///
-/// A class is put below a part only when the part does not hold it, and a
-/// part that has its type goes on holding it. So `b` is bounded as well,
-/// also where a type is among its own parts: a class that comes round to a
-/// part it is below already is not put again.
-///
-/// [`Parts::Covariant`]: crate::solver::Parts::Covariant
-///
-/// So the type system is asked at most `2s + 2b + 2c` times, where `c`
-/// counts, over all changes, the classes whose answers had read the class
-/// that changed. When no class is read by the answers of more than `r`
-/// classes, that is fewer than `2s + 2b + 2r(s + 3n + 2b)` asks, which is
-/// linear in the graph and in `b` for a bounded `r`. The worst case, a class
-/// that every other class reads and that is merged again and again, is
-/// quadratic.
-///
-/// Beyond asking, solving does work in proportion to the classes each
-/// answer read and to the classes each change reaches. Classes that are
-/// below one another are looked for when nothing more can be inferred, and
-/// only below the classes whose bounds have changed since they were last
-/// looked for, among the classes that still hold bounds then. A graph whose
-/// classes are all decided by inferring is not gone through at all.
+/// Classes that are below one another are looked for only when nothing more
+/// can be inferred, below the classes that have changed since they were last
+/// looked for. A graph whose classes are all decided by inferring is not
+/// gone through at all.
 pub fn solve<V>(store: &mut Store<V>, context: &mut V::Context)
 where
     V: Value,
@@ -114,8 +104,7 @@ where
     merged
 }
 
-/// One round of inferring over the classes that are stale; says whether the
-/// graph changed.
+/// One round of inferring; says whether the graph changed.
 fn infer<V>(store: &mut Store<V>, context: &mut V::Context) -> bool
 where
     V: Value,
@@ -142,37 +131,26 @@ where
         .into_iter()
         .filter(|(_, _, reads)| reads.iter().all(|read| merged.binary_search(read).is_err()))
         .map(|(class, decision, _)| (class, decision));
-    let changed = take_quotients(store, valid);
-    changed || !merged.is_empty()
+    take_quotients(store, valid) || !merged.is_empty()
 }
 
-/// Takes the quotient of each class with its decision, and then puts the
-/// bounds those left to put. Says whether the graph changed.
-///
-/// The bounds come last because a class that is given one may be quotiented
-/// here too, on an answer that was given without it. Quotiented first, it
-/// holds the bound and is asked about it; bounded first, it would let go of
-/// the bound with the bounds it was decided from.
+/// Takes the quotient of each class with its decision, and says whether
+/// there was one.
 fn take_quotients<V, I>(store: &mut Store<V>, decided: I) -> bool
 where
     V: Value,
     I: IntoIterator<Item = (ClassId, Decision<V>)>,
 {
-    let mut changed = false;
-    let mut bounds = Vec::new();
+    let mut taken = false;
     for (class, decision) in decided {
-        let taken = store.take_quotient(class, decision);
-        changed |= taken.changed;
-        bounds.extend(taken.bounds);
+        store.take_quotient(class, decision);
+        taken = true;
     }
-    for (lower, part) in bounds {
-        changed |= store.put_below(lower, part);
-    }
-    changed
+    taken
 }
 
-/// One round of choosing, run when no class is stale; says whether the
-/// graph changed.
+/// One round of choosing, run when nothing more can be inferred; says
+/// whether the graph changed.
 fn choose<V>(store: &mut Store<V>, context: &mut V::Context) -> bool
 where
     V: Value,
@@ -201,68 +179,17 @@ where
     take_quotients(store, held)
 }
 
-/// The classes that have no finite type: a class that is among its own
-/// parts, at any depth, and every class that has such a class among its
-/// parts.
-///
-/// Merging is never undone, so a class that is infinite stays infinite, and
-/// looking once, after solving, finds every one.
-pub fn infinite<V>(store: &Store<V>) -> Vec<ClassId>
-where
-    V: Value,
-{
-    // A class is finite when all its parts are. `left` counts the parts of a
-    // class not yet shown finite; a class with none left is finite, and is
-    // then taken off the count of every class it is a part of.
-    let mut left: HashMap<ClassId, usize> = HashMap::new();
-    let mut part_of: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
-    let mut finite = Vec::new();
-    for class in store.classes() {
-        let parts = parts(store, class);
-        if parts.is_empty() {
-            finite.push(class);
-        }
-        left.insert(class, parts.len());
-        for part in parts {
-            part_of.entry(part).or_default().push(class);
-        }
-    }
-    while let Some(class) = finite.pop() {
-        for whole in part_of.remove(&class).unwrap_or_default() {
-            let left = left.get_mut(&whole).expect("every class was counted");
-            *left -= 1;
-            if *left == 0 {
-                finite.push(whole);
-            }
-        }
-    }
-    store.classes().filter(|class| left[class] > 0).collect()
-}
-
-/// The parts of `class`, one entry for each time a known type of the class
-/// names a part.
-fn parts<V>(store: &Store<V>, class: ClassId) -> Vec<ClassId>
-where
-    V: Value,
-{
-    let known = match &store[class] {
-        Class::Quotient(known) | Class::Decided { known, .. } => std::slice::from_ref(known),
-        Class::Set { known, .. } => known.as_slice(),
-    };
-    known
-        .iter()
-        .flat_map(|known| &store[*known].parts)
-        .map(|part| store.find(*part))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
+    use crate::solver::Class;
     use crate::toy::{self, Open, Ty};
 
-    /// Solving, with every undecided class asked in every round and nothing
-    /// remembered between rounds. Returns how many times it asked.
+    /// Solving, with every class that is still to be decided and waits for
+    /// none asked in every round, and nothing remembered between rounds.
+    /// Returns how many times it asked.
     fn solve_asking_every_class(store: &mut Store<Open>) -> usize {
         let mut asked = 0;
         loop {
@@ -280,13 +207,22 @@ mod tests {
     }
 
     fn round(store: &mut Store<Open>, stage: Stage, asked: &mut usize) -> bool {
+        // A class waits for each class that holds bounds and has it as a
+        // hole, which is looked for over the whole graph here.
         let classes: Vec<ClassId> = store
             .classes()
             .filter(|class| toy::is_set(store, *class))
             .collect();
+        let holes: HashSet<ClassId> = classes
+            .iter()
+            .flat_map(|class| store.view().holes(*class).into_keys())
+            .collect();
         let mut pairs = Vec::new();
         let mut decided = Vec::new();
         for class in classes {
+            if holes.contains(&class) {
+                continue;
+            }
             *asked += 1;
             let mut view = store.view();
             let outcome = Open::decide(class, &mut view, stage, &mut ());
@@ -310,8 +246,7 @@ mod tests {
                 Stage::Choose => merged.is_empty(),
             })
             .map(|(class, decision, _)| (class, decision));
-        let changed = take_quotients(store, valid);
-        changed || !merged.is_empty()
+        take_quotients(store, valid) || !merged.is_empty()
     }
 
     /// A sequence of numbers that is the same for the same seed.

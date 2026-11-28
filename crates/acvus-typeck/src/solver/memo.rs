@@ -1,15 +1,15 @@
 //! Which answers are still valid.
 //!
-//! An *answer* is what the type system said of a class in one stage, with
-//! the classes it read to say so. It is *valid* while none of those classes
-//! has changed: the type system would say the same again, so the class
-//! need not be asked. That is all a memo is for: knowing which classes are
-//! to be asked.
+//! An *answer* is what was said of a class in one stage, with the classes
+//! that were read to say so. It is *valid* while none of those classes has
+//! changed: the same would be said again, so the class need not be asked
+//! about. That is all a memo is for: knowing which classes are to be asked
+//! about.
 //!
 //! It holds no answer but one that is kept for later, and nothing of what a
-//! type is. All of it could be thrown away: with every class asked in every
-//! round, solving reaches the same graph. And it never looks at the graph:
-//! it is told what happens to it.
+//! type is. Going through every class in every round, without it, reaches
+//! the same graph. And it never looks at the graph: it is told what happens
+//! to it.
 
 use std::collections::HashSet;
 use std::mem;
@@ -170,20 +170,33 @@ impl<D> Memo<D> {
     }
 
     /// Has `ask` asked about every class that is `Stale`, each once, in the
-    /// order of the ids. `ask` returns with its answer the classes the
-    /// answer read, and the class is `Inferred`. Returns each class that was
-    /// asked with both.
-    pub(crate) fn ask_stale<F, R>(&mut self, mut ask: F) -> Vec<(ClassId, R, Vec<ClassId>)>
+    /// order of the ids, and returns each with its answer and what the
+    /// answer read. The class is `Inferred`.
+    ///
+    /// Each class is first recorded as reading what `before` returns for it,
+    /// so that what one of them reads of another is among that class's
+    /// readers whichever is asked about first. `ask` is given the class and
+    /// its readers.
+    pub(crate) fn ask_stale<B, F, R>(
+        &mut self,
+        mut before: B,
+        mut ask: F,
+    ) -> Vec<(ClassId, R, Vec<ClassId>)>
     where
-        F: FnMut(ClassId) -> (R, Vec<ClassId>),
+        B: FnMut(ClassId) -> Vec<ClassId>,
+        F: FnMut(ClassId, &[ClassId]) -> (R, Vec<ClassId>),
     {
         let marks = &self.marks;
         let stale = in_state(mem::take(&mut self.stale), |class| {
             matches!(marks[class].state, Some(State::Stale))
         });
+        for class in &stale {
+            let reads = before(*class);
+            self.read(*class, &reads);
+        }
         let mut answers = Vec::with_capacity(stale.len());
         for class in stale {
-            let (answer, reads) = ask(class);
+            let (answer, reads) = ask(class, &self.marks[class].readers);
             self.read(class, &reads);
             self.marks[class].state = Some(State::Inferred);
             self.inferred.push(class);
@@ -193,13 +206,13 @@ impl<D> Memo<D> {
     }
 
     /// Has `ask` asked about every class that is `Inferred`, each once, in
-    /// the order of the ids. `ask` returns with its answer the classes the
-    /// answer read, and the decision the answer is, if it is one to keep for
-    /// later: the class is then `Held`, and `Chosen` otherwise. Returns the
-    /// answers.
+    /// the order of the ids. `ask` is given the class and its readers, and
+    /// returns with its answer the classes the answer read, and the decision
+    /// the answer is, if it is one to keep for later: the class is then
+    /// `Held`, and `Chosen` otherwise. Returns the answers.
     pub(crate) fn ask_inferred<F, R>(&mut self, mut ask: F) -> Vec<R>
     where
-        F: FnMut(ClassId) -> (R, Vec<ClassId>, Option<D>),
+        F: FnMut(ClassId, &[ClassId]) -> (R, Vec<ClassId>, Option<D>),
     {
         let marks = &self.marks;
         let inferred = in_state(mem::take(&mut self.inferred), |class| {
@@ -207,7 +220,7 @@ impl<D> Memo<D> {
         });
         let mut answers = Vec::with_capacity(inferred.len());
         for class in inferred {
-            let (answer, reads, decision) = ask(class);
+            let (answer, reads, decision) = ask(class, &self.marks[class].readers);
             self.read(class, &reads);
             self.marks[class].state = Some(match decision {
                 Some(decision) => {
@@ -304,7 +317,8 @@ mod tests {
     /// The classes `ask_stale` asks, when each answer reads the class
     /// itself and what `also` names for it.
     fn ask_stale(memo: &mut Memo<char>, also: &[(ClassId, ClassId)]) -> Vec<ClassId> {
-        let asked = memo.ask_stale(|class| {
+        let before = |_| Vec::new();
+        let asked = memo.ask_stale(before, |class, _| {
             let mut reads = vec![class];
             reads.extend(
                 also.iter()
@@ -319,7 +333,7 @@ mod tests {
     /// The classes `ask_inferred` asks, when each answer reads the class
     /// itself and is the decision `decide` names for it, if it names one.
     fn ask_inferred(memo: &mut Memo<char>, decide: &[(ClassId, char)]) -> Vec<ClassId> {
-        memo.ask_inferred(|class| {
+        memo.ask_inferred(|class, _| {
             let decision = decide
                 .iter()
                 .find(|(of, _)| *of == class)
@@ -386,6 +400,23 @@ mod tests {
 
         assert!(memo.is_coherent(&ids, |_| true));
         assert_eq!(ask_stale(&mut memo, &[]), [a]);
+    }
+
+    #[test]
+    fn what_a_class_reads_before_any_is_asked_is_among_the_readers_the_other_is_asked_with() {
+        let (mut memo, ids) = memo(2);
+        let [a, b] = ids[..] else { unreachable!() };
+
+        // `b` reads `a` before, and `a` is asked first.
+        let before = |class| if class == b { vec![a] } else { Vec::new() };
+        let asked = memo.ask_stale(before, |class, readers| (readers.to_vec(), vec![class]));
+
+        let readers: Vec<Vec<ClassId>> = asked.into_iter().map(|(_, readers, _)| readers).collect();
+        assert_eq!(readers, [vec![b], Vec::new()]);
+
+        // What was read before is read: a change to `a` takes `b` back.
+        memo.changed(a, true);
+        assert_eq!(ask_stale(&mut memo, &[]), [a, b]);
     }
 
     #[test]

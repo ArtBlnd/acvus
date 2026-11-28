@@ -287,28 +287,17 @@ where
     }
 
     /// Takes the quotient of `class`: what it holds is replaced by `known`.
-    /// Says whether that changed the class: it does not when the class is
-    /// decided to `known` already, and it then keeps the bounds it holds.
-    pub(crate) fn take_quotient<W>(
-        &mut self,
-        class: ClassId,
-        known: KnownId,
-        witness: &mut W,
-    ) -> bool
+    pub(crate) fn take_quotient<W>(&mut self, class: ClassId, known: KnownId, witness: &mut W)
     where
         W: Witness,
     {
         let root = self.root(class);
-        if matches!(self.class(root), Class::Decided { known: held, .. } if *held == known) {
-            return false;
-        }
         self.slots.change(root, witness, |slot| {
             let Slot::Root { class, .. } = slot else {
                 unreachable!("`root` returns a representative");
             };
             *class = Class::Quotient(known);
         });
-        true
     }
 
     /// The known type `class` holds, if it holds one: its type, or the first
@@ -324,8 +313,11 @@ where
     /// `lower`. Says whether that changed the class: it does not when the
     /// two are one class or `lower` is below `class` already.
     ///
-    /// A class that is quotiented keeps its type and holds the bound from
-    /// here on.
+    /// A class that is quotiented keeps its type and holds the bound.
+    ///
+    /// # Panics
+    /// `class` is exactly above a set of classes, and so is bounded by
+    /// nothing else.
     pub(crate) fn put_below<W>(&mut self, lower: ClassId, class: ClassId, witness: &mut W) -> bool
     where
         W: Witness,
@@ -334,12 +326,16 @@ where
         if lower == root || self.holds_below(root, lower) {
             return false;
         }
+        assert!(
+            self.exactly_above(root).is_none(),
+            "nothing more is put below a class that is exactly above a set"
+        );
         let node = self.nodes.push(Node {
             lower_bound: vec![lower],
             upper_bound: Vec::new(),
         });
-        let above = self.slots.change(root, witness, |slot| {
-            let Slot::Root { class, above, .. } = slot else {
+        self.slots.change(root, witness, |slot| {
+            let Slot::Root { class, .. } = slot else {
                 unreachable!("`root` returns a representative");
             };
             match class {
@@ -351,29 +347,20 @@ where
                     };
                 }
             }
-            above.take()
         });
-        if let Some(set) = above {
-            self.joins.remove(&set);
-        }
         true
     }
 
     /// Whether the class `root` stands for holds `lower`, a representative,
-    /// as a class below it: in a node, or as one of the classes it is
-    /// exactly above.
+    /// as a class below it.
     fn holds_below(&self, root: ClassId, lower: ClassId) -> bool {
-        let Slot::Root { class, above, .. } = &self.slots[root] else {
-            unreachable!("`root` returns a representative");
-        };
-        let nodes = match class {
+        let nodes = match self.class(root) {
             Class::Set { set, .. } | Class::Decided { set, .. } => set.as_slice(),
             Class::Quotient(_) => &[],
         };
         nodes
             .iter()
             .flat_map(|node| &self.nodes[*node].lower_bound)
-            .chain(above.as_deref().unwrap_or_default())
             .any(|below| self.root(*below) == lower)
     }
 
@@ -689,10 +676,10 @@ mod tests {
         graph.put_below(a, above, &mut told);
         assert_eq!(mem::take(&mut told.0), [(above, true)]);
 
+        // A class lets go of its bounds when its quotient is taken.
         graph.take_quotient(above, w, &mut told);
-        assert!(told.0.is_empty(), "it is decided to that type already");
         graph.take_quotient(b, q, &mut told);
-        assert_eq!(mem::take(&mut told.0), [(b, false)]);
+        assert_eq!(mem::take(&mut told.0), [(above, false), (b, false)]);
 
         // The id that is merged away stands for no class.
         let Merged { into, from } = graph.merge(a, above, &mut told).expect("they are two");
@@ -753,28 +740,6 @@ mod tests {
     }
 
     #[test]
-    fn a_decided_class_is_left_as_it_is_by_its_own_type_and_is_quotiented_by_another() {
-        let mut graph = Graph::default();
-        let a = set(&mut graph, Given(1));
-        let above = written(&mut graph, 'w');
-        graph.put_below(a, above, &mut Told::default());
-        let Class::Decided { known: own, .. } = graph.class(above) else {
-            panic!("the class has its type and holds bounds");
-        };
-        let own = *own;
-
-        assert!(!graph.take_quotient(above, own, &mut Told::default()));
-        assert_eq!(below(&graph, above), [a]);
-
-        let failed = graph.add_known(Known {
-            value: 'f',
-            parts: Vec::new(),
-        });
-        assert!(graph.take_quotient(above, failed, &mut Told::default()));
-        assert!(matches!(graph.class(above), Class::Quotient(known) if *known == failed));
-    }
-
-    #[test]
     fn a_decided_class_that_is_merged_brings_its_type_and_its_bounds() {
         let mut graph = Graph::default();
         let [a, other] = [1, 2].map(|given| set(&mut graph, Given(given)));
@@ -788,30 +753,15 @@ mod tests {
     }
 
     #[test]
-    fn a_class_exactly_above_a_set_holds_the_set_and_is_that_until_another_is_put_below_it() {
+    #[should_panic(expected = "nothing more is put below a class that is exactly above a set")]
+    fn a_class_exactly_above_a_set_takes_no_other_class_below_it() {
         let mut graph = Graph::default();
         let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
         let above = graph.add_above(vec![a], &mut Told::default());
-        let known = graph.add_known(Known {
-            value: 'j',
-            parts: Vec::new(),
-        });
-
-        assert!(
-            !graph.put_below(a, above, &mut Told::default()),
-            "while it is a set"
-        );
-        graph.take_quotient(above, known, &mut Told::default());
-        assert!(
-            !graph.put_below(a, above, &mut Told::default()),
-            "once it is quotiented"
-        );
+        assert!(!graph.put_below(a, above, &mut Told::default()));
         assert_eq!(graph.above(&[a]), Some(above));
-        assert!(matches!(graph.class(above), Class::Quotient(_)));
 
-        assert!(graph.put_below(b, above, &mut Told::default()));
-        assert_eq!(graph.above(&[a]), None);
-        assert_eq!(below(&graph, above), [b]);
+        graph.put_below(b, above, &mut Told::default());
     }
 
     /// Puts `lower` below `class`, which is a set.

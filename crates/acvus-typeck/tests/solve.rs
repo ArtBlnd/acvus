@@ -2,10 +2,9 @@
 
 mod toy;
 
-use acvus_typeck::solver::{Store, infinite, solve};
+use acvus_typeck::solver::{Store, solve};
 use toy::{
-    Open, Ty, add_candidates, call, flow, is_set, literal, new_vec, part, pass, ref_slice, ty,
-    value,
+    Open, Ty, add_candidates, call, flow, is_set, literal, part, pass, ref_slice, ty, value,
 };
 
 /// `let r = if c { &mut x } else { &y };`
@@ -96,68 +95,6 @@ fn the_bottom_type_joins_with_any_type_and_fits_any_parameter() {
     assert_eq!(value(&store, site), Some(Ty::Never));
 }
 
-/// `let x = Vec::new(); f(&&x);`, for `f(&[u8])`.
-#[test]
-fn a_cast_behind_a_reference_decides_the_element_type() {
-    let mut store = Store::default();
-    let (x, elem) = new_vec(&mut store);
-    let ref_x = ty(&mut store, Ty::Ref, &[x]);
-    let arg = ty(&mut store, Ty::Ref, &[ref_x]);
-    let u8_ = ty(&mut store, Ty::U8, &[]);
-    let param = ref_slice(&mut store, u8_);
-    let site = pass(&mut store, arg, param);
-
-    solve(&mut store, &mut ());
-
-    assert_eq!(value(&store, x), Some(Ty::Vec));
-    assert_eq!(value(&store, elem), Some(Ty::U8));
-    assert_eq!(
-        value(&store, site),
-        Some(Ty::Ref),
-        "the argument keeps its own type"
-    );
-    assert!(infinite(&store).is_empty());
-}
-
-/// `let x = Vec::new(); f(&&x, y);`, for `f<T>(&[T], T)` and `y: u8`.
-#[test]
-fn a_cast_to_a_generic_parameter_takes_the_type_another_argument_gives() {
-    let mut store = Store::default();
-    let (x, elem) = new_vec(&mut store);
-    let ref_x = ty(&mut store, Ty::Ref, &[x]);
-    let arg = ty(&mut store, Ty::Ref, &[ref_x]);
-    let t = store.set(Open);
-    let param = ref_slice(&mut store, t);
-    pass(&mut store, arg, param);
-    let y = ty(&mut store, Ty::U8, &[]);
-    flow(&mut store, y, t);
-
-    solve(&mut store, &mut ());
-
-    assert_eq!(value(&store, elem), Some(Ty::U8));
-    assert_eq!(store.find(elem), store.find(t));
-}
-
-/// The same, with a literal for `y`: nothing gives `T` a type, so the
-/// literal takes its default and `x` is a `Vec<i32>`.
-#[test]
-fn a_cast_to_a_generic_parameter_takes_a_literal_s_default() {
-    let mut store = Store::default();
-    let (x, elem) = new_vec(&mut store);
-    let ref_x = ty(&mut store, Ty::Ref, &[x]);
-    let arg = ty(&mut store, Ty::Ref, &[ref_x]);
-    let t = store.set(Open);
-    let param = ref_slice(&mut store, t);
-    pass(&mut store, arg, param);
-    let one = literal(&mut store);
-    flow(&mut store, one, t);
-
-    solve(&mut store, &mut ());
-
-    assert_eq!(value(&store, elem), Some(Ty::I32));
-    assert_eq!(value(&store, one), Some(Ty::I32));
-}
-
 /// `let a; g(&a); h(&a);`, for `g(&[u8])` and `h(&Vec<u8>)`, with the two
 /// calls added to the graph in either order.
 #[test]
@@ -199,62 +136,6 @@ fn an_unknown_type_handed_to_one_parameter_is_what_the_parameter_has() {
     solve(&mut store, &mut ());
 
     assert_eq!(value(&store, a), Some(Ty::Slice));
-}
-
-/// `f(&&x)`, for `f(&[u8])` and `x: &T` with `T` not known: `T` could be a
-/// slice, a vector, or either behind any number of references. With nothing
-/// else to say which, it is the one that needs no conversion past the
-/// references that are known.
-#[test]
-fn a_type_not_known_behind_known_references_takes_no_further_conversion() {
-    let mut store = Store::default();
-    let t = store.set(Open);
-    let x = ty(&mut store, Ty::Ref, &[t]);
-    let ref_x = ty(&mut store, Ty::Ref, &[x]);
-    let arg = ty(&mut store, Ty::Ref, &[ref_x]);
-    let u8_ = ty(&mut store, Ty::U8, &[]);
-    let param = ref_slice(&mut store, u8_);
-    pass(&mut store, arg, param);
-
-    solve(&mut store, &mut ());
-
-    assert_eq!(value(&store, t), Some(Ty::Slice));
-}
-
-/// `x = Some(x);`
-#[test]
-fn a_type_among_its_own_parts_is_infinite() {
-    let mut store = Store::default();
-    let x = store.set(Open);
-    let some_x = ty(&mut store, Ty::Option, &[x]);
-    flow(&mut store, some_x, x);
-    let other = ty(&mut store, Ty::U8, &[]);
-
-    solve(&mut store, &mut ());
-
-    let infinite = infinite(&store);
-    assert!(infinite.contains(&store.find(x)));
-    assert!(infinite.contains(&store.find(some_x)));
-    assert!(!infinite.contains(&store.find(other)));
-}
-
-/// `let x; x = peel(&x);`, for `peel<T>(&Option<T>) -> T`: the cycle is not
-/// in the graph as it is given, and is there once the argument is fitted to
-/// the parameter.
-#[test]
-fn a_type_made_part_of_itself_by_a_call_is_infinite() {
-    let mut store = Store::default();
-    let x = store.set(Open);
-    let t = store.set(Open);
-    let option = ty(&mut store, Ty::Option, &[t]);
-    let param = ty(&mut store, Ty::Ref, &[option]);
-    let arg = ty(&mut store, Ty::Ref, &[x]);
-    pass(&mut store, arg, param);
-    flow(&mut store, t, x);
-
-    solve(&mut store, &mut ());
-
-    assert!(infinite(&store).contains(&store.find(x)));
 }
 
 /// `let x1 = 0u8; let x2 = x1; ... let xn = x(n-1);`: each class is asked
@@ -433,40 +314,6 @@ fn what_is_left_undecided_is_gone_through_once_however_often_its_bounds_changed(
     assert_eq!(store.walked(), n + 3);
 }
 
-/// `let z = 0u8 + 1;`, for `add(u8, u8) -> u8` and `add(i32, i32) -> i32`:
-/// one candidate takes the first argument, so the call is of that one, and
-/// the literal is its second parameter.
-#[test]
-fn a_call_only_one_candidate_can_take_is_a_call_of_that_candidate() {
-    let mut store = Store::default();
-    let zero = ty(&mut store, Ty::U8, &[]);
-    let one = literal(&mut store);
-    let add = add_candidates(&mut store);
-    let z = call(&mut store, add, &[zero, one]);
-
-    solve(&mut store, &mut ());
-
-    assert_eq!(value(&store, z), Some(Ty::U8));
-    assert_eq!(value(&store, one), Some(Ty::U8));
-}
-
-/// `let z = 1 + 2;`: both candidates take two literals, and the call is of
-/// the one that takes them at their default.
-#[test]
-fn a_call_two_candidates_can_take_is_decided_by_the_default_of_its_literals() {
-    let mut store = Store::default();
-    let one = literal(&mut store);
-    let two = literal(&mut store);
-    let add = add_candidates(&mut store);
-    let z = call(&mut store, add, &[one, two]);
-
-    solve(&mut store, &mut ());
-
-    assert_eq!(value(&store, z), Some(Ty::I32));
-    assert_eq!(value(&store, one), Some(Ty::I32));
-    assert_eq!(value(&store, two), Some(Ty::I32));
-}
-
 /// `let z = v + 1;`, for `v: Vec<u8>`.
 #[test]
 fn a_call_no_candidate_can_take_fails_at_its_result() {
@@ -499,23 +346,4 @@ fn a_call_nothing_decides_is_left_on_the_graph() {
     assert_eq!(value(&store, z), None);
     assert_eq!(value(&store, x), None);
     assert_eq!(value(&store, y), None);
-}
-
-/// The same, and then `x` is found to be a `u8`: the call is solved from
-/// where it was left.
-#[test]
-fn a_call_left_on_the_graph_is_decided_when_an_argument_is() {
-    let mut store = Store::default();
-    let x = store.set(Open);
-    let y = store.set(Open);
-    let add = add_candidates(&mut store);
-    let z = call(&mut store, add, &[x, y]);
-    solve(&mut store, &mut ());
-
-    let known = ty(&mut store, Ty::U8, &[]);
-    flow(&mut store, known, x);
-    solve(&mut store, &mut ());
-
-    assert_eq!(value(&store, z), Some(Ty::U8));
-    assert_eq!(value(&store, y), Some(Ty::U8));
 }

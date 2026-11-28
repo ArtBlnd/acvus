@@ -30,10 +30,8 @@ where
     /// The type is known, and solving has put classes below the class since
     /// it was: a [`Class::Quotient`] with the bounds it has been given.
     ///
-    /// The type was decided without these bounds, so they stay, where a set
-    /// lets go of the bounds it is decided from. By them the class says
-    /// what is below it already, and the type system is asked whether the
-    /// type is above them.
+    /// The type was decided without these bounds. The type system is asked
+    /// whether it is above them, and the class lets go of them then.
     Decided {
         /// The type.
         known: KnownId,

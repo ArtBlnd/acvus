@@ -30,11 +30,9 @@ where
     /// `above` is there for a class that was added above a set of classes
     /// and has not been merged since: the set, each class once, in the order
     /// of the ids. Such a class is above each class of the set and is
-    /// bounded by nothing else, which is all there is to say which class it
-    /// is; so it stays here when the quotient of the class is taken and the
-    /// node that named the set is let go. Merging the class with another,
-    /// or putting a class below it that is not of the set, makes it a class
-    /// that is bounded by more, and takes this away.
+    /// bounded by nothing else, so the set says which class it is, and stays
+    /// here when the quotient of the class is taken. Merging the class with
+    /// another takes it away.
     Root {
         class: Class<V>,
         size: u32,

@@ -48,10 +48,10 @@ where
     /// types it has been merged with, and the values it and the classes
     /// merged into it were given. A class that has its type holds that type
     /// and its nodes. Every class those name is read through `view` too,
-    /// and `view` is all of the graph there is to read.
-    /// The answer depends on what was read, on what the names in it stand
-    /// for in `context`, and on nothing else: not on the order of a list,
-    /// and not on which class id stands for a merged class.
+    /// and `view` is all of the graph there is to read. The answer depends
+    /// on what was read, on what the names in it stand for in `context`, and
+    /// on nothing else: not on the order of a list, and not on which class
+    /// id stands for a merged class.
     ///
     /// # The two stages
     ///
@@ -60,10 +60,10 @@ where
     ///
     /// In [`Stage::Infer`] an answer says only what holds in every solution.
     /// [`Outcome::Decided`] and [`Outcome::DecidedAs`] say the class has
-    /// that value in all of them,
-    /// and [`Outcome::Transfer`] says each pair of classes is one type in
-    /// all of them. Such an answer discards no solution, so the answers of
-    /// different classes can be applied in any order with the same result.
+    /// that value in all of them, and [`Outcome::Transfer`] says each pair
+    /// of classes is one type in all of them. Such an answer discards no
+    /// solution, so the answers of different classes can be applied in any
+    /// order with the same result.
     /// Bounds that have no solution are answered with `Decided` of a
     /// failure. Anything that some solutions have and others do not is
     /// answered [`Outcome::Unknown`].
@@ -77,10 +77,17 @@ where
     /// answers `Unknown` here stays undecided: it is a parameter of the
     /// solved graph.
     ///
+    /// # When a class is asked about
+    ///
+    /// A class that is a part of a type is asked about once the classes
+    /// that hold that type, or are above a class that has it, are decided:
+    /// their answers put classes below the part and make it one class with
+    /// others. So `decide` is given every bound the class will have.
+    ///
     /// # A class that has its type
     ///
     /// Such a class is asked whether its type is above what has been put
-    /// below it. An answer that names the type it has leaves it as it is,
+    /// below it. An answer that names the type it has leaves it that type,
     /// and says through pairs and parts what the bounds make of other
     /// classes. An answer of any other value is a failure, which the class
     /// is decided to.
@@ -94,10 +101,9 @@ where
     /// instead.
     ///
     /// 1. A failed class is a quotiented class. A failure is as final as a
-    ///    type: no later input turns it into anything else. `Err` would be a
-    ///    third state beside [`Class::Set`] and [`Class::Quotient`], which
-    ///    the solver would have to store and to tell apart wherever a class
-    ///    is referred to.
+    ///    type: no later input turns it into anything else. `Err` would be
+    ///    one more state for a class, which the solver would have to store
+    ///    and to tell apart wherever a class is referred to.
     ///
     /// 2. What the classes above a failed class become is the type system's
     ///    to say. One disagreement is one failure: a class that takes a
@@ -124,8 +130,6 @@ where
     /// solving is done. `decide` is given every bound of the class at once,
     /// so a failure can hold all of its causes.
     ///
-    /// [`Class::Set`]: crate::solver::Class::Set
-    /// [`Class::Quotient`]: crate::solver::Class::Quotient
     fn decide(
         class: ClassId,
         view: &mut View<'_, Self>,
@@ -155,13 +159,11 @@ where
     /// was read while deciding, out of a class that holds it. The class
     /// then holds the same known type, and none is made.
     DecidedAs(KnownId),
-    /// The class has no value yet, and each pair of classes is one type.
-    ///
-    /// A conversion that takes a lower bound to an upper bound relates the
-    /// parts of the one to the parts of the other: where the conversion
-    /// leaves a part as it is, the class of that part below and the class of
-    /// that part above are the same type. The pairs are those classes. The
-    /// two types the conversion goes between stay two classes.
+    /// The class has no value yet, and each pair of classes is one type:
+    /// the parts of a type and of a type below it that are the same type,
+    /// or the parts that a conversion from a lower bound to an upper bound
+    /// leaves as they are. The two types a conversion goes between stay two
+    /// classes.
     Transfer(Vec<(ClassId, ClassId)>),
     /// Nothing can be said of the class from what is known now.
     Unknown,
@@ -195,15 +197,12 @@ pub enum Parts {
     /// and `b`, so the class above `{above {a, b}, c}` is the class above
     /// `{a, b, c}`. Every class that is added is therefore the class above a
     /// set of classes that were not added, and no two are above the same
-    /// set. Solving adds no more classes than there are such sets, whether
-    /// or not a type is among its own parts: a type that is, comes out as a
-    /// class among its own parts, as it does where every part is a class the
-    /// graph has.
+    /// set. Solving adds no more classes than there are such sets.
     ///
     /// A class added this way is exactly above its classes only while it is
-    /// by itself. One that has been merged with another class, or been put
-    /// above one more, stands for itself from then on, and the count of
-    /// classes added no longer covers what is added above it.
+    /// by itself. One that has been merged with another class stands for
+    /// itself from then on, and the count of classes added no longer covers
+    /// what is added above it.
     Covariant {
         /// For each part, the classes it is above. None of the lists is
         /// empty, unless the class holds a known type.
