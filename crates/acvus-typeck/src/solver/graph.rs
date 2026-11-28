@@ -94,7 +94,8 @@ where
     /// Adds `node` to the bounds of `class`.
     ///
     /// # Panics
-    /// `class` has its type.
+    /// `class` has its type, or is exactly above a set of classes and so is
+    /// bounded by nothing else.
     pub(crate) fn add_node<W>(&mut self, class: ClassId, node: Node, witness: &mut W) -> NodeId
     where
         W: Witness,
@@ -103,6 +104,10 @@ where
         assert!(
             matches!(self.class(root), Class::Set { .. }),
             "{class:?} has its type and takes no node"
+        );
+        assert!(
+            self.exactly_above(root).is_none(),
+            "{class:?} is exactly above a set of classes and takes no node"
         );
         let id = self.nodes.push(node);
         self.slots.change(root, witness, |slot| {
@@ -304,6 +309,31 @@ where
             };
             *class = Class::Quotient(known);
         });
+    }
+
+    /// Puts the classes of `lower` below `class`, a part that is still to be
+    /// asked about: its type is at least each of theirs. A class is not put
+    /// below itself.
+    ///
+    /// # Panics
+    /// As [`Graph::add_node`] does.
+    pub(crate) fn put_below<W>(&mut self, lower: Vec<ClassId>, class: ClassId, witness: &mut W)
+    where
+        W: Witness,
+    {
+        let root = self.root(class);
+        let lower_bound: Vec<ClassId> = lower
+            .into_iter()
+            .filter(|lower| self.root(*lower) != root)
+            .collect();
+        if lower_bound.is_empty() {
+            return;
+        }
+        let node = Node {
+            lower_bound,
+            upper_bound: Vec::new(),
+        };
+        self.add_node(root, node, witness);
     }
 
     /// The known type `class` holds, if it holds one: its type, or the first
@@ -578,6 +608,54 @@ mod tests {
             panic!("the class is quotiented");
         };
         assert_eq!(graph.known(*known).value, 'q');
+    }
+
+    /// The classes the nodes of `class` name as below it.
+    fn below(graph: &Graph<Given>, class: ClassId) -> Vec<ClassId> {
+        let Class::Set { set, .. } = graph.class(class) else {
+            panic!("{class:?} is quotiented");
+        };
+        set.iter()
+            .flat_map(|node| graph.node(*node).lower_bound.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn classes_put_below_a_part_are_below_it_and_a_class_is_not_put_below_itself() {
+        let mut graph = Graph::default();
+        let [a, b, part, same] = [1, 2, 3, 4].map(|given| set(&mut graph, Given(given)));
+        graph.merge(part, same, &mut Told::default());
+        let mut told = Told::default();
+
+        graph.put_below(vec![a, same, b], part, &mut told);
+        graph.put_below(vec![part, same], part, &mut told);
+
+        assert_eq!(below(&graph, part), [a, b]);
+        assert_eq!(told.0, [(graph.root(part), true)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "is exactly above a set of classes and takes no node")]
+    fn a_class_exactly_above_a_set_takes_no_other_class_below_it() {
+        let mut graph = Graph::default();
+        let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
+        let above = graph.add_above(vec![a], &mut Told::default());
+
+        graph.put_below(vec![b], above, &mut Told::default());
+    }
+
+    #[test]
+    #[should_panic(expected = "has its type and takes no node")]
+    fn a_class_that_has_its_type_takes_no_class_below_it() {
+        let mut graph = Graph::default();
+        let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
+        let known = graph.add_known(Known {
+            value: 'q',
+            parts: Vec::new(),
+        });
+        graph.take_quotient(a, known, &mut Told::default());
+
+        graph.put_below(vec![b], a, &mut Told::default());
     }
 
     #[test]

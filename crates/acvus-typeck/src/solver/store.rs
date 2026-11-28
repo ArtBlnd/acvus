@@ -14,8 +14,9 @@ use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value, View};
 ///
 /// A graph is built with [`Store::written`], [`Store::set`] and
 /// [`Store::node`], and is then solved. Solving merges classes and takes
-/// their quotients, and adds the classes that the types it decides have as
-/// parts and the graph did not have. The quotient of a class is taken once:
+/// their quotients. It adds the classes that the types it decides have as
+/// parts and the graph did not have, and puts classes below the parts the
+/// graph did have. The quotient of a class is taken once:
 /// a class that has its type is given no bound and is made one with no
 /// other class.
 ///
@@ -261,11 +262,15 @@ where
     /// Takes the quotient of `class`: what it holds is replaced by the
     /// known type it is decided to.
     ///
-    /// A part that is above the classes named for it is the class exactly
-    /// above them, which is added here if the graph does not have it. What
-    /// the known type the class holds has at the place, if the class holds
-    /// one, is one more class below the part; where no class is named, it
-    /// is the part.
+    /// Parts that are above the classes named for them are the parts of the
+    /// known type the class holds, if it holds one: it is decided to that
+    /// type, and the classes are put below the parts, which are asked about
+    /// only after this. Otherwise each part is the class exactly above its
+    /// classes, which is added here if the graph does not have it.
+    ///
+    /// # Panics
+    /// A part of the known type the class holds has its type: it was asked
+    /// about before the class it is a part of was.
     pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) {
         let known = match decision {
             Decision::Existing(known) => known,
@@ -276,40 +281,28 @@ where
             Decision::New {
                 value,
                 parts: Parts::Covariant { below, like },
-            } => {
-                let held = self.graph.held_known(class);
-                let held_parts: Vec<Option<ClassId>> = match held {
-                    Some(held) => {
-                        let parts = &self.graph.known(held).parts;
-                        parts.iter().copied().map(Some).collect()
+            } => match self.graph.held_known(class) {
+                Some(held) => {
+                    let parts = self.graph.known(held).parts.clone();
+                    assert_eq!(
+                        parts.len(),
+                        below.len(),
+                        "the type a class holds has the parts of the type it is decided to",
+                    );
+                    let (graph, mut told) = self.changing();
+                    for (part, below) in parts.into_iter().zip(below) {
+                        graph.put_below(below, part, &mut told);
                     }
-                    None => vec![None; below.len()],
-                };
-                assert_eq!(
-                    held_parts.len(),
-                    below.len(),
-                    "the type a class holds has the parts of the type it is decided to",
-                );
-                let mut parts = Vec::with_capacity(below.len());
-                for (mut below, held) in below.into_iter().zip(held_parts) {
-                    let part = match held {
-                        Some(held) if below.is_empty() => held,
-                        held => {
-                            below.extend(held);
-                            self.above(&below)
-                        }
-                    };
-                    parts.push(part);
+                    held
                 }
-                let same = held
-                    .into_iter()
-                    .chain(like)
-                    .find(|known| self.are_parts_of(&parts, *known));
-                match same {
-                    Some(known) => known,
-                    None => self.graph.add_known(Known { value, parts }),
+                None => {
+                    let parts: Vec<ClassId> = below.iter().map(|below| self.above(below)).collect();
+                    match like.filter(|like| self.are_parts_of(&parts, *like)) {
+                        Some(like) => like,
+                        None => self.graph.add_known(Known { value, parts }),
+                    }
                 }
-            }
+            },
         };
         let (graph, mut told) = self.changing();
         graph.take_quotient(class, known, &mut told);

@@ -24,8 +24,9 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 ///
 /// A round of [`Stage::Infer`] merges every pair it is given, and then takes
 /// the quotient of each class that answered with a value, unless a class
-/// that answer read was merged in the same round. Such rounds are run until
-/// one changes nothing.
+/// that answer read was merged in the same round. A value that names classes
+/// for parts the class had already puts them below those parts. Such rounds
+/// are run until one changes nothing.
 ///
 /// Classes that are below one another by way of lower bounds are then made
 /// one class, and inferring goes on from that. Being below is an order, so
@@ -49,11 +50,14 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 /// result is the same as going through every class that holds bounds in
 /// every round.
 ///
-/// A class changes when it is merged and when its quotient is taken: fewer
-/// than `3n` times in all, for `n` classes in the solved graph. There are
-/// fewer than `n` merges, each of which changes two classes, and the
-/// quotient of a class is taken once. `n` is bounded by the graph that was
-/// built: a class is added only above a set of classes that were not added.
+/// A class changes when it is merged, when its quotient is taken, and when
+/// classes are put below it: fewer than `3n + p` times in all, for `n`
+/// classes in the solved graph and `p` parts of the types that were written
+/// out. There are fewer than `n` merges, each of which changes two classes;
+/// the quotient of a class is taken once; and classes are put below a part
+/// of a written type once, when the class that holds that type is decided.
+/// `n` is bounded by the graph that was built: a class is added only above
+/// a set of classes that were not added.
 ///
 /// The type system is asked at most twice about a class that is added, and
 /// twice about a class each time a class its answer had read has changed. The worst case, a class that every other class reads and that

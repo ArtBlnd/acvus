@@ -169,11 +169,14 @@ where
 pub enum Parts {
     /// Each part is this class.
     Invariant(Vec<ClassId>),
-    /// Each part is above the classes named for it. For a class that holds a
-    /// known type, what that type has at the place is one more class the
-    /// part is above; where no class is named, it is the part. This is said
-    /// of such a class only once the known types it holds are one type,
-    /// part for part.
+    /// Each part is above the classes named for it.
+    ///
+    /// A class that holds a known type has its parts already and is decided
+    /// to that type: the classes named for a part are put below it, and the
+    /// part is asked about only after that. This is said of such a class
+    /// only once the known types it holds are one type, part for part. The
+    /// rest is about a class that holds none, whose parts are bounded by
+    /// nothing else.
     ///
     /// A type that is above several types has, where its part only has to
     /// be above theirs, a part that none of them has: their parts stay what
@@ -203,7 +206,8 @@ pub enum Parts {
         /// out as its parts, the class holds it and no known type is made.
         /// Which classes the parts are is known only once the answer is
         /// applied, so whether they are the same is not for the type system
-        /// to see; that the value is the same, is.
+        /// to see; that the value is the same, is. Not looked at for a class
+        /// that holds a known type.
         like: Option<KnownId>,
     },
 }
