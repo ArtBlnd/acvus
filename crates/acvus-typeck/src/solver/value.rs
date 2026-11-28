@@ -1,6 +1,6 @@
 //! The type system, as the solver sees it.
 
-use super::{ClassId, Known, KnownId, View};
+use super::{ClassId, KnownId, View};
 
 /// A type system, as the solver sees it: what a decided class holds, the
 /// tables it names entries of, and one function that decides a class.
@@ -8,7 +8,8 @@ use super::{ClassId, Known, KnownId, View};
 /// The implementing type is what a class that is still to be decided is
 /// given when it is made, and holds until it is decided. The solver keeps it
 /// and never looks at it: what it and the bounds of the class amount to is
-/// for [`Value::decide`] to say each time it is asked.
+/// for [`Value::decide`] to say each time it is asked. A class that solving
+/// adds, as a part [`Parts::Covariant`] names, is given nothing.
 pub trait Value
 where
     Self: Sized,
@@ -138,9 +139,8 @@ where
     V: Value,
 {
     /// The class's type, as a known type the graph does not have yet: its
-    /// value, and the classes of its parts. The parts are classes the graph
-    /// already has.
-    Decided(Known<V::Decided>),
+    /// value, and its parts in the order the type has them.
+    Decided { value: V::Decided, parts: Parts },
     /// The class's type is this known type, which the graph has: one that
     /// was read while deciding, out of a class that holds it. The class
     /// then holds the same known type, and none is made.
@@ -155,4 +155,48 @@ where
     Transfer(Vec<(ClassId, ClassId)>),
     /// Nothing can be said of the class from what is known now.
     Unknown,
+}
+
+/// The parts of the type a class is decided to, by how they stand to the
+/// classes they are said with. Every part of one type stands the same way.
+pub enum Parts {
+    /// Each part is this class.
+    Invariant(Vec<ClassId>),
+    /// Each part is above the classes named for it and is bounded by
+    /// nothing else.
+    ///
+    /// A type that is above several types has, where its part only has to
+    /// be above theirs, a part that none of them has: their parts stay what
+    /// they are. That part is a class of its own, and the graph cannot have
+    /// it before the types below are known. The solver adds it when the
+    /// answer is applied: a class still to be decided, with the classes
+    /// named for it below it, that was given nothing. Nothing else can be
+    /// said of it here, and no class the graph has is changed by it.
+    ///
+    /// There is one such class for each set of classes. A class named here
+    /// that is itself such a class stands for the classes it is above: being
+    /// above a class that is exactly above `a` and `b` is being above `a`
+    /// and `b`, so the class above `{above {a, b}, c}` is the class above
+    /// `{a, b, c}`. Every class that is added is therefore the class above a
+    /// set of classes that were not added, and no two are above the same
+    /// set. Solving adds no more classes than there are such sets, whether
+    /// or not a type is among its own parts: a type that is, comes out as a
+    /// class among its own parts, as it does where every part is a class the
+    /// graph has.
+    ///
+    /// A class added this way is exactly above its classes only while it is
+    /// by itself. One that has been merged with another class stands for
+    /// itself from then on, and the count of classes added no longer covers
+    /// what is added above it.
+    Covariant {
+        /// For each part, the classes it is above. None of the lists is
+        /// empty.
+        below: Vec<Vec<ClassId>>,
+        /// A known type of the same value as the answer. If the parts come
+        /// out as its parts, the class holds it and no known type is made.
+        /// Which classes the parts are is known only once the answer is
+        /// applied, so whether they are the same is not for the type system
+        /// to see; that the value is the same, is.
+        like: Option<KnownId>,
+    },
 }

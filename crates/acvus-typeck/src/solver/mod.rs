@@ -1,9 +1,11 @@
 //! A type solver that knows no type system.
 //!
 //! The solver is given a graph: classes, each one type, and the bounds
-//! between them. Every class and every bound is present before solving
-//! begins; solving merges classes and takes their quotients, and adds
-//! nothing.
+//! between them. Every bound the graph is built with is present before
+//! solving begins. Solving merges classes and takes their quotients; the one
+//! thing it adds is a class above classes that are there, where the type a
+//! class is decided to has a part that is only above the parts of the types
+//! below it.
 //!
 //! What a decided class holds, how the bounds of a class decide it, and
 //! which classes a conversion makes the same are the type system's to say,
@@ -22,5 +24,5 @@ pub use class::{Class, ClassId, Known, KnownId};
 pub use node::{Node, NodeId};
 pub use solve::{infinite, solve};
 pub use store::Store;
-pub use value::{Outcome, Stage, Value};
+pub use value::{Outcome, Parts, Stage, Value};
 pub use view::View;

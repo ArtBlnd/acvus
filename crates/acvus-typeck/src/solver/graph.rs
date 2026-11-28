@@ -1,11 +1,12 @@
 //! The graph: every class and every node, by id, and which classes have been
 //! merged into one.
 
+use std::collections::HashMap;
 use std::mem;
 
 use acvus_utils::{LocalFactory, LocalVec};
 
-use super::{Class, ClassId, Known, KnownId, Node, NodeId, Value};
+use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value};
 
 /// Where a class id leads.
 enum Slot<V>
@@ -14,7 +15,19 @@ where
 {
     /// The id is the representative of a class. `size` is how many ids lead
     /// here, this one included.
-    Root { class: Class<V>, size: u32 },
+    ///
+    /// `above` is there for a class that was added above a set of classes
+    /// and has not been merged since: the set, each class once, in the order
+    /// of the ids. Such a class is above each class of the set and is
+    /// bounded by nothing else, which is all there is to say which class it
+    /// is; so it stays here when the quotient of the class is taken and the
+    /// node that named the set is let go. Merging the class with another
+    /// makes it a class that is bounded by more, and takes this away.
+    Root {
+        class: Class<V>,
+        size: u32,
+        above: Option<Box<[ClassId]>>,
+    },
     /// The id's class has been merged into another; the id it holds is one
     /// step nearer that class's representative.
     Merged(ClassId),
@@ -26,6 +39,11 @@ where
 /// The ids of a merged class are followed without being rewritten, and a
 /// class is always merged into the larger of the two, so an id is at most a
 /// logarithm of the number of classes away from its representative.
+///
+/// A class is one the graph was built with, or one that was added above a
+/// set of classes: above each of them, and bounded by nothing else. The
+/// second kind is which set it is above, so the graph has one for a set and
+/// finds it by the set.
 ///
 /// The graph knows nothing of solving. Whoever changes it says so to
 /// whatever remembers answers about it.
@@ -41,6 +59,10 @@ where
     /// known type that no class holds any more may still be named by what
     /// explains a failure.
     knowns: LocalVec<KnownId, Known<V::Decided>>,
+    /// The class that is exactly above each set of classes: for every
+    /// representative that has an `above`, that set leads to it here, and
+    /// nothing else is here.
+    joins: HashMap<Box<[ClassId]>, ClassId>,
 }
 
 /// The known type a class is decided to.
@@ -49,7 +71,7 @@ where
     V: Value,
 {
     /// One the graph does not have yet.
-    New(Known<V::Decided>),
+    New { value: V::Decided, parts: Parts },
     /// One the graph has.
     Existing(KnownId),
 }
@@ -75,6 +97,7 @@ where
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             knowns: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
+            joins: HashMap::new(),
         }
     }
 }
@@ -84,7 +107,11 @@ where
     V: Value,
 {
     pub(crate) fn add(&mut self, class: Class<V>) -> ClassId {
-        let id = self.slots.push(Slot::Root { class, size: 1 });
+        let id = self.slots.push(Slot::Root {
+            class,
+            size: 1,
+            above: None,
+        });
         self.ids.push(id);
         id
     }
@@ -161,7 +188,9 @@ where
     ///
     /// Nothing is compared and nothing can fail. A known type that is merged
     /// is no longer the class's type by itself: it becomes one of the known
-    /// types the merged class has to be decided from.
+    /// types the merged class has to be decided from. A class that was
+    /// exactly above a set of classes is, once merged, bounded by what the
+    /// other class was bounded by too, and is that no more.
     pub(crate) fn merge(&mut self, a: ClassId, b: ClassId) -> Option<Merged> {
         let (a, b) = (self.root(a), self.root(b));
         if a == b {
@@ -175,13 +204,17 @@ where
         let Slot::Root {
             class: moved,
             size: moved_size,
+            above: moved_above,
         } = mem::replace(&mut self.slots[from], Slot::Merged(into))
         else {
             unreachable!("`root` returns a representative");
         };
-        let Slot::Root { class, size } = &mut self.slots[into] else {
+        let Slot::Root { class, size, above } = &mut self.slots[into] else {
             unreachable!("`root` returns a representative");
         };
+        for set in [moved_above, above.take()].into_iter().flatten() {
+            self.joins.remove(&set);
+        }
         *size += moved_size;
         let kept = mem::replace(
             class,
@@ -200,13 +233,64 @@ where
         Some(Merged { into, from })
     }
 
-    /// Takes the quotient of `class`: what it holds is replaced by the
-    /// known type it is decided to. Returns the representative of the class.
-    pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) -> ClassId {
-        let known = match decision {
-            Decision::New(known) => self.add_known(known),
-            Decision::Existing(known) => known,
-        };
+    /// The set of classes that a class above `below` is above: each class of
+    /// `below` by its representative, with one that is exactly above a set
+    /// of classes replaced by those classes. Each class is there once, in
+    /// the order of the ids.
+    pub(crate) fn set_below(&self, below: &[ClassId]) -> Vec<ClassId> {
+        let mut set = Vec::new();
+        for class in below {
+            let root = self.root(*class);
+            match self.exactly_above(root) {
+                Some(inner) => set.extend(inner.iter().map(|class| self.root(*class))),
+                None => set.push(root),
+            }
+        }
+        set.sort();
+        set.dedup();
+        set
+    }
+
+    /// The class that is exactly above `set`, if the graph has one.
+    pub(crate) fn above(&self, set: &[ClassId]) -> Option<ClassId> {
+        self.joins.get(set).copied()
+    }
+
+    /// Adds the class that is exactly above `set`: a class still to be
+    /// decided, with one node that names `set` as what is below it, that was
+    /// given nothing.
+    pub(crate) fn add_above(&mut self, set: Vec<ClassId>) -> ClassId {
+        let node = self.nodes.push(Node {
+            lower_bound: set.clone(),
+            upper_bound: Vec::new(),
+        });
+        let set: Box<[ClassId]> = set.into();
+        let id = self.slots.push(Slot::Root {
+            class: Class::Set {
+                set: vec![node],
+                known: Vec::new(),
+                values: Vec::new(),
+            },
+            size: 1,
+            above: Some(set.clone()),
+        });
+        self.ids.push(id);
+        self.joins.insert(set, id);
+        id
+    }
+
+    /// The set `root` is exactly above, when it is such a class. Being above
+    /// such a class is being above the set.
+    fn exactly_above(&self, root: ClassId) -> Option<&[ClassId]> {
+        match &self.slots[root] {
+            Slot::Root { above, .. } => above.as_deref(),
+            Slot::Merged(_) => None,
+        }
+    }
+
+    /// Takes the quotient of `class`: what it holds is replaced by `known`.
+    /// Returns the representative of the class.
+    pub(crate) fn take_quotient(&mut self, class: ClassId, known: KnownId) -> ClassId {
         let root = self.root(class);
         let Slot::Root { class, .. } = &mut self.slots[root] else {
             unreachable!("`root` returns a representative");
@@ -309,13 +393,11 @@ mod tests {
         let mut graph = Graph::default();
         let a = set(&mut graph, Given(1));
 
-        graph.take_quotient(
-            a,
-            Decision::New(Known {
-                value: 'q',
-                parts: Vec::new(),
-            }),
-        );
+        let known = graph.add_known(Known {
+            value: 'q',
+            parts: Vec::new(),
+        });
+        graph.take_quotient(a, known);
 
         let Class::Quotient(known) = graph.class(a) else {
             panic!("the class is quotiented");

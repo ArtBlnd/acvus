@@ -42,7 +42,8 @@ where
         known: Vec<KnownId>,
         /// What the class was given when it was made, and what each class
         /// that has been merged into it was given. These may disagree too,
-        /// and that is for `decide` to say as well.
+        /// and that is for `decide` to say as well. A class that solving
+        /// added was given nothing.
         values: Vec<V>,
     },
 }

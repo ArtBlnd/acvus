@@ -32,11 +32,20 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 /// is the same as asking every undecided class in every round.
 ///
 /// A class changes when it is merged, when its quotient is taken, and when
-/// it is given a node. For a graph of `n` classes, `s` of them sets, there
-/// are fewer than `s + 3n` such changes in solving: fewer than `n` merges,
-/// each of which changes two classes, and fewer than `s + n` quotients,
-/// because a class that has been quotiented is a set again only by being
-/// merged.
+/// it is given a node. Let `n` be the classes of the graph once it is
+/// solved, `s` of them sets when they were added: the classes it was built
+/// with, and the classes solving added. There are fewer than `s + 3n` such
+/// changes in solving: fewer than `n` merges, each of which changes two
+/// classes, and fewer than `s + n` quotients, because a class that has been
+/// quotiented is a set again only by being merged.
+///
+/// Solving adds a class only as a part that [`Parts::Covariant`] names, and
+/// there is one such class for each set of classes that were not added. So
+/// `n` is bounded by the graph that was built, whether or not a type is
+/// among its own parts. For types that are not, a class is added only for a
+/// place of a type that is decided from the types below it.
+///
+/// [`Parts::Covariant`]: crate::solver::Parts::Covariant
 ///
 /// So the type system is asked at most `2s + 2c` times, where `c` counts,
 /// over all changes, the classes whose answers had read the class that
@@ -110,7 +119,9 @@ where
     for class in store.memo.take_stale() {
         let (outcome, reads) = ask(store, context, class, Stage::Infer);
         match outcome {
-            Outcome::Decided(known) => decided.push((class, Decision::New(known), reads)),
+            Outcome::Decided { value, parts } => {
+                decided.push((class, Decision::New { value, parts }, reads));
+            }
             Outcome::DecidedAs(known) => decided.push((class, Decision::Existing(known), reads)),
             Outcome::Transfer(more) => pairs.extend(more),
             Outcome::Unknown => {}
@@ -141,7 +152,9 @@ where
     for class in store.memo.take_inferred() {
         let (outcome, _) = ask(store, context, class, Stage::Choose);
         match outcome {
-            Outcome::Decided(known) => store.memo.hold(class, Decision::New(known)),
+            Outcome::Decided { value, parts } => {
+                store.memo.hold(class, Decision::New { value, parts });
+            }
             Outcome::DecidedAs(known) => store.memo.hold(class, Decision::Existing(known)),
             Outcome::Transfer(more) => pairs.extend(more),
             Outcome::Unknown => {}
@@ -252,7 +265,9 @@ mod tests {
             let outcome = Open::decide(class, &mut view, stage, &mut ());
             let reads = view.into_reads();
             match outcome {
-                Outcome::Decided(known) => decided.push((class, Decision::New(known), reads)),
+                Outcome::Decided { value, parts } => {
+                    decided.push((class, Decision::New { value, parts }, reads));
+                }
                 Outcome::DecidedAs(known) => {
                     decided.push((class, Decision::Existing(known), reads));
                 }

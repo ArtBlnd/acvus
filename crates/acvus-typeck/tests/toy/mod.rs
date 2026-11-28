@@ -12,7 +12,7 @@
 #![allow(dead_code)]
 
 use acvus_typeck::solver::{
-    Class, ClassId, Known, Node, NodeId, Outcome, Stage, Store, Value, View,
+    Class, ClassId, Known, Node, NodeId, Outcome, Parts, Stage, Store, Value, View,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,7 +258,10 @@ pub fn fit(view: &mut View<'_, Open>, lower: &Known<Ty>, upper: &Known<Ty>, stag
 }
 
 pub fn decided(value: Ty, parts: Vec<ClassId>) -> Outcome<Open> {
-    Outcome::Decided(Known { value, parts })
+    Outcome::Decided {
+        value,
+        parts: Parts::Invariant(parts),
+    }
 }
 
 /// A transfer of the pairs that are still two classes, or `otherwise` when
@@ -501,7 +504,7 @@ impl Value for Open {
                 let otherwise = if open {
                     Outcome::Unknown
                 } else {
-                    Outcome::Decided(mine)
+                    decided(mine.value, mine.parts)
                 };
                 transfer_or(view, pairs, otherwise)
             }

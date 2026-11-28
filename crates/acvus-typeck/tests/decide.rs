@@ -5,7 +5,7 @@ use acvus_typeck::solver::{Class, ClassId, KnownId, Node, Store, infinite, solve
 use acvus_typeck::value::{
     Context, Decided, Domain, Exact, Indexed, Mutability, Scalar, TypeError,
 };
-use acvus_utils::Interner;
+use acvus_utils::{Interner, QualifiedRef};
 
 const U8: Decided = Decided::Exact(Exact::Scalar(Scalar::U8));
 const I32: Decided = Decided::Exact(Exact::Scalar(Scalar::I32));
@@ -13,6 +13,11 @@ const F64: Decided = Decided::Exact(Exact::Scalar(Scalar::F64));
 const STR: Decided = Decided::Exact(Exact::Scalar(Scalar::Str));
 const REF: Decided = Decided::Indexed(Indexed::Ref(Mutability::Shared));
 const REF_MUT: Decided = Decided::Indexed(Indexed::Ref(Mutability::Mut));
+const OPTION: Decided = Decided::Exact(Exact::Option);
+
+const fn tuple(length: usize) -> Decided {
+    Decided::Exact(Exact::Tuple(length))
+}
 
 // Building a graph.
 
@@ -73,9 +78,10 @@ fn error(store: &Store<Domain>, context: &Context, class: ClassId) -> Option<Typ
     }
 }
 
-/// `let r = if c { &mut x } else { &y };`, for `x: u8` and `y: u8`.
+/// `let r = if c { &mut x } else { &y };`, for `x: u8` and `y: u8`: what `r`
+/// refers to is above `x` and above `y`, and is neither.
 #[test]
-fn two_references_join_at_the_shared_one_and_their_targets_are_one_type() {
+fn two_references_join_at_the_shared_one_and_what_it_refers_to_is_above_both_targets() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let x = ty(&mut store, U8, &[]);
     let y = ty(&mut store, U8, &[]);
@@ -86,20 +92,25 @@ fn two_references_join_at_the_shared_one_and_their_targets_are_one_type() {
     solve(&mut store, &mut context);
 
     assert_eq!(value(&store, r), Some(REF));
-    assert_eq!(parts(&store, r), [store.find(x)]);
-    assert_eq!(store.find(x), store.find(y));
-    assert_eq!(value(&store, x), Some(U8));
+    let [target] = parts(&store, r)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_eq!(value(&store, target), Some(U8));
+    assert_ne!(target, store.find(x));
+    assert_ne!(target, store.find(y));
+    assert_ne!(store.find(x), store.find(y));
     assert_eq!(
         value(&store, mut_x),
         Some(REF_MUT),
         "the lower bound keeps its own type"
     );
+    assert_eq!(parts(&store, mut_x), [store.find(x)]);
 }
 
-/// The same, for `x: u8` and `y: i32`: the references join, and what they
-/// refer to is two types at once.
+/// The same, for `x: u8` and `y: i32`: the references join, and what the
+/// join refers to has no type. `x` and `y` are what they were.
 #[test]
-fn two_references_to_different_types_fail_at_the_target() {
+fn two_references_to_different_types_fail_at_what_the_join_refers_to() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let x = ty(&mut store, U8, &[]);
     let y = ty(&mut store, I32, &[]);
@@ -110,17 +121,299 @@ fn two_references_to_different_types_fail_at_the_target() {
     solve(&mut store, &mut context);
 
     assert_eq!(value(&store, r), Some(REF));
-    assert_eq!(error(&store, &context, x), Some(TypeError::NotOneType));
-    let Some(Decided::Failed(failure)) = value(&store, x) else {
+    let [target] = parts(&store, r)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_eq!(
+        error(&store, &context, target),
+        Some(TypeError::DifferentConstructors),
+    );
+    let Some(Decided::Failed(failure)) = value(&store, target) else {
         panic!("the target failed");
     };
-    let merged: Vec<Decided> = context
+    let below: Vec<ClassId> = context
         .failure(failure)
-        .known()
+        .nodes()
         .iter()
-        .map(|known| store[*known].value)
+        .flat_map(|node| store[*node].lower_bound.iter().copied())
         .collect();
-    assert!(merged.contains(&U8) && merged.contains(&I32), "{merged:?}");
+    assert_eq!(below, [x, y]);
+    assert_eq!(value(&store, x), Some(U8));
+    assert_eq!(value(&store, y), Some(I32));
+}
+
+/// `let r = if c { &mut x } else { &mut y };`: what a `&mut` refers to is
+/// the same type as what a reference below it refers to, so `x` and `y` are
+/// one type.
+#[test]
+fn two_mutable_references_join_when_their_targets_are_one_type() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [same, different] = [U8, I32].map(|other| {
+        let x = ty(&mut store, U8, &[]);
+        let y = ty(&mut store, other, &[]);
+        let mut_x = ty(&mut store, REF_MUT, &[x]);
+        let mut_y = ty(&mut store, REF_MUT, &[y]);
+        let r = above(&mut store, &[mut_x, mut_y]);
+        (r, x, y)
+    });
+
+    solve(&mut store, &mut context);
+
+    for (r, x, y) in [same, different] {
+        assert_eq!(value(&store, r), Some(REF_MUT));
+        assert_eq!(parts(&store, r), [store.find(x)]);
+        assert_eq!(store.find(x), store.find(y));
+    }
+    assert_eq!(value(&store, same.1), Some(U8));
+    assert_eq!(
+        error(&store, &context, different.1),
+        Some(TypeError::NotOneType)
+    );
+}
+
+/// `let t = if c { v } else { w };`, for `v: Vec<(&mut u8,)>` and for `w` a
+/// `Vec<(&mut u8,)>` and a `Vec<(&u8,)>`: what a `struct` holds is the same
+/// type as what a `struct` below it holds, so the two tuples are one class,
+/// and in a class that is one type every part is one type too, a tuple's as
+/// well.
+#[test]
+fn what_a_struct_holds_is_one_type_with_what_is_below_all_the_way_in() {
+    let interner = Interner::new();
+    let vec = Decided::Exact(Exact::Struct(QualifiedRef::root(interner.intern("Vec"))));
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [same, different] = [REF_MUT, REF].map(|other| {
+        let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+        let mut_a = ty(&mut store, REF_MUT, &[a]);
+        let to_b = ty(&mut store, other, &[b]);
+        let [of_a, of_b] = [mut_a, to_b].map(|part| ty(&mut store, tuple(1), &[part]));
+        let [v, w] = [of_a, of_b].map(|element| ty(&mut store, vec, &[element]));
+        let t = above(&mut store, &[v, w]);
+        (t, of_a, of_b, mut_a, to_b)
+    });
+
+    solve(&mut store, &mut context);
+
+    for (t, of_a, of_b, mut_a, to_b) in [same, different] {
+        assert_eq!(value(&store, t), Some(vec));
+        assert_eq!(parts(&store, t), [store.find(of_a)]);
+        assert_eq!(store.find(of_a), store.find(of_b));
+        assert_eq!(store.find(mut_a), store.find(to_b));
+    }
+    assert_eq!(value(&store, same.3), Some(REF_MUT));
+    assert_eq!(
+        error(&store, &context, different.3),
+        Some(TypeError::NotOneType)
+    );
+}
+
+/// `let t = if c { (&mut x,) } else { (&y,) };`, with the two tuples below
+/// `t` and with each reaching `t` through a class of its own: the tuple of
+/// the shared reference either way, and each tuple below is what it was.
+#[test]
+fn two_tuples_join_at_the_tuple_of_the_joins_of_their_parts_whenever_they_reach_the_join() {
+    for through in [false, true] {
+        let (mut store, mut context) = (Store::default(), Context::default());
+        let x = ty(&mut store, U8, &[]);
+        let y = ty(&mut store, U8, &[]);
+        let mut_x = ty(&mut store, REF_MUT, &[x]);
+        let ref_y = ty(&mut store, REF, &[y]);
+        let of_mut = ty(&mut store, tuple(1), &[mut_x]);
+        let of_ref = ty(&mut store, tuple(1), &[ref_y]);
+        let t = if through {
+            let a = above(&mut store, &[of_mut]);
+            let b = above(&mut store, &[of_ref]);
+            above(&mut store, &[a, b])
+        } else {
+            above(&mut store, &[of_mut, of_ref])
+        };
+
+        solve(&mut store, &mut context);
+
+        assert_eq!(value(&store, t), Some(tuple(1)), "through: {through}");
+        let [element] = parts(&store, t)[..] else {
+            panic!("the tuple has one part");
+        };
+        assert_eq!(value(&store, element), Some(REF), "through: {through}");
+        assert_eq!(parts(&store, of_mut), [store.find(mut_x)]);
+        assert_eq!(value(&store, mut_x), Some(REF_MUT));
+        assert_ne!(store.find(mut_x), store.find(ref_y));
+    }
+}
+
+/// `let t = if c { &mut x } else if d { &mut y } else { w };`, where `w` is
+/// found to be a `&z` only after the two `&mut` are known: while `w` is not
+/// known `t` could still be a `&mut`, whose target is one type with `x` and
+/// `y`, and it is not said to be.
+#[test]
+fn what_two_mutable_references_refer_to_is_not_made_one_type_while_a_class_below_is_unknown() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [x, y, z] = [(); 3].map(|()| ty(&mut store, U8, &[]));
+    let mut_x = ty(&mut store, REF_MUT, &[x]);
+    let mut_y = ty(&mut store, REF_MUT, &[y]);
+    let ref_z = ty(&mut store, REF, &[z]);
+    let a = above(&mut store, &[ref_z]);
+    let w = above(&mut store, &[a]);
+    let t = above(&mut store, &[mut_x, mut_y, w]);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, t), Some(REF));
+    assert_ne!(store.find(x), store.find(y));
+    let [target] = parts(&store, t)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_eq!(value(&store, target), Some(U8));
+}
+
+/// `let t = if c { (0u8,) } else { (0u8, 0u8) };`
+#[test]
+fn tuples_of_different_lengths_have_no_join() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let zero = ty(&mut store, U8, &[]);
+    let one = ty(&mut store, tuple(1), &[zero]);
+    let two = ty(&mut store, tuple(2), &[zero, zero]);
+    let t = above(&mut store, &[one, two]);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(
+        error(&store, &context, t),
+        Some(TypeError::DifferentConstructors),
+    );
+}
+
+/// `let d = panic!(); let t = if c { (d,) } else { d };`: `d` is a part of
+/// what is below `t` and is below `t` itself.
+#[test]
+fn a_class_that_is_a_part_of_what_is_below_and_is_below_too_waits_for_nothing() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let never = ty(&mut store, Decided::Never, &[]);
+    let d = above(&mut store, &[never]);
+    let of_d = ty(&mut store, tuple(1), &[d]);
+    let t = above(&mut store, &[of_d, d]);
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, d), Some(Decided::Never));
+    assert_eq!(value(&store, t), Some(tuple(1)));
+    let [element] = parts(&store, t)[..] else {
+        panic!("the tuple has one part");
+    };
+    assert_eq!(value(&store, element), Some(Decided::Never));
+    assert_ne!(element, store.find(d));
+}
+
+/// `let t1 = if c { (a,) } else { (b,) }; let t2 = if d { t1 } else { (e,) };
+/// let t3 = if f { t2 } else { (a,) };`: the part of `t3` is above `a`, `b`
+/// and `e`, which the part of `t2` is already.
+#[test]
+fn the_class_above_a_set_of_classes_is_one_class_however_the_set_is_reached() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [a, b, e] = [(); 3].map(|()| ty(&mut store, U8, &[]));
+    let [of_a, of_b, of_e, of_a_again] = [a, b, e, a].map(|part| ty(&mut store, tuple(1), &[part]));
+    let t1 = above(&mut store, &[of_a, of_b]);
+    let t2 = above(&mut store, &[t1, of_e]);
+    let t3 = above(&mut store, &[t2, of_a_again]);
+    let classes_given = store.classes().count();
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(parts(&store, t3), parts(&store, t2));
+    assert_ne!(parts(&store, t2), parts(&store, t1));
+    assert_eq!(known(&store, t3), known(&store, t2));
+    assert_eq!(
+        store.classes().count() - classes_given,
+        2,
+        "one class above `a` and `b`, one above `a`, `b` and `e`",
+    );
+}
+
+/// `let t = (p,);`, solved; then `t` and a written `(z,)` are made one type
+/// by being what two `&mut` that join refer to, solved; then `let f = (p,);`.
+/// The part of `t` was the class above `p` alone and is one class with `z`
+/// now, so the part of `f`, which is the class above `p` alone, is another
+/// class.
+#[test]
+fn a_class_above_a_set_that_has_been_made_one_with_a_class_is_that_no_more() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [x, y] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+    let p = ty(&mut store, REF_MUT, &[x]);
+    let z = ty(&mut store, REF_MUT, &[y]);
+    let of_p = ty(&mut store, tuple(1), &[p]);
+    let t = above(&mut store, &[of_p]);
+    solve(&mut store, &mut context);
+    let [above_p] = parts(&store, t)[..] else {
+        panic!("the tuple has one part");
+    };
+    assert_ne!(above_p, store.find(p));
+
+    let d = ty(&mut store, tuple(1), &[z]);
+    let to_t = ty(&mut store, REF_MUT, &[t]);
+    let to_d = ty(&mut store, REF_MUT, &[d]);
+    above(&mut store, &[to_t, to_d]);
+    solve(&mut store, &mut context);
+    assert_eq!(store.find(t), store.find(d));
+    assert_eq!(store.find(above_p), store.find(z));
+
+    let of_p_again = ty(&mut store, tuple(1), &[p]);
+    let f = above(&mut store, &[of_p_again]);
+    solve(&mut store, &mut context);
+
+    let [element] = parts(&store, f)[..] else {
+        panic!("the tuple has one part");
+    };
+    assert_eq!(value(&store, element), Some(REF_MUT));
+    assert_ne!(element, store.find(z));
+    assert_ne!(element, store.find(p));
+}
+
+/// Types that are among their own parts, below one class: `x = Some(x)` and
+/// `y = Some(y)`, with `t` above both. Solving ends, and what it leaves is
+/// a type among its own parts.
+#[test]
+fn the_join_of_types_that_are_among_their_own_parts_is_among_its_own_parts() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [x, y] = [(); 2].map(|()| {
+        let class = store.set(Domain::Any);
+        let some = ty(&mut store, OPTION, &[class]);
+        flow(&mut store, some, class);
+        class
+    });
+    let t = above(&mut store, &[x, y]);
+    let classes_given = store.classes().count();
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, t), Some(OPTION));
+    let [inner] = parts(&store, t)[..] else {
+        panic!("an option has one part");
+    };
+    assert_eq!(parts(&store, inner), [inner]);
+    assert!(infinite(&store).contains(&store.find(t)));
+    assert!(store.classes().count() - classes_given <= 3);
+}
+
+/// `x` above `Some(x)` and `Some(y)`, and `y` above `Some(x)`: the class
+/// that is being decided is among the classes its part is above.
+#[test]
+fn a_type_above_itself_in_an_option_and_another_ends_among_its_own_parts() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let x = store.set(Domain::Any);
+    let y = store.set(Domain::Any);
+    let some_x = ty(&mut store, OPTION, &[x]);
+    let some_y = ty(&mut store, OPTION, &[y]);
+    let some_x_again = ty(&mut store, OPTION, &[x]);
+    flow(&mut store, some_x, x);
+    flow(&mut store, some_y, x);
+    flow(&mut store, some_x_again, y);
+    let classes_given = store.classes().count();
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, x), Some(OPTION));
+    assert_eq!(value(&store, y), Some(OPTION));
+    assert!(infinite(&store).contains(&store.find(x)));
+    assert!(store.classes().count() - classes_given <= 3);
 }
 
 /// `let r = if c { 0u8 } else { "s" };`
@@ -195,8 +488,8 @@ fn a_class_in_a_domain_above_a_failed_class_is_that_failure() {
 }
 
 /// `let r = if c { 0u8 } else { "s" };`, and once that is solved,
-/// `let q = if d { &r } else { &y };` for `y: u8`: what `q` refers to is `r`
-/// and `y` made one, and is the failure `r` was.
+/// `let q = if d { &mut r } else { &mut y };` for `y: u8`: what `q` refers
+/// to is `r` and `y` made one, and is the failure `r` was.
 #[test]
 fn a_failed_class_made_one_with_a_type_is_that_failure() {
     let (mut store, mut context) = (Store::default(), Context::default());
@@ -208,27 +501,27 @@ fn a_failed_class_made_one_with_a_type_is_that_failure() {
     assert!(matches!(failed, Some(Decided::Failed(_))));
 
     let y = ty(&mut store, U8, &[]);
-    let ref_r = ty(&mut store, REF, &[r]);
-    let ref_y = ty(&mut store, REF, &[y]);
+    let ref_r = ty(&mut store, REF_MUT, &[r]);
+    let ref_y = ty(&mut store, REF_MUT, &[y]);
     let q = above(&mut store, &[ref_r, ref_y]);
     solve(&mut store, &mut context);
 
-    assert_eq!(value(&store, q), Some(REF));
+    assert_eq!(value(&store, q), Some(REF_MUT));
     assert_eq!(store.find(r), store.find(y));
     assert_eq!(value(&store, y), failed);
 }
 
-/// `let r = if c { &1 } else { &x };`, for `x: u8` and for `x: str`: the
-/// literal is made one with a written type, and is that type if it is an
-/// integer type.
+/// `let r = if c { &mut 1 } else { &mut x };`, for `x: u8` and for `x: str`:
+/// the literal is made one with a written type, and is that type if it is
+/// an integer type.
 #[test]
 fn a_class_in_a_domain_made_one_with_a_type_is_that_type_or_fails() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let [with_u8, with_str] = [U8, STR].map(|written| {
         let literal = store.set(Domain::Integer);
         let x = ty(&mut store, written, &[]);
-        let ref_literal = ty(&mut store, REF, &[literal]);
-        let ref_x = ty(&mut store, REF, &[x]);
+        let ref_literal = ty(&mut store, REF_MUT, &[literal]);
+        let ref_x = ty(&mut store, REF_MUT, &[x]);
         above(&mut store, &[ref_literal, ref_x]);
         literal
     });
@@ -242,8 +535,8 @@ fn a_class_in_a_domain_made_one_with_a_type_is_that_type_or_fails() {
     );
 }
 
-/// `p` is above a reference to `a`, and is made one with a reference that
-/// is written out, by being what one of two references that join refers to.
+/// `p` is above a reference to `a`, and is made one with a reference that is
+/// written out, by being what one of two `&mut` that join refers to.
 /// A `&mut` below a written `&` is below it; a `&` below a written `&mut`
 /// is not.
 #[test]
@@ -256,8 +549,8 @@ fn a_class_made_one_with_a_type_is_that_type_when_what_is_below_it_is_below_that
             let p = above(&mut store, &[ref_a]);
             let written_a = ty(&mut store, U8, &[]);
             let written = ty(&mut store, written, &[written_a]);
-            let to_p = ty(&mut store, REF, &[p]);
-            let to_written = ty(&mut store, REF, &[written]);
+            let to_p = ty(&mut store, REF_MUT, &[p]);
+            let to_written = ty(&mut store, REF_MUT, &[written]);
             above(&mut store, &[to_p, to_written]);
             p
         });
@@ -271,20 +564,47 @@ fn a_class_made_one_with_a_type_is_that_type_when_what_is_below_it_is_below_that
     );
 }
 
-/// `let a = &x; let b = a; let c = b;`: nothing is made for `b` and `c`.
+/// `let a = &mut x; let b = a; let c = b;`: what `b` refers to is the same
+/// type as what `a` refers to, so `b` and `c` are the type `a` is, and
+/// nothing is made for them.
 #[test]
 fn a_class_decided_to_the_type_of_a_class_below_it_holds_the_same_known_type() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let x = ty(&mut store, U8, &[]);
-    let a = ty(&mut store, REF, &[x]);
+    let a = ty(&mut store, REF_MUT, &[x]);
     let b = above(&mut store, &[a]);
     let c = above(&mut store, &[b]);
 
     solve(&mut store, &mut context);
 
-    assert_eq!(value(&store, c), Some(REF));
+    assert_eq!(value(&store, c), Some(REF_MUT));
     assert_eq!(known(&store, b), known(&store, a));
     assert_eq!(known(&store, c), known(&store, a));
+}
+
+/// `let a = &x; let b = a; let c = b;`: what `b` refers to is above `x` and
+/// is a class of its own, so `b` is a type `a` is not; `c` is the type `b`
+/// is, and nothing is made for it.
+#[test]
+fn a_part_that_is_above_one_class_is_a_class_of_its_own() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let x = ty(&mut store, U8, &[]);
+    let a = ty(&mut store, REF, &[x]);
+    let b = above(&mut store, &[a]);
+    let c = above(&mut store, &[b]);
+    let classes_given = store.classes().count();
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, c), Some(REF));
+    let [target] = parts(&store, b)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_ne!(target, store.find(x));
+    assert_eq!(known(&store, target), known(&store, x));
+    assert_ne!(known(&store, b), known(&store, a));
+    assert_eq!(known(&store, c), known(&store, b));
+    assert_eq!(store.classes().count() - classes_given, 1);
 }
 
 /// `let d = panic!(); let c = if x { 0u8 } else { d };`
@@ -345,19 +665,20 @@ fn a_class_in_a_domain_is_a_type_of_the_domain_that_is_below_it_or_fails() {
     );
 }
 
-/// `let r = if c { &1 } else { &1.0 };`: the two literals are one class.
+/// `let r = if c { &mut 1 } else { &mut 1.0 };`: the two literals are one
+/// class.
 #[test]
 fn classes_of_two_domains_with_nothing_in_common_fail_when_they_are_made_one() {
     let (mut store, mut context) = (Store::default(), Context::default());
     let integer = store.set(Domain::Integer);
     let float = store.set(Domain::Fp);
-    let ref_integer = ty(&mut store, REF, &[integer]);
-    let ref_float = ty(&mut store, REF, &[float]);
+    let ref_integer = ty(&mut store, REF_MUT, &[integer]);
+    let ref_float = ty(&mut store, REF_MUT, &[float]);
     let r = above(&mut store, &[ref_integer, ref_float]);
 
     solve(&mut store, &mut context);
 
-    assert_eq!(value(&store, r), Some(REF));
+    assert_eq!(value(&store, r), Some(REF_MUT));
     assert_eq!(store.find(integer), store.find(float));
     assert_eq!(
         error(&store, &context, integer),
@@ -370,10 +691,11 @@ fn classes_of_two_domains_with_nothing_in_common_fail_when_they_are_made_one() {
 }
 
 /// `let r = if c { { a: 0u8, b: x } } else { { b: y, c: "s" } };`, for
-/// `x: i32` and `y: i32`: the record of all three fields, with the field
-/// both have one type. The two records are below `r` in either order.
+/// `x: i32` and `y: i32`: the record of all three fields, each above what
+/// the records below have at that name. The two records are below `r` in
+/// either order.
 #[test]
-fn two_records_join_at_the_record_of_the_fields_of_both_with_a_shared_field_one_type() {
+fn two_records_join_at_the_record_of_the_fields_of_both_with_each_field_above_what_is_below() {
     for left_first in [true, false] {
         let (mut store, mut context) = (Store::default(), Context::default());
         let interner = Interner::new();
@@ -396,12 +718,12 @@ fn two_records_join_at_the_record_of_the_fields_of_both_with_a_shared_field_one_
 
         let abc = Decided::Indexed(Indexed::Object(context.name_set([a, b, c])));
         assert_eq!(value(&store, r), Some(abc), "left first: {left_first}");
-        assert_eq!(
-            parts(&store, r),
-            [store.find(zero), store.find(x), store.find(s)],
-        );
-        assert_eq!(store.find(x), store.find(y));
-        assert_eq!(value(&store, x), Some(I32));
+        let fields = parts(&store, r);
+        let types: Vec<Option<Decided>> =
+            fields.iter().map(|field| value(&store, *field)).collect();
+        assert_eq!(types, [Some(U8), Some(I32), Some(STR)]);
+        assert_ne!(store.find(x), store.find(y));
+        assert!(!fields.contains(&store.find(x)) && !fields.contains(&store.find(y)));
     }
 }
 

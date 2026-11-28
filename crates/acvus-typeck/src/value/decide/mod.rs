@@ -2,16 +2,17 @@
 //! has been merged with and the classes below it amount to.
 //!
 //! The classes above a class are not looked at here. A class that has one
-//! is answered [`Outcome::Unknown`] once its parts are paired, unless what
-//! it holds and what is below it already fail.
+//! is answered [`Outcome::Unknown`], unless what it holds and what is below
+//! it already fail.
 
 mod bounds;
 mod parts;
 
 use bounds::Bounds;
+use parts::Places;
 
 use super::{Context, Decided, Domain, Failure, TypeError};
-use crate::solver::{Class, ClassId, Known, KnownId, Outcome, Stage, Value, View};
+use crate::solver::{Class, ClassId, Known, KnownId, Outcome, Parts, Stage, Value, View};
 
 /// A known type that a class is merged with or is above, with its id.
 type Source<'a> = (KnownId, &'a Known<Decided>);
@@ -62,10 +63,10 @@ impl Value for Domain {
 
         let fail = |context: &mut Context, error: TypeError| {
             let failure = Failure::new(error, set.clone(), known.clone(), values.clone());
-            Outcome::Decided(Known {
+            Outcome::Decided {
                 value: Decided::Failed(context.fail(failure)),
-                parts: Vec::new(),
-            })
+                parts: Parts::Invariant(Vec::new()),
+            }
         };
         let (domain, merged_type) = match held(values, &merged) {
             Ok(held) => held,
@@ -78,42 +79,81 @@ impl Value for Domain {
             Err(_) if waiting => return Outcome::Unknown,
             Err(error) => return fail(context, error),
         };
+        // A class below that is not known yet may raise the value, and how
+        // the parts stand to the parts below goes with the value: what a
+        // `&mut` refers to is one type with what is below, and what a `&`
+        // refers to is only above it. So nothing is said of the parts yet.
+        if waiting {
+            return Outcome::Unknown;
+        }
+        let Some(value) = value else {
+            // Nothing says what the class is: it falls back to what its
+            // domain says, once nothing more can be inferred.
+            return match stage {
+                Stage::Choose if bounds.upper.is_empty() => Outcome::Decided {
+                    value: domain.default(),
+                    parts: Parts::Invariant(Vec::new()),
+                },
+                Stage::Infer | Stage::Choose => Outcome::Unknown,
+            };
+        };
 
-        // What is merged into the class and what is below it have a type
-        // above them all, so the parts they have at one place are one type.
         let sources = merged.iter().chain(&below).map(|(_, known)| *known);
-        let (parts, mut pairs) = parts::unite(sources, context);
+        let places = Places::gather(sources, context);
+
+        if merged.is_empty() && parts::is_covariant(value) {
+            // The class is above the types below it and is none of them, and
+            // so is each of its parts: a part is above what the types below
+            // have at its place, and they keep the parts they have.
+            if !bounds.upper.is_empty() {
+                return Outcome::Unknown;
+            }
+            // A type below that the solver decided has such parts already,
+            // and a type that was written out has the classes it was written
+            // with; so of the types below of this value, the one made last
+            // is the one whose parts these may come out as.
+            let like = below
+                .iter()
+                .filter(|(_, known)| known.value == value)
+                .map(|(id, _)| *id)
+                .max();
+            return Outcome::Decided {
+                value,
+                parts: Parts::Covariant {
+                    below: places.into_classes(),
+                    like,
+                },
+            };
+        }
+
+        // The classes at one place are one type. A class that is made one
+        // with a known type is that type, part for part, and what is below
+        // it is held to the same parts, which is more than being below asks.
+        // And the part of a type whose parts are the same type as the parts
+        // below, as what a `&mut` refers to is, can be nothing else.
+        let mut pairs = places.pairs();
         pairs.retain(|(a, b)| view.find(*a) != view.find(*b));
         if !pairs.is_empty() {
             return Outcome::Transfer(pairs);
         }
-
-        if waiting || !bounds.upper.is_empty() {
+        if !bounds.upper.is_empty() {
             return Outcome::Unknown;
         }
-        match (value, stage) {
-            (Some(value), Stage::Infer | Stage::Choose) => {
-                // A known type of this value that is merged into the class
-                // or below it is the class's type: it has the same places,
-                // and the part at each has just been found to be one class.
-                let same = merged
-                    .iter()
-                    .chain(&below)
-                    .filter(|(_, known)| known.value == value)
-                    .map(|(id, _)| *id)
-                    .min();
-                match same {
-                    Some(known) => Outcome::DecidedAs(known),
-                    None => Outcome::Decided(Known { value, parts }),
-                }
-            }
-            // Nothing says what the class is: it falls back to what its
-            // domain says, once nothing more can be inferred.
-            (None, Stage::Choose) => Outcome::Decided(Known {
-                value: domain.default(),
-                parts: Vec::new(),
-            }),
-            (None, Stage::Infer) => Outcome::Unknown,
+        // A known type of this value that is merged into the class or below
+        // it is the class's type: it has the same places, and the part at
+        // each has just been found to be one class.
+        let same = merged
+            .iter()
+            .chain(&below)
+            .filter(|(_, known)| known.value == value)
+            .map(|(id, _)| *id)
+            .min();
+        match same {
+            Some(known) => Outcome::DecidedAs(known),
+            None => Outcome::Decided {
+                value,
+                parts: Parts::Invariant(places.first()),
+            },
         }
     }
 }

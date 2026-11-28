@@ -4,15 +4,16 @@ use std::ops::Index;
 
 use super::graph::{Decision, Graph, Merged};
 use super::memo::Memo;
-use super::{Class, ClassId, Known, KnownId, Node, NodeId, Value};
+use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value};
 
 /// A graph, and what solving remembers of it.
 ///
 /// A graph is built with [`Store::quotient`], [`Store::set`] and
-/// [`Store::node`], and is then solved. Solving adds no class and no node:
-/// it merges classes and takes their quotients. A graph that has been solved
-/// can be built further and solved again, and is then asked only about what
-/// the addition reaches.
+/// [`Store::node`], and is then solved. Solving merges classes and takes
+/// their quotients, and adds the classes that the types it decides have as
+/// parts and the graph did not have. A graph that has been solved can be
+/// built further and solved again, and is then asked only about what the
+/// addition reaches.
 ///
 /// Every operation here that changes a class tells what solving remembers
 /// that the class changed, once, and nothing else does.
@@ -101,10 +102,61 @@ where
     }
 
     /// Takes the quotient of `class`: what it holds is replaced by the
-    /// known type it is decided to.
+    /// known type it is decided to. A part of that type that is a class
+    /// above a set of classes is added here if the graph does not have it.
     pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) {
-        let root = self.graph.take_quotient(class, decision);
+        let known = match decision {
+            Decision::New { value, parts } => {
+                let (parts, like) = match parts {
+                    Parts::Invariant(parts) => (parts, None),
+                    Parts::Covariant { below, like } => {
+                        let parts = below.iter().map(|below| self.above(below)).collect();
+                        (parts, like)
+                    }
+                };
+                match like.filter(|like| self.are_parts_of(&parts, *like)) {
+                    Some(like) => like,
+                    None => self.graph.add_known(Known { value, parts }),
+                }
+            }
+            Decision::Existing(known) => known,
+        };
+        let root = self.graph.take_quotient(class, known);
         self.memo.changed(&self.graph, root);
+    }
+
+    /// The class above exactly `below`, added now if the graph does not have
+    /// it.
+    ///
+    /// # Panics
+    /// `below` is empty.
+    fn above(&mut self, below: &[ClassId]) -> ClassId {
+        assert!(
+            !below.is_empty(),
+            "a class is added above at least one class"
+        );
+        let set = self.graph.set_below(below);
+        if let Some(class) = self.graph.above(&set) {
+            return class;
+        }
+        let class = self.graph.add_above(set);
+        let mark = self.memo.add();
+        debug_assert_eq!(
+            class, mark,
+            "a class and what is remembered of it share an id"
+        );
+        self.memo.changed(&self.graph, class);
+        class
+    }
+
+    /// Whether `parts` are the parts of `known`, class for class.
+    fn are_parts_of(&self, parts: &[ClassId], known: KnownId) -> bool {
+        let held = &self.graph.known(known).parts;
+        parts.len() == held.len()
+            && parts
+                .iter()
+                .zip(held)
+                .all(|(part, held)| self.graph.root(*part) == self.graph.root(*held))
     }
 
     fn add(&mut self, class: Class<V>) -> ClassId {
