@@ -1,12 +1,14 @@
-//! A graph together with what solving remembers of it.
+//! A graph together with what solving keeps beside it.
 
+use std::mem;
 use std::ops::Index;
 
 use super::graph::{Decision, Graph, Merged};
 use super::memo::Memo;
-use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value};
+use super::slots::Witness;
+use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value, View};
 
-/// A graph, and what solving remembers of it.
+/// A graph, and what solving keeps beside it.
 ///
 /// A graph is built with [`Store::quotient`], [`Store::set`] and
 /// [`Store::node`], and is then solved. Solving merges classes and takes
@@ -15,17 +17,48 @@ use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value};
 /// graph did have. A graph that has been solved can be built further and
 /// solved again, and is then asked only about what the addition reaches.
 ///
-/// Every operation here that changes a class tells what solving remembers
-/// that the class changed, once, and nothing else does.
+/// Two things are kept beside the graph, and both are told of every change
+/// to a class by the graph itself, which changes none without a witness:
+/// which answers are still valid, and which classes have had their bounds
+/// changed since classes below one another were last looked for.
 ///
 /// Reading a store records nothing. The type system, while it decides a
-/// class, reads through a [`View`](crate::solver::View) instead.
+/// class, reads through a [`View`] instead.
 pub struct Store<V>
 where
     V: Value,
 {
-    pub(crate) graph: Graph<V>,
-    pub(crate) memo: Memo<V>,
+    graph: Graph<V>,
+    memo: Memo<Decision<V>>,
+    /// How many times the type system has been asked.
+    asked: usize,
+    /// The classes that changed and hold bounds, since
+    /// [`Store::merge_cycles`]: in no order, some more than once, some no
+    /// longer standing for a class. A cycle of lower bounds that was not
+    /// there then goes through one of them.
+    rebounded: Vec<ClassId>,
+    /// How many classes have been gone through in search of classes that
+    /// are below one another.
+    walked: usize,
+}
+
+/// What is told of each change to the graph of a store.
+struct Told<'a, D> {
+    memo: &'a mut Memo<D>,
+    rebounded: &'a mut Vec<ClassId>,
+}
+
+impl<D> Witness for Told<'_, D> {
+    fn added(&mut self, class: ClassId) {
+        self.memo.added(class);
+    }
+
+    fn changed(&mut self, class: ClassId, bounded: bool) {
+        self.memo.changed(class, bounded);
+        if bounded {
+            self.rebounded.push(class);
+        }
+    }
 }
 
 /// What taking the quotient of a class did, and what it left to do.
@@ -46,6 +79,9 @@ where
         Self {
             graph: Graph::default(),
             memo: Memo::default(),
+            asked: 0,
+            rebounded: Vec::new(),
+            walked: 0,
         }
     }
 }
@@ -57,20 +93,21 @@ where
     /// Adds a class whose type is known.
     pub fn quotient(&mut self, value: V::Decided, parts: Vec<ClassId>) -> ClassId {
         let known = self.graph.add_known(Known { value, parts });
-        self.add(Class::Quotient(known))
+        let (graph, mut told) = self.changing();
+        graph.add(Class::Quotient(known), &mut told)
     }
 
     /// Adds a class whose type is still to be decided, bounded by nothing
     /// yet, and gives it `value`. Its id can be named, as a part or as a
     /// bound, before its nodes are added.
     pub fn set(&mut self, value: V) -> ClassId {
-        let class = self.add(Class::Set {
+        let class = Class::Set {
             set: Vec::new(),
             known: Vec::new(),
             values: vec![value],
-        });
-        self.memo.changed(&self.graph, class);
-        class
+        };
+        let (graph, mut told) = self.changing();
+        graph.add(class, &mut told)
     }
 
     /// Adds `node` to the bounds of `class`.
@@ -80,9 +117,8 @@ where
     /// bound, and a class that solving has decided has let go of the bounds
     /// it was decided from.
     pub fn node(&mut self, class: ClassId, node: Node) -> NodeId {
-        let (id, root) = self.graph.add_node(class, node);
-        self.memo.changed(&self.graph, root);
-        id
+        let (graph, mut told) = self.changing();
+        graph.add_node(class, node, &mut told)
     }
 
     /// The id that stands for the class `class` is in. Two ids are of one
@@ -99,22 +135,73 @@ where
     /// How many times the type system has been asked about a class of this
     /// graph.
     pub fn asked(&self) -> usize {
-        self.memo.asked()
+        self.asked
     }
 
     /// How many classes solving has gone through in search of classes that
     /// are below one another.
     pub fn walked(&self) -> usize {
-        self.memo.walked()
+        self.walked
+    }
+
+    /// How many times a class has lost the answers it had.
+    #[cfg(test)]
+    pub(crate) fn staled(&self) -> usize {
+        self.memo.staled()
+    }
+
+    /// The graph, to be read for one answer that nothing is remembered of.
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> View<'_, V> {
+        View::new(&self.graph)
+    }
+
+    /// Has `ask` asked about every class that has no valid answer, each
+    /// once, in the order of the ids, and records what each answer read.
+    /// Returns each class with its answer and the classes the answer read,
+    /// each once, in the order of their ids; the class itself is among
+    /// them, an answer about a class depending on that class.
+    ///
+    /// `ask` reads the graph through the view it is given and through
+    /// nothing else, and what it returns holds nothing of the view.
+    pub(crate) fn ask_stale<F, R>(&mut self, mut ask: F) -> Vec<(ClassId, R, Vec<ClassId>)>
+    where
+        F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> R,
+    {
+        let (graph, asked) = (&self.graph, &mut self.asked);
+        self.memo.ask_stale(|class| {
+            *asked += 1;
+            answer(graph, class, &mut ask)
+        })
+    }
+
+    /// Has `ask` asked about every class that has a valid answer in
+    /// inferring and none in choosing, as [`Store::ask_stale`] does, and
+    /// returns the answers. `ask` returns with its answer the decision the
+    /// answer is, if it is one to keep for [`Store::take_held`].
+    pub(crate) fn ask_inferred<F, R>(&mut self, mut ask: F) -> Vec<R>
+    where
+        F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> (R, Option<Decision<V>>),
+    {
+        let (graph, asked) = (&self.graph, &mut self.asked);
+        self.memo.ask_inferred(|class| {
+            *asked += 1;
+            let ((answer, decision), reads) = answer(graph, class, &mut ask);
+            (answer, reads, decision)
+        })
+    }
+
+    /// The decisions that were kept, each with its class, whose answers are
+    /// still valid.
+    pub(crate) fn take_held(&mut self) -> Vec<(ClassId, Decision<V>)> {
+        self.memo.take_held()
     }
 
     /// Makes the classes of `a` and `b` one class, and says which became
     /// which, or `None` when they are one already.
     pub(crate) fn merge(&mut self, a: ClassId, b: ClassId) -> Option<Merged> {
-        let merged = self.graph.merge(a, b)?;
-        self.memo.changed(&self.graph, merged.from);
-        self.memo.changed(&self.graph, merged.into);
-        Some(merged)
+        let (graph, mut told) = self.changing();
+        graph.merge(a, b, &mut told)
     }
 
     /// Makes one class of each group of classes that are below one another
@@ -126,9 +213,9 @@ where
     /// this was last done: a cycle that was not there then needs a bound or
     /// a merge that was not there, and so goes through one of them.
     pub(crate) fn merge_cycles(&mut self) -> bool {
-        let changed = self.memo.take_rebounded();
+        let changed = mem::take(&mut self.rebounded);
         let found = self.graph.below_one_another(&changed);
-        self.memo.walked_more(found.walked);
+        self.walked += found.walked;
         let merged = !found.groups.is_empty();
         for group in found.groups {
             for pair in group.windows(2) {
@@ -138,7 +225,7 @@ where
         // The classes these merges changed are on no cycle. Were two of them
         // on one, or one of them and a class below it, they were below one
         // another before, and are one class now.
-        self.memo.take_rebounded();
+        self.rebounded.clear();
         merged
     }
 
@@ -185,24 +272,16 @@ where
                 }
             },
         };
-        let changed = self.graph.take_quotient(class, known);
-        if let Some(root) = changed {
-            self.memo.changed(&self.graph, root);
-        }
-        Taken {
-            changed: changed.is_some(),
-            bounds,
-        }
+        let (graph, mut told) = self.changing();
+        let changed = graph.take_quotient(class, known, &mut told);
+        Taken { changed, bounds }
     }
 
     /// Puts `lower` below `class`, and says whether that changed the class:
     /// it does not when `lower` is below it already.
     pub(crate) fn put_below(&mut self, lower: ClassId, class: ClassId) -> bool {
-        let changed = self.graph.put_below(lower, class);
-        if let Some(root) = changed {
-            self.memo.changed(&self.graph, root);
-        }
-        changed.is_some()
+        let (graph, mut told) = self.changing();
+        graph.put_below(lower, class, &mut told)
     }
 
     /// The class above exactly `below`, added now if the graph does not have
@@ -219,14 +298,8 @@ where
         if let Some(class) = self.graph.above(&set) {
             return class;
         }
-        let class = self.graph.add_above(set);
-        let mark = self.memo.add();
-        debug_assert_eq!(
-            class, mark,
-            "a class and what is remembered of it share an id"
-        );
-        self.memo.changed(&self.graph, class);
-        class
+        let (graph, mut told) = self.changing();
+        graph.add_above(set, &mut told)
     }
 
     /// Whether `parts` are the parts of `known`, class for class.
@@ -239,12 +312,35 @@ where
                 .all(|(part, held)| self.graph.root(*part) == self.graph.root(*held))
     }
 
-    fn add(&mut self, class: Class<V>) -> ClassId {
-        let id = self.graph.add(class);
-        let mark = self.memo.add();
-        debug_assert_eq!(id, mark, "a class and what is remembered of it share an id");
-        id
+    /// The graph, to be changed, with what is told of each change to it.
+    fn changing(&mut self) -> (&mut Graph<V>, Told<'_, Decision<V>>) {
+        let told = Told {
+            memo: &mut self.memo,
+            rebounded: &mut self.rebounded,
+        };
+        (&mut self.graph, told)
     }
+
+    /// Whether which answers are valid agrees with the graph: a class id
+    /// has a state exactly when it stands for a class that holds bounds.
+    pub(crate) fn is_coherent(&self) -> bool {
+        self.memo
+            .is_coherent(self.graph.ids(), |id| self.graph.is_root_with_bounds(id))
+    }
+}
+
+/// Asks about `class` through a view of `graph`, and returns with the answer
+/// the classes it read, each once, in the order of their ids. The class
+/// itself is among them.
+fn answer<V, F, R>(graph: &Graph<V>, class: ClassId, ask: &mut F) -> (R, Vec<ClassId>)
+where
+    V: Value,
+    F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> R,
+{
+    let mut view = View::new(graph);
+    view.find(class);
+    let answer = ask(class, &mut view);
+    (answer, view.into_reads())
 }
 
 impl<V> Index<ClassId> for Store<V>

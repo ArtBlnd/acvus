@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::graph::{Decision, Merged};
-use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
+use super::{Class, ClassId, Outcome, Stage, Store, Value};
 
 /// Decides every class of `store` that its bounds decide.
 ///
@@ -90,26 +90,10 @@ where
             break;
         }
     }
-}
-
-/// Asks the type system about `class`, and returns with the answer the
-/// classes it read, each once, in the order of their ids. The class itself is
-/// among them: an answer about a class depends on that class.
-fn ask<V>(
-    store: &mut Store<V>,
-    context: &mut V::Context,
-    class: ClassId,
-    stage: Stage,
-) -> (Outcome<V>, Vec<ClassId>)
-where
-    V: Value,
-{
-    let mut view = View::new(&store.graph);
-    view.find(class);
-    let outcome = V::decide(class, &mut view, stage, context);
-    let reads = view.into_reads();
-    store.memo.answered(class, stage, &reads);
-    (outcome, reads)
+    debug_assert!(
+        store.is_coherent(),
+        "which answers are valid agrees with the graph"
+    );
 }
 
 /// Merges every pair and returns the classes that were merged, each by the
@@ -138,8 +122,8 @@ where
 {
     let mut pairs = Vec::new();
     let mut decided = Vec::new();
-    for class in store.memo.take_stale() {
-        let (outcome, reads) = ask(store, context, class, Stage::Infer);
+    let answers = store.ask_stale(|class, view| V::decide(class, view, Stage::Infer, context));
+    for (class, outcome, reads) in answers {
         match outcome {
             Outcome::Decided { value, parts } => {
                 decided.push((class, Decision::New { value, parts }, reads));
@@ -193,19 +177,18 @@ fn choose<V>(store: &mut Store<V>, context: &mut V::Context) -> bool
 where
     V: Value,
 {
-    let mut pairs = Vec::new();
-    for class in store.memo.take_inferred() {
-        let (outcome, _) = ask(store, context, class, Stage::Choose);
+    // An answer is pairs, or a value that is kept until it is known that no
+    // pair of the round merges.
+    let answers = store.ask_inferred(|class, view| {
+        let outcome = V::decide(class, view, Stage::Choose, context);
         match outcome {
-            Outcome::Decided { value, parts } => {
-                store.memo.hold(class, Decision::New { value, parts });
-            }
-            Outcome::DecidedAs(known) => store.memo.hold(class, Decision::Existing(known)),
-            Outcome::Transfer(more) => pairs.extend(more),
-            Outcome::Unknown => {}
+            Outcome::Decided { value, parts } => (Vec::new(), Some(Decision::New { value, parts })),
+            Outcome::DecidedAs(known) => (Vec::new(), Some(Decision::Existing(known))),
+            Outcome::Transfer(pairs) => (pairs, None),
+            Outcome::Unknown => (Vec::new(), None),
         }
-    }
-
+    });
+    let pairs = answers.into_iter().flatten().collect();
     if !merge_all(store, pairs).is_empty() {
         return true;
     }
@@ -214,7 +197,7 @@ where
     // round it was given in. All of them are taken before any is applied:
     // taking one quotient changes a class the others may have read, and what
     // they answered was answered about the graph as it is now.
-    let held = store.memo.take_held();
+    let held = store.take_held();
     take_quotients(store, held)
 }
 
@@ -305,7 +288,7 @@ mod tests {
         let mut decided = Vec::new();
         for class in classes {
             *asked += 1;
-            let mut view = View::new(&store.graph);
+            let mut view = store.view();
             let outcome = Open::decide(class, &mut view, stage, &mut ());
             let reads = view.into_reads();
             match outcome {
@@ -439,10 +422,10 @@ mod tests {
             solve(&mut store, &mut ());
 
             assert!(
-                store.asked() <= 2 * store.memo.staled(),
+                store.asked() <= 2 * store.staled(),
                 "seed {seed}: asked {} times for {} times a class went stale",
                 store.asked(),
-                store.memo.staled(),
+                store.staled(),
             );
         }
     }

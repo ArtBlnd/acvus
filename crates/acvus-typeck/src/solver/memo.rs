@@ -1,98 +1,110 @@
-//! What solving remembers of a graph between asks: which answers are still
-//! good, and whose answer read which class.
+//! Which answers are still valid.
+//!
+//! An *answer* is what the type system said of a class in one stage, with
+//! the classes it read to say so. It is *valid* while none of those classes
+//! has changed: the type system would say the same again, so the class
+//! need not be asked. That is all a memo is for: knowing which classes are
+//! to be asked.
+//!
+//! It holds no answer but one that is kept for later, and nothing of what a
+//! type is. All of it could be thrown away: with every class asked in every
+//! round, solving reaches the same graph. And it never looks at the graph:
+//! it is told what happens to it.
 
+use std::collections::HashSet;
 use std::mem;
 
 use acvus_utils::{LocalFactory, LocalVec};
 
-use super::graph::{Decision, Graph};
-use super::{ClassId, Stage, Value};
+use super::ClassId;
 
 /// How far a class that holds bounds has been asked.
 ///
-/// An *answer* is what the type system said of the class in one stage, with
-/// the classes it read to say so. An answer is *valid* while none of those
-/// classes has changed: the type system would say the same again. An answer
-/// is *applied* when the graph holds what it said: always, for an answer that
-/// said nothing; when every pair is one class, for an answer of pairs; when
-/// the class is decided to it, for an answer of a value.
-///
 /// Every state but `Stale` names answers that are valid, so a change to a
-/// class takes every class that read it back to `Stale`.
-enum State<V>
-where
-    V: Value,
-{
-    /// The class has no valid answer. It is asked in the next round of
-    /// [`Stage::Infer`].
+/// class takes every class that read it back to `Stale`. A state is left in
+/// these ways and in no other:
+///
+/// | from | by | to |
+/// |---|---|---|
+/// | any, or none | [`Memo::changed`], of a class that holds bounds | `Stale` |
+/// | any | [`Memo::changed`], of a class that holds none | none |
+/// | any | [`Memo::changed`], of a class its answer read | `Stale` |
+/// | `Stale` | [`Memo::ask_stale`] | `Inferred` |
+/// | `Inferred` | [`Memo::ask_inferred`] | `Chosen`, or `Held` |
+/// | `Held` | [`Memo::take_held`] | `Chosen` |
+enum State<D> {
+    /// The class has no valid answer.
     Stale,
-    /// The class has a valid answer in [`Stage::Infer`], which is applied.
-    /// It is asked in the next round of [`Stage::Choose`].
+    /// The class has a valid answer in inferring.
     Inferred,
-    /// The class has, beside that, a valid answer in [`Stage::Choose`],
-    /// which is applied. It is asked nothing more.
+    /// The class has, beside that, a valid answer in choosing.
     Chosen,
-    /// The class has, beside its answer in [`Stage::Infer`], a valid answer
-    /// of this type in [`Stage::Choose`], which is not applied yet.
-    Held(Decision<V>),
+    /// The same, and the answer in choosing was this decision, which is
+    /// kept here until it is taken.
+    Held(D),
 }
 
 /// What is remembered of one class id.
-struct Mark<V>
-where
-    V: Value,
-{
+struct Mark<D> {
     /// The classes whose answers read this one, each by the id that stood
     /// for it when it was asked.
     readers: Vec<ClassId>,
     /// `Some` only while the id is the representative of a class that holds
     /// bounds.
-    state: Option<State<V>>,
+    state: Option<State<D>>,
 }
 
-/// What solving remembers of a graph between asks.
+/// Which answers are still valid. `D` is a decision that is kept for later,
+/// which a memo holds and never looks at.
 ///
-/// Three things hold whenever the graph is not in the middle of a round:
+/// # What it is told
+///
+/// That a class id was added ([`Memo::added`]) and that a class is no
+/// longer what it was ([`Memo::changed`]): once for each, by whoever is the
+/// [`Witness`](super::slots::Witness) of the graph.
+///
+/// # What it is asked
+///
+/// To have every class asked that is to be asked, in inferring
+/// ([`Memo::ask_stale`]) and in choosing ([`Memo::ask_inferred`]), and for
+/// the decisions that were kept ([`Memo::take_held`]). A class is taken to
+/// be asked and what its answer read is recorded in the one call, so no
+/// class is taken that is not asked, and nothing is told of a change
+/// meanwhile. What else an answer is passes through unlooked at.
+///
+/// # What holds
+///
+/// Between any two of those, as [`Memo::is_coherent`] says again:
 ///
 /// - **States.** An id has a state exactly when it is the representative of
-///   a class that holds bounds, and the state says what [`State`] says of
+///   a class that holds bounds, by what [`Memo::changed`] was last told of
 ///   it.
-/// - **Readers.** If a valid answer of a class read `r`, the class is among
-///   the readers of `r`. The readers of `r` may hold more than that: a class
-///   whose answer has been replaced, an id that stands for no class any
-///   more.
 /// - **Lists.** Every id in a state is in the list of that state. A list
 ///   may hold more than that, and an id more than once; an id is put on a
 ///   list once for each time it enters the state.
 ///
-/// A change is told with [`Memo::changed`], and that is the only way a
-/// class goes back to `Stale`.
-pub(crate) struct Memo<V>
-where
-    V: Value,
-{
-    marks: LocalVec<ClassId, Mark<V>>,
+/// And one thing it cannot say again, having only the readers of a class
+/// and not what an answer read:
+///
+/// - **Readers.** If a valid answer of a class read `r`, the class is among
+///   the readers of `r`. The readers of `r` may hold more than that: a class
+///   whose answer has been replaced, an id that stands for no class any
+///   more. What more they hold costs an ask that was not needed, and never
+///   an answer that is out of date.
+///
+/// What a memo cannot see is whether an answer that is not kept is put into
+/// the graph before any class is asked again. That is for whoever asks.
+pub(crate) struct Memo<D> {
+    marks: LocalVec<ClassId, Mark<D>>,
     stale: Vec<ClassId>,
     inferred: Vec<ClassId>,
     held: Vec<ClassId>,
-    /// The classes that hold bounds and have changed since
-    /// [`Memo::take_rebounded`]. A cycle of lower bounds that was not there
-    /// then goes through one of them.
-    rebounded: Vec<ClassId>,
-    /// How many times the type system has been asked.
-    asked: usize,
-    /// How many classes have been gone through in search of cycles of lower
-    /// bounds.
-    walked: usize,
     /// How many times a class has entered `Stale`.
     #[cfg(test)]
     staled: usize,
 }
 
-impl<V> Default for Memo<V>
-where
-    V: Value,
-{
+impl<D> Default for Memo<D> {
     fn default() -> Self {
         Self {
             marks: LocalFactory::new()
@@ -100,37 +112,36 @@ where
             stale: Vec::new(),
             inferred: Vec::new(),
             held: Vec::new(),
-            rebounded: Vec::new(),
-            asked: 0,
-            walked: 0,
             #[cfg(test)]
             staled: 0,
         }
     }
 }
 
-impl<V> Memo<V>
-where
-    V: Value,
-{
-    /// Makes room for a class id, with no state. The id returned is the
-    /// next one of the graph, when one is added here for each class added
-    /// there.
-    pub(crate) fn add(&mut self) -> ClassId {
-        self.marks.push(Mark {
+impl<D> Memo<D> {
+    /// The class id `class` was added. It has no state.
+    ///
+    /// # Panics
+    /// In a debug build, when `class` is not the id after the last one that
+    /// was added.
+    pub(crate) fn added(&mut self, class: ClassId) {
+        let mark = self.marks.push(Mark {
             readers: Vec::new(),
             state: None,
-        })
+        });
+        debug_assert_eq!(
+            class, mark,
+            "a class and what is remembered of it share an id"
+        );
     }
 
-    /// `class`, which was or is a representative in `graph`, is no longer
-    /// what it was: it is new, it was given a bound, it was merged, or its
-    /// quotient was taken.
+    /// `class`, which was or is the representative of a class, is no longer
+    /// what it was. `bounded` says whether it now stands for a class that
+    /// holds bounds.
     ///
     /// Every answer that read it is no longer valid. The class itself is
-    /// `Stale` if it now holds bounds and the id stands for it, and has no
-    /// state otherwise.
-    pub(crate) fn changed(&mut self, graph: &Graph<V>, class: ClassId) {
+    /// `Stale` if it is `bounded`, and has no state otherwise.
+    pub(crate) fn changed(&mut self, class: ClassId, bounded: bool) {
         for reader in mem::take(&mut self.marks[class].readers) {
             // An id without a state stands for no class that holds bounds:
             // nothing is asked of it. If it was merged away, the class it
@@ -139,25 +150,11 @@ where
                 self.enter_stale(reader);
             }
         }
-        if graph.is_root_with_bounds(class) {
-            self.rebounded.push(class);
+        if bounded {
             self.enter_stale(class);
         } else {
             self.marks[class].state = None;
         }
-    }
-
-    /// The classes that hold bounds and have changed since this was last
-    /// taken, in no order, some more than once, some no longer standing for
-    /// a class.
-    pub(crate) fn take_rebounded(&mut self) -> Vec<ClassId> {
-        mem::take(&mut self.rebounded)
-    }
-
-    /// `classes` more classes were gone through in search of cycles of lower
-    /// bounds.
-    pub(crate) fn walked_more(&mut self, classes: usize) {
-        self.walked += classes;
     }
 
     fn enter_stale(&mut self, class: ClassId) {
@@ -172,60 +169,68 @@ where
         }
     }
 
-    /// The classes that are `Stale`, each once, in the order of their ids.
-    /// They stay `Stale` until [`Memo::answered`] is told of each.
-    pub(crate) fn take_stale(&mut self) -> Vec<ClassId> {
+    /// Has `ask` asked about every class that is `Stale`, each once, in the
+    /// order of the ids. `ask` returns with its answer the classes the
+    /// answer read, and the class is `Inferred`. Returns each class that was
+    /// asked with both.
+    pub(crate) fn ask_stale<F, R>(&mut self, mut ask: F) -> Vec<(ClassId, R, Vec<ClassId>)>
+    where
+        F: FnMut(ClassId) -> (R, Vec<ClassId>),
+    {
         let marks = &self.marks;
-        in_state(mem::take(&mut self.stale), |class| {
+        let stale = in_state(mem::take(&mut self.stale), |class| {
             matches!(marks[class].state, Some(State::Stale))
-        })
+        });
+        let mut answers = Vec::with_capacity(stale.len());
+        for class in stale {
+            let (answer, reads) = ask(class);
+            self.read(class, &reads);
+            self.marks[class].state = Some(State::Inferred);
+            self.inferred.push(class);
+            answers.push((class, answer, reads));
+        }
+        answers
     }
 
-    /// The classes that are `Inferred`, each once, in the order of their
-    /// ids. They stay `Inferred` until [`Memo::answered`] is told of each.
-    pub(crate) fn take_inferred(&mut self) -> Vec<ClassId> {
+    /// Has `ask` asked about every class that is `Inferred`, each once, in
+    /// the order of the ids. `ask` returns with its answer the classes the
+    /// answer read, and the decision the answer is, if it is one to keep for
+    /// later: the class is then `Held`, and `Chosen` otherwise. Returns the
+    /// answers.
+    pub(crate) fn ask_inferred<F, R>(&mut self, mut ask: F) -> Vec<R>
+    where
+        F: FnMut(ClassId) -> (R, Vec<ClassId>, Option<D>),
+    {
         let marks = &self.marks;
-        in_state(mem::take(&mut self.inferred), |class| {
+        let inferred = in_state(mem::take(&mut self.inferred), |class| {
             matches!(marks[class].state, Some(State::Inferred))
-        })
+        });
+        let mut answers = Vec::with_capacity(inferred.len());
+        for class in inferred {
+            let (answer, reads, decision) = ask(class);
+            self.read(class, &reads);
+            self.marks[class].state = Some(match decision {
+                Some(decision) => {
+                    self.held.push(class);
+                    State::Held(decision)
+                }
+                None => State::Chosen,
+            });
+            answers.push(answer);
+        }
+        answers
     }
 
-    /// The type system was asked about `class` in `stage`, and read `reads`
-    /// to answer. The class is `Inferred` after [`Stage::Infer`] and `Chosen`
-    /// after [`Stage::Choose`]: the answer is valid now, and whoever asked
-    /// applies it before the round is over.
-    pub(crate) fn answered(&mut self, class: ClassId, stage: Stage, reads: &[ClassId]) {
-        self.asked += 1;
+    /// The answer of `class` read `reads`.
+    fn read(&mut self, class: ClassId, reads: &[ClassId]) {
         for read in reads {
             self.marks[*read].readers.push(class);
         }
-        let state = &mut self.marks[class].state;
-        match stage {
-            Stage::Infer => {
-                debug_assert!(matches!(state, Some(State::Stale)));
-                *state = Some(State::Inferred);
-                self.inferred.push(class);
-            }
-            Stage::Choose => {
-                debug_assert!(matches!(state, Some(State::Inferred)));
-                *state = Some(State::Chosen);
-            }
-        }
     }
 
-    /// The answer `class` was just given in [`Stage::Choose`] is this type,
-    /// and is not applied yet.
-    pub(crate) fn hold(&mut self, class: ClassId, decision: Decision<V>) {
-        let state = &mut self.marks[class].state;
-        debug_assert!(matches!(state, Some(State::Chosen)));
-        *state = Some(State::Held(decision));
-        self.held.push(class);
-    }
-
-    /// The classes that are `Held`, each with its type. They are `Chosen`
-    /// from here: whoever takes them takes the quotient of each before
-    /// doing anything else.
-    pub(crate) fn take_held(&mut self) -> Vec<(ClassId, Decision<V>)> {
+    /// The classes that are `Held`, each with its decision. They are
+    /// `Chosen` from here.
+    pub(crate) fn take_held(&mut self) -> Vec<(ClassId, D)> {
         let mut held = Vec::new();
         for class in mem::take(&mut self.held) {
             let state = &mut self.marks[class].state;
@@ -240,17 +245,30 @@ where
         held
     }
 
-    pub(crate) fn asked(&self) -> usize {
-        self.asked
-    }
-
-    pub(crate) fn walked(&self) -> usize {
-        self.walked
-    }
-
     #[cfg(test)]
     pub(crate) fn staled(&self) -> usize {
         self.staled
+    }
+
+    /// Whether the states and the lists are what [`Memo`] says they are,
+    /// for the class ids `ids`, of which `bounded` says which stand for a
+    /// class that holds bounds.
+    pub(crate) fn is_coherent<F>(&self, ids: &[ClassId], bounded: F) -> bool
+    where
+        F: Fn(ClassId) -> bool,
+    {
+        let [stale, inferred, held] = [&self.stale, &self.inferred, &self.held]
+            .map(|list| -> HashSet<ClassId> { list.iter().copied().collect() });
+        ids.iter().all(|id| {
+            let state = &self.marks[*id].state;
+            let listed = match state {
+                None | Some(State::Chosen) => true,
+                Some(State::Stale) => stale.contains(id),
+                Some(State::Inferred) => inferred.contains(id),
+                Some(State::Held(_)) => held.contains(id),
+            };
+            listed && state.is_some() == bounded(*id)
+        })
     }
 }
 
@@ -264,4 +282,126 @@ where
     list.sort();
     list.dedup();
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A memo of `classes` class ids, each told as a new class that holds
+    /// bounds.
+    fn memo(classes: usize) -> (Memo<char>, Vec<ClassId>) {
+        let mut memo = Memo::default();
+        let mut factory = LocalFactory::<ClassId>::new();
+        let ids: Vec<ClassId> = (0..classes).map(|_| factory.next()).collect();
+        for id in &ids {
+            memo.added(*id);
+            memo.changed(*id, true);
+        }
+        (memo, ids)
+    }
+
+    /// The classes `ask_stale` asks, when each answer reads the class
+    /// itself and what `also` names for it.
+    fn ask_stale(memo: &mut Memo<char>, also: &[(ClassId, ClassId)]) -> Vec<ClassId> {
+        let asked = memo.ask_stale(|class| {
+            let mut reads = vec![class];
+            reads.extend(
+                also.iter()
+                    .filter(|(by, _)| *by == class)
+                    .map(|(_, read)| *read),
+            );
+            ((), reads)
+        });
+        asked.into_iter().map(|(class, (), _)| class).collect()
+    }
+
+    /// The classes `ask_inferred` asks, when each answer reads the class
+    /// itself and is the decision `decide` names for it, if it names one.
+    fn ask_inferred(memo: &mut Memo<char>, decide: &[(ClassId, char)]) -> Vec<ClassId> {
+        memo.ask_inferred(|class| {
+            let decision = decide
+                .iter()
+                .find(|(of, _)| *of == class)
+                .map(|(_, to)| *to);
+            (class, vec![class], decision)
+        })
+    }
+
+    #[test]
+    fn a_class_is_asked_once_in_each_stage_and_then_no_more() {
+        let (mut memo, ids) = memo(2);
+        let [a, b] = ids[..] else { unreachable!() };
+
+        assert_eq!(ask_stale(&mut memo, &[]), [a, b]);
+        assert!(ask_stale(&mut memo, &[]).is_empty());
+        assert!(memo.is_coherent(&ids, |_| true));
+
+        assert_eq!(ask_inferred(&mut memo, &[]), [a, b]);
+        assert!(ask_inferred(&mut memo, &[]).is_empty());
+        assert!(ask_stale(&mut memo, &[]).is_empty());
+        assert!(memo.is_coherent(&ids, |_| true));
+    }
+
+    #[test]
+    fn a_change_to_a_class_takes_the_classes_that_read_it_back_to_stale() {
+        let (mut memo, ids) = memo(3);
+        let [a, b, c] = ids[..] else { unreachable!() };
+        ask_stale(&mut memo, &[(b, a)]);
+
+        memo.changed(a, true);
+
+        assert!(memo.is_coherent(&ids, |_| true));
+        assert_eq!(ask_stale(&mut memo, &[(b, a)]), [a, b]);
+        assert_eq!(ask_inferred(&mut memo, &[]), [a, b, c]);
+    }
+
+    #[test]
+    fn a_class_that_holds_no_bounds_has_no_state_and_is_not_asked() {
+        let (mut memo, ids) = memo(2);
+        let [a, b] = ids[..] else { unreachable!() };
+        ask_stale(&mut memo, &[(b, a)]);
+
+        // `a` is quotiented: it holds no bounds, and `b` read it.
+        memo.changed(a, false);
+
+        assert!(memo.is_coherent(&ids, |id| id == b));
+        assert!(!memo.is_coherent(&ids, |_| true));
+        assert_eq!(ask_stale(&mut memo, &[(b, a)]), [b]);
+        assert_eq!(ask_inferred(&mut memo, &[]), [b]);
+
+        // `b` changes again, and `a` is asked nothing.
+        memo.changed(b, true);
+        assert_eq!(ask_stale(&mut memo, &[]), [b]);
+    }
+
+    #[test]
+    fn a_class_that_went_stale_more_than_once_before_it_is_asked_is_asked_once() {
+        let (mut memo, ids) = memo(1);
+        let [a] = ids[..] else { unreachable!() };
+
+        // `a` is quotiented and then given a bound, before it is asked.
+        memo.changed(a, false);
+        memo.changed(a, true);
+
+        assert!(memo.is_coherent(&ids, |_| true));
+        assert_eq!(ask_stale(&mut memo, &[]), [a]);
+    }
+
+    #[test]
+    fn a_decision_that_is_held_is_taken_once_unless_its_answer_is_valid_no_more() {
+        let (mut memo, ids) = memo(3);
+        let [a, b, c] = ids[..] else { unreachable!() };
+        ask_stale(&mut memo, &[(b, c)]);
+        assert_eq!(ask_inferred(&mut memo, &[(a, 'a'), (b, 'b')]), [a, b, c]);
+        assert!(memo.is_coherent(&ids, |_| true));
+
+        // `b` read `c`, which changes before the decisions are taken.
+        memo.changed(c, true);
+
+        assert!(memo.is_coherent(&ids, |_| true));
+        assert_eq!(memo.take_held(), [(a, 'a')]);
+        assert!(memo.take_held().is_empty());
+        assert_eq!(ask_stale(&mut memo, &[]), [b, c]);
+    }
 }

@@ -16,6 +16,7 @@ mod class;
 mod graph;
 mod memo;
 mod node;
+mod slots;
 mod solve;
 mod store;
 mod value;
