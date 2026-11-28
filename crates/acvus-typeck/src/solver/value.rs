@@ -41,12 +41,14 @@ where
     ///   is added now, up to the name the entry gets.
     type Context;
 
-    /// What is known of `class`, which is still to be decided.
+    /// What is known of `class`, which is still to be decided, or has its
+    /// type and has been given bounds since.
     ///
     /// `view.class(class)` is what bounds the class: its nodes, the known
     /// types it has been merged with, and the values it and the classes
-    /// merged into it were given. Every class those name is read
-    /// through `view` too, and `view` is all of the graph there is to read.
+    /// merged into it were given. A class that has its type holds that type
+    /// and its nodes. Every class those name is read through `view` too,
+    /// and `view` is all of the graph there is to read.
     /// The answer depends on what was read, on what the names in it stand
     /// for in `context`, and on nothing else: not on the order of a list,
     /// and not on which class id stands for a merged class.
@@ -74,6 +76,14 @@ where
     /// inferred, and no choice is made ahead of another. A class that
     /// answers `Unknown` here stays undecided: it is a parameter of the
     /// solved graph.
+    ///
+    /// # A class that has its type
+    ///
+    /// Such a class is asked whether its type is above what has been put
+    /// below it. An answer that names the type it has leaves it as it is,
+    /// and says through pairs and parts what the bounds make of other
+    /// classes. An answer of any other value is a failure, which the class
+    /// is decided to.
     ///
     /// # Why a failure is a value and not an `Err`
     ///
@@ -162,8 +172,14 @@ where
 pub enum Parts {
     /// Each part is this class.
     Invariant(Vec<ClassId>),
-    /// Each part is above the classes named for it and is bounded by
-    /// nothing else.
+    /// Each part is above the classes named for it.
+    ///
+    /// A class that holds a known type has its parts already and is decided
+    /// to that type: the classes named for a part are put below it. A part
+    /// that has its type keeps it, holds them, and is asked whether it is
+    /// above them. This is said of such a class only once the known types it
+    /// has been merged with are one type, part for part. The rest is about a
+    /// class that holds none, whose parts are bounded by nothing else.
     ///
     /// A type that is above several types has, where its part only has to
     /// be above theirs, a part that none of them has: their parts stay what
@@ -185,18 +201,19 @@ pub enum Parts {
     /// graph has.
     ///
     /// A class added this way is exactly above its classes only while it is
-    /// by itself. One that has been merged with another class stands for
-    /// itself from then on, and the count of classes added no longer covers
-    /// what is added above it.
+    /// by itself. One that has been merged with another class, or been put
+    /// above one more, stands for itself from then on, and the count of
+    /// classes added no longer covers what is added above it.
     Covariant {
         /// For each part, the classes it is above. None of the lists is
-        /// empty.
+        /// empty, unless the class holds a known type.
         below: Vec<Vec<ClassId>>,
         /// A known type of the same value as the answer. If the parts come
         /// out as its parts, the class holds it and no known type is made.
         /// Which classes the parts are is known only once the answer is
         /// applied, so whether they are the same is not for the type system
-        /// to see; that the value is the same, is.
+        /// to see; that the value is the same, is. Not looked at for a class
+        /// that holds a known type.
         like: Option<KnownId>,
     },
 }

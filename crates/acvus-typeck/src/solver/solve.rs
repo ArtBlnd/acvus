@@ -16,7 +16,9 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 ///
 /// A round of [`Stage::Infer`] merges every pair it is given, and then takes
 /// the quotient of each class that answered with a value, unless a class
-/// that answer read was merged in the same round. Such rounds are run until
+/// that answer read was merged in the same round. A value that names classes
+/// for parts the class had already puts them below those parts, once the
+/// quotients of the round are taken. Such rounds are run until
 /// one changes nothing. Then one round of [`Stage::Choose`] is run. If it is
 /// given pairs that merge, it merges them and holds the values back, so that
 /// taking the type above comes before taking a default; otherwise it takes
@@ -29,15 +31,16 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 /// An answer is a function of the classes the type system read to give it. So
 /// a class is asked only when it is new, or when a class its last answer read
 /// has changed since; and then at most twice, once in each stage. The result
-/// is the same as asking every undecided class in every round.
+/// is the same as asking every class that holds bounds in every round.
 ///
 /// A class changes when it is merged, when its quotient is taken, and when
-/// it is given a node. Let `n` be the classes of the graph once it is
+/// it is given a bound. Let `n` be the classes of the graph once it is
 /// solved, `s` of them sets when they were added: the classes it was built
-/// with, and the classes solving added. There are fewer than `s + 3n` such
-/// changes in solving: fewer than `n` merges, each of which changes two
-/// classes, and fewer than `s + n` quotients, because a class that has been
-/// quotiented is a set again only by being merged.
+/// with, and the classes solving added. Let `b` be the classes solving puts
+/// below parts. There are fewer than `s + 3n + 2b` such changes in solving:
+/// fewer than `n` merges, each of which changes two classes; `b` bounds; and
+/// fewer than `s + n + b` quotients, because a class that has been
+/// quotiented is quotiented again only after it is merged or given a bound.
 ///
 /// Solving adds a class only as a part that [`Parts::Covariant`] names, and
 /// there is one such class for each set of classes that were not added. So
@@ -45,14 +48,20 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value, View};
 /// among its own parts. For types that are not, a class is added only for a
 /// place of a type that is decided from the types below it.
 ///
+/// A class is put below a part only when the part does not hold it, and a
+/// part that has its type goes on holding it. So `b` is bounded as well,
+/// also where a type is among its own parts: a class that comes round to a
+/// part it is below already is not put again.
+///
 /// [`Parts::Covariant`]: crate::solver::Parts::Covariant
 ///
-/// So the type system is asked at most `2s + 2c` times, where `c` counts,
-/// over all changes, the classes whose answers had read the class that
-/// changed. When no class is read by the answers of more than `r` classes,
-/// that is fewer than `2s + 2r(s + 3n)` asks, which is linear in the graph
-/// for a bounded `r`. The worst case, a class that every other class reads
-/// and that is merged again and again, is quadratic.
+/// So the type system is asked at most `2s + 2b + 2c` times, where `c`
+/// counts, over all changes, the classes whose answers had read the class
+/// that changed. When no class is read by the answers of more than `r`
+/// classes, that is fewer than `2s + 2b + 2r(s + 3n + 2b)` asks, which is
+/// linear in the graph and in `b` for a bounded `r`. The worst case, a class
+/// that every other class reads and that is merged again and again, is
+/// quadratic.
 ///
 /// Beyond asking, solving does work in proportion to the classes each
 /// answer read and to the classes each change reaches. It looks at no class
@@ -132,12 +141,35 @@ where
     // change so far in the round, and every value was answered about the
     // same graph, so taking one quotient does not hold back another.
     let merged = merge_all(store, pairs);
-    let mut changed = !merged.is_empty();
-    for (class, decision, reads) in decided {
-        if reads.iter().all(|read| merged.binary_search(read).is_err()) {
-            store.take_quotient(class, decision);
-            changed = true;
-        }
+    let valid = decided
+        .into_iter()
+        .filter(|(_, _, reads)| reads.iter().all(|read| merged.binary_search(read).is_err()))
+        .map(|(class, decision, _)| (class, decision));
+    let changed = take_quotients(store, valid);
+    changed || !merged.is_empty()
+}
+
+/// Takes the quotient of each class with its decision, and then puts the
+/// bounds those left to put. Says whether the graph changed.
+///
+/// The bounds come last because a class that is given one may be quotiented
+/// here too, on an answer that was given without it. Quotiented first, it
+/// holds the bound and is asked about it; bounded first, it would let go of
+/// the bound with the bounds it was decided from.
+fn take_quotients<V, I>(store: &mut Store<V>, decided: I) -> bool
+where
+    V: Value,
+    I: IntoIterator<Item = (ClassId, Decision<V>)>,
+{
+    let mut changed = false;
+    let mut bounds = Vec::new();
+    for (class, decision) in decided {
+        let taken = store.take_quotient(class, decision);
+        changed |= taken.changed;
+        bounds.extend(taken.bounds);
+    }
+    for (lower, part) in bounds {
+        changed |= store.put_below(lower, part);
     }
     changed
 }
@@ -170,11 +202,7 @@ where
     // taking one quotient changes a class the others may have read, and what
     // they answered was answered about the graph as it is now.
     let held = store.memo.take_held();
-    let changed = !held.is_empty();
-    for (class, decision) in held {
-        store.take_quotient(class, decision);
-    }
-    changed
+    take_quotients(store, held)
 }
 
 /// The classes that have no finite type: a class that is among its own
@@ -222,7 +250,7 @@ where
     V: Value,
 {
     let known = match &store[class] {
-        Class::Quotient(known) => std::slice::from_ref(known),
+        Class::Quotient(known) | Class::Decided { known, .. } => std::slice::from_ref(known),
         Class::Set { known, .. } => known.as_slice(),
     };
     known
@@ -276,18 +304,15 @@ mod tests {
             }
         }
         let merged = merge_all(store, pairs);
-        let mut changed = !merged.is_empty();
-        for (class, decision, reads) in decided {
-            let apply = match stage {
+        let valid = decided
+            .into_iter()
+            .filter(|(_, _, reads)| match stage {
                 Stage::Infer => reads.iter().all(|read| merged.binary_search(read).is_err()),
                 Stage::Choose => merged.is_empty(),
-            };
-            if apply {
-                store.take_quotient(class, decision);
-                changed = true;
-            }
-        }
-        changed
+            })
+            .map(|(class, decision, _)| (class, decision));
+        let changed = take_quotients(store, valid);
+        changed || !merged.is_empty()
     }
 
     /// A sequence of numbers that is the same for the same seed.
@@ -357,7 +382,7 @@ mod tests {
             .iter()
             .map(|class| {
                 let known = match &store[*class] {
-                    Class::Quotient(known) => Some((
+                    Class::Quotient(known) | Class::Decided { known, .. } => Some((
                         store[*known].value,
                         store[*known]
                             .parts

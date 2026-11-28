@@ -11,6 +11,8 @@
 mod bounds;
 mod parts;
 
+use std::slice;
+
 use bounds::Bounds;
 use parts::Places;
 
@@ -30,8 +32,12 @@ impl Value for Domain {
         stage: Stage,
         context: &mut Context,
     ) -> Outcome<Domain> {
-        let Class::Set { set, known, values } = view.class(class) else {
-            unreachable!("the solver asks about classes that are sets");
+        // A class that has its type holds it as a class that was merged with
+        // a known type does: what is below it has to be below that type.
+        let (set, known, values) = match view.class(class) {
+            Class::Set { set, known, values } => (set, known.as_slice(), values.as_slice()),
+            Class::Decided { known, set } => (set, slice::from_ref(known), [].as_slice()),
+            Class::Quotient(_) => unreachable!("the solver asks about classes that hold bounds"),
         };
         let me = view.find(class);
         let bounds = Bounds::read(view, set, me);
@@ -44,7 +50,9 @@ impl Value for Domain {
         let mut waiting = false;
         for lower in &bounds.lower {
             match view.class(*lower) {
-                Class::Quotient(known) => below.push((*known, view.known(*known))),
+                Class::Quotient(known) | Class::Decided { known, .. } => {
+                    below.push((*known, view.known(*known)));
+                }
                 Class::Set { .. } => waiting = true,
             }
         }
@@ -65,7 +73,7 @@ impl Value for Domain {
         }
 
         let fail = |context: &mut Context, error: TypeError| {
-            let failure = Failure::new(error, set.clone(), known.clone(), values.clone());
+            let failure = Failure::new(error, set.clone(), known.to_vec(), values.to_vec());
             Outcome::Decided {
                 value: Decided::Failed(context.fail(failure)),
                 parts: Parts::Invariant(Vec::new()),
@@ -117,10 +125,20 @@ impl Value for Domain {
             };
         };
 
-        let sources = merged.iter().chain(&below).map(|(_, known)| *known);
-        let places = Places::gather(sources, context);
+        let places = Places::gather(
+            merged.iter().map(|(_, known)| *known),
+            below.iter().map(|(_, known)| *known),
+            context,
+        );
 
-        if merged.is_empty() && parts::is_covariant(value) {
+        if parts::is_covariant(value) {
+            // The known types the class holds are one type, so what they
+            // have at a place is one class.
+            let mut pairs = places.pairs_of_held();
+            pairs.retain(|(a, b)| view.find(*a) != view.find(*b));
+            if !pairs.is_empty() {
+                return Outcome::Transfer(pairs);
+            }
             // The class is above the types below it and is none of them, and
             // so is each of its parts: a part is above what the types below
             // have at its place, and they keep the parts they have.
@@ -139,17 +157,15 @@ impl Value for Domain {
             return Outcome::Decided {
                 value,
                 parts: Parts::Covariant {
-                    below: places.into_classes(),
+                    below: places.into_below(),
                     like,
                 },
             };
         }
 
-        // The classes at one place are one type. A class that is made one
-        // with a known type is that type, part for part, and what is below
-        // it is held to the same parts, which is more than being below asks.
-        // And the part of a type whose parts are the same type as the parts
-        // below, as what a `&mut` refers to is, can be nothing else.
+        // The part of a type whose parts are the same type as the parts
+        // below, as what a `&mut` refers to is, is one class with everything
+        // at its place: what the class holds and what is below it alike.
         let mut pairs = places.pairs();
         pairs.retain(|(a, b)| view.find(*a) != view.find(*b));
         if !pairs.is_empty() {
@@ -158,15 +174,16 @@ impl Value for Domain {
         if !bounds.upper.is_empty() {
             return Outcome::Unknown;
         }
-        // A known type of this value that is merged into the class or below
-        // it is the class's type: it has the same places, and the part at
-        // each has just been found to be one class.
-        let same = merged
-            .iter()
-            .chain(&below)
-            .filter(|(_, known)| known.value == value)
-            .map(|(id, _)| *id)
-            .min();
+        // A known type the class holds is its type. Without one, a known
+        // type of this value below it is: it has the same places, and the
+        // part at each has just been found to be one class.
+        let same = merged.iter().map(|(id, _)| *id).min().or_else(|| {
+            below
+                .iter()
+                .filter(|(_, known)| known.value == value)
+                .map(|(id, _)| *id)
+                .min()
+        });
         match same {
             Some(known) => Outcome::DecidedAs(known),
             None => Outcome::Decided {

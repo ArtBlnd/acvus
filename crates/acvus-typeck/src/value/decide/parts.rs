@@ -85,42 +85,83 @@ fn places(known: &Known<Decided>, context: &Context) -> Vec<(Place, ClassId)> {
     }
 }
 
-/// The classes that several known types have at each place, in the order of
-/// the places: a part meets another only at the place both are at. The
-/// types have a type above them all, and a place that any of them has is a
-/// place of that type.
-pub(super) struct Places(Vec<Vec<ClassId>>);
+/// The classes that the known types a class holds and the known types below
+/// it have at each place, in the order of the places: a part meets another
+/// only at the place both are at. The types have a type above them all, and
+/// a place that any of them has is a place of that type.
+pub(super) struct Places(Vec<AtPlace>);
+
+/// The classes at one place.
+#[derive(Default)]
+struct AtPlace {
+    /// What the known types the class holds have there.
+    held: Vec<ClassId>,
+    /// What the known types below the class have there.
+    below: Vec<ClassId>,
+}
+
+impl AtPlace {
+    /// Every class at the place, the held ones first.
+    fn all(&self) -> impl Iterator<Item = ClassId> + '_ {
+        self.held.iter().chain(&self.below).copied()
+    }
+}
 
 impl Places {
-    pub(super) fn gather<'a, I>(sources: I, context: &Context) -> Places
+    pub(super) fn gather<'a, H, B>(held: H, below: B, context: &Context) -> Places
     where
-        I: IntoIterator<Item = &'a Known<Decided>>,
+        H: IntoIterator<Item = &'a Known<Decided>>,
+        B: IntoIterator<Item = &'a Known<Decided>>,
     {
-        let mut at: BTreeMap<Place, Vec<ClassId>> = BTreeMap::new();
-        for source in sources {
+        let mut at: BTreeMap<Place, AtPlace> = BTreeMap::new();
+        for source in held {
             for (place, part) in places(source, context) {
-                at.entry(place).or_default().push(part);
+                at.entry(place).or_default().held.push(part);
+            }
+        }
+        for source in below {
+            for (place, part) in places(source, context) {
+                at.entry(place).or_default().below.push(part);
             }
         }
         Places(at.into_values().collect())
     }
 
-    /// The pairs that make the classes at each place one class: the first
-    /// of them with each of the others.
-    pub(super) fn pairs(&self) -> Vec<(ClassId, ClassId)> {
+    /// The pairs that make what the held types have at each place one
+    /// class.
+    pub(super) fn pairs_of_held(&self) -> Vec<(ClassId, ClassId)> {
         self.0
             .iter()
-            .flat_map(|classes| classes[1..].iter().map(|other| (classes[0], *other)))
+            .flat_map(|at| pairs_of(at.held.iter().copied()))
             .collect()
+    }
+
+    /// The pairs that make the classes at each place one class.
+    pub(super) fn pairs(&self) -> Vec<(ClassId, ClassId)> {
+        self.0.iter().flat_map(|at| pairs_of(at.all())).collect()
     }
 
     /// The first class at each place.
     pub(super) fn first(&self) -> Vec<ClassId> {
-        self.0.iter().map(|classes| classes[0]).collect()
+        self.0
+            .iter()
+            .map(|at| at.all().next().expect("a place is of a type that has it"))
+            .collect()
     }
 
-    /// The classes at each place.
-    pub(super) fn into_classes(self) -> Vec<Vec<ClassId>> {
-        self.0
+    /// What the types below have at each place.
+    pub(super) fn into_below(self) -> Vec<Vec<ClassId>> {
+        self.0.into_iter().map(|at| at.below).collect()
     }
+}
+
+/// The pairs that make `classes` one class: the first of them with each of
+/// the others.
+fn pairs_of<I>(classes: I) -> impl Iterator<Item = (ClassId, ClassId)>
+where
+    I: IntoIterator<Item = ClassId>,
+{
+    let mut classes = classes.into_iter();
+    let first = classes.next();
+    classes.filter_map(move |other| first.map(|first| (first, other)))
 }

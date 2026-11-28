@@ -10,10 +10,10 @@ use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value};
 ///
 /// A graph is built with [`Store::quotient`], [`Store::set`] and
 /// [`Store::node`], and is then solved. Solving merges classes and takes
-/// their quotients, and adds the classes that the types it decides have as
-/// parts and the graph did not have. A graph that has been solved can be
-/// built further and solved again, and is then asked only about what the
-/// addition reaches.
+/// their quotients. It adds the classes that the types it decides have as
+/// parts and the graph did not have, and puts classes below the parts the
+/// graph did have. A graph that has been solved can be built further and
+/// solved again, and is then asked only about what the addition reaches.
 ///
 /// Every operation here that changes a class tells what solving remembers
 /// that the class changed, once, and nothing else does.
@@ -26,6 +26,16 @@ where
 {
     pub(crate) graph: Graph<V>,
     pub(crate) memo: Memo<V>,
+}
+
+/// What taking the quotient of a class did, and what it left to do.
+pub(crate) struct Taken {
+    /// Whether the class changed. A class that was decided to the type
+    /// already did not.
+    pub(crate) changed: bool,
+    /// The bounds left to put with [`Store::put_below`]: each a class and
+    /// the part of the type that is to be above it.
+    pub(crate) bounds: Vec<(ClassId, ClassId)>,
 }
 
 impl<V> Default for Store<V>
@@ -66,9 +76,9 @@ where
     /// Adds `node` to the bounds of `class`.
     ///
     /// # Panics
-    /// `class` is quotiented. A known type has no bound to take, and a class
-    /// that solving has decided has let go of the bounds it was decided
-    /// from.
+    /// `class` has its type. A type that is written out is decided from no
+    /// bound, and a class that solving has decided has let go of the bounds
+    /// it was decided from.
     pub fn node(&mut self, class: ClassId, node: Node) -> NodeId {
         let (id, root) = self.graph.add_node(class, node);
         self.memo.changed(&self.graph, root);
@@ -102,27 +112,66 @@ where
     }
 
     /// Takes the quotient of `class`: what it holds is replaced by the
-    /// known type it is decided to. A part of that type that is a class
-    /// above a set of classes is added here if the graph does not have it.
-    pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) {
+    /// known type it is decided to.
+    ///
+    /// Parts that are above the classes named for them are the parts of the
+    /// known type the class holds, if it holds one: it is decided to that
+    /// type, and the classes are left to put below the parts. Otherwise each
+    /// part is the class exactly above its classes, which is added here if
+    /// the graph does not have it.
+    pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) -> Taken {
+        let mut bounds = Vec::new();
         let known = match decision {
-            Decision::New { value, parts } => {
-                let (parts, like) = match parts {
-                    Parts::Invariant(parts) => (parts, None),
-                    Parts::Covariant { below, like } => {
-                        let parts = below.iter().map(|below| self.above(below)).collect();
-                        (parts, like)
-                    }
-                };
-                match like.filter(|like| self.are_parts_of(&parts, *like)) {
-                    Some(like) => like,
-                    None => self.graph.add_known(Known { value, parts }),
-                }
-            }
             Decision::Existing(known) => known,
+            Decision::New {
+                value,
+                parts: Parts::Invariant(parts),
+            } => self.graph.add_known(Known { value, parts }),
+            Decision::New {
+                value,
+                parts: Parts::Covariant { below: named, like },
+            } => match self.graph.held_known(class) {
+                Some(held) => {
+                    let parts = &self.graph.known(held).parts;
+                    assert_eq!(
+                        parts.len(),
+                        named.len(),
+                        "the type a class holds has the parts of the type it is decided to",
+                    );
+                    bounds = parts
+                        .iter()
+                        .zip(&named)
+                        .flat_map(|(part, named)| named.iter().map(move |lower| (*lower, *part)))
+                        .collect();
+                    held
+                }
+                None => {
+                    let parts: Vec<ClassId> = named.iter().map(|below| self.above(below)).collect();
+                    match like.filter(|like| self.are_parts_of(&parts, *like)) {
+                        Some(like) => like,
+                        None => self.graph.add_known(Known { value, parts }),
+                    }
+                }
+            },
         };
-        let root = self.graph.take_quotient(class, known);
-        self.memo.changed(&self.graph, root);
+        let changed = self.graph.take_quotient(class, known);
+        if let Some(root) = changed {
+            self.memo.changed(&self.graph, root);
+        }
+        Taken {
+            changed: changed.is_some(),
+            bounds,
+        }
+    }
+
+    /// Puts `lower` below `class`, and says whether that changed the class:
+    /// it does not when `lower` is below it already.
+    pub(crate) fn put_below(&mut self, lower: ClassId, class: ClassId) -> bool {
+        let changed = self.graph.put_below(lower, class);
+        if let Some(root) = changed {
+            self.memo.changed(&self.graph, root);
+        }
+        changed.is_some()
     }
 
     /// The class above exactly `below`, added now if the graph does not have

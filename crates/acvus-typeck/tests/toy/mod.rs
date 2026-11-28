@@ -70,7 +70,7 @@ pub const DEPTH: usize = 16;
 
 pub fn quotient<'a>(view: &mut View<'a, Open>, class: ClassId) -> Option<&'a Known<Ty>> {
     match view.class(class) {
-        Class::Quotient(known) => Some(view.known(*known)),
+        Class::Quotient(known) | Class::Decided { known, .. } => Some(view.known(*known)),
         Class::Set { .. } => None,
     }
 }
@@ -384,6 +384,8 @@ impl Value for Open {
             set, known: merged, ..
         } = view.class(class)
         else {
+            // A class has its type and holds bounds only where a part was
+            // said to be above other classes, which is never said here.
             unreachable!("the solver asks about classes that are sets");
         };
         let merged: Vec<&Known<Ty>> = merged.iter().map(|known| view.known(*known)).collect();
@@ -624,7 +626,7 @@ pub fn new_vec(store: &mut Store<Open>) -> (ClassId, ClassId) {
 
 fn known(store: &Store<Open>, class: ClassId) -> Option<&Known<Ty>> {
     match &store[class] {
-        Class::Quotient(known) => Some(&store[*known]),
+        Class::Quotient(known) | Class::Decided { known, .. } => Some(&store[*known]),
         Class::Set { .. } => None,
     }
 }

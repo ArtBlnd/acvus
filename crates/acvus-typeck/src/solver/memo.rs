@@ -8,14 +8,14 @@ use acvus_utils::{LocalFactory, LocalVec};
 use super::graph::{Decision, Graph};
 use super::{ClassId, Stage, Value};
 
-/// How far a class that is still a set has been asked.
+/// How far a class that holds bounds has been asked.
 ///
 /// An *answer* is what the type system said of the class in one stage, with
 /// the classes it read to say so. An answer is *valid* while none of those
 /// classes has changed: the type system would say the same again. An answer
 /// is *applied* when the graph holds what it said: always, for an answer that
 /// said nothing; when every pair is one class, for an answer of pairs; when
-/// the class is quotiented, for an answer of a value.
+/// the class is decided to it, for an answer of a value.
 ///
 /// Every state but `Stale` names answers that are valid, so a change to a
 /// class takes every class that read it back to `Stale`.
@@ -45,8 +45,8 @@ where
     /// The classes whose answers read this one, each by the id that stood
     /// for it when it was asked.
     readers: Vec<ClassId>,
-    /// `Some` only while the id is the representative of a class that is a
-    /// set.
+    /// `Some` only while the id is the representative of a class that holds
+    /// bounds.
     state: Option<State<V>>,
 }
 
@@ -55,7 +55,8 @@ where
 /// Three things hold whenever the graph is not in the middle of a round:
 ///
 /// - **States.** An id has a state exactly when it is the representative of
-///   a class that is a set, and the state says what [`State`] says of it.
+///   a class that holds bounds, and the state says what [`State`] says of
+///   it.
 /// - **Readers.** If a valid answer of a class read `r`, the class is among
 ///   the readers of `r`. The readers of `r` may hold more than that: a class
 ///   whose answer has been replaced, an id that stands for no class any
@@ -114,22 +115,22 @@ where
     }
 
     /// `class`, which was or is a representative in `graph`, is no longer
-    /// what it was: it is new, it was given a node, it was merged, or its
+    /// what it was: it is new, it was given a bound, it was merged, or its
     /// quotient was taken.
     ///
     /// Every answer that read it is no longer valid. The class itself is
-    /// `Stale` if it is now a set that the id stands for, and has no state
-    /// otherwise.
+    /// `Stale` if it now holds bounds and the id stands for it, and has no
+    /// state otherwise.
     pub(crate) fn changed(&mut self, graph: &Graph<V>, class: ClassId) {
         for reader in mem::take(&mut self.marks[class].readers) {
-            // An id without a state stands for no set: nothing is asked of
-            // it. If it was merged away, the class it went into was told of
-            // the merge.
+            // An id without a state stands for no class that holds bounds:
+            // nothing is asked of it. If it was merged away, the class it
+            // went into was told of the merge.
             if self.marks[reader].state.is_some() {
                 self.enter_stale(reader);
             }
         }
-        if graph.is_root_of_set(class) {
+        if graph.is_root_with_bounds(class) {
             self.enter_stale(class);
         } else {
             self.marks[class].state = None;
@@ -198,15 +199,18 @@ where
         self.held.push(class);
     }
 
-    /// The classes that are `Held`, each with its type. They are left
-    /// without a state: whoever takes them takes the quotient of each
-    /// before doing anything else.
+    /// The classes that are `Held`, each with its type. They are `Chosen`
+    /// from here: whoever takes them takes the quotient of each before
+    /// doing anything else.
     pub(crate) fn take_held(&mut self) -> Vec<(ClassId, Decision<V>)> {
         let mut held = Vec::new();
         for class in mem::take(&mut self.held) {
             let state = &mut self.marks[class].state;
             match state.take() {
-                Some(State::Held(decision)) => held.push((class, decision)),
+                Some(State::Held(decision)) => {
+                    *state = Some(State::Chosen);
+                    held.push((class, decision));
+                }
                 other => *state = other,
             }
         }

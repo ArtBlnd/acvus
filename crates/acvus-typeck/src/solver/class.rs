@@ -19,7 +19,7 @@ pub struct Known<D> {
 }
 
 /// One type. Whatever refers to a type refers to its class, and learns which
-/// of the two states the class is in only by looking.
+/// of the three states the class is in only by looking.
 pub enum Class<V>
 where
     V: Value,
@@ -27,6 +27,19 @@ where
     /// The type is known, and is this one. A type that is written out is in
     /// this state from the start.
     Quotient(KnownId),
+    /// The type is known, and solving has put classes below the class since
+    /// it was: a [`Class::Quotient`] with the bounds it has been given.
+    ///
+    /// The type was decided without these bounds, so they stay, where a set
+    /// lets go of the bounds it is decided from. By them the class says
+    /// what is below it already, and the type system is asked whether the
+    /// type is above them.
+    Decided {
+        /// The type.
+        known: KnownId,
+        /// The nodes that bound the class, of which there is at least one.
+        set: Vec<NodeId>,
+    },
     /// The type is still to be decided. Deciding the class takes the
     /// quotient of what is here, which leaves one known type in its place.
     ///
