@@ -24,8 +24,8 @@ pub enum Class<V>
 where
     V: Value,
 {
-    /// The type is known, and is this one. A type that is written out is in
-    /// this state from the start.
+    /// The class is decided, and its type is this one. It is decided once:
+    /// from then on it is given no bound and is made one with no class.
     Quotient(KnownId),
     /// The type is still to be decided. Deciding the class takes the
     /// quotient of what is here, which leaves one known type in its place.
@@ -36,14 +36,15 @@ where
     Set {
         /// The nodes that bound the class.
         set: Vec<NodeId>,
-        /// The known types the class has been merged with. Merging compares
+        /// The known types the class holds: the one it was written out as,
+        /// and those of the classes merged into it. Merging compares
         /// nothing, so these may disagree; whether they do is for
         /// [`Value::decide`](crate::solver::Value::decide) to say.
         known: Vec<KnownId>,
         /// What the class was given when it was made, and what each class
         /// that has been merged into it was given. These may disagree too,
-        /// and that is for `decide` to say as well. A class that solving
-        /// added was given nothing.
+        /// and that is for `decide` to say as well. A class that was written
+        /// out as a type, or that solving added, was given nothing.
         values: Vec<V>,
     },
 }

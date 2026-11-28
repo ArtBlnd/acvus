@@ -1,5 +1,5 @@
 //! Deciding a class: what the domains it was made in, the known types it
-//! has been merged with and the classes below it amount to.
+//! holds and the classes below it amount to.
 //!
 //! The classes above a class are not looked at here. A class that has one
 //! is answered [`Outcome::Unknown`], unless what it holds and what is below
@@ -17,7 +17,7 @@ use parts::Places;
 use super::{Context, Decided, Domain, Failure, TypeError};
 use crate::solver::{Class, ClassId, Known, KnownId, Outcome, Parts, Stage, Value, View};
 
-/// A known type that a class is merged with or is above, with its id.
+/// A known type that a class holds or is above, with its id.
 type Source<'a> = (KnownId, &'a Known<Decided>);
 
 impl Value for Domain {
@@ -49,7 +49,7 @@ impl Value for Domain {
             }
         }
 
-        // A failure that is merged into the class or below it is what the
+        // A failure that the class holds or that is below it is what the
         // class is, whatever else it holds. Of several, it is the one that
         // was entered first.
         let carried = merged
@@ -196,8 +196,8 @@ fn is_decided_by_nothing(view: &mut View<'_, Domain>, class: ClassId) -> bool {
     known.is_empty() && Bounds::read(view, set, me).lower.is_empty()
 }
 
-/// What a class holds by itself: the domain it is in, and the type it has
-/// been merged with, when it has been merged with one.
+/// What a class holds by itself: the domain it is in, and the type it
+/// holds, when it holds one.
 ///
 /// # Errors
 /// The domains have nothing in common; the known types are not one type;
@@ -223,13 +223,12 @@ fn held(domains: &[Domain], merged: &[Source<'_>]) -> Result<(Domain, Option<Dec
     Ok((domain, merged))
 }
 
-/// The type of a class that is in `domain`, has been merged with `merged`
-/// and is above `below`; `None` when those do not say.
+/// The type of a class that is in `domain`, holds `merged` and is above
+/// `below`; `None` when those do not say.
 ///
 /// # Errors
 /// The types below have no type above them all, or have one that is not
-/// below the type the class is merged with, or have one that is not in the
-/// domain.
+/// below the type the class holds, or have one that is not in the domain.
 fn with_below(
     domain: Domain,
     merged: Option<Decided>,

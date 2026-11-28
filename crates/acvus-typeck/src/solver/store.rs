@@ -1,7 +1,7 @@
 //! A graph together with what solving keeps beside it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::ops::Index;
 
@@ -12,14 +12,16 @@ use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value, View};
 
 /// A graph, and what solving keeps beside it.
 ///
-/// A graph is built with [`Store::quotient`], [`Store::set`] and
+/// A graph is built with [`Store::written`], [`Store::set`] and
 /// [`Store::node`], and is then solved. Solving merges classes and takes
 /// their quotients, and adds the classes that the types it decides have as
-/// parts and the graph did not have.
+/// parts and the graph did not have. The quotient of a class is taken once:
+/// a class that has its type is given no bound and is made one with no
+/// other class.
 ///
 /// A graph that has been solved can be built further and solved again, and
 /// is then asked only about what the addition reaches. What is added is not
-/// to bound a class that is decided, nor to make it one class with another.
+/// to make a class that is decided one class with another.
 ///
 /// Two things are kept beside the graph, and both are told of every change
 /// to a class by the graph itself, which changes none without a witness:
@@ -84,11 +86,18 @@ impl<V> Store<V>
 where
     V: Value,
 {
-    /// Adds a class whose type is known.
-    pub fn quotient(&mut self, value: V::Decided, parts: Vec<ClassId>) -> ClassId {
+    /// Adds a class that is written out as a type. It holds that type and
+    /// is still to be asked about, as any class is: a class that has it as
+    /// a hole may make it one class with another before it is.
+    pub fn written(&mut self, value: V::Decided, parts: Vec<ClassId>) -> ClassId {
         let known = self.graph.add_known(Known { value, parts });
+        let class = Class::Set {
+            set: Vec::new(),
+            known: vec![known],
+            values: Vec::new(),
+        };
         let (graph, mut told) = self.changing();
-        graph.add(Class::Quotient(known), &mut told)
+        graph.add(class, &mut told)
     }
 
     /// Adds a class whose type is still to be decided, bounded by nothing
@@ -107,9 +116,8 @@ where
     /// Adds `node` to the bounds of `class`.
     ///
     /// # Panics
-    /// `class` has its type. A type that is written out is decided from no
-    /// bound, and a class that solving has decided has let go of the bounds
-    /// it was decided from.
+    /// `class` has its type, and has let go of the bounds it was decided
+    /// from.
     pub fn node(&mut self, class: ClassId, node: Node) -> NodeId {
         let (graph, mut told) = self.changing();
         graph.add_node(class, node, &mut told)
@@ -368,13 +376,14 @@ where
 
 /// The holes of the classes looked at while classes are asked about, which
 /// the graph does not change during: what [`View::holes`] says of each.
-type Holes = HashMap<ClassId, HashMap<ClassId, ClassId>>;
+type Holes = HashMap<ClassId, HashSet<ClassId>>;
 
 /// What was read to find that `class`, a representative, waits for one of
 /// `readers`: a class that has it as a hole. `None` when it waits for none.
 ///
-/// What was read is the class, the reader, and the classes between them:
-/// each one's type has the one before as a part.
+/// What was read is the class and that reader. The class is a hole of the
+/// reader until the reader changes: the types the reader holds stay with
+/// it, and a class below it that has its type keeps that type.
 fn waits<V>(
     graph: &Graph<V>,
     holes: &mut Holes,
@@ -387,24 +396,16 @@ where
     let mut readers: Vec<ClassId> = readers.iter().map(|reader| graph.root(*reader)).collect();
     readers.sort();
     readers.dedup();
-    readers.into_iter().find_map(|reader| {
-        let of_reader = holes
-            .entry(reader)
-            .or_insert_with(|| View::new(graph).holes(reader));
-        let mut reads = vec![reader, class];
-        let mut whole = of_reader.get(&class)?;
-        // A class that is among its own holes is on the way to itself.
-        while !reads.contains(whole) {
-            reads.push(*whole);
-            let Some(next) = of_reader.get(whole) else {
-                break;
-            };
-            whole = next;
-        }
-        reads.sort();
-        reads.dedup();
-        Some(reads)
-    })
+    let reader = readers.into_iter().find(|reader| {
+        holes
+            .entry(*reader)
+            .or_insert_with(|| View::new(graph).holes(*reader))
+            .contains(&class)
+    })?;
+    let mut reads = vec![reader, class];
+    reads.sort();
+    reads.dedup();
+    Some(reads)
 }
 
 impl<V> Index<ClassId> for Store<V>
@@ -458,34 +459,45 @@ mod tests {
         }
     }
 
-    /// `r` is above a type whose part is a type whose part is `x`, and
-    /// `other` is above `x`.
+    /// `r` is written out as a type whose part is `y`. It is above a class
+    /// that has its type, whose part is `x`, and above one that is still to
+    /// be asked about, whose part is `z`. `other` is above `x`.
     #[test]
-    fn a_class_waits_for_a_reader_it_is_a_hole_of_and_reads_the_classes_between() {
+    fn a_class_waits_for_a_reader_that_has_it_as_a_hole() {
         let mut store = Store::<Nothing>::default();
-        let x = store.set(Nothing);
-        let inner = store.quotient('i', vec![x]);
-        let outer = store.quotient('o', vec![inner]);
-        let [r, other] = [outer, x].map(|below| {
-            let class = store.set(Nothing);
+        let [x, y, z] = [(); 3].map(|()| store.set(Nothing));
+        let decided = store.written('d', vec![x]);
+        let Class::Set { known, .. } = &store[decided] else {
+            panic!("a class that is written out is still to be asked about");
+        };
+        store.take_quotient(decided, Decision::Existing(known[0]));
+        let undecided = store.written('u', vec![z]);
+        let r = store.written('r', vec![y]);
+        for (class, below) in [(r, decided), (r, undecided), (store.set(Nothing), x)] {
             let node = Node {
                 lower_bound: vec![below],
                 upper_bound: Vec::new(),
             };
             store.node(class, node);
-            class
-        });
+        }
+        let other = store.classes().last().expect("it was just added");
         let mut holes = Holes::new();
         let mut waits =
             |class, readers: &[ClassId]| waits(&store.graph, &mut holes, class, readers);
 
-        assert_eq!(waits(x, &[other, r]), Some(vec![x, inner, outer, r]));
-        assert_eq!(waits(inner, &[r]), Some(vec![inner, outer, r]));
+        assert_eq!(waits(x, &[other, r]), Some(vec![x, r]));
+        assert_eq!(waits(y, &[r]), Some(vec![y, r]));
         assert_eq!(
             waits(x, &[other]),
             None,
             "it is below `other`, and no hole of it"
         );
         assert_eq!(waits(r, &[r, other]), None);
+        assert_eq!(
+            waits(z, &[r]),
+            None,
+            "the class it is a part of has no type yet"
+        );
+        assert_eq!(waits(z, &[undecided]), Some(vec![z, undecided]));
     }
 }

@@ -50,15 +50,13 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 /// every round.
 ///
 /// A class changes when it is merged and when its quotient is taken: fewer
-/// than `4n` times in all, for `n` classes in the solved graph. There are
-/// fewer than `n` merges, each of which changes two classes, and a quotient
-/// is taken at most once for each time a class comes to hold bounds: when
-/// it is added, and when it is merged. `n` is bounded by the graph that was
+/// than `3n` times in all, for `n` classes in the solved graph. There are
+/// fewer than `n` merges, each of which changes two classes, and the
+/// quotient of a class is taken once. `n` is bounded by the graph that was
 /// built: a class is added only above a set of classes that were not added.
 ///
-/// The type system is asked at most twice for each time a class comes to
-/// hold bounds, and twice for each class whose answer had read a class that
-/// changed. The worst case, a class that every other class reads and that
+/// The type system is asked at most twice about a class that is added, and
+/// twice about a class each time a class its answer had read has changed. The worst case, a class that every other class reads and that
 /// is merged again and again, is quadratic.
 ///
 /// Classes that are below one another are looked for only when nothing more
@@ -213,7 +211,7 @@ mod tests {
             .collect();
         let holes: HashSet<ClassId> = classes
             .iter()
-            .flat_map(|class| store.view().holes(*class).into_keys())
+            .flat_map(|class| store.view().holes(*class))
             .collect();
         let mut pairs = Vec::new();
         let mut decided = Vec::new();
@@ -287,12 +285,7 @@ mod tests {
         for _ in 0..random.below(2 * classes.len()) {
             let a = classes[random.below(classes.len())];
             let b = classes[random.below(classes.len())];
-            if random.below(2) == 0 && toy::is_set(&store, b) {
-                toy::flow(&mut store, a, b);
-            } else {
-                let site = toy::pass(&mut store, a, b);
-                classes.push(site);
-            }
+            toy::flow(&mut store, a, b);
         }
         (store, classes)
     }

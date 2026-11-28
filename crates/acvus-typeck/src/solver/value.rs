@@ -44,8 +44,8 @@ where
     /// What is known of `class`, which is still to be decided.
     ///
     /// `view.class(class)` is what bounds the class: its nodes, the known
-    /// types it has been merged with, and the values it and the classes
-    /// merged into it were given. Every class those name is read through
+    /// types it holds, and the values it and the classes merged into it
+    /// were given. Every class those name is read through
     /// `view` too, and `view` is all of the graph there is to read. The
     /// answer depends on what was read, on what the names in it stand for in
     /// `context`, and on nothing else: not on the order of a list, and not
@@ -80,7 +80,9 @@ where
     /// A class that is a part of a type is asked about once the classes
     /// that hold that type, or are above a class that has it, are decided:
     /// their answers may make it one class with others. So `decide` is
-    /// given every bound the class will have.
+    /// given every bound the class will have. A class that is written out
+    /// as a type is asked about like any other, and holds that type until
+    /// it is.
     ///
     /// # Why a failure is a value and not an `Err`
     ///
@@ -154,6 +156,9 @@ where
     /// or the parts that a conversion from a lower bound to an upper bound
     /// leaves as they are. The two types a conversion goes between stay two
     /// classes.
+    ///
+    /// Both classes of a pair are still to be decided. A class that has its
+    /// type is made one with no class, and the solver panics on such a pair.
     Transfer(Vec<(ClassId, ClassId)>),
     /// Nothing can be said of the class from what is known now.
     Unknown,
@@ -167,8 +172,8 @@ pub enum Parts {
     /// Each part is above the classes named for it. For a class that holds a
     /// known type, what that type has at the place is one more class the
     /// part is above; where no class is named, it is the part. This is said
-    /// of such a class only once the known types it has been merged with
-    /// are one type, part for part.
+    /// of such a class only once the known types it holds are one type,
+    /// part for part.
     ///
     /// A type that is above several types has, where its part only has to
     /// be above theirs, a part that none of them has: their parts stay what

@@ -458,17 +458,23 @@ impl Value for Open {
         match value {
             // Nothing below and nothing merged in: the class is whatever is
             // above it, once nothing more can be inferred. With nothing
-            // above either, it is a parameter.
+            // above either, it is a parameter. A class above that has its
+            // type is made one with no class, and gives this one nothing.
             None => {
                 if stage == Stage::Choose {
-                    pairs.extend(uppers.iter().map(|upper| (me, *upper)));
+                    for upper in &uppers {
+                        if quotient(view, *upper).is_none() {
+                            pairs.push((me, *upper));
+                        }
+                    }
                 }
                 transfer_or(view, pairs, Outcome::Unknown)
             }
             Some(Ty::Never) => decided(Ty::Never, Vec::new()),
             // A literal is the integer type above it, and `i32` when nothing
-            // is above it.
-            Some(Ty::Literal) => {
+            // is above it. `Literal` written out is a type like any other:
+            // it is what is below a literal.
+            Some(Ty::Literal) if fixed.is_none() => {
                 for upper in &uppers {
                     match quotient(view, *upper) {
                         Some(known) if matches!(known.value, Ty::U8 | Ty::I32) => {
@@ -515,7 +521,7 @@ impl Value for Open {
 // Building a graph.
 
 pub fn ty(store: &mut Store<Open>, value: Ty, parts: &[ClassId]) -> ClassId {
-    store.quotient(value, parts.to_vec())
+    store.written(value, parts.to_vec())
 }
 
 /// The candidates of `add`, written out for one call: `add(u8, u8) -> u8`
@@ -552,6 +558,12 @@ pub fn is_set(store: &Store<Open>, class: ClassId) -> bool {
     matches!(store[class], Class::Set { .. })
 }
 
+/// Whether `class` is still to be decided and holds no known type to be
+/// decided from.
+fn holds_no_type(store: &Store<Open>, class: ClassId) -> bool {
+    matches!(&store[class], Class::Set { known, .. } if known.is_empty())
+}
+
 /// A value of type `from` flows into `to`, which is still to be decided:
 /// `to` is at least `from`. Both ends are told, so that `from`, if nothing
 /// else decides it, can take the type of `to`.
@@ -563,7 +575,7 @@ pub fn flow(store: &mut Store<Open>, from: ClassId, to: ClassId) {
             upper_bound: Vec::new(),
         },
     );
-    if is_set(store, from) {
+    if holds_no_type(store, from) {
         store.node(
             from,
             Node {
@@ -586,7 +598,7 @@ pub fn pass(store: &mut Store<Open>, arg: ClassId, param: ClassId) -> ClassId {
             upper_bound: vec![param],
         },
     );
-    if is_set(store, arg) {
+    if holds_no_type(store, arg) {
         store.node(
             arg,
             Node {

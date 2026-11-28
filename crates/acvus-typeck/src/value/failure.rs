@@ -20,8 +20,8 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// The failure of a class that was bounded by `nodes`, merged with
-    /// `known`, and made in `domains`.
+    /// The failure of a class that was bounded by `nodes`, held `known`,
+    /// and was made in `domains`.
     pub fn new(
         error: TypeError,
         mut nodes: Vec<NodeId>,
@@ -51,8 +51,8 @@ impl Failure {
         &self.nodes
     }
 
-    /// The known types the class had been merged with, each once, in the
-    /// order of their ids. A known type stays in the graph, and is read
+    /// The known types the class held, each once, in the order of their
+    /// ids. A known type stays in the graph, and is read
     /// there.
     pub fn known(&self) -> &[KnownId] {
         &self.known

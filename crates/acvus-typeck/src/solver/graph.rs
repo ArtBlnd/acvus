@@ -168,14 +168,18 @@ where
         self.slots[id].holds_bounds()
     }
 
-    /// Makes the classes of `a` and `b` one class, bounded by everything
-    /// either was bounded by. Answers `None` when they are one already.
+    /// Makes the classes of `a` and `b` one class, which holds everything
+    /// either held. Answers `None` when they are one already.
     ///
-    /// Nothing is compared and nothing can fail. A known type that is merged
-    /// is no longer the class's type by itself: it becomes one of the known
-    /// types the merged class has to be decided from. A class that was
-    /// exactly above a set of classes is, once merged, bounded by what the
-    /// other class was bounded by too, and is that no more.
+    /// Nothing is compared: whether what the class now holds agrees is for
+    /// the type system to say when it is asked. A class that was exactly
+    /// above a set of classes is, once merged, bounded by what the other
+    /// class was bounded by too, and is that no more.
+    ///
+    /// # Panics
+    /// One of the two has its type. The quotient of a class is taken once,
+    /// and a class that was made one with another would have it taken
+    /// again.
     pub(crate) fn merge<W>(&mut self, a: ClassId, b: ClassId, witness: &mut W) -> Option<Merged>
     where
         W: Witness,
@@ -184,6 +188,10 @@ where
         if a == b {
             return None;
         }
+        assert!(
+            self.is_root_with_bounds(a) && self.is_root_with_bounds(b),
+            "a class that has its type is not made one with another"
+        );
         let (into, from) = if self.size(a) >= self.size(b) {
             (a, b)
         } else {
@@ -193,32 +201,31 @@ where
             .slots
             .change(from, witness, |slot| mem::replace(slot, Slot::Merged(into)));
         let Slot::Root {
-            class: moved,
+            class:
+                Class::Set {
+                    set: moved_set,
+                    known: moved_known,
+                    values: moved_values,
+                },
             size: moved_size,
             above: moved_above,
         } = moved
         else {
-            unreachable!("`root` returns a representative");
+            unreachable!("the class was just seen to be a set");
         };
         let kept_above = self.slots.change(into, witness, |slot| {
-            let Slot::Root { class, size, above } = slot else {
-                unreachable!("`root` returns a representative");
+            let Slot::Root {
+                class: Class::Set { set, known, values },
+                size,
+                above,
+            } = slot
+            else {
+                unreachable!("the class was just seen to be a set");
             };
             *size += moved_size;
-            let kept = mem::replace(
-                class,
-                Class::Set {
-                    set: Vec::new(),
-                    known: Vec::new(),
-                    values: Vec::new(),
-                },
-            );
-            let (mut set, mut known, mut values) = bounds(kept);
-            let (moved_set, moved_known, moved_values) = bounds(moved);
             set.extend(moved_set);
             known.extend(moved_known);
             values.extend(moved_values);
-            *class = Class::Set { set, known, values };
             above.take()
         });
         for set in [moved_above, kept_above].into_iter().flatten() {
@@ -300,7 +307,7 @@ where
     }
 
     /// The known type `class` holds, if it holds one: its type, or the first
-    /// of the known types it has been merged with.
+    /// of the known types it is still to be decided from.
     pub(crate) fn held_known(&self, class: ClassId) -> Option<KnownId> {
         match self.class(class) {
             Class::Quotient(known) => Some(*known),
@@ -463,18 +470,6 @@ impl Search {
     }
 }
 
-/// The three lists of a class as a set, with the type of a class that has
-/// one counted as the one known type it has been merged with.
-fn bounds<V>(class: Class<V>) -> (Vec<NodeId>, Vec<KnownId>, Vec<V>)
-where
-    V: Value,
-{
-    match class {
-        Class::Quotient(known) => (Vec::new(), vec![known], Vec::new()),
-        Class::Set { set, known, values } => (set, known, values),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,15 +534,26 @@ mod tests {
         assert_eq!(given_and_known(&graph, c), all);
     }
 
-    #[test]
-    fn a_known_type_merged_with_a_set_is_known_of_the_set_and_gives_it_nothing() {
-        let mut graph = Graph::default();
-        let a = set(&mut graph, Given(1));
-        let written = graph.add_known(Known {
-            value: 'w',
+    /// A class that is written out as `value`: it holds that type and is
+    /// still a set.
+    fn written(graph: &mut Graph<Given>, value: char) -> ClassId {
+        let known = graph.add_known(Known {
+            value,
             parts: Vec::new(),
         });
-        let written = graph.add(Class::Quotient(written), &mut Told::default());
+        let class = Class::Set {
+            set: Vec::new(),
+            known: vec![known],
+            values: Vec::new(),
+        };
+        graph.add(class, &mut Told::default())
+    }
+
+    #[test]
+    fn a_class_written_as_a_type_and_merged_with_a_set_brings_its_type_and_is_given_nothing() {
+        let mut graph = Graph::default();
+        let a = set(&mut graph, Given(1));
+        let written = written(&mut graph, 'w');
 
         graph.merge(written, a, &mut Told::default());
 
@@ -575,10 +581,25 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "a class that has its type is not made one with another")]
+    fn a_class_that_has_its_type_is_not_made_one_with_another() {
+        let mut graph = Graph::default();
+        let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
+        let known = graph.add_known(Known {
+            value: 'q',
+            parts: Vec::new(),
+        });
+        graph.take_quotient(a, known, &mut Told::default());
+        assert!(graph.merge(a, a, &mut Told::default()).is_none());
+
+        graph.merge(a, b, &mut Told::default());
+    }
+
+    #[test]
     fn a_witness_is_told_of_each_class_that_changes_and_of_no_other() {
         let mut graph = Graph::default();
         let mut told = Told::default();
-        let [a, b] = [1, 2].map(|given| {
+        let [a, b, c] = [1, 2, 3].map(|given| {
             let class = Class::Set {
                 set: Vec::new(),
                 known: Vec::new(),
@@ -592,10 +613,10 @@ mod tests {
                 parts: Vec::new(),
             })
         });
-        let above = graph.add(Class::Quotient(w), &mut told);
+        let decided = graph.add(Class::Quotient(w), &mut told);
         assert_eq!(
             mem::take(&mut told.0),
-            [(a, true), (b, true), (above, false)]
+            [(a, true), (b, true), (c, true), (decided, false)]
         );
 
         let node = Node {
@@ -610,8 +631,8 @@ mod tests {
         assert_eq!(mem::take(&mut told.0), [(b, false)]);
 
         // The id that is merged away stands for no class.
-        let Merged { into, from } = graph.merge(a, above, &mut told).expect("they are two");
-        graph.merge(above, a, &mut told);
+        let Merged { into, from } = graph.merge(a, c, &mut told).expect("they are two");
+        graph.merge(c, a, &mut told);
         assert_eq!(mem::take(&mut told.0), [(from, false), (into, true)]);
     }
 

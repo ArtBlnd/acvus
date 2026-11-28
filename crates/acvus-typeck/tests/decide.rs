@@ -23,7 +23,7 @@ const fn tuple(length: usize) -> Decided {
 
 /// A type that is written out.
 fn ty(store: &mut Store<Domain>, value: Decided, parts: &[ClassId]) -> ClassId {
-    store.quotient(value, parts.to_vec())
+    store.written(value, parts.to_vec())
 }
 
 /// A value of type `from` flows into `to`: `to` is at least `from`.
@@ -794,6 +794,96 @@ fn a_class_above_a_written_part_is_above_the_type_that_was_written_whenever_it_i
     }
 }
 
+/// `let mut x: u8; let mut y: i32; let r = if c { &mut x } else { &mut y };
+/// let w = x; let v = if d { x } else { "s" };`, with the `&mut y` reaching
+/// `r` through `steps` classes. `x` and `y` are what the two `&mut` refer
+/// to, so they wait for `r` though each was written out as a type, and are
+/// decided once, as one class that fails. `w` and `v` are above that class
+/// and are that failure, however late `r` is decided.
+#[test]
+fn a_class_written_as_a_type_waits_for_the_class_that_makes_it_one_with_another() {
+    for steps in 0..4 {
+        let (mut store, mut context) = (Store::default(), Context::default());
+        let x = ty(&mut store, U8, &[]);
+        let y = ty(&mut store, I32, &[]);
+        let to_x = ty(&mut store, REF_MUT, &[x]);
+        let to_y = ty(&mut store, REF_MUT, &[y]);
+        let late = through(&mut store, to_y, steps);
+        let r = above(&mut store, &[to_x, late]);
+        let w = above(&mut store, &[x]);
+        let s = ty(&mut store, STR, &[]);
+        let v = above(&mut store, &[x, s]);
+
+        solve(&mut store, &mut context);
+
+        assert_eq!(value(&store, r), Some(REF_MUT), "steps: {steps}");
+        assert_eq!(store.find(x), store.find(y), "steps: {steps}");
+        assert_eq!(
+            error(&store, &context, x),
+            Some(TypeError::NotOneType),
+            "steps: {steps}",
+        );
+        assert_eq!(known(&store, w), known(&store, x), "steps: {steps}");
+        assert_eq!(known(&store, v), known(&store, x), "steps: {steps}");
+    }
+}
+
+/// `x` above `(&a,)` is made one with a written `(&mut b,)`, `steps` classes
+/// late, and `w` is above the written tuple: what `w` has is what the class
+/// of the two has, a `&`, however late they are made one.
+#[test]
+fn a_class_above_a_written_class_has_the_parts_of_what_that_class_is_made_one_with() {
+    for steps in 0..4 {
+        let (mut store, mut context) = (Store::default(), Context::default());
+        let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
+        let p = ty(&mut store, REF, &[a]);
+        let of_p = ty(&mut store, tuple(1), &[p]);
+        let x = above(&mut store, &[of_p]);
+        let z = ty(&mut store, REF_MUT, &[b]);
+        let d = ty(&mut store, tuple(1), &[z]);
+        let to_x = ty(&mut store, REF_MUT, &[x]);
+        let to_d = ty(&mut store, REF_MUT, &[d]);
+        let late = through(&mut store, to_d, steps);
+        above(&mut store, &[to_x, late]);
+        let w = above(&mut store, &[d]);
+
+        solve(&mut store, &mut context);
+
+        assert_eq!(store.find(x), store.find(d), "steps: {steps}");
+        assert_eq!(parts(&store, w), parts(&store, d), "steps: {steps}");
+        let [part] = parts(&store, w)[..] else {
+            panic!("the tuple has one part");
+        };
+        assert_eq!(value(&store, part), Some(REF), "steps: {steps}");
+        assert_eq!(value(&store, z), Some(REF_MUT), "steps: {steps}");
+    }
+}
+
+/// `let x: &u8 = &mut a; let y: &mut u8 = &b;`: a class that is written out
+/// as a type is that type when what flows into it is below that type, and
+/// fails when it is not.
+#[test]
+fn a_class_written_as_a_type_is_that_type_when_what_is_below_it_is_below_that_type() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let [mut_below_shared, shared_below_mut] =
+        [(REF_MUT, REF), (REF, REF_MUT)].map(|(below, written)| {
+            let a = ty(&mut store, U8, &[]);
+            let ref_a = ty(&mut store, below, &[a]);
+            let target = ty(&mut store, U8, &[]);
+            let x = ty(&mut store, written, &[target]);
+            flow(&mut store, ref_a, x);
+            x
+        });
+
+    solve(&mut store, &mut context);
+
+    assert_eq!(value(&store, mut_below_shared), Some(REF));
+    assert_eq!(
+        error(&store, &context, shared_below_mut),
+        Some(TypeError::NotBelowKnown),
+    );
+}
+
 /// `let mut x = &mut a; let mut y = &b; let r = if c { &mut x } else { &mut
 /// y };`, with the `&mut y` reaching `r` through `steps` classes: `x` and `y`
 /// are what the two `&mut` refer to, so they wait for `r`, which makes them
@@ -891,7 +981,6 @@ fn what_a_written_mutable_reference_and_one_below_refer_to_is_one_type() {
     let [a, b] = [(); 2].map(|()| ty(&mut store, U8, &[]));
     let p = ty(&mut store, REF_MUT, &[a]);
     let z = ty(&mut store, REF_MUT, &[b]);
-    let written = known(&store, z);
     let of_p = ty(&mut store, tuple(1), &[p]);
     let x = above(&mut store, &[of_p]);
     let d = ty(&mut store, tuple(1), &[z]);
@@ -899,7 +988,8 @@ fn what_a_written_mutable_reference_and_one_below_refer_to_is_one_type() {
 
     solve(&mut store, &mut context);
 
-    assert_eq!(known(&store, z), written);
+    assert_eq!(value(&store, z), Some(REF_MUT));
+    assert_eq!(value(&store, p), Some(REF_MUT));
     assert_ne!(store.find(p), store.find(z));
     assert_eq!(store.find(a), store.find(b));
 }
