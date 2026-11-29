@@ -43,9 +43,9 @@ where
 
     /// What is known of `class`, which is still to be decided.
     ///
-    /// `view.class(class)` is what bounds the class: its nodes, the known
-    /// types it holds, and the values it and the classes merged into it
-    /// were given. Every class those name is read through
+    /// `view.class(class)` is what bounds the class: the classes below it,
+    /// the known types it holds, and the values it and the classes merged
+    /// into it were given. Every class those name is read through
     /// `view` too, and `view` is all of the graph there is to read. The
     /// answer depends on what was read, on what the names in it stand for in
     /// `context`, and on nothing else: not on the order of a list, and not

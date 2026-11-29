@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use super::graph::Graph;
-use super::{Class, ClassId, Known, KnownId, Node, NodeId, Value};
+use super::{Class, ClassId, Known, KnownId, Value};
 
 /// A graph, read for one answer.
 ///
@@ -51,12 +51,6 @@ where
         self.graph.class(id)
     }
 
-    /// A node of a class. A node never changes, and is reached only through
-    /// the class that holds it, so reading one records nothing.
-    pub fn node(&self, id: NodeId) -> &'a Node {
-        self.graph.node(id)
-    }
-
     /// A known type. A known type never changes, and is reached only
     /// through a class that holds it, so reading one records nothing.
     pub fn known(&self, id: KnownId) -> &'a Known<V::Decided> {
@@ -69,19 +63,15 @@ where
     /// has none.
     pub(crate) fn holes(&mut self, class: ClassId) -> HashSet<ClassId> {
         let Class::Set {
-            set: nodes,
-            known: held,
-            ..
+            below, known: held, ..
         } = self.class(class)
         else {
             return HashSet::new();
         };
         let mut types: Vec<KnownId> = held.clone();
-        for node in nodes {
-            for lower in &self.node(*node).lower_bound {
-                if let Class::Quotient(known) = self.class(*lower) {
-                    types.push(*known);
-                }
+        for lower in below {
+            if let Class::Quotient(known) = self.class(*lower) {
+                types.push(*known);
             }
         }
         let mut holes = HashSet::new();

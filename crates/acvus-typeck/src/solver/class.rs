@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash, Hasher};
 
-use super::{NodeId, Value};
+use super::Value;
 
 // An id says which class or which known type, and nothing else: two ids are
 // the same or they are not, and neither comes before the other.
@@ -70,8 +70,9 @@ where
     /// classes appends one's lists to the other's, in an order that depends
     /// on which was merged into which.
     Set {
-        /// The nodes that bound the class.
-        set: Vec<NodeId>,
+        /// The classes below: the type of the class is at least each of
+        /// theirs.
+        below: Vec<ClassId>,
         /// The known types the class holds: the one it was written out as,
         /// those of the classes merged into it, and those of the classes
         /// that have their types and that it is to be one type with. Merging

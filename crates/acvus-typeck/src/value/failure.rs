@@ -1,7 +1,7 @@
 //! The type of a class whose bounds do not agree.
 
 use super::{Domain, TypeError};
-use crate::solver::{KnownId, NodeId};
+use crate::solver::{ClassId, KnownId};
 
 acvus_utils::declare_unordered_local_id!(pub FailureId);
 
@@ -14,23 +14,23 @@ acvus_utils::declare_unordered_local_id!(pub FailureId);
 /// class is here, and not only the ones that were found to disagree.
 pub struct Failure {
     error: TypeError,
-    nodes: Vec<NodeId>,
+    below: Vec<ClassId>,
     known: Vec<KnownId>,
     domains: Vec<Domain>,
 }
 
 impl Failure {
-    /// The failure of a class that was bounded by `nodes`, held `known`,
-    /// and was made in `domains`.
+    /// The failure of a class that was above `below`, held `known`, and was
+    /// made in `domains`.
     pub fn new(
         error: TypeError,
-        nodes: Vec<NodeId>,
+        below: Vec<ClassId>,
         known: Vec<KnownId>,
         domains: Vec<Domain>,
     ) -> Self {
         Self {
             error,
-            nodes,
+            below,
             known,
             domains,
         }
@@ -40,10 +40,9 @@ impl Failure {
         self.error
     }
 
-    /// The nodes that bounded the class. A node stays in the graph, and the
-    /// classes it names are read there.
-    pub fn nodes(&self) -> &[NodeId] {
-        &self.nodes
+    /// The classes that were below the class.
+    pub fn below(&self) -> &[ClassId] {
+        &self.below
     }
 
     /// The known types the class held. A known type stays in the graph, and

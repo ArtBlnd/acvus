@@ -8,12 +8,12 @@ use std::ops::Index;
 use super::graph::{Decision, Graph, Merged};
 use super::memo::Memo;
 use super::slots::Witness;
-use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value, View};
+use super::{Class, ClassId, Known, KnownId, Parts, Value, View};
 
 /// A graph, and what solving keeps beside it.
 ///
 /// A graph is built with [`Store::written`], [`Store::holding`],
-/// [`Store::set`] and [`Store::node`], and is then solved. Solving merges
+/// [`Store::set`] and [`Store::add_below`], and is then solved. Solving merges
 /// classes and takes their quotients. It adds the classes that the types it
 /// decides have as parts and the graph did not have, and puts classes below
 /// the parts the graph did have.
@@ -105,7 +105,7 @@ where
             Class::Quotient(known)
         } else {
             Class::Set {
-                set: Vec::new(),
+                below: Vec::new(),
                 known: vec![known],
                 values: Vec::new(),
             }
@@ -126,7 +126,7 @@ where
             panic!("{class:?} is still to be decided and has no type to hold");
         };
         let class = Class::Set {
-            set: Vec::new(),
+            below: Vec::new(),
             known: vec![known],
             values: Vec::new(),
         };
@@ -136,10 +136,10 @@ where
 
     /// Adds a class whose type is still to be decided, bounded by nothing
     /// yet, and gives it `value`. Its id can be named, as a part or as a
-    /// bound, before its nodes are added.
+    /// bound, before anything is put below it.
     pub fn set(&mut self, value: V) -> ClassId {
         let class = Class::Set {
-            set: Vec::new(),
+            below: Vec::new(),
             known: Vec::new(),
             values: vec![value],
         };
@@ -147,14 +147,15 @@ where
         graph.add(class, &mut told)
     }
 
-    /// Adds `node` to the bounds of `class`.
+    /// Puts `lower` below `class`: the type of `class` is at least that of
+    /// `lower`.
     ///
     /// # Panics
     /// `class` has its type, and has let go of the bounds it was decided
     /// from.
-    pub fn node(&mut self, class: ClassId, node: Node) -> NodeId {
+    pub fn add_below(&mut self, class: ClassId, lower: ClassId) {
         let (graph, mut told) = self.changing();
-        graph.add_node(class, node, &mut told)
+        graph.add_below(class, vec![lower], &mut told);
     }
 
     /// The id that stands for the class `class` is in. Two ids are of one
@@ -487,17 +488,6 @@ where
     }
 }
 
-impl<V> Index<NodeId> for Store<V>
-where
-    V: Value,
-{
-    type Output = Node;
-
-    fn index(&self, id: NodeId) -> &Node {
-        self.graph.node(id)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,10 +520,7 @@ mod tests {
         let undecided = store.written('u', vec![z]);
         let r = store.written('r', vec![y]);
         for (class, below) in [(r, decided), (r, undecided), (store.set(Nothing), x)] {
-            let node = Node {
-                lower_bound: vec![below],
-            };
-            store.node(class, node);
+            store.add_below(class, below);
         }
         let other = store.classes().last().expect("it was just added");
         let mut holes = Holes::new();

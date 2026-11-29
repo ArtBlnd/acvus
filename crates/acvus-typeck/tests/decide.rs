@@ -1,7 +1,7 @@
 //! Programs, as graphs of Acvus values, and what solving them decides from
 //! what a class holds and what is below it.
 
-use acvus_typeck::solver::{Class, ClassId, KnownId, Node, Store, solve};
+use acvus_typeck::solver::{Class, ClassId, KnownId, Store, solve};
 use acvus_typeck::value::{
     Context, Decided, Domain, Exact, Indexed, Mutability, Scalar, TypeError,
 };
@@ -61,12 +61,7 @@ fn written(store: &mut Store<Domain>, value: Decided, parts: &[ClassId]) -> Clas
 
 /// A value of type `from` flows into `to`: `to` is at least `from`.
 fn flow(store: &mut Store<Domain>, from: ClassId, to: ClassId) {
-    store.node(
-        to,
-        Node {
-            lower_bound: vec![from],
-        },
-    );
+    store.add_below(to, from);
 }
 
 /// A class that every one of `from` flows into.
@@ -176,12 +171,7 @@ fn two_references_to_different_types_fail_at_what_the_join_refers_to() {
     let Some(Decided::Failed(failure)) = value(&store, target) else {
         panic!("the target failed");
     };
-    let below: Vec<ClassId> = context
-        .failure(failure)
-        .nodes()
-        .iter()
-        .flat_map(|node| store[*node].lower_bound.iter().copied())
-        .collect();
+    let below = context.failure(failure).below();
     let [of_y] = parts(&store, ref_y)[..] else {
         panic!("a reference has one part");
     };
@@ -488,12 +478,7 @@ fn types_of_different_constructors_below_a_class_fail_it_with_all_it_was_bounded
     let Some(Decided::Failed(failure)) = value(&store, r) else {
         panic!("the class failed");
     };
-    let below: Vec<ClassId> = context
-        .failure(failure)
-        .nodes()
-        .iter()
-        .flat_map(|node| store[*node].lower_bound.iter().copied())
-        .collect();
+    let below = context.failure(failure).below();
     assert_eq!(below.len(), 2);
     assert!(below.contains(&zero) && below.contains(&s));
 }

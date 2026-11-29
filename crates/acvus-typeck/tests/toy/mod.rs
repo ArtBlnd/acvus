@@ -8,9 +8,7 @@
 //! tests of the crate, and neither uses all of it.
 #![allow(dead_code)]
 
-use acvus_typeck::solver::{
-    Class, ClassId, Known, Node, NodeId, Outcome, Parts, Stage, Store, Value, View,
-};
+use acvus_typeck::solver::{Class, ClassId, Known, Outcome, Parts, Stage, Store, Value, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
@@ -54,19 +52,11 @@ pub fn quotient<'a>(view: &mut View<'a, Open>, class: ClassId) -> Option<&'a Kno
     }
 }
 
-/// The classes the nodes of `set` name as below the class `me` stands for,
-/// without the class itself.
-pub fn lowers(view: &mut View<'_, Open>, set: &[NodeId], me: ClassId) -> Vec<ClassId> {
-    let mut classes = Vec::new();
-    for node in set {
-        for class in &view.node(*node).lower_bound {
-            let class = view.find(*class);
-            if class != me && !classes.contains(&class) {
-                classes.push(class);
-            }
-        }
-    }
-    classes
+/// The classes of `below`, which are below the class `me` stands for, each
+/// by its representative, without the class itself.
+pub fn lowers(view: &mut View<'_, Open>, below: &[ClassId], me: ClassId) -> Vec<ClassId> {
+    let classes = below.iter().map(|class| view.find(*class));
+    classes.filter(|class| *class != me).collect()
 }
 
 pub fn decided(value: Ty, parts: Vec<ClassId>) -> Outcome<Open> {
@@ -132,12 +122,12 @@ fn still_two(
 /// holds no known type, and nothing is below it but what a literal is before
 /// it is an integer type.
 fn is_decided_by_nothing(view: &mut View<'_, Open>, class: ClassId) -> bool {
-    let Class::Set { set, known, .. } = view.class(class) else {
+    let Class::Set { below, known, .. } = view.class(class) else {
         return false;
     };
     let me = view.find(class);
     known.is_empty()
-        && lowers(view, set, me)
+        && lowers(view, below, me)
             .iter()
             .all(|lower| quotient(view, *lower).is_some_and(|known| known.value == Ty::Literal))
 }
@@ -159,14 +149,16 @@ impl Value for Open {
         _context: &mut (),
     ) -> Outcome<Open> {
         let Class::Set {
-            set, known: merged, ..
+            below: bound,
+            known: merged,
+            ..
         } = view.class(class)
         else {
             unreachable!("the solver asks about classes that are sets");
         };
         let merged: Vec<&Known<Ty>> = merged.iter().map(|known| view.known(*known)).collect();
         let me = view.find(class);
-        let lowers = lowers(view, set, me);
+        let lowers = lowers(view, bound, me);
         let below: Vec<&Known<Ty>> = lowers
             .iter()
             .filter_map(|class| quotient(view, *class))
@@ -252,10 +244,7 @@ pub fn is_set(store: &Store<Open>, class: ClassId) -> bool {
 /// A value of type `from` flows into `to`, which is still to be decided:
 /// `to` is at least `from`.
 pub fn flow(store: &mut Store<Open>, from: ClassId, to: ClassId) {
-    let node = Node {
-        lower_bound: vec![from],
-    };
-    store.node(to, node);
+    store.add_below(to, from);
 }
 
 pub fn literal(store: &mut Store<Open>) -> ClassId {

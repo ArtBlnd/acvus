@@ -4,7 +4,6 @@
 //! Of a class below it a class says one thing: once nothing more can be
 //! inferred, one that nothing decides is the type of the class above it.
 
-mod bounds;
 mod parts;
 
 use std::collections::HashSet;
@@ -36,11 +35,15 @@ impl Value for Domain {
         stage: Stage,
         context: &mut Context,
     ) -> Outcome<Domain> {
-        let Class::Set { set, known, values } = view.class(class) else {
+        let Class::Set {
+            below: lower,
+            known,
+            values,
+        } = view.class(class)
+        else {
             unreachable!("the solver asks about classes that hold bounds");
         };
         let me = view.find(class);
-        let lower = bounds::below(view, set, me);
 
         let merged: Vec<Source<'_>> = known
             .iter()
@@ -48,7 +51,11 @@ impl Value for Domain {
             .collect();
         let mut below: Vec<Source<'_>> = Vec::new();
         let mut classes_below = Below::Known;
-        for lower in &lower {
+        for lower in lower {
+            // A class that is named as its own bound is bounded by nothing.
+            if view.find(*lower) == me {
+                continue;
+            }
             match view.class(*lower) {
                 Class::Quotient(known) => below.push((*known, view.known(*known))),
                 Class::Set { .. } => classes_below = Below::Waiting,
@@ -96,7 +103,8 @@ impl Value for Domain {
             },
             Below::Known => {
                 let fail = |context: &mut Context, error: TypeError| {
-                    let failure = Failure::new(error, set.clone(), known.to_vec(), values.to_vec());
+                    let failure =
+                        Failure::new(error, lower.clone(), known.to_vec(), values.to_vec());
                     Outcome::Decided {
                         value: Decided::Failed(context.fail(failure)),
                         parts: Parts::Invariant(Vec::new()),
@@ -287,11 +295,11 @@ fn still_two(
 /// Whether `class` is still to be decided and has nothing to be decided
 /// from: it has been merged with no known type, and no class is below it.
 fn is_decided_by_nothing(view: &mut View<'_, Domain>, class: ClassId) -> bool {
-    let Class::Set { set, known, .. } = view.class(class) else {
+    let Class::Set { below, known, .. } = view.class(class) else {
         return false;
     };
     let me = view.find(class);
-    known.is_empty() && bounds::below(view, set, me).is_empty()
+    known.is_empty() && below.iter().all(|lower| view.find(*lower) == me)
 }
 
 /// What a class holds by itself: the domain it is in, and the type it
