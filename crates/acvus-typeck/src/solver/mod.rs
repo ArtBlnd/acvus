@@ -107,11 +107,10 @@ use crate::model::{Node, Same, Stage, TypeModel};
 /// agenda again when a class it read when it was last asked, or its own
 /// class, is made one with another or has its quotient taken.
 ///
-/// When the agenda is empty, classes that are being instantiated and are
-/// below one another are made one class: being below is an order. When
-/// there are none, the graph is a fixpoint of inferring, and what rests is
-/// asked in [`Stage::Fixpoint`]: see there. Solving ends when that changes
-/// nothing.
+/// When the agenda is empty, classes that have no quotient and are below
+/// one another are made one class: being below is an order. When there are
+/// none, the graph is a fixpoint of inferring, and what rests is asked in
+/// [`Stage::Fixpoint`]: see there. Solving ends when that changes nothing.
 ///
 /// # What it costs
 ///
@@ -126,8 +125,9 @@ use crate::model::{Node, Same, Stage, TypeModel};
 /// - Having a class instantiate costs the instances of it that are still
 ///   being made. A request that is made is gone through for nothing.
 /// - Looking for classes that are below one another goes through the
-///   classes being instantiated that are below a class given a bound or
-///   merged since the last look, once for each look.
+///   classes without a quotient that are below a class that was given a
+///   bound or merged since the last look, and their bounds, once for each
+///   look. Where no class was, it goes through nothing.
 ///
 /// # What ends it
 ///
@@ -299,7 +299,7 @@ where
 
         let Merged { into, .. } = merged;
         self.redecide(into);
-        if self.requests.is_instantiating(into) {
+        if !self.graph.below(into).is_empty() {
             self.agenda.rebound(into);
         }
         // Every request of the two that waits is among them: its own class

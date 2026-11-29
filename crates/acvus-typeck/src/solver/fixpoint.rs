@@ -12,24 +12,34 @@ impl<M> Solver<M>
 where
     M: TypeModel,
 {
-    /// Makes one class of each group of classes that are being instantiated
-    /// and are below one another, and says whether there was one. Being
-    /// below is an order, so such classes are one type whatever the type
-    /// system is; and each waits for the signature of another, so they are
-    /// what is left when nothing more can be inferred.
+    /// Makes one class of each group of classes that have no quotient and
+    /// are below one another, and says whether there was one. Being below
+    /// is an order, so such classes are one type: see [`TypeModel`]. They
+    /// are made one each time the agenda is empty, before anything is asked
+    /// at the fixpoint.
     ///
-    /// It goes once through the classes that are being instantiated and are
-    /// below a class that was given a bound or merged since this last
-    /// looked, and through the bounds of each.
+    /// A class that has its quotient is in no group, and no group is looked
+    /// for by way of it: it is the type it is, and what flows into it and
+    /// out of it is for the type system to say, as of any other bound.
+    ///
+    /// A class never comes to have no quotient, so a group that was not
+    /// there when this last looked has a bound in it that was not: one that
+    /// [`Solver::flow`] put, or one that an end of was merged. So it has in
+    /// it the class that was put above another, or the class that the merge
+    /// left; each has a class below it, and was kept for this. A group is
+    /// found whole from any class of it.
+    ///
+    /// It goes once through the classes without a quotient that are below
+    /// those that were kept, and through the bounds of each.
     pub(super) fn merge_cycles(&mut self) -> bool {
         let Self {
             graph,
-            requests,
+            members,
             agenda,
             ..
         } = self;
-        let is_instantiating = |class: ClassId| requests.is_instantiating(class);
-        let groups = graph.below_one_another(agenda.take_rebounded(), is_instantiating);
+        let has_no_quotient = |class: ClassId| members.quotient(class).is_none();
+        let groups = graph.below_one_another(agenda.take_rebounded(), has_no_quotient);
         let merged = !groups.is_empty();
         for group in groups {
             for pair in group.windows(2) {

@@ -14,7 +14,8 @@ use super::bounds::Bounds;
 /// bound of it once.
 ///
 /// A class for which `open` does not hold is in no group, and no group is
-/// looked for by way of it.
+/// looked for by way of it. A group that one of `from` is in is found
+/// whole: every class of it is below that one.
 pub(super) fn below_one_another<I, F>(bounds: &Bounds, from: I, open: F) -> Vec<Vec<ClassId>>
 where
     I: IntoIterator<Item = ClassId>,
@@ -182,6 +183,23 @@ mod tests {
             &groups(&bounds, &[b, a, b], |_| true),
             &[&[a, b]]
         ));
+    }
+
+    /// `a`, `b`, `c` are in a ring, and `d` is above it.
+    #[test]
+    fn a_group_is_found_whole_from_any_class_of_it_and_from_what_is_above_it() {
+        let (mut bounds, [a, b, c, d]) = classes();
+        for (lower, class) in [(a, b), (b, c), (c, a), (a, d)] {
+            bounds.put_below(lower, class);
+        }
+
+        for from in [a, b, c, d] {
+            assert!(are_groups(
+                &groups(&bounds, &[from], |_| true),
+                &[&[a, b, c]]
+            ));
+        }
+        assert!(groups(&bounds, &[], |_| true).is_empty());
     }
 
     #[test]

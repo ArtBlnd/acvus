@@ -30,6 +30,18 @@ use crate::graph::ClassId;
 /// order anything is gone through in, and not on which id names a class.
 /// What an answer says is never taken back by a later one.
 ///
+/// # What being below is
+///
+/// A class that is put below another is one the other is instantiated from,
+/// and the solver takes that for an order: classes that are below one
+/// another are one type. Those that have no quotient it makes one class,
+/// each time nothing is left to infer and before it asks anything in
+/// [`Stage::Fixpoint`], without asking. A class that has its quotient it
+/// leaves as it is: what flows into it and out of it is said by
+/// [`TypeModel::instantiate`], as of any other bound. So a type system in
+/// which two types that are not one type each flow into the other is not
+/// one this solver solves.
+///
 /// # What ends solving
 ///
 /// The solver asks again only after something has changed, and every change
@@ -141,8 +153,9 @@ pub enum Stage {
     /// Nothing: asking may still change the graph.
     Infer,
     /// The graph is a fixpoint of inferring: nothing that is asked in
-    /// [`Stage::Infer`] has anything more to answer, and no two classes are
-    /// below one another. What is answered now is a rule of the type
+    /// [`Stage::Infer`] has anything more to answer, and no two classes that
+    /// have no quotient are below one another. What is answered now is a
+    /// rule of the type
     /// system: a literal takes its default, a signature is made of what is
     /// still being instantiated.
     ///

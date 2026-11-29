@@ -127,7 +127,8 @@ impl Agenda {
     }
 
     /// `class`, a name, may be on a cycle of lower bounds that was not
-    /// there when cycles were last looked for.
+    /// there when cycles were last looked for: a class was put below it, or
+    /// it is what a merge left and has a class below it.
     pub(super) fn rebound(&mut self, class: ClassId) {
         self.rebounded.insert(class);
     }

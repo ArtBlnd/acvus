@@ -533,3 +533,40 @@ where
 {
     solver.quotient(id).map(|(quotient, _)| *quotient)
 }
+
+/// `a` and `b` are below one another, and neither has a quotient, so the
+/// signature of neither is ready: the instance of each waits for the
+/// signature of the other, and nothing that is asked ends that. They are
+/// made one class, which is then instantiated from what is below it.
+#[test]
+fn classes_below_one_another_are_made_one_class_when_each_waits_for_the_other() {
+    let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
+    let lower = solver.value(5, Vec::new());
+    let [a, b] = [(); 2].map(|()| solver.domain(()));
+    solver.flow(a, b);
+    solver.flow(b, a);
+    solver.flow(lower, a);
+
+    solver.solve(&mut asked);
+
+    assert_eq!(solver.find(a), solver.find(b));
+    assert!(quotient(&mut solver, b).is_some());
+}
+
+/// Two values are below one another. Each has its quotient, which is the
+/// type it is: they are not made one class, and what each is of the other
+/// is said by the type system, as of any bound.
+#[test]
+fn classes_that_have_their_quotients_are_not_made_one_for_being_below_one_another() {
+    let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
+    let [a, b] = [1, 2].map(|value| solver.value(value, Vec::new()));
+    solver.flow(a, b);
+    solver.flow(b, a);
+
+    solver.solve(&mut asked);
+
+    assert_ne!(solver.find(a), solver.find(b));
+    // Each is itself and what was instantiated from the other.
+    assert_eq!(quotient(&mut solver, a), Some(3));
+    assert_eq!(quotient(&mut solver, b), Some(3));
+}
