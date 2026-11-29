@@ -107,7 +107,37 @@ next_id!(NextIdUsize, std::sync::atomic::AtomicUsize, usize);
 #[macro_export]
 macro_rules! declare_local_id {
     ($vis:vis $name:ident) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        $crate::__declare_local_id_deriving!(
+            [Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord] $vis $name
+        );
+    };
+}
+
+/// Declares a local id type as `declare_local_id!` does, without an order:
+/// two ids are the same id or they are not, and neither is less than the
+/// other.
+///
+/// For ids whose numbering says nothing, so that nothing comes to depend on
+/// it: such ids are not sorted, have no least, and are no key of an ordered
+/// map.
+///
+/// ```ignore
+/// acvus_utils::declare_unordered_local_id!(pub ClassId);
+/// ```
+#[macro_export]
+macro_rules! declare_unordered_local_id {
+    ($vis:vis $name:ident) => {
+        $crate::__declare_local_id_deriving!([Clone, Copy, PartialEq, Eq, Hash] $vis $name);
+    };
+}
+
+/// A local id type that derives the traits named. What `declare_local_id!`
+/// and `declare_unordered_local_id!` expand to, and not for use by itself.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __declare_local_id_deriving {
+    ([$($derived:ident),*] $vis:vis $name:ident) => {
+        #[derive($($derived),*)]
         $vis struct $name(std::num::NonZero<u32>);
 
         impl std::fmt::Debug for $name {
@@ -136,7 +166,8 @@ macro_rules! declare_local_id {
     };
 }
 
-/// Sealed trait for local id types. Only implementable via `declare_local_id!`.
+/// Sealed trait for local id types. Only implementable via
+/// `declare_local_id!` and `declare_unordered_local_id!`.
 ///
 /// These methods are intentionally not meant for direct use - use
 /// `LocalFactory` and `LocalVec` instead.
@@ -300,6 +331,43 @@ mod tests {
         assert_eq!((first.to_raw(), second.to_raw()), (1, 2));
         assert_eq!((vec[built], vec[first], vec[second]), ('a', 'b', 'c'));
         assert_eq!(vec.len(), 3);
+    }
+
+    crate::declare_unordered_local_id!(UnorderedId);
+
+    /// Whether `T` has an order. The method of `Ordered` itself is the one
+    /// called where `T` has one, and the method of the trait otherwise.
+    struct Ordered<T>(std::marker::PhantomData<T>);
+
+    impl<T> Ordered<T>
+    where
+        T: PartialOrd,
+    {
+        fn has_an_order(&self) -> bool {
+            true
+        }
+    }
+
+    trait Unordered {
+        fn has_an_order(&self) -> bool {
+            false
+        }
+    }
+
+    impl<T> Unordered for Ordered<T> {}
+
+    #[test]
+    fn an_unordered_id_is_a_local_id_that_has_no_order() {
+        let mut factory = LocalFactory::<UnorderedId>::new();
+        let [first, second] = [(); 2].map(|()| factory.next());
+        let mut vec = factory.build_vec(|| 'a');
+        vec[second] = 'b';
+
+        assert_ne!(first, second);
+        assert_eq!((vec[first], vec[second]), ('a', 'b'));
+        assert_eq!(format!("{second:?}"), "UnorderedId(1)");
+        assert!(!Ordered::<UnorderedId>(std::marker::PhantomData).has_an_order());
+        assert!(Ordered::<TestId>(std::marker::PhantomData).has_an_order());
     }
 
     #[test]
