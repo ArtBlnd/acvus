@@ -175,6 +175,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "acvus-typeck"
+version = "0.1.0"
+dependencies = [
+ "ena",
+]
+
+[[package]]
 name = "acvus-typeck-old"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,268 @@
+//! The type system, as the solver sees it.
+
+use crate::graph::ClassId;
+
+/// A type system, as the solver sees it: what the ids of a graph are made
+/// as, and three functions that say what a class is.
+///
+/// The solver keeps what the associated types are and never looks at it.
+/// What it knows is which ids are one class, which class is below which, and
+/// which ids are the parts of an id.
+///
+/// # What a class goes through
+///
+/// 1. It is **instantiated**: [`TypeModel::instantiate`] is given the
+///    signature of every class below it, and says which classes are thereby
+///    one class and what holds of each, as a [`TypeModel::WhereClause`].
+/// 2. It is **decided**: [`TypeModel::decide`] is given the ids of one class
+///    and what holds of it, and takes its quotient. The parts of the
+///    quotient are decided next.
+/// 3. It is **generalized**: [`TypeModel::generalize`] makes its signature,
+///    once, for the classes above it to be instantiated from.
+///
+/// A class that nothing is below is not instantiated, and one that nothing
+/// is above is not generalized.
+///
+/// # What the three may depend on
+///
+/// An answer depends on what the function was given and read, on what the
+/// names in it stand for in the context, and on nothing else: not on the
+/// order anything is gone through in, and not on which id names a class.
+/// What an answer says is never taken back by a later one.
+pub trait TypeModel
+where
+    Self: Sized,
+{
+    /// What an id that has no value is made with: what is known of it. Where
+    /// nothing is known, it is a hole.
+    type Domain;
+
+    /// The one type a class is: a constructor, or the failure of the class
+    /// to be one type. The solver cannot tell a failure from any other
+    /// quotient.
+    type Quotient;
+
+    /// What the classes above a class are instantiated from. It is made
+    /// once: [`TypeModel::generalize`] is given it as far as it has been
+    /// made, beginning with its default, and hands it back until it is
+    /// ready. From then on it is never changed and never made one with
+    /// anything: it is only given to [`TypeModel::instantiate`].
+    type Signature: Default;
+
+    /// One use of the signatures below a class, as far as it has been made:
+    /// [`TypeModel::instantiate`] is given it, beginning with its default,
+    /// and hands it back until it is ready. What it has come to is kept
+    /// whatever becomes of the class.
+    type Instance: Default;
+
+    /// What holds of one class: which value it is to be, and of what parts.
+    /// The solver hands it to [`TypeModel::decide`] with the class, and
+    /// keeps none of it: what it says is in the quotient from then on.
+    type WhereClause;
+
+    /// What the values here name entries of. The functions are given it to
+    /// write to; an entry is added and never changed, and no answer depends
+    /// on which entries other answers added.
+    type Context;
+
+    /// The quotient of one class, if what is in it is one type yet.
+    ///
+    /// `nodes` are the quotient the class has, if it has one, and what the
+    /// ids that have come into it since were made as: each id of a class is
+    /// given once, and after that the quotient stands for it.
+    /// `where_clause` is what [`TypeModel::instantiate`] said holds of the
+    /// class, when that is why it is asked.
+    ///
+    /// It is asked when a where clause is said of the class, when two
+    /// classes are made one and one of them has a value, and, in
+    /// [`Stage::Fixpoint`], of a class that still has none.
+    fn decide<'g, N>(
+        nodes: N,
+        where_clause: Option<Self::WhereClause>,
+        stage: Stage,
+        context: &mut Self::Context,
+    ) -> Option<Decided<Self::Quotient>>
+    where
+        N: Iterator<Item = Held<'g, Self>>,
+        Self: 'g;
+
+    /// Brings the instance a class is of what is below it further.
+    ///
+    /// `signatures` are those of the classes below the class, each with the
+    /// class it is the signature of: it is not asked until every one of
+    /// them has its signature. `holes` are the ids that were added for it,
+    /// in the order it asked for them.
+    ///
+    /// It is asked again whenever a class it read has changed, and once
+    /// more in [`Stage::Fixpoint`], until it is ready.
+    fn instantiate<'g, S, R>(
+        so_far: Self::Instance,
+        signatures: S,
+        holes: &[ClassId],
+        read: &mut R,
+        stage: Stage,
+        context: &mut Self::Context,
+    ) -> Instantiated<Self>
+    where
+        S: Iterator<Item = (ClassId, &'g Self::Signature)>,
+        R: Read<'g, Self>,
+        Self: 'g;
+
+    /// Brings the signature of a class further.
+    ///
+    /// It is asked once the class is instantiated; again whenever a class
+    /// it read has changed; and in [`Stage::Fixpoint`], when whatever is
+    /// still being instantiated will not be ready for anything that is
+    /// known.
+    fn generalize<'g, R>(
+        so_far: Self::Signature,
+        read: &mut R,
+        stage: Stage,
+        context: &mut Self::Context,
+    ) -> Step<Self::Signature>
+    where
+        R: Read<'g, Self>,
+        Self: 'g;
+}
+
+/// What the solver knows of the graph when it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Nothing: asking may still change the graph.
+    Infer,
+    /// The graph is a fixpoint of inferring: nothing that is asked in
+    /// [`Stage::Infer`] has anything more to answer, and no two classes are
+    /// below one another. What is answered now is a rule of the type
+    /// system: a literal takes its default, a signature is made of what is
+    /// still being instantiated.
+    ///
+    /// Everything that is asked in one round is asked about that one graph,
+    /// before any answer is applied. Instances are asked first; signatures
+    /// only once those answer nothing; and classes without a value only
+    /// once those do too.
+    Fixpoint,
+}
+
+/// What an id of a graph is made as. Its parts are the id's.
+pub enum Node<M>
+where
+    M: TypeModel,
+{
+    /// Something that has no value, and what is known of it.
+    Domain(M::Domain),
+    /// A constructor.
+    Value(M::Quotient),
+}
+
+/// One of what [`TypeModel::decide`] is given, or what a class is read as:
+/// what an id was made as, and its parts in the order of their places.
+pub struct Held<'g, M>
+where
+    M: TypeModel,
+{
+    pub node: &'g Node<M>,
+    pub parts: &'g [ClassId],
+}
+
+/// Classes that are one class: at least one.
+pub struct Same {
+    pub first: ClassId,
+    pub rest: Vec<ClassId>,
+}
+
+impl Same {
+    /// `classes` as one class, when there is any.
+    pub fn of<I>(classes: I) -> Option<Self>
+    where
+        I: IntoIterator<Item = ClassId>,
+    {
+        let mut classes = classes.into_iter();
+        let first = classes.next()?;
+        Some(Self {
+            first,
+            rest: classes.collect(),
+        })
+    }
+}
+
+impl From<ClassId> for Same {
+    fn from(first: ClassId) -> Self {
+        Self {
+            first,
+            rest: Vec::new(),
+        }
+    }
+}
+
+/// The quotient of a class: its value, and for each place of the value the
+/// classes that are its part there, which are thereby one class and are
+/// decided next.
+pub struct Decided<Q> {
+    pub quotient: Q,
+    pub parts: Vec<Same>,
+}
+
+/// What making a signature has come to: as [`std::task::Poll`] is, except
+/// that what is being made is handed over and back.
+pub enum Step<T> {
+    /// It is made, and the function is not asked again.
+    Ready(T),
+    /// It is not made yet. The function is asked again with what it hands
+    /// back.
+    Pending(T),
+}
+
+/// What instantiating a class has come to.
+///
+/// Either way it says what it has found so far, as where clauses: each is
+/// said of classes that are thereby one class. They are made one, and
+/// [`TypeModel::decide`] is given the class with the clause.
+pub enum Instantiated<M>
+where
+    M: TypeModel,
+{
+    /// The instance is made, and the function is not asked again. What it
+    /// was made of is in the where clauses, and nothing else is kept of it.
+    Ready {
+        where_clauses: Vec<(Same, M::WhereClause)>,
+    },
+    /// It is not made yet. The function is asked again with `so_far`.
+    Pending {
+        so_far: M::Instance,
+        /// Ids to be added for the instance, each made with this domain.
+        /// They are handed over the next time it is asked, which is at
+        /// once.
+        holes: Vec<M::Domain>,
+        where_clauses: Vec<(Same, M::WhereClause)>,
+    },
+}
+
+/// A graph, to be read for one answer.
+///
+/// Whatever is read is recorded, and what was read is what the answer
+/// depends on: the function is asked again when one of those classes has
+/// changed. Nothing here changes the graph, and there is no other way to
+/// it, so that holds for whatever implements this.
+pub trait Read<'g, M>
+where
+    M: TypeModel + 'g,
+{
+    /// The class that is asked about.
+    fn class(&self) -> ClassId;
+
+    /// The name of the class `id` is in. Two ids are of one class exactly
+    /// when this is the same for both.
+    fn find(&mut self, id: ClassId) -> ClassId;
+
+    /// The quotient of the class of `id`, if it has one: its value and its
+    /// parts.
+    fn quotient(&mut self, id: ClassId) -> Option<(&'g M::Quotient, &'g [ClassId])>;
+
+    /// What [`TypeModel::decide`] would be given of the class of `id`: its
+    /// quotient, if it has one, and what has come into it since.
+    fn nodes(&mut self, id: ClassId) -> impl Iterator<Item = Held<'g, M>> + use<'g, Self, M>;
+
+    /// The instances that are not ready and have read the class of `id`,
+    /// as far as each has been made: what is still asked of the class.
+    fn waiting(&mut self, id: ClassId) -> impl Iterator<Item = &'g M::Instance> + use<'g, Self, M>;
+}

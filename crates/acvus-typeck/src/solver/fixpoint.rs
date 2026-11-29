@@ -1,0 +1,142 @@
+//! What is done when the agenda is empty: classes that are below one
+//! another are made one, and what rests is asked at the fixpoint.
+
+use std::collections::HashSet;
+
+use super::Solver;
+use super::requests::{Kind, Making};
+use crate::graph::ClassId;
+use crate::model::{Stage, TypeModel};
+
+impl<M> Solver<M>
+where
+    M: TypeModel,
+{
+    /// Makes one class of each group of classes that are being instantiated
+    /// and are below one another, and says whether there was one. Being
+    /// below is an order, so such classes are one type whatever the type
+    /// system is; and each waits for the signature of another, so they are
+    /// what is left when nothing more can be inferred.
+    pub(super) fn merge_cycles(&mut self) -> bool {
+        let Self {
+            graph,
+            requests,
+            agenda,
+            ..
+        } = self;
+        let is_instantiating = |class: ClassId| requests.is_instantiating(class);
+        let groups = graph.below_one_another(agenda.take_rebounded(), is_instantiating);
+        let merged = !groups.is_empty();
+        for group in groups {
+            for pair in group.windows(2) {
+                self.union(pair[0], pair[1]);
+            }
+        }
+        // The classes these merges changed are on no cycle. Were two of them
+        // on one, or one of them and a class below it, they were below one
+        // another before, and are one class now.
+        self.agenda.forget_rebounded();
+        merged
+    }
+
+    /// Asks the instances that rest, all about the graph as it is, and
+    /// applies what they answer; says whether that changed anything.
+    ///
+    /// One that rests was asked, so every class below its class had its
+    /// signature then; and it is put on the agenda, which is to rest no
+    /// more, whenever a class comes below its class.
+    pub(super) fn ask_instances_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
+        let mut answers = Vec::new();
+        for request in self.agenda.take_resting(Kind::Instance) {
+            let (answer, reads) = self.ask_instance(request, Stage::Fixpoint, context);
+            answers.push((request, answer, reads));
+        }
+        let mut changed = false;
+        for (request, answer, reads) in answers {
+            changed |= answer.says_something();
+            self.apply_instance(request, answer, reads, Stage::Fixpoint, context);
+        }
+        changed
+    }
+
+    /// Asks the signatures that rest, all about the graph as it is, and
+    /// makes those that are ready; says whether one was made.
+    ///
+    /// A signature is made of classes that nothing has anything more to say
+    /// of. An instance that still waits for a signature has said nothing
+    /// yet, of its class or of what its class has for parts, all the way
+    /// in: a signature that read one of those classes is not made in this
+    /// round, and is asked again at the next fixpoint. Where that leaves
+    /// none to make, the signatures wait for one another, and are made
+    /// together.
+    ///
+    /// It goes once through what the classes of the waiting instances have
+    /// for parts.
+    pub(super) fn ask_signatures_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
+        let mut ready = Vec::new();
+        for request in self.agenda.take_resting(Kind::Signature) {
+            let (signature, reads) = self.ask_signature(request, Stage::Fixpoint, context);
+            match signature {
+                Some(signature) => ready.push((request, signature, reads)),
+                None => self.wait(request, Kind::Signature, reads, Stage::Fixpoint),
+            }
+        }
+        if ready.is_empty() {
+            return false;
+        }
+        let unsettled = self.inside_waiting_instances();
+        let is_settled = |reads: &HashSet<ClassId>| reads.is_disjoint(&unsettled);
+        let together = !ready.iter().any(|(_, _, reads)| is_settled(reads));
+        for (request, signature, reads) in ready {
+            if together || is_settled(&reads) {
+                self.sign(request, signature);
+            } else {
+                self.requests
+                    .hand_back(request, Making::Signature(signature));
+                self.agenda.rest(request, Kind::Signature);
+            }
+        }
+        true
+    }
+
+    /// The classes of the instances that still wait for a signature, and
+    /// every class that is a part of one of them, all the way in: each by
+    /// its name.
+    fn inside_waiting_instances(&mut self) -> HashSet<ClassId> {
+        let Self {
+            graph,
+            members,
+            requests,
+            agenda,
+            ..
+        } = self;
+        let waiting = agenda.waiting_for_signature();
+        let mut to_go_into: Vec<ClassId> = waiting.map(|request| requests.class(request)).collect();
+        let mut inside = HashSet::new();
+        while let Some(id) = to_go_into.pop() {
+            let class = graph.find(id);
+            if !inside.insert(class) {
+                continue;
+            }
+            if let Some(quotient) = members.quotient(class) {
+                to_go_into.extend(graph.parts(quotient));
+            }
+        }
+        inside
+    }
+
+    /// Asks about the classes that have no value and have changed since
+    /// they were last asked about at the fixpoint; says whether one was
+    /// decided.
+    pub(super) fn decide_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
+        let mut decided = false;
+        for class in self.agenda.take_valueless() {
+            // One that was merged into another by what was decided here is
+            // asked about as that class, if it has no value.
+            if self.members.is_class(class) {
+                decided |= self.decide(class, None, Stage::Fixpoint, context);
+            }
+        }
+        decided
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "acvus-typeck"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+
+[dependencies]
+ena = "0.14"
+
+[lints]
+workspace = true
