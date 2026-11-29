@@ -30,16 +30,17 @@ use super::ClassId;
 /// | any | [`Memo::changed`], of a class that holds none | none |
 /// | any | [`Memo::changed`], of a class its answer read | `Stale` |
 /// | `Stale` | [`Memo::ask_stale`] | `Inferred` |
-/// | `Inferred` | [`Memo::ask_inferred`] | `Chosen`, or `Held` |
-/// | `Held` | [`Memo::take_held`] | `Chosen` |
+/// | `Inferred` | [`Memo::ask_inferred`] | `AskedAtFixpoint`, or `Held` |
+/// | `Held` | [`Memo::take_held`] | `AskedAtFixpoint` |
 enum State<D> {
     /// The class has no valid answer.
     Stale,
     /// The class has a valid answer in inferring.
     Inferred,
-    /// The class has, beside that, a valid answer in choosing.
-    Chosen,
-    /// The same, and the answer in choosing was this decision, which is
+    /// The class has, beside that, a valid answer at the fixpoint of
+    /// inferring.
+    AskedAtFixpoint,
+    /// The same, and the answer at the fixpoint was this decision, which is
     /// kept here until it is taken.
     Held(D),
 }
@@ -66,11 +67,12 @@ struct Mark<D> {
 /// # What it is asked
 ///
 /// To have every class asked that is to be asked, in inferring
-/// ([`Memo::ask_stale`]) and in choosing ([`Memo::ask_inferred`]), and for
-/// the decisions that were kept ([`Memo::take_held`]). A class is taken to
-/// be asked and what its answer read is recorded in the one call, so no
-/// class is taken that is not asked, and nothing is told of a change
-/// meanwhile. What else an answer is passes through unlooked at.
+/// ([`Memo::ask_stale`]) and at the fixpoint of inferring
+/// ([`Memo::ask_inferred`]), and for the decisions that were kept
+/// ([`Memo::take_held`]). A class is taken to be asked and what its answer
+/// read is recorded in the one call, so no class is taken that is not
+/// asked, and nothing is told of a change meanwhile. What else an answer is
+/// passes through unlooked at.
 ///
 /// # What holds
 ///
@@ -169,9 +171,9 @@ impl<D> Memo<D> {
         }
     }
 
-    /// Has `ask` asked about every class that is `Stale`, each once, in the
-    /// order of the ids, and returns each with its answer and what the
-    /// answer read. The class is `Inferred`.
+    /// Has `ask` asked about every class that is `Stale`, each once, and
+    /// returns each with its answer and what the answer read. The class is
+    /// `Inferred`.
     ///
     /// Each class is first recorded as reading what `before` returns for it,
     /// so that what one of them reads of another is among that class's
@@ -205,11 +207,11 @@ impl<D> Memo<D> {
         answers
     }
 
-    /// Has `ask` asked about every class that is `Inferred`, each once, in
-    /// the order of the ids. `ask` is given the class and its readers, and
+    /// Has `ask` asked about every class that is `Inferred`, each once.
+    /// `ask` is given the class and its readers, and
     /// returns with its answer the classes the answer read, and the decision
     /// the answer is, if it is one to keep for later: the class is then
-    /// `Held`, and `Chosen` otherwise. Returns the answers.
+    /// `Held`, and `AskedAtFixpoint` otherwise. Returns the answers.
     pub(crate) fn ask_inferred<F, R>(&mut self, mut ask: F) -> Vec<R>
     where
         F: FnMut(ClassId, &[ClassId]) -> (R, Vec<ClassId>, Option<D>),
@@ -227,7 +229,7 @@ impl<D> Memo<D> {
                     self.held.push(class);
                     State::Held(decision)
                 }
-                None => State::Chosen,
+                None => State::AskedAtFixpoint,
             });
             answers.push(answer);
         }
@@ -242,14 +244,14 @@ impl<D> Memo<D> {
     }
 
     /// The classes that are `Held`, each with its decision. They are
-    /// `Chosen` from here.
+    /// `AskedAtFixpoint` from here.
     pub(crate) fn take_held(&mut self) -> Vec<(ClassId, D)> {
         let mut held = Vec::new();
         for class in mem::take(&mut self.held) {
             let state = &mut self.marks[class].state;
             match state.take() {
                 Some(State::Held(decision)) => {
-                    *state = Some(State::Chosen);
+                    *state = Some(State::AskedAtFixpoint);
                     held.push((class, decision));
                 }
                 other => *state = other,
@@ -275,7 +277,7 @@ impl<D> Memo<D> {
         ids.iter().all(|id| {
             let state = &self.marks[*id].state;
             let listed = match state {
-                None | Some(State::Chosen) => true,
+                None | Some(State::AskedAtFixpoint) => true,
                 Some(State::Stale) => stale.contains(id),
                 Some(State::Inferred) => inferred.contains(id),
                 Some(State::Held(_)) => held.contains(id),
@@ -285,15 +287,13 @@ impl<D> Memo<D> {
     }
 }
 
-/// The ids of `list` that `is_in_state`, each once, in the order of their
-/// ids.
+/// The ids of `list` that `is_in_state`, each once.
 fn in_state<F>(mut list: Vec<ClassId>, is_in_state: F) -> Vec<ClassId>
 where
     F: Fn(ClassId) -> bool,
 {
-    list.retain(|class| is_in_state(*class));
-    list.sort();
-    list.dedup();
+    let mut seen = HashSet::new();
+    list.retain(|class| is_in_state(*class) && seen.insert(*class));
     list
 }
 
@@ -330,6 +330,11 @@ mod tests {
         asked.into_iter().map(|(class, (), _)| class).collect()
     }
 
+    /// Whether `asked` are `classes`, each once, in any order.
+    fn are(asked: &[ClassId], classes: &[ClassId]) -> bool {
+        asked.len() == classes.len() && classes.iter().all(|class| asked.contains(class))
+    }
+
     /// The classes `ask_inferred` asks, when each answer reads the class
     /// itself and is the decision `decide` names for it, if it names one.
     fn ask_inferred(memo: &mut Memo<char>, decide: &[(ClassId, char)]) -> Vec<ClassId> {
@@ -347,11 +352,11 @@ mod tests {
         let (mut memo, ids) = memo(2);
         let [a, b] = ids[..] else { unreachable!() };
 
-        assert_eq!(ask_stale(&mut memo, &[]), [a, b]);
+        assert!(are(&ask_stale(&mut memo, &[]), &[a, b]));
         assert!(ask_stale(&mut memo, &[]).is_empty());
         assert!(memo.is_coherent(&ids, |_| true));
 
-        assert_eq!(ask_inferred(&mut memo, &[]), [a, b]);
+        assert!(are(&ask_inferred(&mut memo, &[]), &[a, b]));
         assert!(ask_inferred(&mut memo, &[]).is_empty());
         assert!(ask_stale(&mut memo, &[]).is_empty());
         assert!(memo.is_coherent(&ids, |_| true));
@@ -366,8 +371,8 @@ mod tests {
         memo.changed(a, true);
 
         assert!(memo.is_coherent(&ids, |_| true));
-        assert_eq!(ask_stale(&mut memo, &[(b, a)]), [a, b]);
-        assert_eq!(ask_inferred(&mut memo, &[]), [a, b, c]);
+        assert!(are(&ask_stale(&mut memo, &[(b, a)]), &[a, b]));
+        assert!(are(&ask_inferred(&mut memo, &[]), &[a, b, c]));
     }
 
     #[test]
@@ -407,16 +412,22 @@ mod tests {
         let (mut memo, ids) = memo(2);
         let [a, b] = ids[..] else { unreachable!() };
 
-        // `b` reads `a` before, and `a` is asked first.
+        // `b` reads `a` before, whichever of the two is asked about first.
         let before = |class| if class == b { vec![a] } else { Vec::new() };
         let asked = memo.ask_stale(before, |class, readers| (readers.to_vec(), vec![class]));
 
-        let readers: Vec<Vec<ClassId>> = asked.into_iter().map(|(_, readers, _)| readers).collect();
-        assert_eq!(readers, [vec![b], Vec::new()]);
+        let readers_of = |class| {
+            asked
+                .iter()
+                .find(|(asked, _, _)| *asked == class)
+                .map(|(_, readers, _)| readers.clone())
+        };
+        assert_eq!(readers_of(a), Some(vec![b]));
+        assert_eq!(readers_of(b), Some(Vec::new()));
 
         // What was read before is read: a change to `a` takes `b` back.
         memo.changed(a, true);
-        assert_eq!(ask_stale(&mut memo, &[]), [a, b]);
+        assert!(are(&ask_stale(&mut memo, &[]), &[a, b]));
     }
 
     #[test]
@@ -424,7 +435,10 @@ mod tests {
         let (mut memo, ids) = memo(3);
         let [a, b, c] = ids[..] else { unreachable!() };
         ask_stale(&mut memo, &[(b, c)]);
-        assert_eq!(ask_inferred(&mut memo, &[(a, 'a'), (b, 'b')]), [a, b, c]);
+        assert!(are(
+            &ask_inferred(&mut memo, &[(a, 'a'), (b, 'b')]),
+            &[a, b, c]
+        ));
         assert!(memo.is_coherent(&ids, |_| true));
 
         // `b` read `c`, which changes before the decisions are taken.
@@ -433,6 +447,6 @@ mod tests {
         assert!(memo.is_coherent(&ids, |_| true));
         assert_eq!(memo.take_held(), [(a, 'a')]);
         assert!(memo.take_held().is_empty());
-        assert_eq!(ask_stale(&mut memo, &[]), [b, c]);
+        assert!(are(&ask_stale(&mut memo, &[]), &[b, c]));
     }
 }

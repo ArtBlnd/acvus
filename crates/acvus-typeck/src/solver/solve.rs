@@ -1,8 +1,10 @@
 //! Solving a graph: asking the type system about the classes whose answers
 //! can have changed, until it has nothing more to say.
 
+use std::collections::{HashMap, HashSet};
+
 use super::graph::Decision;
-use super::{ClassId, Outcome, Stage, Store, Value};
+use super::{Class, ClassId, Outcome, Stage, Store, Value};
 
 /// Decides every class of `store` that its bounds decide.
 ///
@@ -34,13 +36,14 @@ use super::{ClassId, Outcome, Stage, Store, Value};
 /// so they are among the classes still to be decided when nothing more can
 /// be inferred, which is where they are looked for.
 ///
-/// When there are none, one round of [`Stage::Choose`] is run. If it is
-/// given pairs that merge, it merges them and holds the values back, so that
-/// taking the type above comes before taking a default; otherwise it takes
-/// the quotients. Inferring then starts again from what was chosen, and
-/// solving ends when a round of choosing changes nothing either. A class
-/// that still holds bounds then is one its bounds do not decide, or one
-/// that waits.
+/// When there are none, the graph is a fixpoint of inferring, and one round
+/// of [`Stage::Fixpoint`] is run. If it is given pairs that change the
+/// graph, it applies them and holds the values back: a value is applied
+/// only in a round whose pairs change nothing. Otherwise it takes the
+/// quotients. Inferring then starts again from what was answered, and
+/// solving ends when a round at the fixpoint changes nothing either. A
+/// class that still holds bounds then is one its bounds do not decide, or
+/// one that waits.
 ///
 /// # What is asked
 ///
@@ -80,7 +83,7 @@ where
         if store.merge_cycles() {
             continue;
         }
-        if !choose(store, context) {
+        if !ask_at_fixpoint(store, context) {
             break;
         }
     }
@@ -90,19 +93,68 @@ where
     );
 }
 
-/// Makes every pair one type and returns the classes that changed, each by
-/// the id that stood for it before, in the order of their ids.
-fn merge_all<V>(store: &mut Store<V>, pairs: Vec<(ClassId, ClassId)>) -> Vec<ClassId>
+/// Makes one type of the classes that the pairs join, and returns the
+/// classes that changed, each by the id that stood for it before.
+///
+/// Being one type is an equivalence, so classes that the pairs join by way
+/// of other classes are one type too. Of each group of classes so joined,
+/// those still to be decided are made one class, and that class comes to
+/// hold the type of each class of the group that has its type. Which two of
+/// a group a pair names, and which pair comes first, says nothing.
+fn merge_all<V>(store: &mut Store<V>, pairs: Vec<(ClassId, ClassId)>) -> HashSet<ClassId>
 where
     V: Value,
 {
-    let mut merged = Vec::new();
+    // The classes each class is paired with, and the classes in the order
+    // they are first named in.
+    let mut paired: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
+    let mut named = Vec::new();
     for (a, b) in pairs {
-        merged.extend(store.make_one(a, b));
+        let (a, b) = (store.find(a), store.find(b));
+        if a == b {
+            continue;
+        }
+        for (class, other) in [(a, b), (b, a)] {
+            paired
+                .entry(class)
+                .or_insert_with(|| {
+                    named.push(class);
+                    Vec::new()
+                })
+                .push(other);
+        }
     }
-    merged.sort();
-    merged.dedup();
-    merged
+
+    let mut changed = HashSet::new();
+    let mut grouped = HashSet::new();
+    for start in named {
+        if !grouped.insert(start) {
+            continue;
+        }
+        let mut group = vec![start];
+        let mut gone_through = 0;
+        while let Some(class) = group.get(gone_through).copied() {
+            for other in &paired[&class] {
+                if grouped.insert(*other) {
+                    group.push(*other);
+                }
+            }
+            gone_through += 1;
+        }
+        // The classes still to be decided come first, so that the one class
+        // they are made is what comes to hold each type of the group.
+        let (undecided, decided): (Vec<ClassId>, Vec<ClassId>) = group
+            .into_iter()
+            .partition(|class| matches!(store[*class], Class::Set { .. }));
+        let mut group = undecided.into_iter().chain(decided);
+        let Some(first) = group.next() else {
+            continue;
+        };
+        for other in group {
+            changed.extend(store.make_one(first, other));
+        }
+    }
+    changed
 }
 
 /// One round of inferring; says whether the graph changed.
@@ -130,7 +182,7 @@ where
     let merged = merge_all(store, pairs);
     let valid = decided
         .into_iter()
-        .filter(|(_, _, reads)| reads.iter().all(|read| merged.binary_search(read).is_err()))
+        .filter(|(_, _, reads)| reads.iter().all(|read| !merged.contains(read)))
         .map(|(class, decision, _)| (class, decision));
     take_quotients(store, valid) || !merged.is_empty()
 }
@@ -150,16 +202,16 @@ where
     taken
 }
 
-/// One round of choosing, run when nothing more can be inferred; says
-/// whether the graph changed.
-fn choose<V>(store: &mut Store<V>, context: &mut V::Context) -> bool
+/// One round of asking at the fixpoint of inferring; says whether the graph
+/// changed.
+fn ask_at_fixpoint<V>(store: &mut Store<V>, context: &mut V::Context) -> bool
 where
     V: Value,
 {
     // An answer is pairs, or a value that is kept until it is known that no
     // pair of the round merges.
     let answers = store.ask_inferred(|class, view| {
-        let outcome = V::decide(class, view, Stage::Choose, context);
+        let outcome = V::decide(class, view, Stage::Fixpoint, context);
         match outcome {
             Outcome::Decided { value, parts } => (Vec::new(), Some(Decision::New { value, parts })),
             Outcome::DecidedAs(known) => (Vec::new(), Some(Decision::Existing(known))),
@@ -182,10 +234,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
-    use crate::solver::Class;
     use crate::toy::{self, Open, Ty};
 
     /// Solving, with every class that is still to be decided and waits for
@@ -200,7 +249,7 @@ mod tests {
             if store.merge_cycles() {
                 continue;
             }
-            if !round(store, Stage::Choose, &mut asked) {
+            if !round(store, Stage::Fixpoint, &mut asked) {
                 break;
             }
         }
@@ -243,8 +292,8 @@ mod tests {
         let valid = decided
             .into_iter()
             .filter(|(_, _, reads)| match stage {
-                Stage::Infer => reads.iter().all(|read| merged.binary_search(read).is_err()),
-                Stage::Choose => merged.is_empty(),
+                Stage::Infer => reads.iter().all(|read| !merged.contains(read)),
+                Stage::Fixpoint => merged.is_empty(),
             })
             .map(|(class, decision, _)| (class, decision));
         take_quotients(store, valid) || !merged.is_empty()

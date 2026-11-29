@@ -193,9 +193,8 @@ where
     }
 
     /// Has `ask` asked about every class that has no valid answer and waits
-    /// for no class, each once, in the order of the ids. Returns each with
-    /// its answer and the classes the answer read, each once, in the order
-    /// of their ids, the class itself among them.
+    /// for no class, each once. Returns each with its answer and the classes
+    /// the answer read, each once, the class itself among them.
     ///
     /// A class waits for a class that has it as a hole. Every class reads
     /// its holes before any is asked about, so a class finds what it waits
@@ -232,7 +231,7 @@ where
     }
 
     /// Has `ask` asked about every class that has a valid answer in
-    /// inferring and none in choosing, as [`Store::ask_stale`] does, and
+    /// inferring and none at the fixpoint, as [`Store::ask_stale`] does, and
     /// returns the answers. `ask` returns with its answer the decision the
     /// answer is, if it is one to keep for [`Store::take_held`].
     pub(crate) fn ask_inferred<F, R>(&mut self, mut ask: F) -> Vec<R>
@@ -358,7 +357,10 @@ where
                 }
                 None => {
                     let parts: Vec<ClassId> = below.iter().map(|below| self.above(below)).collect();
-                    match like.filter(|like| self.are_parts_of(&parts, *like)) {
+                    let like = like
+                        .into_iter()
+                        .find(|like| self.are_parts_of(&parts, *like));
+                    match like {
                         Some(like) => like,
                         None => self.graph.add_known(Known { value, parts }),
                     }
@@ -415,8 +417,7 @@ where
 }
 
 /// Asks about `class` through a view of `graph`, and returns with the answer
-/// the classes it read, each once, in the order of their ids. The class
-/// itself is among them.
+/// the classes it read, each once. The class itself is among them.
 fn answer<V, F, R>(graph: &Graph<V>, class: ClassId, ask: &mut F) -> (R, Vec<ClassId>)
 where
     V: Value,
@@ -447,19 +448,20 @@ fn waits<V>(
 where
     V: Value,
 {
-    let mut readers: Vec<ClassId> = readers.iter().map(|reader| graph.root(*reader)).collect();
-    readers.sort();
-    readers.dedup();
-    let reader = readers.into_iter().find(|reader| {
-        holes
-            .entry(*reader)
-            .or_insert_with(|| View::new(graph).holes(*reader))
-            .contains(&class)
-    })?;
-    let mut reads = vec![reader, class];
-    reads.sort();
-    reads.dedup();
-    Some(reads)
+    let reader = readers
+        .iter()
+        .map(|reader| graph.root(*reader))
+        .find(|reader| {
+            holes
+                .entry(*reader)
+                .or_insert_with(|| View::new(graph).holes(*reader))
+                .contains(&class)
+        })?;
+    Some(if reader == class {
+        vec![class]
+    } else {
+        vec![reader, class]
+    })
 }
 
 impl<V> Index<ClassId> for Store<V>
@@ -538,8 +540,8 @@ mod tests {
         let mut waits =
             |class, readers: &[ClassId]| waits(&store.graph, &mut holes, class, readers);
 
-        assert_eq!(waits(x, &[other, r]), Some(vec![x, r]));
-        assert_eq!(waits(y, &[r]), Some(vec![y, r]));
+        assert_eq!(waits(x, &[other, r]), Some(vec![r, x]));
+        assert_eq!(waits(y, &[r]), Some(vec![r, y]));
         assert_eq!(
             waits(x, &[other]),
             None,
@@ -551,6 +553,6 @@ mod tests {
             None,
             "the class it is a part of has no type yet"
         );
-        assert_eq!(waits(z, &[undecided]), Some(vec![z, undecided]));
+        assert_eq!(waits(z, &[undecided]), Some(vec![undecided, z]));
     }
 }

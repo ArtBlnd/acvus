@@ -5,6 +5,7 @@ use std::ops::Index;
 
 use acvus_utils::{LocalFactory, LocalVec};
 
+use super::class::ClassSet;
 use super::{Class, ClassId, Value};
 
 /// Whoever is told of every change to the classes of a graph.
@@ -28,15 +29,14 @@ where
     /// here, this one included.
     ///
     /// `above` is there for a class that was added above a set of classes
-    /// and has not been merged since: the set, each class once, in the order
-    /// of the ids. Such a class is above each class of the set and is
-    /// bounded by nothing else, so the set says which class it is, and stays
-    /// here when the quotient of the class is taken. Merging the class with
-    /// another takes it away.
+    /// and has not been merged since: the set. Such a class is above each
+    /// class of the set and is bounded by nothing else, so the set says
+    /// which class it is, and stays here when the quotient of the class is
+    /// taken. Merging the class with another takes it away.
     Root {
         class: Class<V>,
         size: u32,
-        above: Option<Box<[ClassId]>>,
+        above: Option<ClassSet>,
     },
     /// The id's class has been merged into another; the id it holds is one
     /// step nearer that class's representative.

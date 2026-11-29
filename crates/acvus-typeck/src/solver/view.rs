@@ -93,12 +93,11 @@ where
         holes
     }
 
-    /// The classes that were read, each once and by its representative, in
-    /// the order of their ids.
+    /// The classes that were read, each once and by its representative.
     pub(crate) fn into_reads(self) -> Vec<ClassId> {
+        let mut seen = HashSet::new();
         let mut reads = self.reads;
-        reads.sort();
-        reads.dedup();
+        reads.retain(|class| seen.insert(*class));
         reads
     }
 }

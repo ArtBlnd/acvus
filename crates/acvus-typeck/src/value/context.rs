@@ -6,7 +6,7 @@ use acvus_utils::{Astr, LocalFactory, LocalVec};
 
 use super::{Failure, FailureId};
 
-acvus_utils::declare_local_id!(pub NameSetId);
+acvus_utils::declare_unordered_local_id!(pub NameSetId);
 
 /// The tables whose entries the values of the type system name.
 ///

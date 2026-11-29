@@ -107,7 +107,7 @@ fn a_chain_is_solved_by_asking_each_class_twice() {
 }
 
 /// `let x1 = 1; ... let xn = 1;`: classes that have nothing to do with each
-/// other are asked once to infer and once to choose.
+/// other are asked once to infer and once at the fixpoint.
 #[test]
 fn classes_that_read_nothing_of_each_other_are_each_asked_twice() {
     let n = 500;

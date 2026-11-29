@@ -3,7 +3,7 @@
 use super::{Domain, TypeError};
 use crate::solver::{KnownId, NodeId};
 
-acvus_utils::declare_local_id!(pub FailureId);
+acvus_utils::declare_unordered_local_id!(pub FailureId);
 
 /// The type a class is decided to when its bounds do not agree: why they
 /// do not, and everything the class was.
@@ -24,14 +24,10 @@ impl Failure {
     /// and was made in `domains`.
     pub fn new(
         error: TypeError,
-        mut nodes: Vec<NodeId>,
-        mut known: Vec<KnownId>,
+        nodes: Vec<NodeId>,
+        known: Vec<KnownId>,
         domains: Vec<Domain>,
     ) -> Self {
-        nodes.sort();
-        nodes.dedup();
-        known.sort();
-        known.dedup();
         Self {
             error,
             nodes,
@@ -44,16 +40,14 @@ impl Failure {
         self.error
     }
 
-    /// The nodes that bounded the class, each once, in the order of their
-    /// ids. A node stays in the graph, and the classes it names are read
-    /// there.
+    /// The nodes that bounded the class. A node stays in the graph, and the
+    /// classes it names are read there.
     pub fn nodes(&self) -> &[NodeId] {
         &self.nodes
     }
 
-    /// The known types the class held, each once, in the order of their
-    /// ids. A known type stays in the graph, and is read
-    /// there.
+    /// The known types the class held. A known type stays in the graph, and
+    /// is read there.
     pub fn known(&self) -> &[KnownId] {
         &self.known
     }

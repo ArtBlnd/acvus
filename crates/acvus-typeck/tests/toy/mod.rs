@@ -61,13 +61,11 @@ pub fn lowers(view: &mut View<'_, Open>, set: &[NodeId], me: ClassId) -> Vec<Cla
     for node in set {
         for class in &view.node(*node).lower_bound {
             let class = view.find(*class);
-            if class != me {
+            if class != me && !classes.contains(&class) {
                 classes.push(class);
             }
         }
     }
-    classes.sort();
-    classes.dedup();
     classes
 }
 
@@ -106,10 +104,10 @@ fn still_two(
     let mut seen = Vec::new();
     while let Some((a, b)) = pairs.pop() {
         let (a, b) = (view.find(a), view.find(b));
-        if a == b || seen.contains(&(a.min(b), a.max(b))) {
+        if a == b || seen.contains(&(a, b)) || seen.contains(&(b, a)) {
             continue;
         }
-        seen.push((a.min(b), a.max(b)));
+        seen.push((a, b));
         match (view.class(a), view.class(b)) {
             (Class::Quotient(a), Class::Quotient(b)) => {
                 if a == b {
@@ -127,7 +125,6 @@ fn still_two(
             (Class::Set { .. }, _) | (_, Class::Set { .. }) => still_two.push((a, b)),
         }
     }
-    still_two.sort();
     Some(still_two)
 }
 
@@ -212,7 +209,7 @@ impl Value for Open {
         if waiting {
             // Once nothing more can be inferred, a class below that nothing
             // decides is the type of this class.
-            if stage == Stage::Choose {
+            if stage == Stage::Fixpoint {
                 for lower in &lowers {
                     if is_decided_by_nothing(view, *lower) {
                         pairs.push((*lower, me));
@@ -232,7 +229,7 @@ impl Value for Open {
             // what is below a literal.
             Some(Ty::Literal) if fixed.is_none() => {
                 let default = match stage {
-                    Stage::Choose => decided(Ty::I32, Vec::new()),
+                    Stage::Fixpoint => decided(Ty::I32, Vec::new()),
                     Stage::Infer => Outcome::Unknown,
                 };
                 transfer_or(view, pairs, default)

@@ -6,6 +6,7 @@ use std::mem;
 
 use acvus_utils::{LocalFactory, LocalVec};
 
+use super::class::ClassSet;
 use super::slots::{Slot, Slots, Witness};
 use super::{Class, ClassId, Known, KnownId, Node, NodeId, Parts, Value};
 
@@ -37,7 +38,7 @@ where
     /// The class that is exactly above each set of classes: for every
     /// representative that has an `above`, that set leads to it here, and
     /// nothing else is here.
-    joins: HashMap<Box<[ClassId]>, ClassId>,
+    joins: HashMap<ClassSet, ClassId>,
 }
 
 /// The known type a class is decided to.
@@ -241,38 +242,38 @@ where
 
     /// The set of classes that a class above `below` is above: each class of
     /// `below` by its representative, with one that is exactly above a set
-    /// of classes replaced by those classes. Each class is there once, in
-    /// the order of the ids.
-    pub(crate) fn set_below(&self, below: &[ClassId]) -> Vec<ClassId> {
-        let mut set = Vec::new();
+    /// of classes replaced by those classes.
+    pub(crate) fn set_below(&self, below: &[ClassId]) -> ClassSet {
+        let mut set = ClassSet::default();
         for class in below {
             let root = self.root(*class);
             match self.exactly_above(root) {
-                Some(inner) => set.extend(inner.iter().map(|class| self.root(*class))),
-                None => set.push(root),
+                Some(inner) => {
+                    for class in inner.iter() {
+                        set.insert(self.root(class));
+                    }
+                }
+                None => set.insert(root),
             }
         }
-        set.sort();
-        set.dedup();
         set
     }
 
     /// The class that is exactly above `set`, if the graph has one.
-    pub(crate) fn above(&self, set: &[ClassId]) -> Option<ClassId> {
+    pub(crate) fn above(&self, set: &ClassSet) -> Option<ClassId> {
         self.joins.get(set).copied()
     }
 
     /// Adds the class that is exactly above `set`: a class still to be
     /// decided, with one node that names `set` as what is below it, that was
     /// given nothing.
-    pub(crate) fn add_above<W>(&mut self, set: Vec<ClassId>, witness: &mut W) -> ClassId
+    pub(crate) fn add_above<W>(&mut self, set: ClassSet, witness: &mut W) -> ClassId
     where
         W: Witness,
     {
         let node = self.nodes.push(Node {
-            lower_bound: set.clone(),
+            lower_bound: set.iter().collect(),
         });
-        let set: Box<[ClassId]> = set.into();
         let slot = Slot::Root {
             class: Class::Set {
                 set: vec![node],
@@ -289,9 +290,9 @@ where
 
     /// The set `root` is exactly above, when it is such a class. Being above
     /// such a class is being above the set.
-    fn exactly_above(&self, root: ClassId) -> Option<&[ClassId]> {
+    fn exactly_above(&self, root: ClassId) -> Option<&ClassSet> {
         match &self.slots[root] {
-            Slot::Root { above, .. } => above.as_deref(),
+            Slot::Root { above, .. } => above.as_ref(),
             Slot::Merged(_) => None,
         }
     }
@@ -561,6 +562,8 @@ impl Search {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use crate::solver::{Outcome, Stage, View};
 
@@ -698,7 +701,8 @@ mod tests {
     fn a_class_exactly_above_a_set_takes_no_other_class_below_it() {
         let mut graph = Graph::default();
         let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
-        let above = graph.add_above(vec![a], &mut Told::default());
+        let set = graph.set_below(&[a]);
+        let above = graph.add_above(set, &mut Told::default());
 
         graph.put_below(vec![b], above, &mut Told::default());
     }
@@ -821,15 +825,21 @@ mod tests {
         graph.add_node(class, node, &mut Told::default());
     }
 
-    /// The groups found below `from`, each in the order of the ids, and the
-    /// groups in the order of their first ids.
-    fn groups(graph: &Graph<Given>, from: &[ClassId]) -> Vec<Vec<ClassId>> {
-        let mut groups = graph.below_one_another(from).groups;
-        for group in &mut groups {
-            group.sort();
-        }
-        groups.sort();
-        groups
+    /// The groups found below `from`, each as the set of its classes.
+    fn groups(graph: &Graph<Given>, from: &[ClassId]) -> Vec<HashSet<ClassId>> {
+        let found = graph.below_one_another(from).groups;
+        found
+            .into_iter()
+            .map(|group| group.into_iter().collect())
+            .collect()
+    }
+
+    /// Whether `found` are the groups `groups`, each once, in any order.
+    fn are_groups(found: &[HashSet<ClassId>], groups: &[&[ClassId]]) -> bool {
+        found.len() == groups.len()
+            && groups
+                .iter()
+                .all(|group| found.contains(&group.iter().copied().collect()))
     }
 
     #[test]
@@ -848,14 +858,10 @@ mod tests {
         flow(&mut graph, e, f);
         flow(&mut graph, a, f);
 
-        let both = [vec![a, b], vec![c, d, e]];
-        assert_eq!(groups(&graph, &[f]), both);
-        assert_eq!(
-            groups(&graph, &[a, d]),
-            both,
-            "the group below is closed first"
-        );
-        assert_eq!(groups(&graph, &[b]), [vec![a, b]]);
+        let both: [&[ClassId]; 2] = [&[a, b], &[c, d, e]];
+        assert!(are_groups(&groups(&graph, &[f]), &both));
+        assert!(are_groups(&groups(&graph, &[a, d]), &both));
+        assert!(are_groups(&groups(&graph, &[b]), &[&[a, b]]));
         assert_eq!(graph.below_one_another(&[f]).walked, 6);
         assert_eq!(graph.below_one_another(&[a, b, a]).walked, 2);
     }

@@ -26,8 +26,8 @@ pub enum Decided {
 }
 
 impl Decided {
-    /// The least type above both. A failure joined with anything is that
-    /// failure, and two failures are the one that was entered first.
+    /// The least type above both. A failure joined with a type, or with
+    /// itself, is that failure.
     ///
     /// Joining more than two this way, two at a time, depends on the order
     /// when one of them is a failure and two others have no join: whether
@@ -35,12 +35,19 @@ impl Decided {
     /// not.
     ///
     /// # Errors
-    /// The constructors differ. What is above both is then a failure, and
-    /// this does not make it: a failure holds the class it is the failure
-    /// of, which whoever is deciding that class has and this does not.
+    /// The constructors differ, or the two are failures that are not one
+    /// failure. What is above both is then a failure, and this does not
+    /// make it: a failure holds the class it is the failure of, which
+    /// whoever is deciding that class has and this does not.
     pub fn join(self, other: Decided, context: &mut Context) -> Result<Decided, TypeError> {
         match (self, other) {
-            (Decided::Failed(a), Decided::Failed(b)) => Ok(Decided::Failed(a.min(b))),
+            (Decided::Failed(a), Decided::Failed(b)) => {
+                if a == b {
+                    Ok(Decided::Failed(a))
+                } else {
+                    Err(TypeError::SeveralFailures)
+                }
+            }
             (Decided::Failed(failed), _) | (_, Decided::Failed(failed)) => {
                 Ok(Decided::Failed(failed))
             }
@@ -60,25 +67,28 @@ impl Decided {
     /// agree: a class above a failed class does not fail a second time.
     ///
     /// # Errors
-    /// None of them is a failure, and two of them are of different
-    /// constructors.
+    /// Failures among them are not one failure; or none of them is a
+    /// failure, and two of them are of different constructors.
     pub fn join_all<I>(types: I, context: &mut Context) -> Result<Decided, TypeError>
     where
         I: IntoIterator<Item = Decided>,
     {
         let mut failed: Option<FailureId> = None;
+        let mut several = false;
         let mut joined = Ok(Decided::Never);
         for decided in types {
             match decided {
-                Decided::Failed(id) => {
-                    failed = Some(failed.map_or(id, |earlier| earlier.min(id)));
-                }
+                Decided::Failed(id) => match failed {
+                    None => failed = Some(id),
+                    Some(other) => several |= other != id,
+                },
                 Decided::Never | Decided::Exact(_) | Decided::Indexed(_) => {
                     joined = joined.and_then(|joined| joined.join(decided, context));
                 }
             }
         }
         match failed {
+            Some(_) if several => Err(TypeError::SeveralFailures),
             Some(id) => Ok(Decided::Failed(id)),
             None => joined,
         }
@@ -95,7 +105,7 @@ mod tests {
     const U8: Decided = Decided::Exact(Exact::Scalar(Scalar::U8));
     const SLICE: Decided = Decided::Exact(Exact::Slice);
 
-    /// Two failures, the one entered first first.
+    /// Two failures that are not one failure.
     fn two_failures(context: &mut Context) -> [Decided; 2] {
         [(); 2].map(|()| {
             let failure = Failure::new(
@@ -119,29 +129,45 @@ mod tests {
     }
 
     #[test]
-    fn two_failures_join_at_the_one_entered_first() {
+    fn a_failure_joins_with_itself_and_with_no_other_failure() {
         let mut context = Context::default();
-        let [first, second] = two_failures(&mut context);
+        let [a, b] = two_failures(&mut context);
 
-        assert_eq!(first.join(second, &mut context), Ok(first));
-        assert_eq!(second.join(first, &mut context), Ok(first));
+        assert_eq!(a.join(a, &mut context), Ok(a));
+        assert_eq!(a.join(b, &mut context), Err(TypeError::SeveralFailures));
+        assert_eq!(b.join(a, &mut context), Err(TypeError::SeveralFailures));
     }
 
     #[test]
     fn types_with_no_join_and_a_failure_join_at_the_failure_in_every_order() {
         let mut context = Context::default();
-        let [first, second] = two_failures(&mut context);
+        let [failed, _] = two_failures(&mut context);
         let orders = [
-            [U8, SLICE, second, first],
-            [second, U8, first, SLICE],
-            [first, second, SLICE, U8],
-            [SLICE, first, U8, second],
+            [U8, SLICE, failed, failed],
+            [failed, U8, failed, SLICE],
+            [failed, failed, SLICE, U8],
+            [SLICE, failed, U8, failed],
         ];
 
         for order in orders {
             assert_eq!(
                 Decided::join_all(order, &mut context),
-                Ok(first),
+                Ok(failed),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn failures_that_are_not_one_failure_have_no_join_in_any_order() {
+        let mut context = Context::default();
+        let [a, b] = two_failures(&mut context);
+        let orders = [[U8, a, b], [a, U8, b], [b, a, U8], [b, U8, a]];
+
+        for order in orders {
+            assert_eq!(
+                Decided::join_all(order, &mut context),
+                Err(TypeError::SeveralFailures),
                 "{order:?}"
             );
         }

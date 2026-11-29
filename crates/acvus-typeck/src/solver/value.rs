@@ -66,14 +66,15 @@ where
     /// failure. Anything that some solutions have and others do not is
     /// answered [`Outcome::Unknown`].
     ///
-    /// In [`Stage::Choose`] an answer may pick among the solutions that are
-    /// left: a class with no lower bound takes the type above it, a literal
-    /// takes its default. The solver asks in this stage only when no class
-    /// has anything to answer in `Infer`, and applies what all classes chose
-    /// together, so a choice is made knowing that nothing more can be
-    /// inferred, and no choice is made ahead of another. A class that
-    /// answers `Unknown` here stays undecided: it is a parameter of the
-    /// solved graph.
+    /// [`Stage::Fixpoint`] says that the graph is a fixpoint of inferring: no
+    /// class has anything to answer in `Infer`. What a class answers then is
+    /// a rule of the type system, and need not hold in every solution: a
+    /// class with no lower bound takes the type above it, a literal takes
+    /// its default. Every class is asked about that one graph, so an answer
+    /// is given knowing that nothing more can be inferred, and none is
+    /// given ahead of another. The pairs are applied first, and a value is
+    /// applied only in a round whose pairs change nothing, while its answer
+    /// is still valid. A class that answers `Unknown` here is left as it is.
     ///
     /// # When a class is asked about
     ///
@@ -132,13 +133,15 @@ where
     ) -> Outcome<Self>;
 }
 
-/// What [`Value::decide`] is allowed to answer.
+/// What the solver knows of the graph [`Value::decide`] is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// Only what holds in every solution.
+    /// Nothing: inferring may still change the graph. An answer says only
+    /// what holds in every solution.
     Infer,
-    /// One of the solutions that are left.
-    Choose,
+    /// The graph is a fixpoint of inferring: a round of [`Stage::Infer`]
+    /// changes nothing, and no two classes are below one another.
+    Fixpoint,
 }
 
 /// What [`Value::decide`] knows of a class.
@@ -159,11 +162,14 @@ where
     /// type the class holds leaves as they are. The two types a conversion
     /// goes between stay two classes.
     ///
-    /// Two classes that are still to be decided are made one class. A class
-    /// that has its type is not changed: a class still to be decided that
-    /// is paired with it comes to hold its type. Two classes that have
-    /// their types are not to be paired. Whether they are one type is for
-    /// the type system to look into, and the solver panics on such a pair.
+    /// Being one type is an equivalence: classes that the pairs join by way
+    /// of other classes are one type too, and which two of them a pair
+    /// names says nothing. Of the classes so joined, those still to be
+    /// decided are made one class. A class that has its type is not
+    /// changed: the class they are made comes to hold its type. Classes
+    /// that all have their types are not to be joined. Whether they are one
+    /// type is for the type system to look into, and the solver panics on
+    /// them.
     Transfer(Vec<(ClassId, ClassId)>),
     /// Nothing can be said of the class from what is known now.
     Unknown,
@@ -209,12 +215,12 @@ pub enum Parts {
         /// For each part, the classes it is above. None of the lists is
         /// empty, unless the class holds a known type.
         below: Vec<Vec<ClassId>>,
-        /// A known type of the same value as the answer. If the parts come
-        /// out as its parts, the class holds it and no known type is made.
-        /// Which classes the parts are is known only once the answer is
-        /// applied, so whether they are the same is not for the type system
-        /// to see; that the value is the same, is. Not looked at for a class
-        /// that holds a known type.
-        like: Option<KnownId>,
+        /// Known types of the same value as the answer. If the parts come
+        /// out as the parts of one of them, the class holds it and no known
+        /// type is made. Which classes the parts are is known only once the
+        /// answer is applied, so whether they are the same is not for the
+        /// type system to see; that the value is the same, is. Not looked
+        /// at for a class that holds a known type.
+        like: Vec<KnownId>,
     },
 }

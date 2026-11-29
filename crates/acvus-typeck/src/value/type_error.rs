@@ -20,4 +20,7 @@ pub enum TypeError {
     /// The class is to be in a domain, and what is merged into it or below
     /// it makes it a type that is not in the domain.
     OutsideDomain,
+    /// The class holds or is above failures that are not one failure, and
+    /// is neither of them.
+    SeveralFailures,
 }

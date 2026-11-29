@@ -185,7 +185,8 @@ fn two_references_to_different_types_fail_at_what_the_join_refers_to() {
     let [of_y] = parts(&store, ref_y)[..] else {
         panic!("a reference has one part");
     };
-    assert_eq!(below, [x, of_y]);
+    assert_eq!(below.len(), 2);
+    assert!(below.contains(&x) && below.contains(&of_y));
     assert_eq!(value(&store, x), Some(U8));
     assert_eq!(value(&store, y), Some(I32));
 }
@@ -493,7 +494,8 @@ fn types_of_different_constructors_below_a_class_fail_it_with_all_it_was_bounded
         .iter()
         .flat_map(|node| store[*node].lower_bound.iter().copied())
         .collect();
-    assert_eq!(below, [zero, s]);
+    assert_eq!(below.len(), 2);
+    assert!(below.contains(&zero) && below.contains(&s));
 }
 
 /// `let r = if c { 0u8 } else { "s" }; let a = r; let b = if d { a } else {
@@ -539,6 +541,78 @@ fn a_class_in_a_domain_above_a_failed_class_is_that_failure() {
 
     assert!(matches!(value(&store, r), Some(Decided::Failed(_))));
     assert_eq!(value(&store, literal), value(&store, r));
+}
+
+/// `a` and `b` each fail, and `c` is above both, with `a` reaching it through
+/// `steps` classes: the two are not one failure, so `c` is neither of them
+/// and fails for itself, however late each is known to be below it.
+#[test]
+fn a_class_above_two_failed_classes_is_neither_failure_whenever_each_is_known() {
+    for steps in 0..4 {
+        let (mut store, mut context) = (Store::default(), Context::default());
+        let zero = ty(&mut store, U8, &[]);
+        let s = ty(&mut store, STR, &[]);
+        let a = above(&mut store, &[zero, s]);
+        let b = above(&mut store, &[zero, s]);
+        let late = through(&mut store, a, steps);
+        let c = above(&mut store, &[late, b]);
+
+        solve(&mut store, &mut context);
+
+        assert_ne!(known(&store, c), known(&store, a), "steps: {steps}");
+        assert_ne!(known(&store, c), known(&store, b), "steps: {steps}");
+        assert_eq!(
+            error(&store, &context, c),
+            Some(TypeError::SeveralFailures),
+            "steps: {steps}",
+        );
+    }
+}
+
+/// `let x: u8 = e;`, where `x` is made one type with a `str` too, and `e` is
+/// a class that failed and reaches `x` through `steps` classes: `x` is the
+/// failure below it, and not a failure of its own for the two types it
+/// holds, however late that failure is known to be below it.
+#[test]
+fn a_class_whose_types_disagree_is_the_failure_below_it_whenever_that_is_known() {
+    for steps in 0..7 {
+        let (mut store, mut context) = (Store::default(), Context::default());
+        let zero = ty(&mut store, U8, &[]);
+        let s = ty(&mut store, STR, &[]);
+        let failed = above(&mut store, &[zero, s]);
+        let declared = written(&mut store, U8, &[]);
+        let x = store.holding(declared);
+        let other = written(&mut store, STR, &[]);
+        make_one(&mut store, x, other);
+        let late = through(&mut store, failed, steps);
+        flow(&mut store, late, x);
+
+        solve(&mut store, &mut context);
+
+        assert_eq!(known(&store, x), known(&store, failed), "steps: {steps}");
+    }
+}
+
+/// `r` is above a class that failed and above `d`, which is never decided:
+/// what a `&mut` below a class refers to, below that class too. `r` waits
+/// for `d` and says nothing, a failure though there is below it.
+#[test]
+fn a_class_above_a_failed_class_and_a_class_that_is_never_decided_is_not_decided() {
+    let (mut store, mut context) = (Store::default(), Context::default());
+    let zero = ty(&mut store, U8, &[]);
+    let s = ty(&mut store, STR, &[]);
+    let failed = above(&mut store, &[zero, s]);
+    let never = ty(&mut store, Decided::Never, &[]);
+    let d = above(&mut store, &[never]);
+    let to_d = ty(&mut store, REF_MUT, &[d]);
+    above(&mut store, &[to_d, d]);
+    let r = above(&mut store, &[failed, d]);
+
+    solve(&mut store, &mut context);
+
+    assert!(matches!(value(&store, failed), Some(Decided::Failed(_))));
+    assert_eq!(value(&store, d), None);
+    assert_eq!(value(&store, r), None);
 }
 
 /// `let r = if c { &mut 1 } else { &mut x };`, for `x: u8` and for `x: str`:

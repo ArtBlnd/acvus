@@ -2,7 +2,7 @@
 
 use super::ClassId;
 
-acvus_utils::declare_local_id!(pub NodeId);
+acvus_utils::declare_unordered_local_id!(pub NodeId);
 
 /// One bound on the class that holds it: classes that are below it. A node
 /// is held by a class that is still a set, and by nothing else: nothing
