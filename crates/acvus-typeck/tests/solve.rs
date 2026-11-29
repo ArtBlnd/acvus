@@ -189,9 +189,10 @@ fn a_unique_and_a_shared_reference_flow_together_into_a_shared_one() {
 }
 
 /// `let add = |x, y| x + y; add(1i32, 2i32); add("a", "b");`: the lambda is
-/// generalized once its body is solved as far as it goes, over the one
-/// parameter both are, with the bound the `+` still asks of it. The bound
-/// holds of an `i32`, and does not hold of a `str`.
+/// what `x + y` is defined on, so the `+` is below it: it is generalized
+/// once the `+` has its signature and has been instantiated on `x` and `y`,
+/// over the one parameter both are, with the bound the `+` still asks of
+/// it. The bound holds of an `i32`, and does not hold of a `str`.
 #[test]
 fn a_function_is_generalized_with_what_its_body_asks_of_its_parameters() {
     let mut solver = Solver::default();
@@ -199,8 +200,9 @@ fn a_function_is_generalized_with_what_its_body_asks_of_its_parameters() {
     let plus = function(&mut solver, &[t, t], t);
     let x = parameter(&mut solver, None);
     let y = parameter(&mut solver, None);
-    let sum = call(&mut solver, plus, &[x, y]);
+    let sum = hole(&mut solver);
     let add = function(&mut solver, &[x, y], sum);
+    solver.flow(plus, add);
     let [one, two] = [(); 2].map(|()| ty(&mut solver, Ty::I32, &[]));
     let [a, b] = [(); 2].map(|()| ty(&mut solver, Ty::Str, &[]));
     let of_integers = call(&mut solver, add, &[one, two]);

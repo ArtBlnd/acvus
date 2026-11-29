@@ -553,11 +553,11 @@ fn classes_below_one_another_are_made_one_class_when_each_waits_for_the_other() 
     assert!(quotient(&mut solver, b).is_some());
 }
 
-/// Two values are below one another. Each has its quotient, which is the
-/// type it is: they are not made one class, and what each is of the other
-/// is said by the type system, as of any bound.
+/// Two values are below one another. Neither has a signature, and each
+/// waits for that of the other: they are made one class, though each has
+/// its quotient.
 #[test]
-fn classes_that_have_their_quotients_are_not_made_one_for_being_below_one_another() {
+fn classes_without_a_signature_are_made_one_for_being_below_one_another_whatever_they_are() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let [a, b] = [1, 2].map(|value| solver.value(value, Vec::new()));
     solver.flow(a, b);
@@ -565,8 +565,207 @@ fn classes_that_have_their_quotients_are_not_made_one_for_being_below_one_anothe
 
     solver.solve(&mut asked);
 
-    assert_ne!(solver.find(a), solver.find(b));
-    // Each is itself and what was instantiated from the other.
+    assert_eq!(solver.find(a), solver.find(b));
     assert_eq!(quotient(&mut solver, a), Some(3));
-    assert_eq!(quotient(&mut solver, b), Some(3));
+}
+
+/// `a` is below `b`, and both are solved: `a` has its signature. `b` is
+/// then put below `a`. Nothing waits for `a`, which is in no group: they
+/// stay two classes, and `a` is instantiated from `b`.
+#[test]
+fn a_class_that_has_its_signature_is_not_made_one_with_what_is_below_and_above_it() {
+    let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
+    let lower = solver.value(5, Vec::new());
+    let [a, b] = [(); 2].map(|()| solver.domain(()));
+    solver.flow(lower, a);
+    solver.flow(a, b);
+    solver.solve(&mut asked);
+    assert_eq!(quotient(&mut solver, a), Some(5));
+    assert_eq!(quotient(&mut solver, b), Some(5));
+
+    solver.flow(b, a);
+    solver.solve(&mut asked);
+
+    assert_ne!(solver.find(a), solver.find(b));
+    // What it was, and what was below it and what is: 5 + (5 + 5).
+    assert_eq!(quotient(&mut solver, a), Some(15));
+}
+
+/// A type system that keeps what it was asked, in order. A signature is
+/// ready when it is asked for, except of the classes in `late`, of which it
+/// is ready at the fixpoint; and an instance is ready when it is asked for,
+/// except of the classes in `never`. The instance of one class may say that
+/// two other classes are one class.
+struct Sequenced;
+
+#[derive(Default)]
+struct Sequence {
+    late: Vec<ClassId>,
+    never: Vec<ClassId>,
+    /// An id of the class whose instance says the two are one class, and
+    /// the two.
+    join: Option<(ClassId, [ClassId; 2])>,
+    asked: Vec<Asking>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    /// For the signature of this class.
+    Generalize(ClassId, Stage),
+    /// For the instance of this class, with this many signatures.
+    Instantiate(ClassId, Stage, usize),
+}
+
+impl TypeModel for Sequenced {
+    type Domain = ();
+    type Quotient = u32;
+    type Signature = ();
+    type Instance = ();
+    type WhereClause = u32;
+    type Context = Sequence;
+
+    fn decide<'g, N>(
+        nodes: N,
+        said: Option<u32>,
+        _: Stage,
+        _: &mut Sequence,
+    ) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, Sequenced>>,
+    {
+        sum(nodes, said)
+    }
+
+    fn instantiate<'g, S, R>(
+        (): (),
+        signatures: S,
+        _: &[ClassId],
+        read: &mut R,
+        stage: Stage,
+        sequence: &mut Sequence,
+    ) -> Instantiated<Sequenced>
+    where
+        S: Iterator<Item = (ClassId, &'g ())>,
+        R: Read<'g, Sequenced>,
+    {
+        let class = read.class();
+        let asking = Asking::Instantiate(class, stage, signatures.count());
+        sequence.asked.push(asking);
+        let same = sequence.join.and_then(|(by, same)| {
+            let is_asked_of = read.find(by) == class;
+            Same::of(same.into_iter().filter(|_| is_asked_of))
+        });
+        let where_clauses = same.into_iter().map(|same| (same, 0)).collect();
+        if sequence
+            .never
+            .iter()
+            .any(|never| read.find(*never) == class)
+        {
+            return Instantiated::Pending {
+                so_far: (),
+                holes: Vec::new(),
+                where_clauses,
+            };
+        }
+        Instantiated::Ready { where_clauses }
+    }
+
+    fn generalize<'g, R>((): (), read: &mut R, stage: Stage, sequence: &mut Sequence) -> Step<()>
+    where
+        R: Read<'g, Sequenced>,
+    {
+        let class = read.class();
+        sequence.asked.push(Asking::Generalize(class, stage));
+        let is_late = sequence.late.iter().any(|late| read.find(*late) == class);
+        if is_late && stage == Stage::Infer {
+            return Step::Pending(());
+        }
+        Step::Ready(())
+    }
+}
+
+/// A function is above what its body uses and what it captures: `plus`,
+/// whose signature is ready only at the fixpoint, and `capture`, whose
+/// signature is ready at once. Its instance is never ready, and `user` is
+/// above it.
+///
+/// It is asked for nothing until both below have their signatures. Its
+/// instance is then given both, and its signature is asked for once, at the
+/// fixpoint, after its instance was asked there; what it says then is made,
+/// and `user` is instantiated from it.
+#[test]
+fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_instance_has_answered()
+{
+    let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
+    let [plus, capture] = [1, 2].map(|value| solver.value(value, Vec::new()));
+    let [function, user] = [(); 2].map(|()| solver.domain(()));
+    solver.flow(plus, function);
+    solver.flow(capture, function);
+    solver.flow(function, user);
+    sequence.late = vec![plus];
+    sequence.never = vec![function];
+
+    solver.solve(&mut sequence);
+
+    use Asking::{Generalize, Instantiate};
+    use Stage::{Fixpoint, Infer};
+    let of_function = |asking: &&Asking| match asking {
+        Generalize(class, _) | Instantiate(class, ..) => *class == function,
+    };
+    let asked_of_function: Vec<Asking> =
+        sequence.asked.iter().filter(of_function).copied().collect();
+    assert_eq!(
+        asked_of_function,
+        [
+            Instantiate(function, Infer, 2),
+            Instantiate(function, Fixpoint, 2),
+            Generalize(function, Fixpoint),
+        ]
+    );
+    let at = |asking: Asking| sequence.asked.iter().position(|asked| *asked == asking);
+    let plus_signed = at(Generalize(plus, Fixpoint)).expect("it is ready there");
+    let capture_signed = at(Generalize(capture, Infer)).expect("it is ready at once");
+    let instantiated = at(Instantiate(function, Infer, 2)).expect("it is asked for");
+    let generalized = at(Generalize(function, Fixpoint)).expect("it is asked for");
+    let used = at(Instantiate(user, Infer, 1)).expect("it is asked for");
+    assert!(plus_signed < instantiated && capture_signed < instantiated);
+    assert!(generalized < used);
+}
+
+/// The signature of `a` rests: `a` has what is below it, and its instance
+/// is not ready. Then the instance of `joiner` says `a` and `b` are one
+/// class, and `b` is above `late`, which has no signature until the
+/// fixpoint. So at that fixpoint the one class waits for what is below it,
+/// and its signature, which rests, is not asked for there: it is asked for
+/// at the next, after its instance was given both signatures.
+#[test]
+fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits_for_what_is_below()
+{
+    let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
+    let early = solver.value(1, Vec::new());
+    let [late, a, b, user, joiner] = [(); 5].map(|()| solver.domain(()));
+    solver.flow(early, a);
+    solver.flow(a, user);
+    solver.flow(late, b);
+    solver.flow(early, joiner);
+    sequence.late = vec![late];
+    sequence.never = vec![a, b];
+    sequence.join = Some((joiner, [a, b]));
+
+    solver.solve(&mut sequence);
+
+    use Asking::{Generalize, Instantiate};
+    assert_eq!(solver.find(a), solver.find(b));
+    let class = solver.find(a);
+    let asked = &sequence.asked;
+    let generalized: Vec<&Asking> = asked
+        .iter()
+        .filter(|asking| matches!(asking, Generalize(of, _) if *of == a || *of == b))
+        .collect();
+    assert_eq!(generalized, [&Generalize(class, Stage::Fixpoint)]);
+    let at = |asking: Asking| asked.iter().position(|asked| *asked == asking);
+    let given_both = at(Instantiate(class, Stage::Infer, 2)).expect("it is asked for");
+    let generalized = at(Generalize(class, Stage::Fixpoint)).expect("it is asked for");
+    assert!(at(Generalize(late, Stage::Fixpoint)).expect("it is ready there") < given_both);
+    assert!(given_both < generalized);
 }

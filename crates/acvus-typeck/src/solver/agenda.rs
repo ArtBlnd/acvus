@@ -15,20 +15,18 @@ use crate::graph::{ClassId, Merged};
 /// that may be on a cycle of lower bounds that has not been looked for is
 /// kept aside too. Whatever is kept of a class is kept by its name.
 ///
-/// **A request** that is pending is in one of three places, or in none:
+/// **A request** that is pending is in one of two places, or in none:
 ///
-/// - on the queue, to be asked;
-/// - resting: it was asked and was not ready, and is asked again at the
-///   fixpoint;
-/// - waiting for a signature: it is an instance, and a class below its
-///   class has none.
+/// - on the queue, to come up to be asked;
+/// - resting: it comes up to be asked at the fixpoint.
 ///
-/// It is put on the queue from wherever it is, and in another place only
-/// from none. So it is never in two.
+/// It is put on the queue from wherever it is, and made to rest only from
+/// none. So it is never in two. One that is in none is put on the queue by
+/// whatever it waits for.
 ///
-/// **The readers** of a class are the requests that are asked again when
-/// it changes: those that read it when they were last asked and were not
-/// ready, and the instances of it that wait for a signature. They are taken
+/// **The readers** of a class are the requests that come up again when it
+/// changes: those that read it when they were last asked and were not
+/// ready, and those of it that wait for what is below it. They are taken
 /// when the class changes, to be put on the queue; and a request is a
 /// reader of no class from when it is taken to be asked, so the readers of
 /// a class are all pending, and none of them is one for what it read
@@ -56,7 +54,6 @@ pub(super) struct Agenda {
     reader_of: Vec<Vec<ClassId>>,
     resting_instances: HashSet<RequestId>,
     resting_signatures: HashSet<RequestId>,
-    waiting_for_signature: HashSet<RequestId>,
 }
 
 /// What is kept of one class.
@@ -221,7 +218,6 @@ impl Agenda {
         self.to_ask.push_back(request);
         self.resting_instances.remove(&request);
         self.resting_signatures.remove(&request);
-        self.waiting_for_signature.remove(&request);
     }
 
     /// Takes the next request that is to be asked off the queue. It is in
@@ -249,25 +245,11 @@ impl Agenda {
         }
     }
 
-    /// `request`, an instance of `class`, a name, that is in no place,
-    /// waits for a signature. It is a reader of its class: what is below a
-    /// class changes when the class does.
-    pub(super) fn wait_for_signature(&mut self, request: RequestId, class: ClassId) {
-        debug_assert!(self.is_in_no_place(request), "{request:?} is in a place");
-        self.waiting_for_signature.insert(request);
-        self.read(request, class);
-    }
-
-    /// The instances that wait for a signature: each once.
-    pub(super) fn waiting_for_signature(&self) -> impl Iterator<Item = RequestId> + '_ {
-        self.waiting_for_signature.iter().copied()
-    }
-
-    fn is_in_no_place(&self, request: RequestId) -> bool {
+    /// Whether `request` is neither on the queue nor resting.
+    pub(super) fn is_in_no_place(&self, request: RequestId) -> bool {
         !self.is_to_be_asked[request.index()]
             && !self.resting_instances.contains(&request)
             && !self.resting_signatures.contains(&request)
-            && !self.waiting_for_signature.contains(&request)
     }
 
     /// Whether what is said of the queues is so, and a request is in one
@@ -275,8 +257,7 @@ impl Agenda {
     ///
     /// - the requests said to be on their queue are those that are on it,
     ///   each once;
-    /// - a request that rests or waits is not on the queue, and does not do
-    ///   the other;
+    /// - a request that rests is not on the queue, and rests for one thing;
     /// - a class said to be on its queue has an id on it;
     /// - what is kept aside of classes is kept by their names;
     /// - a class that a request is a reader of is among those kept for the
@@ -306,16 +287,9 @@ impl Agenda {
                 .all(|request| self.is_to_be_asked[request.index()]);
 
         let (instances, signatures) = (&self.resting_instances, &self.resting_signatures);
-        let waiting = &self.waiting_for_signature;
         let is_off_queue = |request: &RequestId| !self.is_to_be_asked[request.index()];
         let is_in_one_place = instances.is_disjoint(signatures)
-            && instances.is_disjoint(waiting)
-            && signatures.is_disjoint(waiting)
-            && instances
-                .iter()
-                .chain(signatures)
-                .chain(waiting)
-                .all(is_off_queue);
+            && instances.iter().chain(signatures).all(is_off_queue);
 
         let to_decide: HashSet<ClassId> = self.to_decide.iter().copied().map(find).collect();
         let is_on_queue = |class: &ClassId| {
@@ -365,14 +339,18 @@ mod tests {
         assert_eq!(asked(&mut agenda), [a, b, c]);
 
         agenda.rest(a, Kind::Instance);
-        agenda.wait_for_signature(b, classes[0]);
+        assert!(agenda.is_in_no_place(b) && !agenda.is_in_no_place(a));
         for request in [b, a, a, c, b] {
             agenda.ask(request);
         }
 
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
         assert!(agenda.take_resting(Kind::Instance).is_empty());
-        assert_eq!(agenda.waiting_for_signature().count(), 0);
+        assert!(
+            ![a, b, c]
+                .into_iter()
+                .any(|request| agenda.is_in_no_place(request))
+        );
         assert_eq!(asked(&mut agenda), [b, a, c]);
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
     }
@@ -384,13 +362,16 @@ mod tests {
 
         agenda.rest(a, Kind::Instance);
         agenda.rest(b, Kind::Signature);
-        agenda.wait_for_signature(c, classes[0]);
 
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
         assert_eq!(agenda.take_resting(Kind::Signature), HashSet::from([b]));
         assert_eq!(agenda.take_resting(Kind::Instance), HashSet::from([a]));
         assert!(agenda.take_resting(Kind::Instance).is_empty());
-        assert_eq!(agenda.waiting_for_signature().collect::<Vec<_>>(), [c]);
+        assert!(
+            [a, b, c]
+                .into_iter()
+                .all(|request| agenda.is_in_no_place(request))
+        );
     }
 
     #[test]

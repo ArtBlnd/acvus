@@ -31,6 +31,14 @@ where
     }
 }
 
+/// That it is the turn of a request to be asked for, in a stage. Only
+/// [`Solver::turn`] makes one, and nothing is asked for without one.
+pub(super) struct Turn {
+    request: RequestId,
+    kind: Kind,
+    stage: Stage,
+}
+
 impl<M> Solver<M>
 where
     M: TypeModel,
@@ -79,49 +87,71 @@ where
         true
     }
 
-    /// Asks `request`, which was taken off the agenda, if it can be asked
-    /// yet, and applies what it answers.
-    pub(super) fn ask_now(&mut self, request: RequestId, context: &mut M::Context) {
+    /// Says whether it is the turn of `request`, which is pending and in no
+    /// place, to be asked for in `stage`. Nothing is asked for but by way
+    /// of this: what asks takes a [`Turn`].
+    ///
+    /// The bounds give the order, which is one for whatever a class is asked
+    /// for and whenever it is asked:
+    ///
+    /// - A class is asked for nothing while a class below it has no
+    ///   signature. A request of it waits as a reader of the class, and is
+    ///   put on the agenda when the last class below has its signature, or
+    ///   when the class is made one with another.
+    /// - A class is asked for its signature after its instances have
+    ///   answered. While inferring, that is when none is still being made:
+    ///   until then the request rests, and is put on the agenda when the
+    ///   last is made. At the fixpoint it is when the instances that rest
+    ///   were asked and none had anything to say, which is when signatures
+    ///   are asked for there.
+    pub(super) fn turn(&mut self, request: RequestId, stage: Stage) -> Option<Turn> {
         let pending = self.requests.pending(request);
-        let kind = pending.expect("what is on the agenda is pending");
+        let kind = pending.expect("what comes up to be asked is pending");
         let class = self.graph.find(self.requests.class(request));
-        match kind {
-            // It is put on the agenda when the last class below has its
-            // signature.
-            Kind::Instance if !self.unsigned_below.is_none(class) => {
-                self.agenda.wait_for_signature(request, class);
-            }
-            // A signature is made of a class that is instantiated; until
-            // then, only at the fixpoint.
-            Kind::Signature if self.requests.is_instantiating(class) => {
-                self.agenda.rest(request, Kind::Signature);
-            }
+        if !self.unsigned_below.is_none(class) {
+            self.agenda.read(request, class);
+            return None;
+        }
+        let follows = kind == Kind::Signature && stage == Stage::Infer;
+        if follows && self.requests.is_instantiating(class) {
+            self.agenda.rest(request, Kind::Signature);
+            return None;
+        }
+        Some(Turn {
+            request,
+            kind,
+            stage,
+        })
+    }
+
+    /// Asks `request`, which was taken off the agenda, if it is its turn,
+    /// and applies what it answers.
+    pub(super) fn ask_now(&mut self, request: RequestId, context: &mut M::Context) {
+        let Some(turn) = self.turn(request, Stage::Infer) else {
+            return;
+        };
+        match turn.kind {
             Kind::Instance => {
-                let answer = self.ask_instance(request, Stage::Infer, context);
+                let answer = self.ask_instance(turn, context);
                 self.apply_instance(request, answer, context);
             }
             Kind::Signature => {
-                let asked = self.ask_signature(request, Stage::Infer, context);
-                if let Some((signature, _)) = asked {
+                if let Some(signature) = self.ask_signature(turn, context) {
                     self.sign(request, signature);
                 }
             }
         }
     }
 
-    /// Hands the instance `request` is for to the type system, and returns
+    /// Hands the instance whose turn it is to the type system, and returns
     /// what it answered.
     ///
     /// One that is not ready is handed back to the request and waits, at
     /// once: so whatever is applied after this, by this answer or by
     /// another that was asked for about the same graph, finds it waiting.
     /// One that is ready is made when what it answered is applied.
-    pub(super) fn ask_instance(
-        &mut self,
-        request: RequestId,
-        stage: Stage,
-        context: &mut M::Context,
-    ) -> Answer<M> {
+    pub(super) fn ask_instance(&mut self, turn: Turn, context: &mut M::Context) -> Answer<M> {
+        let Turn { request, stage, .. } = turn;
         let Self {
             graph,
             nodes,
@@ -180,16 +210,15 @@ where
         }
     }
 
-    /// Hands the signature `request` is for to the type system, and returns
-    /// it if it is ready, with the classes it read: it is to be made, or
-    /// handed back to the request. One that is not ready is handed back and
-    /// waits, at once.
+    /// Hands the signature whose turn it is to the type system, and returns
+    /// it if it is ready: it is to be made. One that is not ready is handed
+    /// back and waits, at once.
     pub(super) fn ask_signature(
         &mut self,
-        request: RequestId,
-        stage: Stage,
+        turn: Turn,
         context: &mut M::Context,
-    ) -> Option<(M::Signature, HashSet<ClassId>)> {
+    ) -> Option<M::Signature> {
+        let Turn { request, stage, .. } = turn;
         let Self {
             graph,
             nodes,
@@ -216,7 +245,7 @@ where
             reads: &mut reads,
         };
         match M::generalize(so_far, &mut view, stage, context) {
-            Step::Ready(signature) => Some((signature, reads)),
+            Step::Ready(signature) => Some(signature),
             Step::Pending(so_far) => {
                 requests.hand_back(request, Making::Signature(so_far));
                 wait(graph, agenda, request, Kind::Signature, reads, stage);

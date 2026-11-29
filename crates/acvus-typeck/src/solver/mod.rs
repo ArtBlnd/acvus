@@ -93,7 +93,7 @@ use crate::model::{Node, Same, Stage, TypeModel};
 ///   signature, and what it says holds of a set of classes makes them one
 ///   class, which is decided with it.
 /// - **Generalizing.** A class that is below a class has its signature made
-///   by [`TypeModel::generalize`], once.
+///   by [`TypeModel::generalize`], once, after its instances have answered.
 ///
 /// A quotient goes one way: a class has none, then a value, and, if a value
 /// that is not that value is made one with it, whatever `decide` says of the
@@ -101,16 +101,22 @@ use crate::model::{Node, Same, Stage, TypeModel};
 ///
 /// # What is asked, and when
 ///
+/// The bounds give the order, which is one for whatever a class is asked
+/// for and whenever it is asked: a class is asked for nothing while a class
+/// below it has no signature, and for its signature only after its
+/// instances have answered. See [`TypeModel`].
+///
 /// Classes that are to be decided and requests that are to be asked are on
 /// an agenda, and classes are taken first: a request is asked about
 /// quotients that are taken. A request that is not ready is put on the
 /// agenda again when a class it read when it was last asked, or its own
 /// class, is made one with another or has its quotient taken.
 ///
-/// When the agenda is empty, classes that have no quotient and are below
-/// one another are made one class: being below is an order. When there are
-/// none, the graph is a fixpoint of inferring, and what rests is asked in
-/// [`Stage::Fixpoint`]: see there. Solving ends when that changes nothing.
+/// When the agenda is empty, classes that have no signature and are below
+/// one another are made one class: being below is an order, and each waits
+/// for the next. When there are none, the graph is a fixpoint of inferring,
+/// and what rests is asked in [`Stage::Fixpoint`]: see there. Solving ends
+/// when that changes nothing.
 ///
 /// # What it costs
 ///
@@ -122,10 +128,10 @@ use crate::model::{Node, Same, Stage, TypeModel};
 /// - Whether everything below a class has its signature is a count.
 /// - A signature is handed to each instance of a class above its class, and
 ///   is found without going through anything else.
-/// - Having a class instantiate costs the instances of it that are still
+/// - Having a class instantiate costs the requests of it that are still
 ///   being made. A request that is made is gone through for nothing.
 /// - Looking for classes that are below one another goes through the
-///   classes without a quotient that are below a class that was given a
+///   classes without a signature that are below a class that was given a
 ///   bound or merged since the last look, and their bounds, once for each
 ///   look. Where no class was, it goes through nothing.
 ///
@@ -302,8 +308,8 @@ where
         if !self.graph.below(into).is_empty() {
             self.agenda.rebound(into);
         }
-        // Every request of the two that waits is among them: its own class
-        // is one it read.
+        // A request of the two that waits for its class to change is among
+        // them: its own class is one it read.
         for request in readers {
             self.wake(request);
         }
@@ -448,30 +454,40 @@ where
     }
 
     /// Puts the requests of `class`, a name, that are pending and for
-    /// `kind` on the agenda, and says whether there is one. It costs the
-    /// requests of the class for `kind` that are still being made.
-    fn wake_requests_of(&mut self, class: ClassId, kind: Kind) -> bool {
+    /// `kind` on the agenda. It costs the requests of the class for `kind`
+    /// that are still being made.
+    fn wake_requests_of(&mut self, class: ClassId, kind: Kind) {
         let Self {
             requests, agenda, ..
         } = self;
-        let mut is_one = false;
         for request in requests.pending_of(class, kind) {
             agenda.ask(request);
-            is_one = true;
         }
-        is_one
     }
 
-    /// Has `class`, a name, instantiate what is below it: the instances it
-    /// is being made as are asked again, and where none is pending, one is
-    /// begun.
+    /// What is below `class`, a name, is not what it was: a class was put
+    /// below it, or a class below it has a signature it had not.
     ///
-    /// An instance that has answered is not asked again, and while what it
-    /// answered is being applied it is not pending: so what comes below the
-    /// class by then is for an instance that begins.
+    /// There is an instance of the class to be given it: where none is
+    /// pending, one is begun. An instance that has answered is not asked
+    /// again, and while what it answered is being applied it is not
+    /// pending: so what comes below the class by then is for an instance
+    /// that begins.
+    ///
+    /// And where every class below has its signature now, whatever the
+    /// class is asked for comes up: its instances, to be given what is
+    /// below, and its signatures, which waited for that.
     fn instantiate(&mut self, class: ClassId) {
-        if !self.wake_requests_of(class, Kind::Instance) {
+        let is_one_pending = {
+            let mut pending = self.requests.pending_of(class, Kind::Instance);
+            pending.next().is_some()
+        };
+        if !is_one_pending {
             self.begin(class, Kind::Instance);
+        }
+        if self.unsigned_below.is_none(class) {
+            self.wake_requests_of(class, Kind::Instance);
+            self.wake_requests_of(class, Kind::Signature);
         }
     }
 
@@ -484,8 +500,9 @@ where
 
     /// Whether what is kept beside what it is found from is what is found,
     /// in each of what a solver keeps; whether each of them keeps something
-    /// of exactly the ids that name a class; and whether every reader of a
-    /// class is pending.
+    /// of exactly the ids that name a class; whether every reader of a
+    /// class is pending; and whether every request that is pending comes up
+    /// to be asked again.
     fn is_coherent(&mut self) -> bool {
         let Self {
             graph,
@@ -515,9 +532,24 @@ where
         let is_signed = |class: ClassId| requests.has_signature(class);
         let is_pending = |request: &RequestId| requests.pending(*request).is_some();
         let mut readers = names.iter().flat_map(|class| agenda.readers(*class));
+        // A request that is pending comes up again: it is in a place, or
+        // its class changing puts it in one. And a class that waits for a
+        // signature below has an instance to be given it.
+        let comes_up = |class: ClassId, kind: Kind| {
+            let mut pending = requests.pending_of(class, kind);
+            let readers = agenda.readers(class);
+            pending.all(|request| !agenda.is_in_no_place(request) || readers.contains(&request))
+        };
+        let is_in_order = |class: &ClassId| {
+            let has_instance = requests.pending_of(*class, Kind::Instance).next().is_some();
+            comes_up(*class, Kind::Instance)
+                && comes_up(*class, Kind::Signature)
+                && (unsigned_below.is_none(*class) || has_instance)
+        };
         members.is_coherent(is_value)
             && unsigned_below.is_coherent(graph, &names, is_signed)
             && readers.all(is_pending)
+            && names.iter().all(is_in_order)
             && requests.is_coherent(&names, |id| graph.find(id))
             && agenda.is_coherent(&names, |id| graph.find(id))
     }

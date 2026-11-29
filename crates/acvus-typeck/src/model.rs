@@ -11,17 +11,32 @@ use crate::graph::ClassId;
 ///
 /// # What a class goes through
 ///
-/// 1. It is **instantiated**: [`TypeModel::instantiate`] is given the
-///    signature of every class below it, and says which classes are thereby
-///    one class and what holds of each, as a [`TypeModel::WhereClause`].
-/// 2. It is **decided**: [`TypeModel::decide`] is given the ids of one class
-///    and what holds of it, and takes its quotient. The parts of the
-///    quotient are decided next.
-/// 3. It is **generalized**: [`TypeModel::generalize`] makes its signature,
-///    once, for the classes above it to be instantiated from.
+/// - It is **decided**: [`TypeModel::decide`] is given the ids of one class
+///   and what holds of it, and takes its quotient. The parts of the
+///   quotient are decided next.
+/// - It is **instantiated**: [`TypeModel::instantiate`] is given the
+///   signature of every class below it, and says which classes are thereby
+///   one class and what holds of each, as a [`TypeModel::WhereClause`].
+/// - It is **generalized**: [`TypeModel::generalize`] makes its signature,
+///   once, for the classes above it to be instantiated from.
 ///
 /// A class that nothing is below is not instantiated, and one that nothing
 /// is above is not generalized.
+///
+/// # The order
+///
+/// The bounds give it. A class is asked for nothing while a class below it
+/// has no signature. Once each has, it is instantiated; and it is asked for
+/// its signature after its instances have answered: when they are made, or,
+/// where one is not ready, in [`Stage::Fixpoint`], after those that rest
+/// were asked there and none had anything to say. What `generalize` then
+/// says is ready is the signature, for good.
+///
+/// So a signature is made of its class, of what is below the class, and of
+/// what the instances of the class said. Whoever builds the graph puts
+/// below a class whatever its signature depends on: what the body of a
+/// function uses, and what it captures, are below the class of the
+/// function.
 ///
 /// # What the three may depend on
 ///
@@ -34,13 +49,14 @@ use crate::graph::ClassId;
 ///
 /// A class that is put below another is one the other is instantiated from,
 /// and the solver takes that for an order: classes that are below one
-/// another are one type. Those that have no quotient it makes one class,
-/// each time nothing is left to infer and before it asks anything in
-/// [`Stage::Fixpoint`], without asking. A class that has its quotient it
-/// leaves as it is: what flows into it and out of it is said by
-/// [`TypeModel::instantiate`], as of any other bound. So a type system in
-/// which two types that are not one type each flow into the other is not
-/// one this solver solves.
+/// another are one type. Where none of them has a signature, each waits
+/// for that of the next, and the solver makes them one class, each time
+/// nothing is left to infer and before it asks anything in
+/// [`Stage::Fixpoint`], without asking. A class that has its signature it
+/// leaves as it is: nothing waits for it, and what flows into it and out of
+/// it is said by [`TypeModel::instantiate`], as of any other bound. So a
+/// type system in which two types that are not one type each flow into the
+/// other is not one this solver solves.
 ///
 /// # What ends solving
 ///
@@ -132,10 +148,11 @@ where
 
     /// Brings the signature of a class further.
     ///
-    /// It is asked once the class is instantiated; again whenever the
-    /// class, or a class it read when it was last asked, has changed; and
-    /// in [`Stage::Fixpoint`], when whatever is still being instantiated
-    /// will not be ready for anything that is known.
+    /// It is asked once every class below the class has its signature and
+    /// the instances of the class have answered: see [`TypeModel`]. Until it
+    /// is ready it is asked again whenever the class, or a class it read
+    /// when it was last asked, has changed, and in [`Stage::Fixpoint`].
+    /// What it says is ready is made at once, and it is not asked again.
     fn generalize<'g, R>(
         so_far: Self::Signature,
         read: &mut R,
@@ -154,10 +171,9 @@ pub enum Stage {
     Infer,
     /// The graph is a fixpoint of inferring: nothing that is asked in
     /// [`Stage::Infer`] has anything more to answer, and no two classes that
-    /// have no quotient are below one another. What is answered now is a
-    /// rule of the type
-    /// system: a literal takes its default, a signature is made of what is
-    /// still being instantiated.
+    /// have no signature are below one another. What is answered now is a
+    /// rule of the type system: a literal takes its default, a signature is
+    /// made of a class whose instance is not ready.
     ///
     /// Everything that is asked in one round is asked about that one graph,
     /// before any answer is applied. Instances are asked first; signatures
@@ -286,9 +302,10 @@ where
     /// quotient, if it has one, and what has come into it since.
     fn nodes(&mut self, id: ClassId) -> impl Iterator<Item = Held<'g, M>> + use<'g, Self, M>;
 
-    /// The instances that are not ready and are asked again when the class
+    /// The instances that are not ready and come up again when the class
     /// of `id` changes, as far as each has been made: those that read it
-    /// when they were last asked, and those of the class itself. They are
-    /// what is still asked of the class.
+    /// when they were last asked, as those of the class itself did, and
+    /// those of the class that wait for a signature below it. They are what
+    /// is still asked of the class.
     fn waiting(&mut self, id: ClassId) -> impl Iterator<Item = &'g M::Instance> + use<'g, Self, M>;
 }
