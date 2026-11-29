@@ -29,6 +29,15 @@ use crate::graph::ClassId;
 /// names in it stand for in the context, and on nothing else: not on the
 /// order anything is gone through in, and not on which id names a class.
 /// What an answer says is never taken back by a later one.
+///
+/// # What ends solving
+///
+/// The solver asks again only after something has changed, and every change
+/// but two happens a number of times that the graph bounds. The two are the
+/// type system's: an instance asks for ids, and says where clauses. So
+/// solving ends where each instance, over all the times it is asked, asks
+/// for finitely many ids and says finitely many where clauses. Nothing
+/// checks that.
 pub trait TypeModel
 where
     Self: Sized,
@@ -93,8 +102,9 @@ where
     /// them has its signature. `holes` are the ids that were added for it,
     /// in the order it asked for them.
     ///
-    /// It is asked again whenever a class it read has changed, and once
-    /// more in [`Stage::Fixpoint`], until it is ready.
+    /// It is asked again whenever its class, or a class it read when it
+    /// was last asked, has changed, and once more in [`Stage::Fixpoint`],
+    /// until it is ready.
     fn instantiate<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
@@ -110,10 +120,10 @@ where
 
     /// Brings the signature of a class further.
     ///
-    /// It is asked once the class is instantiated; again whenever a class
-    /// it read has changed; and in [`Stage::Fixpoint`], when whatever is
-    /// still being instantiated will not be ready for anything that is
-    /// known.
+    /// It is asked once the class is instantiated; again whenever the
+    /// class, or a class it read when it was last asked, has changed; and
+    /// in [`Stage::Fixpoint`], when whatever is still being instantiated
+    /// will not be ready for anything that is known.
     fn generalize<'g, R>(
         so_far: Self::Signature,
         read: &mut R,
@@ -240,9 +250,10 @@ where
 /// A graph, to be read for one answer.
 ///
 /// Whatever is read is recorded, and what was read is what the answer
-/// depends on: the function is asked again when one of those classes has
-/// changed. Nothing here changes the graph, and there is no other way to
-/// it, so that holds for whatever implements this.
+/// depends on, with the class that is asked about: the function is asked
+/// again when one of those classes has changed. What it read for an answer
+/// before that one is forgotten. Nothing here changes the graph, and there
+/// is no other way to it, so that holds for whatever implements this.
 pub trait Read<'g, M>
 where
     M: TypeModel + 'g,
@@ -262,7 +273,9 @@ where
     /// quotient, if it has one, and what has come into it since.
     fn nodes(&mut self, id: ClassId) -> impl Iterator<Item = Held<'g, M>> + use<'g, Self, M>;
 
-    /// The instances that are not ready and have read the class of `id`,
-    /// as far as each has been made: what is still asked of the class.
+    /// The instances that are not ready and are asked again when the class
+    /// of `id` changes, as far as each has been made: those that read it
+    /// when they were last asked, and those of the class itself. They are
+    /// what is still asked of the class.
     fn waiting(&mut self, id: ClassId) -> impl Iterator<Item = &'g M::Instance> + use<'g, Self, M>;
 }

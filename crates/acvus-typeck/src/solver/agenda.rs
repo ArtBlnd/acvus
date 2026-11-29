@@ -26,11 +26,18 @@ use crate::graph::{ClassId, Merged};
 /// It is put on the queue from wherever it is, and in another place only
 /// from none. So it is never in two.
 ///
-/// **The readers** of a class are the requests that read it and were not
-/// ready. They are taken when the class changes, to be put on the queue.
+/// **The readers** of a class are the requests that are asked again when
+/// it changes: those that read it when they were last asked and were not
+/// ready, and the instances of it that wait for a signature. They are taken
+/// when the class changes, to be put on the queue; and a request is a
+/// reader of no class from when it is taken to be asked, so the readers of
+/// a class are all pending, and none of them is one for what it read
+/// before it was last asked.
 ///
-/// Whether a class or a request is on its queue is kept beside the queue,
-/// and is written where the queue is.
+/// Two things are kept beside what they are found from, and are written
+/// where that is: whether a class or a request is on its queue, beside the
+/// queue; and the classes a request is a reader of, beside the readers of
+/// each class, so that they are found when it is taken.
 #[derive(Default)]
 pub(super) struct Agenda {
     /// Ids of the classes that are to be decided. An id that was merged
@@ -43,6 +50,10 @@ pub(super) struct Agenda {
     to_ask: VecDeque<RequestId>,
     /// For each request, whether it is on `to_ask`.
     is_to_be_asked: Vec<bool>,
+    /// For each request, ids of the classes it was made a reader of since
+    /// it was last taken to be asked: each of its classes is among them,
+    /// by an id that was its name then.
+    reader_of: Vec<Vec<ClassId>>,
     resting_instances: HashSet<RequestId>,
     resting_signatures: HashSet<RequestId>,
     waiting_for_signature: HashSet<RequestId>,
@@ -156,10 +167,26 @@ impl Agenda {
 
     // Readers.
 
-    /// `request` read `class`, a name, and is to be asked again when it
-    /// changes.
+    /// `request`, which is pending, is to be asked again when `class`, a
+    /// name, changes: it is a reader of it.
     pub(super) fn read(&mut self, request: RequestId, class: ClassId) {
-        self.classes.of_mut(class).readers.insert(request);
+        if self.classes.of_mut(class).readers.insert(request) {
+            self.reader_of[request.index()].push(class);
+        }
+    }
+
+    /// `request` is taken to be asked: it is a reader of no class. `find`
+    /// says the name of the class an id is in.
+    ///
+    /// It costs the classes it was made a reader of since it was last
+    /// taken.
+    pub(super) fn forget_reads<F>(&mut self, request: RequestId, mut find: F)
+    where
+        F: FnMut(ClassId) -> ClassId,
+    {
+        for id in mem::take(&mut self.reader_of[request.index()]) {
+            self.classes.of_mut(find(id)).readers.remove(&request);
+        }
     }
 
     /// The requests that read `class`, a name: each once.
@@ -180,6 +207,7 @@ impl Agenda {
     pub(super) fn begin(&mut self, request: RequestId) {
         debug_assert_eq!(request.index(), self.is_to_be_asked.len(), "in turn");
         self.is_to_be_asked.push(true);
+        self.reader_of.push(Vec::new());
         self.to_ask.push_back(request);
     }
 
@@ -220,10 +248,13 @@ impl Agenda {
         }
     }
 
-    /// `request`, an instance that is in no place, waits for a signature.
-    pub(super) fn wait_for_signature(&mut self, request: RequestId) {
+    /// `request`, an instance of `class`, a name, that is in no place,
+    /// waits for a signature. It is a reader of its class: what is below a
+    /// class changes when the class does.
+    pub(super) fn wait_for_signature(&mut self, request: RequestId, class: ClassId) {
         debug_assert!(self.is_in_no_place(request), "{request:?} is in a place");
         self.waiting_for_signature.insert(request);
+        self.read(request, class);
     }
 
     /// The instances that wait for a signature: each once.
@@ -246,14 +277,25 @@ impl Agenda {
     /// - a request that rests or waits is not on the queue, and does not do
     ///   the other;
     /// - a class said to be on its queue has an id on it;
-    /// - what is kept aside of classes is kept by their names.
+    /// - what is kept aside of classes is kept by their names;
+    /// - a class that a request is a reader of is among those kept for the
+    ///   request.
     ///
     /// `names` are the names of the classes, and `find` says the name of
     /// the class an id is in.
-    pub(super) fn is_coherent<F>(&self, names: &[ClassId], find: F) -> bool
+    pub(super) fn is_coherent<F>(&self, names: &[ClassId], mut find: F) -> bool
     where
         F: FnMut(ClassId) -> ClassId,
     {
+        let is_kept_for = |request: &RequestId, class: ClassId, find: &mut F| {
+            let kept = self.reader_of[request.index()].iter();
+            kept.copied().any(|id| find(id) == class)
+        };
+        let are_readers_kept = names.iter().all(|class| {
+            let mut readers = self.readers(*class).iter();
+            readers.all(|request| is_kept_for(request, *class, &mut find))
+        });
+
         let asked: HashSet<RequestId> = self.to_ask.iter().copied().collect();
         let said = self.is_to_be_asked.iter().filter(|is| **is).count();
         let is_queue_as_said = asked.len() == self.to_ask.len()
@@ -282,7 +324,7 @@ impl Agenda {
         let are_classes_as_said =
             names.iter().all(is_on_queue) && aside.into_iter().all(|id| self.is_class(*id));
 
-        is_queue_as_said && is_in_one_place && are_classes_as_said
+        is_queue_as_said && is_in_one_place && are_classes_as_said && are_readers_kept
     }
 }
 
@@ -322,7 +364,7 @@ mod tests {
         assert_eq!(asked(&mut agenda), [a, b, c]);
 
         agenda.rest(a, Kind::Instance);
-        agenda.wait_for_signature(b);
+        agenda.wait_for_signature(b, classes[0]);
         for request in [b, a, a, c, b] {
             agenda.ask(request);
         }
@@ -341,7 +383,7 @@ mod tests {
 
         agenda.rest(a, Kind::Instance);
         agenda.rest(b, Kind::Signature);
-        agenda.wait_for_signature(c);
+        agenda.wait_for_signature(c, classes[0]);
 
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
         assert_eq!(agenda.take_resting(Kind::Signature), HashSet::from([b]));
@@ -388,6 +430,30 @@ mod tests {
             assert_eq!(agenda.take_valueless(), HashSet::from([into]));
             assert_eq!(agenda.take_rebounded(), HashSet::from([into]));
         }
+    }
+
+    /// `x` reads `a` and `b`, and `y` reads `b`. `x` is taken to be asked,
+    /// and `b` is merged into another class before `y` is.
+    #[test]
+    fn a_request_that_is_taken_to_be_asked_is_a_reader_of_no_class() {
+        let (mut graph, mut agenda, [a, b, c], [x, y]) = agenda::<3, 2>();
+        for (request, class) in [(x, a), (x, b), (x, b), (y, b)] {
+            agenda.read(request, class);
+        }
+        assert!(agenda.is_coherent(&[a, b, c], |id| graph.find(id)));
+
+        agenda.forget_reads(x, |id| graph.find(id));
+
+        assert!(agenda.readers(a).is_empty());
+        assert_eq!(*agenda.readers(b), HashSet::from([y]));
+
+        let (merged, ()) = graph.union(c, b, |_, _| ()).expect("two classes");
+        agenda.merge(merged);
+        agenda.read(y, c);
+        agenda.forget_reads(y, |id| graph.find(id));
+
+        assert!(agenda.readers(c).is_empty());
+        assert!(agenda.is_coherent(&[a, c], |id| graph.find(id)));
     }
 
     #[test]

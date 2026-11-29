@@ -4,17 +4,16 @@
 //! # What a solver keeps
 //!
 //! The graph, what each id was made as, and four things of the classes,
-//! each in a type of its own. Each of the four keeps, beside what it says,
-//! something that could be found by going through it or through the graph,
-//! so that nothing is gone through. It keeps the two together, and nothing
-//! outside it writes either: see each for what holds of it.
+//! each in a type of its own. What a type keeps so that nothing is gone
+//! through, it keeps beside what that is found from, and nothing outside it
+//! writes either: see each for what holds of it.
 //!
 //! | | what it says | what it keeps so as to go through nothing |
 //! |---|---|---|
 //! | `Members` | the ids `decide` is still to be given of a class, and its quotient | how many ids, and how many of them values |
-//! | `Requests` | the instances and the signatures that are asked for | those of each class, and how many of them are still being made |
-//! | `Signed` | whether a class has a signature | how many classes below a class have none |
-//! | `Agenda` | what is done again, and when | whether a class or a request is on its queue |
+//! | `Requests` | the instances and the signatures that are asked for, and the signatures that are made | the requests of each class that are still being made |
+//! | `UnsignedBelow` | nothing of its own | how many classes below a class have no signature, from the bounds of the graph and the signatures of the requests |
+//! | `Agenda` | what is done again, and when; which requests read which class | whether a class or a request is on its queue; the classes a request is a reader of |
 //!
 //! # What happens to it
 //!
@@ -23,13 +22,13 @@
 //! not change it names as `_`: so this table is read off them, and something
 //! more cannot be kept of each class without saying what each does to it.
 //!
-//! | | graph, nodes | members | requests | signed | agenda |
+//! | | graph, nodes | members | requests | unsigned below | agenda |
 //! |---|---|---|---|---|---|
 //! | `add`: an id is added | the id | a class of that id | a class with none | a class with none | a class |
-//! | `union`: two classes are made one | one class, with the bounds of both | the ids of both | the requests of both | a signature if either had one; the counts above the two, and of the one class | what was kept of either |
+//! | `union`: two classes are made one | one class, with the bounds of both | the ids of both | what both had | the counts above the two, and of the one class | what was kept of either |
 //! | `flow`: a class is put below another | the bound | | | one more below the upper | |
 //! | `take`, `take_alone`: a quotient is taken | the id that is the quotient | that id alone | | | |
-//! | `sign`: a signature is made | | | the request is made | a signature; the counts above | |
+//! | `sign`: a signature is made | | | the request is made, and its class has the signature | the counts above, if it is the first | |
 //!
 //! # What follows
 //!
@@ -61,12 +60,12 @@ mod fixpoint;
 mod members;
 mod per_class;
 mod requests;
-mod signed;
+mod unsigned_below;
 
 use agenda::Agenda;
 use members::Members;
 use requests::{Kind, RequestId, Requests};
-use signed::Signed;
+use unsigned_below::UnsignedBelow;
 
 use crate::graph::{ClassId, Graph, Merged};
 use crate::model::{Node, Same, Stage, TypeModel};
@@ -104,9 +103,9 @@ use crate::model::{Node, Same, Stage, TypeModel};
 ///
 /// Classes that are to be decided and requests that are to be asked are on
 /// an agenda, and classes are taken first: a request is asked about
-/// quotients that are taken. A request that is not ready records the
-/// classes it read, and is put on the agenda again when one of them is made
-/// one with another or has its quotient taken.
+/// quotients that are taken. A request that is not ready is put on the
+/// agenda again when a class it read when it was last asked, or its own
+/// class, is made one with another or has its quotient taken.
 ///
 /// When the agenda is empty, classes that are being instantiated and are
 /// below one another are made one class: being below is an order. When
@@ -116,16 +115,31 @@ use crate::model::{Node, Same, Stage, TypeModel};
 ///
 /// # What it costs
 ///
-/// Making two classes one costs the bounds the lighter is an end of, and the
-/// requests that read either. An id is given to `decide` once. A request is
-/// asked once for each time a class it read changed, and whether everything
-/// below a class has its signature is a count.
+/// - Making two classes one costs the bounds the lighter is an end of, the
+///   less that the two have of requests, and the readers of both. A request
+///   is a reader of a class once for each time it is asked and reads it,
+///   and is one no more once the class has changed.
+/// - An id is given to `decide` once.
+/// - Whether everything below a class has its signature is a count.
+/// - A signature is handed to each instance of a class above its class, and
+///   is found without going through anything else.
+/// - Having a class instantiate costs the instances of it that are still
+///   being made. A request that is made is gone through for nothing.
+/// - Looking for classes that are below one another goes through the
+///   classes being instantiated that are below a class given a bound or
+///   merged since the last look, once for each look.
 ///
-/// Every change is one of: two classes are made one, which happens fewer
-/// times than there are ids; a quotient is taken, which a class has done to
-/// it at most once for each value that comes into it; a signature is made,
-/// once for each class it is asked of. A request is asked only after one of
-/// these, so solving ends if each request asks for finitely many ids.
+/// # What ends it
+///
+/// A request is asked again only after a change: two classes are made one,
+/// a quotient is taken, a signature is made, or ids are added for it. Two
+/// classes are made one fewer times than there are ids. A class is decided
+/// at most once for each id that is added, each time two classes are made
+/// one, and each where clause. A signature is made once for each request
+/// for one, and a request is begun only by [`Solver::flow`] or by one of
+/// those changes. So solving ends where each instance, over all the times
+/// it is asked, asks for finitely many ids and says finitely many where
+/// clauses: see [`TypeModel`].
 pub struct Solver<M>
 where
     M: TypeModel,
@@ -135,7 +149,7 @@ where
     nodes: Vec<Node<M>>,
     members: Members,
     requests: Requests<M::Instance, M::Signature>,
-    signed: Signed,
+    unsigned_below: UnsignedBelow,
     agenda: Agenda,
 }
 
@@ -149,7 +163,7 @@ where
             nodes: Vec::new(),
             members: Members::default(),
             requests: Requests::default(),
-            signed: Signed::default(),
+            unsigned_below: UnsignedBelow::default(),
             agenda: Agenda::default(),
         }
     }
@@ -241,14 +255,14 @@ where
             nodes,
             members,
             requests,
-            signed,
+            unsigned_below,
             agenda,
         } = self;
         let id = graph.add();
         members.add(id, matches!(node, Node::Value(_)));
         nodes.push(node);
         requests.add(id);
-        signed.add(id);
+        unsigned_below.add(id);
         agenda.add(id);
 
         self.redecide(id);
@@ -259,20 +273,23 @@ where
     /// were two.
     ///
     /// It costs what the lighter of the two is an end of, as
-    /// [`Graph::union`] does, and the readers and the requests of both.
-    /// Where one of the two has a signature that classes above the other
-    /// have not been given, it costs those classes too: each is to
-    /// instantiate it, as when a signature is made.
+    /// [`Graph::union`] does; the less that the two have of requests; and
+    /// the readers of both, each of which is one for an answer that read
+    /// the class. Where one of the two has a signature that classes above
+    /// the other have not been given, it costs those classes too: each is
+    /// to instantiate it, as when a signature is made.
     fn union(&mut self, a: ClassId, b: ClassId) -> bool {
         let Self {
             graph,
             nodes: _,
             members,
             requests,
-            signed,
+            unsigned_below,
             agenda,
         } = self;
-        let merged = graph.union(a, b, |graph, merged| signed.merge(graph, merged));
+        let merged = graph.union(a, b, |graph, merged| {
+            unsigned_below.merge(graph, merged, |class| requests.has_signature(class))
+        });
         let Some((merged, signed_for)) = merged else {
             return false;
         };
@@ -285,20 +302,14 @@ where
         if self.requests.is_instantiating(into) {
             self.agenda.rebound(into);
         }
+        // Every request of the two that waits is among them: its own class
+        // is one it read.
         for request in readers {
             self.wake(request);
         }
         for upper in signed_for {
             self.instantiate(upper);
         }
-        // A signature is made of a class that is instantiated.
-        let is_instantiating = self.requests.is_instantiating(into);
-        let next = if is_instantiating {
-            Kind::Instance
-        } else {
-            Kind::Signature
-        };
-        self.wake_requests_of(into, next);
         true
     }
 
@@ -309,18 +320,21 @@ where
             graph,
             nodes: _,
             members: _,
-            requests: _,
-            signed,
+            requests,
+            unsigned_below,
             agenda: _,
         } = self;
         let (lower, upper) = (graph.find(lower), graph.find(upper));
         if !graph.put_below(lower, upper) {
             return;
         }
-        signed.put_below(lower, upper);
+        let is_signed = requests.has_signature(lower);
+        if !is_signed {
+            unsigned_below.put_below(upper);
+        }
 
         self.agenda.rebound(upper);
-        if !self.signed.is_signed(lower) && !self.requests.is_generalizing(lower) {
+        if !is_signed && !self.requests.is_generalizing(lower) {
             self.begin(lower, Kind::Signature);
         }
         self.instantiate(upper);
@@ -337,7 +351,7 @@ where
             nodes,
             members,
             requests: _,
-            signed: _,
+            unsigned_below: _,
             agenda: _,
         } = self;
         let id = graph.add();
@@ -367,7 +381,7 @@ where
             nodes: _,
             members,
             requests: _,
-            signed: _,
+            unsigned_below: _,
             agenda: _,
         } = self;
         if !members.take_alone(class) {
@@ -385,12 +399,15 @@ where
             nodes: _,
             members: _,
             requests,
-            signed,
+            unsigned_below,
             agenda: _,
         } = self;
         let class = graph.find(requests.class(request));
+        let is_first = !requests.has_signature(class);
         requests.signature_made(request, class, signature);
-        signed.sign(graph, class);
+        if is_first {
+            unsigned_below.signed(graph, class);
+        }
 
         // Each class above is to instantiate it. They are kept aside while
         // requests are begun and put on the agenda.
@@ -421,15 +438,18 @@ where
         }
     }
 
-    /// Puts `request` on the agenda, if it is pending.
+    /// Puts `request`, which is pending, on the agenda.
     fn wake(&mut self, request: RequestId) {
-        if self.requests.pending(request).is_some() {
-            self.agenda.ask(request);
-        }
+        debug_assert!(
+            self.requests.pending(request).is_some(),
+            "{request:?} is asked again, and is not pending"
+        );
+        self.agenda.ask(request);
     }
 
     /// Puts the requests of `class`, a name, that are pending and for
-    /// `kind` on the agenda, and says whether there is one.
+    /// `kind` on the agenda, and says whether there is one. It costs the
+    /// requests of the class for `kind` that are still being made.
     fn wake_requests_of(&mut self, class: ClassId, kind: Kind) -> bool {
         let Self {
             requests, agenda, ..
@@ -447,12 +467,10 @@ where
     /// begun.
     ///
     /// An instance that has answered is not asked again, and while what it
-    /// answered is being applied its class is still being instantiated: so
-    /// what comes below the class by then is for an instance that begins.
+    /// answered is being applied it is not pending: so what comes below the
+    /// class by then is for an instance that begins.
     fn instantiate(&mut self, class: ClassId) {
-        let is_asked =
-            self.requests.is_instantiating(class) && self.wake_requests_of(class, Kind::Instance);
-        if !is_asked {
+        if !self.wake_requests_of(class, Kind::Instance) {
             self.begin(class, Kind::Instance);
         }
     }
@@ -464,16 +482,17 @@ where
         self.agenda.begin(request);
     }
 
-    /// Whether what is kept beside what it is counted from is what is
-    /// counted, in each of what a solver keeps, and whether each of them
-    /// keeps something of exactly the ids that name a class.
+    /// Whether what is kept beside what it is found from is what is found,
+    /// in each of what a solver keeps; whether each of them keeps something
+    /// of exactly the ids that name a class; and whether every reader of a
+    /// class is pending.
     fn is_coherent(&mut self) -> bool {
         let Self {
             graph,
             nodes,
             members,
             requests,
-            signed,
+            unsigned_below,
             agenda,
         } = self;
         let mut names = Vec::new();
@@ -482,7 +501,7 @@ where
             let kept = [
                 members.is_class(id),
                 requests.is_class(id),
-                signed.is_class(id),
+                unsigned_below.is_class(id),
                 agenda.is_class(id),
             ];
             if kept != [is_name; 4] {
@@ -493,9 +512,12 @@ where
             }
         }
         let is_value = |id: ClassId| matches!(nodes[id.index()], Node::Value(_));
-        let has_signature = |class: ClassId| requests.signatures(class).next().is_some();
+        let is_signed = |class: ClassId| requests.has_signature(class);
+        let is_pending = |request: &RequestId| requests.pending(*request).is_some();
+        let mut readers = names.iter().flat_map(|class| agenda.readers(*class));
         members.is_coherent(is_value)
-            && signed.is_coherent(graph, &names, has_signature)
+            && unsigned_below.is_coherent(graph, &names, is_signed)
+            && readers.all(is_pending)
             && requests.is_coherent(&names, |id| graph.find(id))
             && agenda.is_coherent(&names, |id| graph.find(id))
     }

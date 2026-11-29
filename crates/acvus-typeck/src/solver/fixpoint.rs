@@ -17,6 +17,10 @@ where
     /// below is an order, so such classes are one type whatever the type
     /// system is; and each waits for the signature of another, so they are
     /// what is left when nothing more can be inferred.
+    ///
+    /// It goes once through the classes that are being instantiated and are
+    /// below a class that was given a bound or merged since this last
+    /// looked, and through the bounds of each.
     pub(super) fn merge_cycles(&mut self) -> bool {
         let Self {
             graph,
@@ -45,16 +49,20 @@ where
     /// One that rests was asked, so every class below its class had its
     /// signature then; and it is put on the agenda, which is to rest no
     /// more, whenever a class comes below its class.
+    ///
+    /// Each that is not ready waits from when it is asked, which is before
+    /// anything is applied: so it is asked again for what another answered
+    /// in this round, too.
     pub(super) fn ask_instances_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let mut answers = Vec::new();
         for request in self.agenda.take_resting(Kind::Instance) {
-            let (answer, reads) = self.ask_instance(request, Stage::Fixpoint, context);
-            answers.push((request, answer, reads));
+            let answer = self.ask_instance(request, Stage::Fixpoint, context);
+            answers.push((request, answer));
         }
         let mut changed = false;
-        for (request, answer, reads) in answers {
+        for (request, answer) in answers {
             changed |= answer.says_something();
-            self.apply_instance(request, answer, reads, Stage::Fixpoint, context);
+            self.apply_instance(request, answer, context);
         }
         changed
     }
@@ -75,11 +83,8 @@ where
     pub(super) fn ask_signatures_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let mut ready = Vec::new();
         for request in self.agenda.take_resting(Kind::Signature) {
-            let (signature, reads) = self.ask_signature(request, Stage::Fixpoint, context);
-            match signature {
-                Some(signature) => ready.push((request, signature, reads)),
-                None => self.wait(request, Kind::Signature, reads, Stage::Fixpoint),
-            }
+            let asked = self.ask_signature(request, Stage::Fixpoint, context);
+            ready.extend(asked.map(|(signature, reads)| (request, signature, reads)));
         }
         if ready.is_empty() {
             return false;

@@ -321,3 +321,215 @@ fn a_class_is_instantiated_again_when_what_its_instance_said_puts_a_signature_be
     let given: Vec<usize> = of_upper.map(|(_, signatures)| *signatures).collect();
     assert_eq!(given, [1, 2]);
 }
+
+/// The sum of the values among `nodes` and of `where_clause`, as a quotient
+/// with no parts, if there is any.
+fn sum<'g, M, N>(nodes: N, where_clause: Option<u32>) -> Option<Decided<u32>>
+where
+    M: TypeModel<Quotient = u32> + 'g,
+    N: Iterator<Item = Held<'g, M>>,
+{
+    let values = nodes.filter_map(|held| match held.node {
+        Node::Value(value) => Some(*value),
+        Node::Domain(_) => None,
+    });
+    let quotient = values
+        .chain(where_clause)
+        .reduce(|sum, value| sum + value)?;
+    let parts = Vec::new();
+    Some(Decided { quotient, parts })
+}
+
+/// The quotient of the class that is asked about, as its signature, once it
+/// has one.
+fn quotient_as_signature<'g, M, R>(read: &mut R) -> Step<u32>
+where
+    M: TypeModel<Quotient = u32> + 'g,
+    R: Read<'g, M>,
+{
+    match read.quotient(read.class()) {
+        Some((quotient, _)) => Step::Ready(*quotient),
+        None => Step::Pending(0),
+    }
+}
+
+/// A type system in which an instance is never ready, and reads some
+/// classes the first time it is asked and none after that.
+struct Reading;
+
+#[derive(Default)]
+struct Reads {
+    /// What an instance reads the first time it is asked.
+    at_first: Vec<ClassId>,
+    /// How many times `instantiate` was asked.
+    asked: usize,
+}
+
+impl TypeModel for Reading {
+    type Domain = ();
+    type Quotient = u32;
+    type Signature = u32;
+    /// How many times it was asked.
+    type Instance = usize;
+    type WhereClause = u32;
+    type Context = Reads;
+
+    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Reads) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, Reading>>,
+    {
+        sum(nodes, said)
+    }
+
+    fn instantiate<'g, S, R>(
+        asked: usize,
+        _: S,
+        _: &[ClassId],
+        read: &mut R,
+        _: Stage,
+        reads: &mut Reads,
+    ) -> Instantiated<Reading>
+    where
+        S: Iterator<Item = (ClassId, &'g u32)>,
+        R: Read<'g, Reading>,
+    {
+        reads.asked += 1;
+        if asked == 0 {
+            for class in &reads.at_first {
+                read.find(*class);
+            }
+        }
+        Instantiated::Pending {
+            so_far: asked + 1,
+            holes: Vec::new(),
+            where_clauses: Vec::new(),
+        }
+    }
+
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Reads) -> Step<u32>
+    where
+        R: Read<'g, Reading>,
+    {
+        quotient_as_signature(read)
+    }
+}
+
+/// An instance read `x` the first time it was asked, and not when it was
+/// asked again. `x` then changes: nothing it last answered from has, and it
+/// is not asked. Its own class then changes, and it is.
+#[test]
+fn a_request_is_asked_again_for_what_it_read_when_it_was_last_asked_and_for_its_class() {
+    let (mut solver, mut reads) = (Solver::<Reading>::default(), Reads::default());
+    let lower = solver.value(1, Vec::new());
+    let [upper, x] = [(); 2].map(|()| solver.domain(()));
+    solver.flow(lower, upper);
+    reads.at_first = vec![x];
+    solver.solve(&mut reads);
+    assert_eq!(reads.asked, 2, "while inferring, and at the fixpoint");
+
+    let other = solver.domain(());
+    solver.same(x, other);
+    solver.solve(&mut reads);
+    assert_eq!(reads.asked, 2);
+
+    let other = solver.domain(());
+    solver.same(upper, other);
+    solver.solve(&mut reads);
+    assert_eq!(reads.asked, 4, "while inferring, and at the fixpoint");
+}
+
+/// A type system in which an instance, at the fixpoint and only there,
+/// reads one class and says another is `1` while the one it reads has no
+/// quotient.
+struct Crossing;
+
+#[derive(Default)]
+struct Crossed {
+    /// For each instance, by an id of its class: the class it reads, and
+    /// the class it says is `1`.
+    of: Vec<(ClassId, ClassId, ClassId)>,
+    /// The class of each instance that was ready.
+    ready: Vec<ClassId>,
+}
+
+impl TypeModel for Crossing {
+    type Domain = ();
+    type Quotient = u32;
+    type Signature = u32;
+    type Instance = ();
+    type WhereClause = u32;
+    type Context = Crossed;
+
+    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Crossed) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, Crossing>>,
+    {
+        sum(nodes, said)
+    }
+
+    fn instantiate<'g, S, R>(
+        (): (),
+        _: S,
+        _: &[ClassId],
+        read: &mut R,
+        stage: Stage,
+        crossed: &mut Crossed,
+    ) -> Instantiated<Crossing>
+    where
+        S: Iterator<Item = (ClassId, &'g u32)>,
+        R: Read<'g, Crossing>,
+    {
+        let mut where_clauses = Vec::new();
+        if stage == Stage::Fixpoint {
+            let me = read.class();
+            let mine = crossed.of.iter().find(|(of, ..)| read.find(*of) == me);
+            let (_, reads, says_of) = *mine.expect("every instance is one of these");
+            if read.quotient(reads).is_some() {
+                crossed.ready.push(me);
+                return Instantiated::Ready { where_clauses };
+            }
+            where_clauses.push((says_of.into(), 1));
+        }
+        Instantiated::Pending {
+            so_far: (),
+            holes: Vec::new(),
+            where_clauses,
+        }
+    }
+
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Crossed) -> Step<u32>
+    where
+        R: Read<'g, Crossing>,
+    {
+        quotient_as_signature(read)
+    }
+}
+
+/// Two instances are asked at the fixpoint, about the one graph. Each reads
+/// the class the other says something of. Whichever answer is applied
+/// first, the other instance read what it changes, and is asked again: so
+/// both come to be ready.
+#[test]
+fn an_instance_is_asked_again_for_what_another_said_in_the_same_round_at_the_fixpoint() {
+    let (mut solver, mut crossed) = (Solver::<Crossing>::default(), Crossed::default());
+    let lower = solver.value(1, Vec::new());
+    let [first, second, a, b] = [(); 4].map(|()| solver.domain(()));
+    solver.flow(lower, first);
+    solver.flow(lower, second);
+    crossed.of = vec![(first, b, a), (second, a, b)];
+
+    solver.solve(&mut crossed);
+
+    let is_ready = |class: ClassId| crossed.ready.contains(&class);
+    assert_eq!(crossed.ready.len(), 2);
+    assert!(is_ready(solver.find(first)) && is_ready(solver.find(second)));
+    assert_eq!(quotient_of(&mut solver, a), Some(1));
+    assert_eq!(quotient_of(&mut solver, b), Some(1));
+}
+
+fn quotient_of<M>(solver: &mut Solver<M>, id: ClassId) -> Option<u32>
+where
+    M: TypeModel<Quotient = u32>,
+{
+    solver.quotient(id).map(|(quotient, _)| *quotient)
+}
