@@ -13,7 +13,6 @@ members = [
     "crates/acvus-lsp",
     "crates/acvus-extern",
     "crates/acvus-typeck",
-    "crates/acvus-typeck-old",
     "tests/acvus-wasm-probe",
 ]
 

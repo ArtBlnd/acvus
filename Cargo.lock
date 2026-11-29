@@ -183,13 +183,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "acvus-typeck-old"
-version = "0.1.0"
-dependencies = [
- "acvus-utils",
-]
-
-[[package]]
 name = "acvus-utils"
 version = "0.1.0"
 dependencies = [

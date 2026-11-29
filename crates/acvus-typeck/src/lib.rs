@@ -6,9 +6,6 @@
 //!
 //! [`type_model`] holds the types of Acvus, which the type system that is
 //! put on the solver is made of.
-//!
-//! The checker that was written before this one is `acvus-typeck-old`, which
-//! is kept to be read and run beside this one.
 
 mod graph;
 mod model;
