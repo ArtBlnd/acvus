@@ -178,6 +178,7 @@ dependencies = [
 name = "acvus-typeck"
 version = "0.1.0"
 dependencies = [
+ "acvus-utils",
  "ena",
 ]
 
