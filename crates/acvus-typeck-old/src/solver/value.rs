@@ -1,6 +1,6 @@
 //! The type system, as the solver sees it.
 
-use super::{ClassId, KnownId, View};
+use super::{ClassId, View};
 
 /// A type system, as the solver sees it: what a decided class holds, the
 /// tables it names entries of, and one function that decides a class.
@@ -9,7 +9,7 @@ use super::{ClassId, KnownId, View};
 /// given when it is made, and holds until it is decided. The solver keeps it
 /// and never looks at it: what it and the bounds of the class amount to is
 /// for [`Value::decide`] to say each time it is asked. A class that solving
-/// adds, as a part [`Parts::Covariant`] names, is given nothing.
+/// adds, as a [`Part`] that is only above others, is given nothing.
 pub trait Value
 where
     Self: Sized,
@@ -20,7 +20,10 @@ where
     ///
     /// The failure is an element of this type and is not the bottom type;
     /// [`Value::decide`] says why.
-    type Decided;
+    ///
+    /// Two values are compared to tell whether two known types are one
+    /// type: they are, when their values are equal and their parts are.
+    type Decided: PartialEq;
 
     /// What values name entries of: the declaration a named type stands
     /// for, a set of fields, the causes of a failure. A value holds the name
@@ -57,9 +60,9 @@ where
     /// decided, under which every bound of every class holds.
     ///
     /// In [`Stage::Infer`] an answer says only what holds in every solution.
-    /// [`Outcome::Decided`] and [`Outcome::DecidedAs`] say the class has
-    /// that value in all of them, and [`Outcome::Transfer`] says each pair
-    /// of classes is one type in all of them. Such an answer discards no
+    /// [`Outcome::Decided`] says the class has that value in all of them,
+    /// and [`Outcome::Transfer`] says each pair of classes is one type in
+    /// all of them. Such an answer discards no
     /// solution, so the answers of different classes can be applied in any
     /// order with the same result.
     /// Bounds that have no solution are answered with `Decided` of a
@@ -149,78 +152,52 @@ pub enum Outcome<V>
 where
     V: Value,
 {
-    /// The class's type, as a known type the graph does not have yet: its
-    /// value, and its parts in the order the type has them.
-    Decided { value: V::Decided, parts: Parts },
-    /// The class's type is this known type, which the graph has: one that
-    /// was read while deciding, out of a class that holds it. The class
-    /// then holds the same known type, and none is made.
-    DecidedAs(KnownId),
+    /// The class's type: its value, and what each of its parts is, in the
+    /// order the type has them.
+    ///
+    /// Where the class holds or is above a known type of this value whose
+    /// parts are the parts these come out as, the class holds that known
+    /// type, and none is made.
+    Decided { value: V::Decided, parts: Vec<Part> },
     /// The class has no value yet, and each pair of classes is one type:
     /// the parts of a type and of a type below it that are the same type,
     /// or the parts that a conversion from a type below the class to the
     /// type the class holds leaves as they are. The two types a conversion
     /// goes between stay two classes.
     ///
-    /// Being one type is an equivalence: classes that the pairs join by way
-    /// of other classes are one type too, and which two of them a pair
-    /// names says nothing. Of the classes so joined, those still to be
-    /// decided are made one class. A class that has its type is not
-    /// changed: the class they are made comes to hold its type. Classes
-    /// that all have their types are not to be joined. Whether they are one
-    /// type is for the type system to look into, and the solver panics on
-    /// them.
+    /// Two classes that are still to be decided are made one class. A class
+    /// that has its type is not changed: a class still to be decided that
+    /// is paired with it comes to hold its type. Two classes that have
+    /// their types are not to be paired: whether they are one type is for
+    /// [`View::still_to_make_one`] to look into, and the solver panics on
+    /// such a pair.
     Transfer(Vec<(ClassId, ClassId)>),
     /// Nothing can be said of the class from what is known now.
     Unknown,
 }
 
-/// The parts of the type a class is decided to, by how they stand to the
-/// classes they are said with. Every part of one type stands the same way.
-pub enum Parts {
-    /// Each part is this class.
-    Invariant(Vec<ClassId>),
-    /// Each part is above the classes named for it.
-    ///
-    /// A class that holds a known type has its parts already: the classes
-    /// named for a part are put below it, and the part is asked about only
-    /// after that. A part that has its type is given no bound: what the
-    /// class has there is then a class of its own, which holds that type and
-    /// is above the classes named. This is said of such a class only once
-    /// the known types it holds are one type, part for part. The rest is
-    /// about a class that holds none, whose parts are bounded by nothing
-    /// else.
-    ///
-    /// A type that is above several types has, where its part only has to
-    /// be above theirs, a part that none of them has: their parts stay what
-    /// they are. That part is a class of its own, and the graph cannot have
-    /// it before the types below are known. The solver adds it when the
-    /// answer is applied: a class still to be decided, with the classes
-    /// named for it below it, that was given nothing. Nothing else can be
-    /// said of it here, and no class the graph has is changed by it.
-    ///
-    /// There is one such class for each set of classes. A class named here
-    /// that is itself such a class stands for the classes it is above: being
-    /// above a class that is exactly above `a` and `b` is being above `a`
-    /// and `b`, so the class above `{above {a, b}, c}` is the class above
-    /// `{a, b, c}`. Every class that is added is therefore the class above a
-    /// set of classes that were not added, and no two are above the same
-    /// set. Solving adds no more classes than there are such sets.
-    ///
-    /// A class added this way is exactly above its classes only while it is
-    /// by itself. One that has been merged with another class stands for
-    /// itself from then on, and the count of classes added no longer covers
-    /// what is added above it.
-    Covariant {
-        /// For each part, the classes it is above. None of the lists is
-        /// empty, unless the class holds a known type.
-        below: Vec<Vec<ClassId>>,
-        /// Known types of the same value as the answer. If the parts come
-        /// out as the parts of one of them, the class holds it and no known
-        /// type is made. Which classes the parts are is known only once the
-        /// answer is applied, so whether they are the same is not for the
-        /// type system to see; that the value is the same, is. Not looked
-        /// at for a class that holds a known type.
-        like: Vec<KnownId>,
-    },
+/// What one part of the type a class is decided to is: the classes it is one
+/// type with, and the classes it is above.
+///
+/// The part is a class the solver finds or adds when the answer is applied:
+///
+/// - Where it is one type with classes, it is the class that stands for
+///   them: one of them that has its type, where one has, and otherwise the
+///   one class they are. They are to be one type by then: see
+///   [`View::still_to_make_one`]. The classes it is above are put below
+///   that class. A class that has its type is given no bound, so what is
+///   put below it is put below a class of its own, which holds that type.
+/// - Where it is one type with none, it is the class exactly above the
+///   classes it is above, of which there is to be at least one. Nothing else
+///   bounds that class, and it was given nothing. There is one such class
+///   for each set of classes: a class that is itself exactly above a set
+///   stands for the classes of that set, so the class above
+///   `{above {a, b}, c}` is the class above `{a, b, c}`, and solving adds no
+///   more classes than there are such sets.
+#[derive(Default)]
+pub struct Part {
+    /// The classes the part is one type with.
+    pub one_type: Vec<ClassId>,
+    /// The classes the part is above.
+    pub above: Vec<ClassId>,
 }

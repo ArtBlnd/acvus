@@ -8,7 +8,7 @@ use std::ops::Index;
 use super::graph::{Decision, Graph, Merged};
 use super::memo::Memo;
 use super::slots::Witness;
-use super::{Class, ClassId, Known, KnownId, Parts, Value, View};
+use super::{Class, ClassId, Known, KnownId, Part, Value, View};
 
 /// A graph, and what solving keeps beside it.
 ///
@@ -105,7 +105,6 @@ where
             Class::Quotient(known)
         } else {
             Class::Set {
-                below: Vec::new(),
                 known: vec![known],
                 values: Vec::new(),
             }
@@ -126,7 +125,6 @@ where
             panic!("{class:?} is still to be decided and has no type to hold");
         };
         let class = Class::Set {
-            below: Vec::new(),
             known: vec![known],
             values: Vec::new(),
         };
@@ -139,7 +137,6 @@ where
     /// bound, before anything is put below it.
     pub fn set(&mut self, value: V) -> ClassId {
         let class = Class::Set {
-            below: Vec::new(),
             known: Vec::new(),
             values: vec![value],
         };
@@ -151,11 +148,10 @@ where
     /// `lower`.
     ///
     /// # Panics
-    /// `class` has its type, and has let go of the bounds it was decided
-    /// from.
+    /// `class` has its type, and `lower` is not below it already.
     pub fn add_below(&mut self, class: ClassId, lower: ClassId) {
         let (graph, mut told) = self.changing();
-        graph.add_below(class, vec![lower], &mut told);
+        graph.add_below(class, [lower], &mut told);
     }
 
     /// The id that stands for the class `class` is in. Two ids are of one
@@ -195,7 +191,7 @@ where
 
     /// Has `ask` asked about every class that has no valid answer and waits
     /// for no class, each once. Returns each with its answer and the classes
-    /// the answer read, each once, the class itself among them.
+    /// the answer read, the class itself among them.
     ///
     /// A class waits for a class that has it as a hole. Every class reads
     /// its holes before any is asked about, so a class finds what it waits
@@ -203,7 +199,10 @@ where
     ///
     /// `ask` reads the graph through the view it is given and through
     /// nothing else, and what it returns holds nothing of the view.
-    pub(crate) fn ask_stale<F, R>(&mut self, mut ask: F) -> Vec<(ClassId, R, Vec<ClassId>)>
+    pub(crate) fn ask_stale<F, R>(
+        &mut self,
+        mut ask: F,
+    ) -> impl Iterator<Item = (ClassId, R, HashSet<ClassId>)>
     where
         F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> R,
     {
@@ -225,33 +224,30 @@ where
                 }
             }
         });
-        answers
-            .into_iter()
-            .filter_map(|(class, answer, reads)| Some((class, answer?, reads)))
-            .collect()
+        let asked = |(class, answer, reads): (_, Option<R>, _)| Some((class, answer?, reads));
+        answers.into_iter().filter_map(asked)
     }
 
     /// Has `ask` asked about every class that has a valid answer in
-    /// inferring and none at the fixpoint, as [`Store::ask_stale`] does, and
-    /// returns the answers. `ask` returns with its answer the decision the
-    /// answer is, if it is one to keep for [`Store::take_held`].
-    pub(crate) fn ask_inferred<F, R>(&mut self, mut ask: F) -> Vec<R>
+    /// inferring and none at the fixpoint, as [`Store::ask_stale`] does.
+    /// `ask` returns the decision its answer is, if it is one to keep for
+    /// [`Store::take_held`].
+    pub(crate) fn ask_inferred<F>(&mut self, mut ask: F)
     where
-        F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> (R, Option<Decision<V>>),
+        F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> Option<Decision<V>>,
     {
         let (graph, asked) = (&self.graph, &mut self.asked);
         let mut holes = Holes::new();
-        let answers = self.memo.ask_inferred(|class, readers| {
-            match waits(graph, &mut holes, class, readers) {
-                Some(reads) => (None, reads, None),
+        self.memo.ask_inferred(
+            |class, readers| match waits(graph, &mut holes, class, readers) {
+                Some(reads) => (reads, None),
                 None => {
                     *asked += 1;
-                    let ((answer, decision), reads) = answer(graph, class, &mut ask);
-                    (Some(answer), reads, decision)
+                    let (decision, reads) = answer(graph, class, &mut ask);
+                    (reads, decision)
                 }
-            }
-        });
-        answers.into_iter().flatten().collect()
+            },
+        );
     }
 
     /// The decisions that were kept, each with its class, whose answers are
@@ -260,8 +256,8 @@ where
         self.memo.take_held()
     }
 
-    /// Makes the classes of `a` and `b` one type, and returns the ids that
-    /// stood for the classes this changed.
+    /// Makes the classes of `a` and `b` one type, and puts into `changed`
+    /// the ids that stood for the classes this changed.
     ///
     /// Two classes that are still to be decided are made one class. A class
     /// that has its type is not changed: a class still to be decided that
@@ -270,27 +266,25 @@ where
     /// # Panics
     /// The two are two classes that have their types. Whether those are one
     /// type is for the type system to see, and nothing here makes them so.
-    pub(crate) fn make_one(&mut self, a: ClassId, b: ClassId) -> Vec<ClassId> {
+    pub(crate) fn make_one(&mut self, a: ClassId, b: ClassId, changed: &mut HashSet<ClassId>) {
         let (a, b) = (self.graph.root(a), self.graph.root(b));
         if a == b {
-            return Vec::new();
+            return;
         }
         let (graph, mut told) = self.changing();
         let (set, decided) = match (graph.is_root_with_bounds(a), graph.is_root_with_bounds(b)) {
             (true, true) => {
-                return match graph.merge(a, b, &mut told) {
-                    Some(Merged { into, from }) => vec![into, from],
-                    None => Vec::new(),
-                };
+                if let Some(Merged { into, from }) = graph.merge(a, b, &mut told) {
+                    changed.extend([into, from]);
+                }
+                return;
             }
             (true, false) => (a, b),
             (false, true) => (b, a),
             (false, false) => panic!("two classes that have their types are not made one class"),
         };
         if graph.hold(set, decided, &mut told) {
-            vec![set]
-        } else {
-            Vec::new()
+            changed.insert(set);
         }
     }
 
@@ -307,9 +301,10 @@ where
         let found = self.graph.below_one_another(&changed);
         self.walked += found.walked;
         let merged = !found.groups.is_empty();
+        let mut changed = HashSet::new();
         for group in found.groups {
             for pair in group.windows(2) {
-                self.make_one(pair[0], pair[1]);
+                self.make_one(pair[0], pair[1], &mut changed);
             }
         }
         // The classes these merges changed are on no cycle. Were two of them
@@ -322,54 +317,45 @@ where
     /// Takes the quotient of `class`: what it holds is replaced by the
     /// known type it is decided to.
     ///
-    /// Parts that are above the classes named for them are, for a class that
-    /// holds a known type, what is at the places of that type once the
-    /// classes are put below its parts: see [`Graph::put_below`]. Otherwise
-    /// each part is the class exactly above its classes, which is added here
-    /// if the graph does not have it.
+    /// Each part is found or added as [`Part`] says. The known type is one
+    /// the class holds or is above, where one is of this value and has
+    /// exactly these parts; it is a new one otherwise. Finding it goes once
+    /// through the known types the class holds and the classes below it.
     pub(crate) fn take_quotient(&mut self, class: ClassId, decision: Decision<V>) {
-        let known = match decision {
-            Decision::Existing(known) => known,
-            Decision::New {
+        let Decision { value, parts } = decision;
+        let mut classes = Vec::with_capacity(parts.len());
+        for part in parts {
+            classes.push(self.part(part));
+        }
+        let graph = &self.graph;
+        let held = graph.held(class).iter().copied();
+        let below = graph.below(class).iter();
+        let below = below.filter_map(|lower| match graph.class(*lower) {
+            Class::Quotient(known) => Some(*known),
+            Class::Set { .. } => None,
+        });
+        let same = held.chain(below).find(|known| {
+            graph.known(*known).value == value && self.are_parts_of(&classes, *known)
+        });
+        let known = match same {
+            Some(known) => known,
+            None => self.graph.add_known(Known {
                 value,
-                parts: Parts::Invariant(parts),
-            } => self.graph.add_known(Known { value, parts }),
-            Decision::New {
-                value,
-                parts: Parts::Covariant { below, like },
-            } => match self.graph.held_known(class) {
-                Some(held) => {
-                    let held_parts = self.graph.known(held).parts.clone();
-                    assert_eq!(
-                        held_parts.len(),
-                        below.len(),
-                        "the type a class holds has the parts of the type it is decided to",
-                    );
-                    let mut parts = Vec::with_capacity(held_parts.len());
-                    let (graph, mut told) = self.changing();
-                    for (part, below) in held_parts.iter().zip(below) {
-                        parts.push(graph.put_below(below, *part, &mut told));
-                    }
-                    if parts == held_parts {
-                        held
-                    } else {
-                        self.graph.add_known(Known { value, parts })
-                    }
-                }
-                None => {
-                    let parts: Vec<ClassId> = below.iter().map(|below| self.above(below)).collect();
-                    let like = like
-                        .into_iter()
-                        .find(|like| self.are_parts_of(&parts, *like));
-                    match like {
-                        Some(like) => like,
-                        None => self.graph.add_known(Known { value, parts }),
-                    }
-                }
-            },
+                parts: classes,
+            }),
         };
         let (graph, mut told) = self.changing();
         graph.take_quotient(class, known, &mut told);
+    }
+
+    /// The class that is the part `part` says: see [`Part`].
+    fn part(&mut self, part: Part) -> ClassId {
+        if part.one_type.is_empty() {
+            return self.above(&part.above);
+        }
+        let (graph, mut told) = self.changing();
+        let standing = graph.standing_for(&part.one_type);
+        graph.put_below(part.above, standing, &mut told)
     }
 
     /// The class above exactly `below`, added now if the graph does not have
@@ -419,7 +405,7 @@ where
 
 /// Asks about `class` through a view of `graph`, and returns with the answer
 /// the classes it read, each once. The class itself is among them.
-fn answer<V, F, R>(graph: &Graph<V>, class: ClassId, ask: &mut F) -> (R, Vec<ClassId>)
+fn answer<V, F, R>(graph: &Graph<V>, class: ClassId, ask: &mut F) -> (R, HashSet<ClassId>)
 where
     V: Value,
     F: for<'a> FnMut(ClassId, &mut View<'a, V>) -> R,
@@ -445,24 +431,18 @@ fn waits<V>(
     holes: &mut Holes,
     class: ClassId,
     readers: &[ClassId],
-) -> Option<Vec<ClassId>>
+) -> Option<HashSet<ClassId>>
 where
     V: Value,
 {
-    let reader = readers
-        .iter()
-        .map(|reader| graph.root(*reader))
-        .find(|reader| {
-            holes
-                .entry(*reader)
-                .or_insert_with(|| View::new(graph).holes(*reader))
-                .contains(&class)
-        })?;
-    Some(if reader == class {
-        vec![class]
-    } else {
-        vec![reader, class]
-    })
+    let has_as_hole = |reader: &ClassId| {
+        let holes = holes.entry(*reader);
+        let holes = holes.or_insert_with(|| View::new(graph).holes(*reader));
+        holes.contains(&class)
+    };
+    let mut readers = readers.iter().map(|reader| graph.root(*reader));
+    let reader = readers.find(has_as_hole)?;
+    Some(HashSet::from([reader, class]))
 }
 
 impl<V> Index<ClassId> for Store<V>
@@ -513,10 +493,15 @@ mod tests {
         let mut store = Store::<Nothing>::default();
         let [x, y, z] = [(); 3].map(|()| store.set(Nothing));
         let decided = store.written('d', vec![x]);
-        let Class::Set { known, .. } = &store[decided] else {
-            panic!("a class that is written out is still to be asked about");
+        let part = Part {
+            one_type: vec![x],
+            above: Vec::new(),
         };
-        store.take_quotient(decided, Decision::Existing(known[0]));
+        let decision = Decision {
+            value: 'd',
+            parts: vec![part],
+        };
+        store.take_quotient(decided, decision);
         let undecided = store.written('u', vec![z]);
         let r = store.written('r', vec![y]);
         for (class, below) in [(r, decided), (r, undecided), (store.set(Nothing), x)] {
@@ -527,8 +512,8 @@ mod tests {
         let mut waits =
             |class, readers: &[ClassId]| waits(&store.graph, &mut holes, class, readers);
 
-        assert_eq!(waits(x, &[other, r]), Some(vec![r, x]));
-        assert_eq!(waits(y, &[r]), Some(vec![r, y]));
+        assert_eq!(waits(x, &[other, r]), Some(HashSet::from([r, x])));
+        assert_eq!(waits(y, &[r]), Some(HashSet::from([r, y])));
         assert_eq!(
             waits(x, &[other]),
             None,
@@ -540,6 +525,6 @@ mod tests {
             None,
             "the class it is a part of has no type yet"
         );
-        assert_eq!(waits(z, &[undecided]), Some(vec![undecided, z]));
+        assert_eq!(waits(z, &[undecided]), Some(HashSet::from([undecided, z])));
     }
 }

@@ -2,7 +2,7 @@
 
 mod toy;
 
-use acvus_typeck::solver::{ClassId, Store, solve};
+use acvus_typeck_old::solver::{ClassId, Store, solve};
 use toy::{Open, Ty, flow, literal, part, ty, value};
 
 /// A class that is never decided: it is above a type it is a part of, and

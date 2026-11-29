@@ -183,21 +183,26 @@ impl<D> Memo<D> {
         &mut self,
         mut before: B,
         mut ask: F,
-    ) -> Vec<(ClassId, R, Vec<ClassId>)>
+    ) -> Vec<(ClassId, R, HashSet<ClassId>)>
     where
-        B: FnMut(ClassId) -> Vec<ClassId>,
-        F: FnMut(ClassId, &[ClassId]) -> (R, Vec<ClassId>),
+        B: FnMut(ClassId) -> HashSet<ClassId>,
+        F: FnMut(ClassId, &[ClassId]) -> (R, HashSet<ClassId>),
     {
-        let marks = &self.marks;
-        let stale = in_state(mem::take(&mut self.stale), |class| {
-            matches!(marks[class].state, Some(State::Stale))
-        });
+        // A class is on the list once for each time it went stale, and may
+        // have left the state since. It is asked about while it is `Stale`,
+        // which it is no more once it has been asked.
+        let stale = mem::take(&mut self.stale);
         for class in &stale {
-            let reads = before(*class);
-            self.read(*class, &reads);
+            if matches!(self.marks[*class].state, Some(State::Stale)) {
+                let reads = before(*class);
+                self.read(*class, &reads);
+            }
         }
         let mut answers = Vec::with_capacity(stale.len());
         for class in stale {
+            if !matches!(self.marks[class].state, Some(State::Stale)) {
+                continue;
+            }
             let (answer, reads) = ask(class, &self.marks[class].readers);
             self.read(class, &reads);
             self.marks[class].state = Some(State::Inferred);
@@ -208,21 +213,19 @@ impl<D> Memo<D> {
     }
 
     /// Has `ask` asked about every class that is `Inferred`, each once.
-    /// `ask` is given the class and its readers, and
-    /// returns with its answer the classes the answer read, and the decision
-    /// the answer is, if it is one to keep for later: the class is then
-    /// `Held`, and `AskedAtFixpoint` otherwise. Returns the answers.
-    pub(crate) fn ask_inferred<F, R>(&mut self, mut ask: F) -> Vec<R>
+    /// `ask` is given the class and its readers, and returns the classes its
+    /// answer read, and the decision the answer is, if it is one to keep
+    /// for later: the class is then `Held`, and `AskedAtFixpoint` otherwise.
+    pub(crate) fn ask_inferred<F>(&mut self, mut ask: F)
     where
-        F: FnMut(ClassId, &[ClassId]) -> (R, Vec<ClassId>, Option<D>),
+        F: FnMut(ClassId, &[ClassId]) -> (HashSet<ClassId>, Option<D>),
     {
-        let marks = &self.marks;
-        let inferred = in_state(mem::take(&mut self.inferred), |class| {
-            matches!(marks[class].state, Some(State::Inferred))
-        });
-        let mut answers = Vec::with_capacity(inferred.len());
-        for class in inferred {
-            let (answer, reads, decision) = ask(class, &self.marks[class].readers);
+        // As in `ask_stale`: a class is asked about while it is `Inferred`.
+        for class in mem::take(&mut self.inferred) {
+            if !matches!(self.marks[class].state, Some(State::Inferred)) {
+                continue;
+            }
+            let (reads, decision) = ask(class, &self.marks[class].readers);
             self.read(class, &reads);
             self.marks[class].state = Some(match decision {
                 Some(decision) => {
@@ -231,13 +234,11 @@ impl<D> Memo<D> {
                 }
                 None => State::AskedAtFixpoint,
             });
-            answers.push(answer);
         }
-        answers
     }
 
     /// The answer of `class` read `reads`.
-    fn read(&mut self, class: ClassId, reads: &[ClassId]) {
+    fn read(&mut self, class: ClassId, reads: &HashSet<ClassId>) {
         for read in reads {
             self.marks[*read].readers.push(class);
         }
@@ -287,16 +288,6 @@ impl<D> Memo<D> {
     }
 }
 
-/// The ids of `list` that `is_in_state`, each once.
-fn in_state<F>(mut list: Vec<ClassId>, is_in_state: F) -> Vec<ClassId>
-where
-    F: Fn(ClassId) -> bool,
-{
-    let mut seen = HashSet::new();
-    list.retain(|class| is_in_state(*class) && seen.insert(*class));
-    list
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,9 +308,9 @@ mod tests {
     /// The classes `ask_stale` asks, when each answer reads the class
     /// itself and what `also` names for it.
     fn ask_stale(memo: &mut Memo<char>, also: &[(ClassId, ClassId)]) -> Vec<ClassId> {
-        let before = |_| Vec::new();
+        let before = |_| HashSet::new();
         let asked = memo.ask_stale(before, |class, _| {
-            let mut reads = vec![class];
+            let mut reads = HashSet::from([class]);
             reads.extend(
                 also.iter()
                     .filter(|(by, _)| *by == class)
@@ -338,13 +329,13 @@ mod tests {
     /// The classes `ask_inferred` asks, when each answer reads the class
     /// itself and is the decision `decide` names for it, if it names one.
     fn ask_inferred(memo: &mut Memo<char>, decide: &[(ClassId, char)]) -> Vec<ClassId> {
+        let mut asked = Vec::new();
         memo.ask_inferred(|class, _| {
-            let decision = decide
-                .iter()
-                .find(|(of, _)| *of == class)
-                .map(|(_, to)| *to);
-            (class, vec![class], decision)
-        })
+            asked.push(class);
+            let decision = decide.iter().find(|(of, _)| *of == class);
+            (HashSet::from([class]), decision.map(|(_, to)| *to))
+        });
+        asked
     }
 
     #[test]
@@ -413,8 +404,10 @@ mod tests {
         let [a, b] = ids[..] else { unreachable!() };
 
         // `b` reads `a` before, whichever of the two is asked about first.
-        let before = |class| if class == b { vec![a] } else { Vec::new() };
-        let asked = memo.ask_stale(before, |class, readers| (readers.to_vec(), vec![class]));
+        let before = |class| HashSet::from_iter((class == b).then_some(a));
+        let asked = memo.ask_stale(before, |class, readers| {
+            (readers.to_vec(), HashSet::from([class]))
+        });
 
         let readers_of = |class| {
             asked

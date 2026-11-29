@@ -1,8 +1,8 @@
 //! Programs, as graphs of Acvus values, and what solving them decides from
 //! what a class holds and what is below it.
 
-use acvus_typeck::solver::{Class, ClassId, KnownId, Store, solve};
-use acvus_typeck::value::{
+use acvus_typeck_old::solver::{Class, ClassId, KnownId, Store, solve};
+use acvus_typeck_old::value::{
     Context, Decided, Domain, Exact, Indexed, Mutability, Scalar, TypeError,
 };
 use acvus_utils::{Interner, QualifiedRef};
@@ -202,7 +202,10 @@ fn two_mutable_references_join_when_what_they_refer_to_is_one_type() {
 
     let (r, x, y, _) = same;
     assert_eq!(value(&store, r), Some(REF_MUT));
-    assert_eq!(parts(&store, r), [store.find(x)]);
+    let [target] = parts(&store, r)[..] else {
+        panic!("a reference has one part");
+    };
+    assert_eq!(value(&store, target), Some(U8));
     assert_ne!(store.find(x), store.find(y));
     let (r, x, y, mut_y) = different;
     assert_eq!(error(&store, &context, r), Some(TypeError::NotOneType));
@@ -236,7 +239,10 @@ fn what_a_struct_holds_is_one_type_with_what_is_below_all_the_way_in() {
 
     let (t, of_a, of_b, _) = same;
     assert_eq!(value(&store, t), Some(vec));
-    assert_eq!(parts(&store, t), [store.find(of_a)]);
+    let [element] = parts(&store, t)[..] else {
+        panic!("a `Vec` has one part");
+    };
+    assert_eq!(value(&store, element), Some(tuple(1)));
     assert_ne!(store.find(of_a), store.find(of_b));
     let (t, of_a, of_b, to_b) = different;
     assert_eq!(error(&store, &context, t), Some(TypeError::NotOneType));

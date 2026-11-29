@@ -1,54 +1,54 @@
-//! The graph: every class, by id, and which classes have been merged into
-//! one.
+//! The graph: every class and every known type, by id, with which classes
+//! have been merged into one and which are below which.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, hash_set};
 use std::mem;
 
 use acvus_utils::{LocalFactory, LocalVec};
 
-use super::class::ClassSet;
+use super::bounds::Bounds;
+use super::joins::{ClassSet, Joins};
 use super::slots::{Slot, Slots, Witness};
-use super::{Class, ClassId, Known, KnownId, Parts, Value};
+use super::{Class, ClassId, Known, KnownId, Part, Value};
 
 /// Every class and every known type of one graph, by id.
 ///
-/// A class that has been merged with another is reached through either id.
-/// The ids of a merged class are followed without being rewritten, and a
-/// class is always merged into the larger of the two, so an id is at most a
-/// logarithm of the number of classes away from its representative.
+/// It keeps four things, each by itself:
 ///
-/// A class is one the graph was built with, or one that was added above a
-/// set of classes: above each of them, and bounded by nothing else. The
-/// second kind is which set it is above, so the graph has one for a set and
-/// finds it by the set.
+/// - **Which id is which class** ([`Slots`]). A class that has been merged
+///   with another is reached through either id. The ids of a merged class
+///   are followed without being rewritten, and the lighter of two classes is
+///   merged into the heavier, so an id is at most a logarithm of how much
+///   the graph holds away from its representative.
+/// - **Which class is below which** ([`Bounds`]).
+/// - **The known types**, which are never changed.
+/// - **The classes that are exactly above a set of classes** ([`Joins`]): a
+///   class that solving adds is above each class of a set and bounded by
+///   nothing else, so the graph has one for a set and finds it by the set.
 ///
 /// The graph knows nothing of solving. Whatever adds a class or changes one
-/// is given a [`Witness`] and tells it, which is the one way a class is
-/// written: see [`Slots`].
+/// is given a [`Witness`] and tells it of every class that is no longer
+/// what it was.
 pub(crate) struct Graph<V>
 where
     V: Value,
 {
     slots: Slots<V>,
+    bounds: Bounds,
     /// Every known type that a class holds or has held. None is removed: a
     /// known type that no class holds any more may still be named by what
     /// explains a failure.
     knowns: LocalVec<KnownId, Known<V::Decided>>,
-    /// The class that is exactly above each set of classes: for every
-    /// representative that has an `above`, that set leads to it here, and
-    /// nothing else is here.
-    joins: HashMap<ClassSet, ClassId>,
+    joins: Joins,
 }
 
-/// The known type a class is decided to.
-pub(crate) enum Decision<V>
+/// The type a class is decided to: its value, and what each of its parts is.
+pub(crate) struct Decision<V>
 where
     V: Value,
 {
-    /// One the graph does not have yet.
-    New { value: V::Decided, parts: Parts },
-    /// One the graph has.
-    Existing(KnownId),
+    pub(crate) value: V::Decided,
+    pub(crate) parts: Vec<Part>,
 }
 
 /// Two classes that have been made one.
@@ -66,9 +66,10 @@ where
     fn default() -> Self {
         Self {
             slots: Slots::default(),
+            bounds: Bounds::default(),
             knowns: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
-            joins: HashMap::new(),
+            joins: Joins::default(),
         }
     }
 }
@@ -77,50 +78,13 @@ impl<V> Graph<V>
 where
     V: Value,
 {
-    pub(crate) fn add<W>(&mut self, class: Class<V>, witness: &mut W) -> ClassId
-    where
-        W: Witness,
-    {
-        let slot = Slot::Root {
-            class,
-            size: 1,
-            above: None,
-        };
-        self.slots.add(slot, witness)
-    }
-
-    /// Puts the classes of `lower` below `class`.
-    ///
-    /// # Panics
-    /// `class` has its type, or is exactly above a set of classes and so is
-    /// bounded by nothing else.
-    pub(crate) fn add_below<W>(&mut self, class: ClassId, lower: Vec<ClassId>, witness: &mut W)
-    where
-        W: Witness,
-    {
-        let root = self.root(class);
-        assert!(
-            matches!(self.class(root), Class::Set { .. }),
-            "{class:?} has its type and takes no class below it"
-        );
-        assert!(
-            self.exactly_above(root).is_none(),
-            "{class:?} is exactly above a set of classes and takes no other below it"
-        );
-        self.slots.change(root, witness, |slot| {
-            let Slot::Root {
-                class: Class::Set { below, .. },
-                ..
-            } = slot
-            else {
-                unreachable!("the class was just seen to be a set");
-            };
-            below.extend(lower);
-        });
-    }
+    // Which id is which class.
 
     /// The id that stands for the class `class` is in. Two ids are of one
     /// class exactly when this is the same for both.
+    ///
+    /// It follows the ids `class` was merged through, of which there are at
+    /// most a logarithm of how much the graph holds: see [`Graph::merge`].
     pub(crate) fn root(&self, mut class: ClassId) -> ClassId {
         while let Slot::Merged(next) = &self.slots[class] {
             class = *next;
@@ -136,12 +100,10 @@ where
         }
     }
 
-    pub(crate) fn add_known(&mut self, known: Known<V::Decided>) -> KnownId {
-        self.knowns.push(known)
-    }
-
-    pub(crate) fn known(&self, id: KnownId) -> &Known<V::Decided> {
-        &self.knowns[id]
+    /// Whether `id` is the representative of a class that holds bounds: a
+    /// set.
+    pub(crate) fn is_root_with_bounds(&self, id: ClassId) -> bool {
+        self.slots[id].holds_bounds()
     }
 
     /// Every class id, whether it stands for a class or has been merged
@@ -159,19 +121,154 @@ where
             .filter(|id| matches!(self.slots[*id], Slot::Root { .. }))
     }
 
-    /// Whether `id` is the representative of a class that holds bounds: a
-    /// set.
-    pub(crate) fn is_root_with_bounds(&self, id: ClassId) -> bool {
-        self.slots[id].holds_bounds()
+    // The known types.
+
+    pub(crate) fn add_known(&mut self, known: Known<V::Decided>) -> KnownId {
+        self.knowns.push(known)
     }
 
+    pub(crate) fn known(&self, id: KnownId) -> &Known<V::Decided> {
+        &self.knowns[id]
+    }
+
+    /// The known types `class` holds while it is still to be decided. A
+    /// class that has its type holds none beside it.
+    pub(crate) fn held(&self, class: ClassId) -> &[KnownId] {
+        match self.class(class) {
+            Class::Quotient(_) => &[],
+            Class::Set { known, .. } => known,
+        }
+    }
+
+    // The classes, and which is below which.
+
+    /// Adds `class`, with nothing below it.
+    pub(crate) fn add<W>(&mut self, class: Class<V>, witness: &mut W) -> ClassId
+    where
+        W: Witness,
+    {
+        self.slots.add(Slot::Root { class, size: 1 }, witness)
+    }
+
+    /// The classes below `class`: each once, by its representative, and
+    /// `class` itself not among them. Those of a class that has its type are
+    /// the ones it was decided from.
+    ///
+    /// They are kept as they are asked for, so nothing is gone through to
+    /// answer: see [`Bounds`].
+    pub(crate) fn below(&self, class: ClassId) -> &HashSet<ClassId> {
+        self.bounds.below(self.root(class))
+    }
+
+    /// Puts the classes of `lower` below `class`, and tells `witness` once
+    /// if that puts any there. A class that is below `class` already, and
+    /// `class` itself, are not put there.
+    ///
+    /// # Panics
+    /// A class is put below `class`, which has its type, or which is exactly
+    /// above a set of classes and so is bounded by nothing else.
+    pub(crate) fn add_below<I, W>(&mut self, class: ClassId, lower: I, witness: &mut W)
+    where
+        I: IntoIterator<Item = ClassId>,
+        W: Witness,
+    {
+        let root = self.root(class);
+        let mut put = false;
+        for lower in lower {
+            let lower = self.root(lower);
+            if lower == root || self.below(root).contains(&lower) {
+                continue;
+            }
+            assert!(
+                matches!(self.class(root), Class::Set { .. }),
+                "{class:?} has its type and takes no class below it"
+            );
+            assert!(
+                self.joins.below(root).is_none(),
+                "{class:?} is exactly above a set of classes and takes no other below it"
+            );
+            self.bounds.put_below(lower, root);
+            put = true;
+        }
+        if put {
+            witness.changed(root, true);
+        }
+    }
+
+    /// The class that is at a place where `part` is and the classes of
+    /// `lower` are below it.
+    ///
+    /// While `part` is still to be asked about, that is `part`, which is
+    /// given the bound. A part that has its type is given none: the class is
+    /// then a new one, which holds that type and is above `lower`. A class
+    /// is not put below itself, and with nothing to put below, the class is
+    /// `part`.
+    ///
+    /// # Panics
+    /// A class is put below `part`, which is exactly above a set of classes.
+    pub(crate) fn put_below<W>(
+        &mut self,
+        lower: Vec<ClassId>,
+        part: ClassId,
+        witness: &mut W,
+    ) -> ClassId
+    where
+        W: Witness,
+    {
+        let root = self.root(part);
+        match *self.class(root) {
+            Class::Set { .. } => {
+                self.add_below(root, lower, witness);
+                part
+            }
+            Class::Quotient(held) => {
+                if lower.iter().all(|lower| self.root(*lower) == root) {
+                    return part;
+                }
+                let class = Class::Set {
+                    known: vec![held],
+                    values: Vec::new(),
+                };
+                let class = self.add(class, witness);
+                for lower in lower {
+                    let lower = self.root(lower);
+                    if lower != root {
+                        self.bounds.put_below(lower, class);
+                    }
+                }
+                class
+            }
+        }
+    }
+
+    /// The class that stands for `classes`, which are one type: one of them
+    /// that has its type, where one has. Where none has, they are one class.
+    ///
+    /// Which of several classes that have their types it is says nothing:
+    /// they are the same type. It goes through `classes` once.
+    ///
+    /// # Panics
+    /// `classes` is empty.
+    pub(crate) fn standing_for(&self, classes: &[ClassId]) -> ClassId {
+        let roots = || classes.iter().map(|class| self.root(*class));
+        let decided = roots().find(|root| !self.is_root_with_bounds(*root));
+        let standing = decided.or_else(|| roots().next());
+        standing.expect("a class stands for at least one class")
+    }
+
+    // Making classes one, and deciding them.
+
     /// Makes the classes of `a` and `b` one class, which holds everything
-    /// either held. Answers `None` when they are one already.
+    /// either held and is below and above everything either was. Answers
+    /// `None` when they are one already.
     ///
     /// Nothing is compared: whether what the class now holds agrees is for
     /// the type system to say when it is asked. A class that was exactly
     /// above a set of classes is, once merged, bounded by what the other
     /// class was bounded by too, and is that no more.
+    ///
+    /// What the lighter of the two holds is moved to the heavier: see
+    /// [`Graph::weight`].
     ///
     /// # Panics
     /// One of the two has its type. The quotient of a class is taken once,
@@ -189,7 +286,7 @@ where
             self.is_root_with_bounds(a) && self.is_root_with_bounds(b),
             "a class that has its type is not made one with another"
         );
-        let (into, from) = if self.size(a) >= self.size(b) {
+        let (into, from) = if self.weight(a) >= self.weight(b) {
             (a, b)
         } else {
             (b, a)
@@ -200,113 +297,50 @@ where
         let Slot::Root {
             class:
                 Class::Set {
-                    below: moved_below,
                     known: moved_known,
                     values: moved_values,
                 },
             size: moved_size,
-            above: moved_above,
         } = moved
         else {
             unreachable!("the class was just seen to be a set");
         };
-        let kept_above = self.slots.change(into, witness, |slot| {
+        self.slots.change(into, witness, |slot| {
             let Slot::Root {
-                class:
-                    Class::Set {
-                        below,
-                        known,
-                        values,
-                    },
+                class: Class::Set { known, values },
                 size,
-                above,
             } = slot
             else {
                 unreachable!("the class was just seen to be a set");
             };
             *size += moved_size;
-            below.extend(moved_below);
             known.extend(moved_known);
             values.extend(moved_values);
-            above.take()
         });
-        for set in [moved_above, kept_above].into_iter().flatten() {
-            self.joins.remove(&set);
-        }
+        self.bounds.merge(from, into);
+        self.joins.forget(from);
+        self.joins.forget(into);
         Some(Merged { into, from })
     }
 
-    /// The set of classes that a class above `below` is above: each class of
-    /// `below` by its representative, with one that is exactly above a set
-    /// of classes replaced by those classes.
-    pub(crate) fn set_below(&self, below: &[ClassId]) -> ClassSet {
-        let mut set = ClassSet::default();
-        for class in below {
-            let root = self.root(*class);
-            match self.exactly_above(root) {
-                Some(inner) => {
-                    for class in inner.iter() {
-                        set.insert(self.root(class));
-                    }
-                }
-                None => set.insert(root),
-            }
-        }
-        set
-    }
-
-    /// The class that is exactly above `set`, if the graph has one.
-    pub(crate) fn above(&self, set: &ClassSet) -> Option<ClassId> {
-        self.joins.get(set).copied()
-    }
-
-    /// Adds the class that is exactly above `set`: a class still to be
-    /// decided, with `set` below it, that was given nothing.
-    pub(crate) fn add_above<W>(&mut self, set: ClassSet, witness: &mut W) -> ClassId
-    where
-        W: Witness,
-    {
-        let slot = Slot::Root {
-            class: Class::Set {
-                below: set.iter().collect(),
-                known: Vec::new(),
-                values: Vec::new(),
-            },
-            size: 1,
-            above: Some(set.clone()),
-        };
-        let id = self.slots.add(slot, witness);
-        self.joins.insert(set, id);
-        id
-    }
-
-    /// The set `root` is exactly above, when it is such a class. Being above
-    /// such a class is being above the set.
-    fn exactly_above(&self, root: ClassId) -> Option<&ClassSet> {
+    /// How much is moved when `root` is merged into another class: the ids
+    /// that lead to it and the bounds it is an end of. The lighter of two
+    /// classes is merged into the heavier, so that an id, and an end of a
+    /// bound, is moved no more often than the logarithm of how many there
+    /// are.
+    fn weight(&self, root: ClassId) -> usize {
         match &self.slots[root] {
-            Slot::Root { above, .. } => above.as_ref(),
-            Slot::Merged(_) => None,
+            Slot::Root { size, .. } => *size as usize + self.bounds.bounds_of(root),
+            Slot::Merged(_) => unreachable!("`root` returns a representative"),
         }
-    }
-
-    /// Takes the quotient of `class`: what it holds is replaced by `known`.
-    pub(crate) fn take_quotient<W>(&mut self, class: ClassId, known: KnownId, witness: &mut W)
-    where
-        W: Witness,
-    {
-        let root = self.root(class);
-        self.slots.change(root, witness, |slot| {
-            let Slot::Root { class, .. } = slot else {
-                unreachable!("`root` returns a representative");
-            };
-            *class = Class::Quotient(known);
-        });
     }
 
     /// `set`, which is still to be decided, comes to hold the known type
     /// `decided` has, and says whether it did not hold it already. `decided`
     /// is not changed. A class that was exactly above a set of classes is
     /// that no more.
+    ///
+    /// It looks through the known types `set` holds.
     ///
     /// # Panics
     /// `set` has its type, or `decided` has none.
@@ -324,85 +358,92 @@ where
         if known.contains(&held) {
             return false;
         }
-        let above = self.slots.change(root, witness, |slot| {
+        self.slots.change(root, witness, |slot| {
             let Slot::Root {
                 class: Class::Set { known, .. },
-                above,
                 ..
             } = slot
             else {
                 unreachable!("the class was just seen to be a set");
             };
             known.push(held);
-            above.take()
         });
-        if let Some(above) = above {
-            self.joins.remove(&above);
-        }
+        self.joins.forget(root);
         true
     }
 
-    /// The class that is at a place where `part` is and the classes of
-    /// `lower` are below it.
-    ///
-    /// While `part` is still to be asked about, that is `part`, which is
-    /// given the bound. A part that has its type is given none: the class is
-    /// then a new one, which holds that type and is above `lower`. A class
-    /// is not put below itself, and with nothing to put below, the class is
-    /// `part`.
-    ///
-    /// # Panics
-    /// `part` is exactly above a set of classes.
-    pub(crate) fn put_below<W>(
-        &mut self,
-        lower: Vec<ClassId>,
-        part: ClassId,
-        witness: &mut W,
-    ) -> ClassId
+    /// Takes the quotient of `class`: what it holds is replaced by `known`.
+    /// No bound is changed: what was below it is below it, and it is below
+    /// what it was.
+    pub(crate) fn take_quotient<W>(&mut self, class: ClassId, known: KnownId, witness: &mut W)
     where
         W: Witness,
     {
-        let root = self.root(part);
-        let below: Vec<ClassId> = lower
-            .into_iter()
-            .filter(|lower| self.root(*lower) != root)
-            .collect();
-        if below.is_empty() {
-            return part;
-        }
-        match *self.class(root) {
-            Class::Set { .. } => {
-                self.add_below(root, below, witness);
-                part
-            }
-            Class::Quotient(held) => {
-                let class = Class::Set {
-                    below,
-                    known: vec![held],
-                    values: Vec::new(),
-                };
-                self.add(class, witness)
-            }
-        }
+        let root = self.root(class);
+        self.slots.change(root, witness, |slot| {
+            let Slot::Root { class, .. } = slot else {
+                unreachable!("`root` returns a representative");
+            };
+            *class = Class::Quotient(known);
+        });
     }
 
-    /// The known type `class` holds, if it holds one: its type, or the first
-    /// of the known types it is still to be decided from.
-    pub(crate) fn held_known(&self, class: ClassId) -> Option<KnownId> {
-        match self.class(class) {
-            Class::Quotient(known) => Some(*known),
-            Class::Set { known, .. } => known.first().copied(),
+    // The class that is exactly above a set of classes.
+
+    /// The set of classes that a class above `below` is above: each class of
+    /// `below` by its representative, with one that is exactly above a set
+    /// of classes replaced by those classes.
+    pub(crate) fn set_below(&self, below: &[ClassId]) -> ClassSet {
+        let mut set = ClassSet::default();
+        for class in below {
+            let root = self.root(*class);
+            match self.joins.below(root) {
+                Some(inner) => {
+                    for class in inner.iter() {
+                        set.insert(self.root(class));
+                    }
+                }
+                None => set.insert(root),
+            }
         }
+        set
     }
+
+    /// The class that is exactly above `set`, if the graph has one.
+    pub(crate) fn above(&self, set: &ClassSet) -> Option<ClassId> {
+        self.joins.above(set)
+    }
+
+    /// Adds the class that is exactly above `set`: a class still to be
+    /// decided, with `set` below it, that was given nothing.
+    pub(crate) fn add_above<W>(&mut self, set: ClassSet, witness: &mut W) -> ClassId
+    where
+        W: Witness,
+    {
+        let class = Class::Set {
+            known: Vec::new(),
+            values: Vec::new(),
+        };
+        let id = self.add(class, witness);
+        for lower in set.iter() {
+            self.bounds.put_below(lower, id);
+        }
+        self.joins.add(set, id);
+        id
+    }
+
+    // The classes that are below one another.
 
     /// The cycles of lower bounds among the classes that are below `from`:
     /// each group of two classes or more of which every one is below every
-    /// other, by way of the lower bounds of classes that hold bounds. They
-    /// are the strongly connected components of those bounds, found with
-    /// Tarjan's algorithm.
+    /// other, by way of the lower bounds of classes still to be decided.
+    /// They are the strongly connected components of those bounds, found
+    /// with Tarjan's algorithm, which goes through each class it reaches
+    /// and each bound of it once.
     ///
-    /// A class that is quotiented holds no bound and is in no group, and a
-    /// class that is below itself alone is no group.
+    /// A class that has its type is made one with no class: it is in no
+    /// group, and no group is looked for by way of it. A class that is below
+    /// itself alone is no group.
     pub(crate) fn below_one_another(&self, from: &[ClassId]) -> Cycles {
         let mut search = Search::default();
         for start in from {
@@ -422,15 +463,18 @@ where
         }
         // The classes on the way down from `start`, each with the classes
         // below it that are still to be gone into.
-        let mut path = vec![(start, self.bounded_below(start))];
+        let mut path: Vec<(ClassId, hash_set::Iter<'_, ClassId>)> =
+            vec![(start, self.below(start).iter())];
         search.reach(start);
         while let Some((class, below)) = path.last_mut() {
             let class = *class;
-            match below.pop() {
+            match below.next().copied() {
+                // A class that has its type is made one with no class.
+                Some(lower) if !self.is_root_with_bounds(lower) => {}
                 Some(lower) => match search.reached.get(&lower) {
                     None => {
                         search.reach(lower);
-                        path.push((lower, self.bounded_below(lower)));
+                        path.push((lower, self.below(lower).iter()));
                     }
                     // A class that is still open is above `class` on the
                     // path, or in a group with one that is.
@@ -451,25 +495,6 @@ where
                     }
                 }
             }
-        }
-    }
-
-    /// The classes below `root` that hold bounds, by their representatives.
-    fn bounded_below(&self, root: ClassId) -> Vec<ClassId> {
-        let Class::Set { below, .. } = self.class(root) else {
-            return Vec::new();
-        };
-        below
-            .iter()
-            .map(|lower| self.root(*lower))
-            .filter(|lower| self.is_root_with_bounds(*lower))
-            .collect()
-    }
-
-    fn size(&self, root: ClassId) -> u32 {
-        match &self.slots[root] {
-            Slot::Root { size, .. } => *size,
-            Slot::Merged(_) => unreachable!("`root` returns a representative"),
         }
     }
 }
@@ -550,8 +575,6 @@ impl Search {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
     use crate::solver::{Outcome, Stage, View};
 
@@ -582,7 +605,6 @@ mod tests {
 
     fn set(graph: &mut Graph<Given>, value: Given) -> ClassId {
         let class = Class::Set {
-            below: Vec::new(),
             known: Vec::new(),
             values: vec![value],
         };
@@ -622,7 +644,6 @@ mod tests {
             parts: Vec::new(),
         });
         let class = Class::Set {
-            below: Vec::new(),
             known: vec![known],
             values: Vec::new(),
         };
@@ -660,14 +681,6 @@ mod tests {
         assert_eq!(graph.known(*known).value, 'q');
     }
 
-    /// The classes below `class`.
-    fn below(graph: &Graph<Given>, class: ClassId) -> Vec<ClassId> {
-        let Class::Set { below, .. } = graph.class(class) else {
-            panic!("{class:?} is quotiented");
-        };
-        below.clone()
-    }
-
     #[test]
     fn classes_put_below_a_part_are_below_it_and_a_class_is_not_put_below_itself() {
         let mut graph = Graph::default();
@@ -678,7 +691,7 @@ mod tests {
         assert_eq!(graph.put_below(vec![a, same, b], part, &mut told), part);
         assert_eq!(graph.put_below(vec![part, same], part, &mut told), part);
 
-        assert_eq!(below(&graph, part), [a, b]);
+        assert_eq!(*graph.below(part), HashSet::from([a, b]));
         assert_eq!(told.0, [(graph.root(part), true)]);
     }
 
@@ -723,7 +736,7 @@ mod tests {
 
         assert_ne!(met, part);
         assert_eq!(given_and_known(&graph, met), (Vec::new(), vec!['q']));
-        assert_eq!(below(&graph, met), [a]);
+        assert_eq!(*graph.below(met), HashSet::from([a]));
         assert!(matches!(graph.class(part), Class::Quotient(_)));
         assert_eq!(told.0, [(met, true)]);
     }
@@ -769,7 +782,6 @@ mod tests {
         let mut told = Told::default();
         let [a, b, c] = [1, 2, 3].map(|given| {
             let class = Class::Set {
-                below: Vec::new(),
                 known: Vec::new(),
                 values: vec![Given(given)],
             };
@@ -790,14 +802,18 @@ mod tests {
         graph.add_below(b, vec![a], &mut told);
         assert_eq!(mem::take(&mut told.0), [(b, true)]);
 
-        // A class lets go of its bounds when its quotient is taken.
+        // A class whose quotient is taken is still to be decided no more.
         graph.take_quotient(b, q, &mut told);
         assert_eq!(mem::take(&mut told.0), [(b, false)]);
+        assert_eq!(*graph.below(b), HashSet::from([a]));
 
-        // The id that is merged away stands for no class.
+        // The id that is merged away stands for no class. Which of the two
+        // the witness is told of first says nothing.
         let Merged { into, from } = graph.merge(a, c, &mut told).expect("they are two");
         graph.merge(c, a, &mut told);
-        assert_eq!(mem::take(&mut told.0), [(from, false), (into, true)]);
+        let told = mem::take(&mut told.0);
+        assert_eq!(told.len(), 2);
+        assert!(told.contains(&(from, false)) && told.contains(&(into, true)));
     }
 
     /// Puts `lower` below `class`, which is a set.
@@ -857,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quotiented_class_holds_no_bound_and_is_in_no_group() {
+    fn a_quotiented_class_is_in_no_group() {
         let mut graph = Graph::default();
         let [a, b] = [1, 2].map(|given| set(&mut graph, Given(given)));
         flow(&mut graph, a, b);

@@ -1,10 +1,10 @@
 //! Solving a graph: asking the type system about the classes whose answers
 //! can have changed, until it has nothing more to say.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::graph::Decision;
-use super::{Class, ClassId, Outcome, Stage, Store, Value};
+use super::{ClassId, Outcome, Stage, Store, Value};
 
 /// Decides every class of `store` that its bounds decide.
 ///
@@ -67,8 +67,9 @@ use super::{Class, ClassId, Outcome, Stage, Store, Value};
 /// for each such part of each class that is decided.
 ///
 /// The type system is asked at most twice about a class that is added, and
-/// twice about a class each time a class its answer had read has changed. The worst case, a class that every other class reads and that
-/// is merged again and again, is quadratic.
+/// twice about a class each time a class its answer had read has changed.
+/// The worst case, a class that every other class reads and that is merged
+/// again and again, is quadratic.
 ///
 /// Classes that are below one another are looked for only when nothing more
 /// can be inferred, below the classes that have changed since they were last
@@ -93,66 +94,15 @@ where
     );
 }
 
-/// Makes one type of the classes that the pairs join, and returns the
-/// classes that changed, each by the id that stood for it before.
-///
-/// Being one type is an equivalence, so classes that the pairs join by way
-/// of other classes are one type too. Of each group of classes so joined,
-/// those still to be decided are made one class, and that class comes to
-/// hold the type of each class of the group that has its type. Which two of
-/// a group a pair names, and which pair comes first, says nothing.
-fn merge_all<V>(store: &mut Store<V>, pairs: Vec<(ClassId, ClassId)>) -> HashSet<ClassId>
+/// Makes each pair one type, and returns the classes that changed, each by
+/// the id that stood for it before: see [`Store::make_one`].
+fn make_all_one<V>(store: &mut Store<V>, pairs: Vec<(ClassId, ClassId)>) -> HashSet<ClassId>
 where
     V: Value,
 {
-    // The classes each class is paired with, and the classes in the order
-    // they are first named in.
-    let mut paired: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
-    let mut named = Vec::new();
-    for (a, b) in pairs {
-        let (a, b) = (store.find(a), store.find(b));
-        if a == b {
-            continue;
-        }
-        for (class, other) in [(a, b), (b, a)] {
-            paired
-                .entry(class)
-                .or_insert_with(|| {
-                    named.push(class);
-                    Vec::new()
-                })
-                .push(other);
-        }
-    }
-
     let mut changed = HashSet::new();
-    let mut grouped = HashSet::new();
-    for start in named {
-        if !grouped.insert(start) {
-            continue;
-        }
-        let mut group = vec![start];
-        let mut gone_through = 0;
-        while let Some(class) = group.get(gone_through).copied() {
-            for other in &paired[&class] {
-                if grouped.insert(*other) {
-                    group.push(*other);
-                }
-            }
-            gone_through += 1;
-        }
-        // The classes still to be decided come first, so that the one class
-        // they are made is what comes to hold each type of the group.
-        let (undecided, decided): (Vec<ClassId>, Vec<ClassId>) = group
-            .into_iter()
-            .partition(|class| matches!(store[*class], Class::Set { .. }));
-        let mut group = undecided.into_iter().chain(decided);
-        let Some(first) = group.next() else {
-            continue;
-        };
-        for other in group {
-            changed.extend(store.make_one(first, other));
-        }
+    for (a, b) in pairs {
+        store.make_one(a, b, &mut changed);
     }
     changed
 }
@@ -168,23 +118,23 @@ where
     for (class, outcome, reads) in answers {
         match outcome {
             Outcome::Decided { value, parts } => {
-                decided.push((class, Decision::New { value, parts }, reads));
+                decided.push((class, Decision { value, parts }, reads));
             }
-            Outcome::DecidedAs(known) => decided.push((class, Decision::Existing(known), reads)),
             Outcome::Transfer(more) => pairs.extend(more),
             Outcome::Unknown => {}
         }
     }
 
-    // A value is applied only while its answer is valid. Merging is the only
-    // change so far in the round, and every value was answered about the
-    // same graph, so taking one quotient does not hold back another.
-    let merged = merge_all(store, pairs);
+    // A value is applied only while its answer is valid. Making the pairs
+    // one type is the only change so far in the round, and every value was
+    // answered about the same graph, so taking one quotient does not hold
+    // back another.
+    let changed = make_all_one(store, pairs);
     let valid = decided
         .into_iter()
-        .filter(|(_, _, reads)| reads.iter().all(|read| !merged.contains(read)))
+        .filter(|(_, _, reads)| reads.is_disjoint(&changed))
         .map(|(class, decision, _)| (class, decision));
-    take_quotients(store, valid) || !merged.is_empty()
+    take_quotients(store, valid) || !changed.is_empty()
 }
 
 /// Takes the quotient of each class with its decision, and says whether
@@ -209,18 +159,19 @@ where
     V: Value,
 {
     // An answer is pairs, or a value that is kept until it is known that no
-    // pair of the round merges.
-    let answers = store.ask_inferred(|class, view| {
-        let outcome = V::decide(class, view, Stage::Fixpoint, context);
-        match outcome {
-            Outcome::Decided { value, parts } => (Vec::new(), Some(Decision::New { value, parts })),
-            Outcome::DecidedAs(known) => (Vec::new(), Some(Decision::Existing(known))),
-            Outcome::Transfer(pairs) => (pairs, None),
-            Outcome::Unknown => (Vec::new(), None),
-        }
-    });
-    let pairs = answers.into_iter().flatten().collect();
-    if !merge_all(store, pairs).is_empty() {
+    // pair of the round changes the graph.
+    let mut pairs = Vec::new();
+    store.ask_inferred(
+        |class, view| match V::decide(class, view, Stage::Fixpoint, context) {
+            Outcome::Decided { value, parts } => Some(Decision { value, parts }),
+            Outcome::Transfer(more) => {
+                pairs.extend(more);
+                None
+            }
+            Outcome::Unknown => None,
+        },
+    );
+    if !make_all_one(store, pairs).is_empty() {
         return true;
     }
 
@@ -235,6 +186,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::solver::Class;
     use crate::toy::{self, Open, Ty};
 
     /// Solving, with every class that is still to be decided and waits for
@@ -279,24 +231,21 @@ mod tests {
             let reads = view.into_reads();
             match outcome {
                 Outcome::Decided { value, parts } => {
-                    decided.push((class, Decision::New { value, parts }, reads));
-                }
-                Outcome::DecidedAs(known) => {
-                    decided.push((class, Decision::Existing(known), reads));
+                    decided.push((class, Decision { value, parts }, reads));
                 }
                 Outcome::Transfer(more) => pairs.extend(more),
                 Outcome::Unknown => {}
             }
         }
-        let merged = merge_all(store, pairs);
+        let changed = make_all_one(store, pairs);
         let valid = decided
             .into_iter()
             .filter(|(_, _, reads)| match stage {
-                Stage::Infer => reads.iter().all(|read| !merged.contains(read)),
-                Stage::Fixpoint => merged.is_empty(),
+                Stage::Infer => reads.is_disjoint(&changed),
+                Stage::Fixpoint => changed.is_empty(),
             })
             .map(|(class, decision, _)| (class, decision));
-        take_quotients(store, valid) || !merged.is_empty()
+        take_quotients(store, valid) || !changed.is_empty()
     }
 
     /// A sequence of numbers that is the same for the same seed.
@@ -346,36 +295,41 @@ mod tests {
         (store, classes)
     }
 
-    /// What solving left of one class: the first class it is one with, and,
-    /// if it is decided, its value and the first classes its parts are one
-    /// with.
-    type Solved = (usize, Option<(Ty, Vec<usize>)>);
+    /// What solving left of one class: the first class it is one with, and
+    /// its type, if it is decided.
+    type Solved = (usize, Option<Type>);
+
+    /// A type: its value, and for each part its type, or, where the part is
+    /// still to be decided, the first class it is one with. Which class a
+    /// part is, of several that are that type, is no part of it.
+    #[derive(Debug, PartialEq)]
+    struct Type(Ty, Vec<Result<Type, usize>>);
 
     fn outcome(store: &Store<Open>, classes: &[ClassId]) -> Vec<Solved> {
-        let first = |class: ClassId| {
+        fn first(store: &Store<Open>, classes: &[ClassId], class: ClassId) -> usize {
             let root = store.find(class);
-            classes
-                .iter()
-                .position(|other| store.find(*other) == root)
-                .expect("a class is one with itself")
+            let first = classes.iter().position(|other| store.find(*other) == root);
+            first.expect("a class is one with itself")
+        }
+        fn type_of(
+            store: &Store<Open>,
+            classes: &[ClassId],
+            class: ClassId,
+        ) -> Result<Type, usize> {
+            match &store[class] {
+                Class::Quotient(known) => {
+                    let parts = store[*known].parts.iter();
+                    let parts = parts.map(|part| type_of(store, classes, *part));
+                    Ok(Type(store[*known].value, parts.collect()))
+                }
+                Class::Set { .. } => Err(first(store, classes, class)),
+            }
+        }
+        let solved = |class: &ClassId| {
+            let ty = type_of(store, classes, *class).ok();
+            (first(store, classes, *class), ty)
         };
-        classes
-            .iter()
-            .map(|class| {
-                let known = match &store[*class] {
-                    Class::Quotient(known) => Some((
-                        store[*known].value,
-                        store[*known]
-                            .parts
-                            .iter()
-                            .map(|part| first(*part))
-                            .collect(),
-                    )),
-                    Class::Set { .. } => None,
-                };
-                (first(*class), known)
-            })
-            .collect()
+        classes.iter().map(solved).collect()
     }
 
     #[test]

@@ -11,7 +11,7 @@ pub mod value;
 // the solver, which compare it against one that is inside the crate. The
 // module names the crate from outside, so the crate is given that name here.
 #[cfg(test)]
-extern crate self as acvus_typeck;
+extern crate self as acvus_typeck_old;
 #[cfg(test)]
 #[path = "../tests/toy/mod.rs"]
 mod toy;

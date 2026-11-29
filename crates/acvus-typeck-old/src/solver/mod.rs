@@ -16,8 +16,10 @@
 //! which classes a conversion makes the same are the type system's to say,
 //! which it does by implementing [`Value`].
 
+mod bounds;
 mod class;
 mod graph;
+mod joins;
 mod memo;
 mod slots;
 mod solve;
@@ -28,5 +30,5 @@ mod view;
 pub use class::{Class, ClassId, Known, KnownId};
 pub use solve::solve;
 pub use store::Store;
-pub use value::{Outcome, Parts, Stage, Value};
-pub use view::View;
+pub use value::{Outcome, Part, Stage, Value};
+pub use view::{NotOneType, View};

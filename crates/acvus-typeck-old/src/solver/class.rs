@@ -1,43 +1,11 @@
 //! A class: one type, quotiented or still a set of bounds.
 
-use std::collections::HashSet;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash, Hasher};
-
 use super::Value;
 
 // An id says which class or which known type, and nothing else: two ids are
 // the same or they are not, and neither comes before the other.
 acvus_utils::declare_unordered_local_id!(pub ClassId);
 acvus_utils::declare_unordered_local_id!(pub KnownId);
-
-/// A set of classes: which classes are in it, in no order.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct ClassSet(HashSet<ClassId>);
-
-impl ClassSet {
-    pub(crate) fn insert(&mut self, class: ClassId) {
-        self.0.insert(class);
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = ClassId> + '_ {
-        self.0.iter().copied()
-    }
-}
-
-impl Hash for ClassSet {
-    /// The sum of what each class hashes to, which is the same whatever
-    /// order the classes are gone through in.
-    fn hash<H>(&self, state: &mut H)
-    where
-        H: Hasher,
-    {
-        let of_a_class = BuildHasherDefault::<DefaultHasher>::default();
-        let sum = self.0.iter().fold(0u64, |sum, class| {
-            sum.wrapping_add(of_a_class.hash_one(class))
-        });
-        state.write_u64(sum);
-    }
-}
 
 /// A type that is known: one value, and the classes of its parts. With parts
 /// it is a head, such as a reference to another type; without parts it is a
@@ -70,9 +38,6 @@ where
     /// classes appends one's lists to the other's, in an order that depends
     /// on which was merged into which.
     Set {
-        /// The classes below: the type of the class is at least each of
-        /// theirs.
-        below: Vec<ClassId>,
         /// The known types the class holds: the one it was written out as,
         /// those of the classes merged into it, and those of the classes
         /// that have their types and that it is to be one type with. Merging

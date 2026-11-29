@@ -175,7 +175,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "acvus-typeck"
+name = "acvus-typeck-old"
 version = "0.1.0"
 dependencies = [
  "acvus-utils",

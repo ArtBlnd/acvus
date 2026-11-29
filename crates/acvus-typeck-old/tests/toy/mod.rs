@@ -8,7 +8,7 @@
 //! tests of the crate, and neither uses all of it.
 #![allow(dead_code)]
 
-use acvus_typeck::solver::{Class, ClassId, Known, Outcome, Parts, Stage, Store, Value, View};
+use acvus_typeck_old::solver::{Class, ClassId, Known, Outcome, Part, Stage, Store, Value, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
@@ -52,18 +52,8 @@ pub fn quotient<'a>(view: &mut View<'a, Open>, class: ClassId) -> Option<&'a Kno
     }
 }
 
-/// The classes of `below`, which are below the class `me` stands for, each
-/// by its representative, without the class itself.
-pub fn lowers(view: &mut View<'_, Open>, below: &[ClassId], me: ClassId) -> Vec<ClassId> {
-    let classes = below.iter().map(|class| view.find(*class));
-    classes.filter(|class| *class != me).collect()
-}
-
-pub fn decided(value: Ty, parts: Vec<ClassId>) -> Outcome<Open> {
-    Outcome::Decided {
-        value,
-        parts: Parts::Invariant(parts),
-    }
+pub fn decided(value: Ty, parts: Vec<Part>) -> Outcome<Open> {
+    Outcome::Decided { value, parts }
 }
 
 /// A transfer of the pairs that are still two classes, or `otherwise` when
@@ -81,53 +71,16 @@ pub fn transfer_or(
     }
 }
 
-/// The pairs of `pairs`, which are to be one type each, that the solver is
-/// still to make so; `None` when two classes that have their types are not
-/// one type. Two classes that have their types are one type when their
-/// values are the same and their parts are, pair by pair. A class that is
-/// still to be decided and already holds the type of the other is left out.
-fn still_two(
-    view: &mut View<'_, Open>,
-    mut pairs: Vec<(ClassId, ClassId)>,
-) -> Option<Vec<(ClassId, ClassId)>> {
-    let mut still_two = Vec::new();
-    let mut seen = Vec::new();
-    while let Some((a, b)) = pairs.pop() {
-        let (a, b) = (view.find(a), view.find(b));
-        if a == b || seen.contains(&(a, b)) || seen.contains(&(b, a)) {
-            continue;
-        }
-        seen.push((a, b));
-        match (view.class(a), view.class(b)) {
-            (Class::Quotient(a), Class::Quotient(b)) => {
-                if a == b {
-                    continue;
-                }
-                let (a, b) = (view.known(*a), view.known(*b));
-                if a.value != b.value || a.parts.len() != b.parts.len() {
-                    return None;
-                }
-                pairs.extend(a.parts.iter().copied().zip(b.parts.iter().copied()));
-            }
-            (Class::Set { known, .. }, Class::Quotient(held))
-            | (Class::Quotient(held), Class::Set { known, .. })
-                if known.contains(held) => {}
-            (Class::Set { .. }, _) | (_, Class::Set { .. }) => still_two.push((a, b)),
-        }
-    }
-    Some(still_two)
-}
-
 /// Whether `class` is still to be decided and nothing gives it a type: it
 /// holds no known type, and nothing is below it but what a literal is before
 /// it is an integer type.
 fn is_decided_by_nothing(view: &mut View<'_, Open>, class: ClassId) -> bool {
-    let Class::Set { below, known, .. } = view.class(class) else {
+    let Class::Set { known, .. } = view.class(class) else {
         return false;
     };
-    let me = view.find(class);
     known.is_empty()
-        && lowers(view, below, me)
+        && view
+            .below(class)
             .iter()
             .all(|lower| quotient(view, *lower).is_some_and(|known| known.value == Ty::Literal))
 }
@@ -148,17 +101,12 @@ impl Value for Open {
         stage: Stage,
         _context: &mut (),
     ) -> Outcome<Open> {
-        let Class::Set {
-            below: bound,
-            known: merged,
-            ..
-        } = view.class(class)
-        else {
+        let Class::Set { known: held, .. } = view.class(class) else {
             unreachable!("the solver asks about classes that are sets");
         };
-        let merged: Vec<&Known<Ty>> = merged.iter().map(|known| view.known(*known)).collect();
+        let held: Vec<&Known<Ty>> = held.iter().map(|known| view.known(*known)).collect();
         let me = view.find(class);
-        let lowers = lowers(view, bound, me);
+        let lowers = view.below(class);
         let below: Vec<&Known<Ty>> = lowers
             .iter()
             .filter_map(|class| quotient(view, *class))
@@ -167,7 +115,7 @@ impl Value for Open {
 
         // The known types the class holds have to be one type; the known
         // types below have to have a join, at or below that type.
-        let fixed = merged
+        let fixed = held
             .iter()
             .map(|known| known.value)
             .reduce(|a, b| if a == b { a } else { Ty::Fail });
@@ -180,21 +128,20 @@ impl Value for Open {
             return decided(Ty::Fail, Vec::new());
         }
 
-        // Whatever the class holds or is above has its shape, so their parts
-        // are the same types.
-        let mut sources = merged
-            .iter()
-            .copied()
-            .chain(below.iter().copied())
-            .filter(|known| !known.parts.is_empty());
-        let parts = sources
-            .next()
-            .map(|known| known.parts.clone())
-            .unwrap_or_default();
-        let pairs: Vec<(ClassId, ClassId)> = sources
-            .flat_map(|known| parts.iter().copied().zip(known.parts.iter().copied()))
-            .collect();
-        let Some(mut pairs) = still_two(view, pairs) else {
+        // Whatever the class holds or is above has its shape, so what they
+        // have at a place is one type with the part there.
+        let sources = held.iter().chain(&below);
+        let places = sources.clone().map(|known| known.parts.len()).max();
+        let part_at = |place| Part {
+            one_type: sources
+                .clone()
+                .filter_map(|known| known.parts.get(place).copied())
+                .collect(),
+            above: Vec::new(),
+        };
+        let parts: Vec<Part> = (0..places.unwrap_or(0)).map(part_at).collect();
+        let one_type = parts.iter().map(|part| part.one_type.as_slice());
+        let Ok(mut pairs) = view.still_to_make_one(one_type) else {
             return decided(Ty::Fail, Vec::new());
         };
 
@@ -202,7 +149,7 @@ impl Value for Open {
             // Once nothing more can be inferred, a class below that nothing
             // decides is the type of this class.
             if stage == Stage::Fixpoint {
-                for lower in &lowers {
+                for lower in lowers {
                     if is_decided_by_nothing(view, *lower) {
                         pairs.push((*lower, me));
                     }
