@@ -117,6 +117,11 @@ impl Members {
         self.classes.of(class).quotient
     }
 
+    /// How many ids `decide` is still to be given of `class`, a name.
+    pub(super) fn len(&self, class: ClassId) -> usize {
+        self.classes.of(class).len
+    }
+
     /// Whether one of the ids `decide` is still to be given of `class`, a
     /// name, is a value.
     pub(super) fn has_value(&self, class: ClassId) -> bool {

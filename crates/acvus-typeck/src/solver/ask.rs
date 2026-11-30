@@ -47,28 +47,41 @@ where
     /// it; says whether it has one that it had not.
     ///
     /// A class that is one value alone is that value, which is its
-    /// quotient without asking. One that has no value is asked about only
-    /// with a where clause, or at the fixpoint.
+    /// quotient without asking. One that has no value is asked about here
+    /// only with a where clause: at a fixpoint it is asked with the others,
+    /// about one graph.
     pub(super) fn decide(
         &mut self,
         class: ClassId,
         where_clause: Option<M::WhereClause>,
-        stage: Stage,
         context: &mut M::Context,
     ) -> bool {
         if where_clause.is_none() {
-            let is_asked_about = if self.members.has_value(class) {
-                self.members.is_to_be_decided(class)
-            } else {
-                stage == Stage::Fixpoint
-            };
-            if !is_asked_about {
+            if !self.members.is_to_be_decided(class) {
                 return false;
             }
             if self.take_alone(class) {
                 return true;
             }
         }
+        let Some(Decided { quotient, parts }) =
+            self.ask_decide(class, where_clause, Stage::Infer, context)
+        else {
+            return false;
+        };
+        self.take(class, quotient, parts);
+        true
+    }
+
+    /// Asks the type system for the quotient of `class`, a name, and returns
+    /// what it says, without taking it.
+    pub(super) fn ask_decide(
+        &mut self,
+        class: ClassId,
+        where_clause: Option<M::WhereClause>,
+        stage: Stage,
+        context: &mut M::Context,
+    ) -> Option<Decided<M::Quotient>> {
         let Self {
             graph,
             nodes,
@@ -79,12 +92,7 @@ where
             node: &nodes[id.index()],
             parts: graph.parts(id),
         });
-        let Some(Decided { quotient, parts }) = M::decide(held, where_clause, stage, context)
-        else {
-            return false;
-        };
-        self.take(class, quotient, parts);
-        true
+        M::decide(held, where_clause, stage, context)
     }
 
     /// Says whether it is the turn of `request`, which is pending and in no
@@ -101,9 +109,10 @@ where
     /// - A class is asked for its signature after its instances have
     ///   answered. While inferring, that is when none is still being made:
     ///   until then the request rests, and is put on the agenda when the
-    ///   last is made. At the fixpoint it is when the instances that rest
+    ///   last is made. At a fixpoint it is when the instances that rest
     ///   were asked and none had anything to say, which is when signatures
-    ///   are asked for there.
+    ///   are asked for there; at one that is the last, everything is asked
+    ///   about the one graph.
     pub(super) fn turn(&mut self, request: RequestId, stage: Stage) -> Option<Turn> {
         let pending = self.requests.pending(request);
         let kind = pending.expect("what comes up to be asked is pending");
@@ -114,7 +123,7 @@ where
         }
         let follows = kind == Kind::Signature && stage == Stage::Infer;
         if follows && self.requests.is_instantiating(class) {
-            self.agenda.rest(request, Kind::Signature);
+            self.agenda.rest(request, Kind::Signature, Stage::Fixpoint);
             return None;
         }
         Some(Turn {
@@ -283,7 +292,7 @@ where
                 self.union(same.first, other);
             }
             let class = self.graph.find(same.first);
-            self.decide(class, Some(where_clause), Stage::Infer, context);
+            self.decide(class, Some(where_clause), context);
         }
         if is_ready {
             let class = self.graph.find(self.requests.class(request));
@@ -300,8 +309,9 @@ where
 
 /// `request`, which is for `kind`, was asked in `stage`, was not ready, and
 /// was handed back: it is asked again when one of the classes it read
-/// changes. One that was asked while inferring rests, and is asked again at
-/// the fixpoint; one that was asked at the fixpoint has answered there.
+/// changes. One that was asked while inferring rests until the next
+/// fixpoint; one that was asked at a fixpoint rests until one that is the
+/// last; and one that was asked at the last has answered.
 fn wait(
     graph: &mut Graph,
     agenda: &mut Agenda,
@@ -313,8 +323,10 @@ fn wait(
     for read in reads {
         agenda.read(request, graph.find(read));
     }
-    if stage == Stage::Infer {
-        agenda.rest(request, kind);
+    match stage {
+        Stage::Infer => agenda.rest(request, kind, Stage::Fixpoint),
+        Stage::Fixpoint => agenda.rest(request, kind, Stage::AtLastFixpoint),
+        Stage::AtLastFixpoint => {}
     }
 }
 

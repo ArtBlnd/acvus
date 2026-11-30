@@ -32,6 +32,10 @@ use crate::graph::ClassId;
 /// were asked there and none had anything to say. What `generalize` then
 /// says is ready is the signature, for good.
 ///
+/// What is not ready goes through the three stages in turn: it is asked
+/// while inferring whenever what it read has changed, once at each fixpoint
+/// of that, and once more at a fixpoint that is the last. See [`Stage`].
+///
 /// So a signature is made of its class, of what is below the class, and of
 /// what the instances of the class said. Whoever builds the graph puts
 /// below a class whatever its signature depends on: what the body of a
@@ -112,7 +116,8 @@ where
     ///
     /// It is asked when a where clause is said of the class, when two
     /// classes are made one and one of them has a value, and, in
-    /// [`Stage::Fixpoint`], of a class that still has none.
+    /// [`Stage::Fixpoint`] and again in [`Stage::AtLastFixpoint`], of a
+    /// class that still has none.
     fn decide<'g, N>(
         nodes: N,
         where_clause: Option<Self::WhereClause>,
@@ -131,8 +136,8 @@ where
     /// in the order it asked for them.
     ///
     /// It is asked again whenever its class, or a class it read when it
-    /// was last asked, has changed, and once more in [`Stage::Fixpoint`],
-    /// until it is ready.
+    /// was last asked, has changed, once more in [`Stage::Fixpoint`], and
+    /// once more in [`Stage::AtLastFixpoint`], until it is ready.
     fn instantiate<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
@@ -151,7 +156,8 @@ where
     /// It is asked once every class below the class has its signature and
     /// the instances of the class have answered: see [`TypeModel`]. Until it
     /// is ready it is asked again whenever the class, or a class it read
-    /// when it was last asked, has changed, and in [`Stage::Fixpoint`].
+    /// when it was last asked, has changed, in [`Stage::Fixpoint`], and in
+    /// [`Stage::AtLastFixpoint`].
     /// What it says is ready is made at once, and it is not asked again.
     fn generalize<'g, R>(
         so_far: Self::Signature,
@@ -172,14 +178,28 @@ pub enum Stage {
     /// The graph is a fixpoint of inferring: nothing that is asked in
     /// [`Stage::Infer`] has anything more to answer, and no two classes that
     /// have no signature are below one another. What is answered now is a
-    /// rule of the type system: a literal takes its default, a signature is
-    /// made of a class whose instance is not ready.
+    /// rule of the type system that adds to the graph: a literal takes its
+    /// default, a signature is made of a class whose instance is not ready.
     ///
-    /// Everything that is asked in one round is asked about that one graph,
-    /// before any answer is applied. Instances are asked first; signatures
-    /// only once those answer nothing; and classes without a value only
-    /// once those do too.
+    /// It is not the last word. Instances are asked first; signatures only
+    /// once those answer nothing; and classes without a value only once
+    /// those do too. Each of the three is asked about one graph, before any
+    /// answer of it is applied; but an instance is asked while signatures
+    /// and classes are still to be, and what one answers may be what
+    /// another was waiting for. So nothing is to be given up here for want
+    /// of what is not known yet.
     Fixpoint,
+    /// The graph is a fixpoint, and it is the last: everything that is asked
+    /// in [`Stage::Fixpoint`] was asked about it and had nothing to answer.
+    ///
+    /// Whatever is still not made, and every class that still has no value,
+    /// is asked once more, all about this one graph, before any answer is
+    /// applied. What is not answered now is not asked again unless the graph
+    /// changes: so this is where what cannot be told is settled, or refused.
+    /// A type system is told this by the solver because it cannot tell it
+    /// itself: whether anything is left that may still change the graph is
+    /// known to the solver alone.
+    AtLastFixpoint,
 }
 
 /// What an id of a graph is made as. Its parts are the id's.

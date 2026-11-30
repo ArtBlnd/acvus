@@ -6,19 +6,23 @@ use std::mem;
 use super::per_class::PerClass;
 use super::requests::{Kind, RequestId};
 use crate::graph::{ClassId, Merged};
+use crate::model::Stage;
 
 /// What is done again, and when: the classes that are to be decided, the
 /// requests that are to be asked, and what each waits for.
 ///
 /// **A class** that has a value is decided from a queue. One that has none
-/// is asked about only at the fixpoint, and is kept aside for it. A class
-/// that may be on a cycle of lower bounds that has not been looked for is
-/// kept aside too. Whatever is kept of a class is kept by its name.
+/// is asked about only at a fixpoint, and is kept aside for it: for the
+/// next, once it has changed, and for the last, once it was asked about at
+/// one and was not decided. A class that may be on a cycle of lower bounds
+/// that has not been looked for is kept aside too. Whatever is kept of a
+/// class is kept by its name.
 ///
-/// **A request** that is pending is in one of two places, or in none:
+/// **A request** that is pending is in one of three places, or in none:
 ///
 /// - on the queue, to come up to be asked;
-/// - resting: it comes up to be asked at the fixpoint.
+/// - resting until the next fixpoint;
+/// - resting until a fixpoint that is the last.
 ///
 /// It is put on the queue from wherever it is, and made to rest only from
 /// none. So it is never in two. One that is in none is put on the queue by
@@ -43,6 +47,9 @@ pub(super) struct Agenda {
     to_decide: VecDeque<ClassId>,
     classes: PerClass<OfClass>,
     valueless: HashSet<ClassId>,
+    /// The classes without a value that were asked about at a fixpoint, were
+    /// not decided, and have not changed since.
+    valueless_at_last: HashSet<ClassId>,
     rebounded: HashSet<ClassId>,
 
     to_ask: VecDeque<RequestId>,
@@ -54,6 +61,10 @@ pub(super) struct Agenda {
     reader_of: Vec<Vec<ClassId>>,
     resting_instances: HashSet<RequestId>,
     resting_signatures: HashSet<RequestId>,
+    /// The requests that were asked at a fixpoint, were not ready, and rest
+    /// until one that is the last.
+    last_instances: HashSet<RequestId>,
+    last_signatures: HashSet<RequestId>,
 }
 
 /// What is kept of one class.
@@ -83,21 +94,30 @@ impl Agenda {
     /// queue, unless it is there.
     pub(super) fn decide(&mut self, class: ClassId) {
         self.valueless.remove(&class);
+        self.valueless_at_last.remove(&class);
         if !mem::replace(&mut self.classes.of_mut(class).is_to_be_decided, true) {
             self.to_decide.push_back(class);
         }
     }
 
     /// `class`, a name, has no value and has changed: it is asked about at
-    /// the fixpoint.
+    /// the next fixpoint.
     pub(super) fn decide_at_fixpoint(&mut self, class: ClassId) {
         self.valueless.insert(class);
+        self.valueless_at_last.remove(&class);
     }
 
-    /// `class`, a name, has its quotient: it is not asked about at the
+    /// `class`, a name, has no value, was asked about at a fixpoint, and was
+    /// not decided: it is asked about at one that is the last.
+    pub(super) fn decide_at_last(&mut self, class: ClassId) {
+        self.valueless_at_last.insert(class);
+    }
+
+    /// `class`, a name, has its quotient: it is not asked about at a
     /// fixpoint.
     pub(super) fn decided(&mut self, class: ClassId) {
         self.valueless.remove(&class);
+        self.valueless_at_last.remove(&class);
     }
 
     /// Takes the next class that is to be decided off the queue, by its
@@ -116,11 +136,14 @@ impl Agenda {
         None
     }
 
-    /// The classes without a value that have changed since this was last
-    /// asked, by the names they had when they changed. They are kept no
-    /// more.
-    pub(super) fn take_valueless(&mut self) -> HashSet<ClassId> {
-        mem::take(&mut self.valueless)
+    /// The classes without a value that are kept aside for `stage`, a
+    /// fixpoint, by their names. They are kept no more.
+    pub(super) fn take_valueless(&mut self, stage: Stage) -> HashSet<ClassId> {
+        match stage {
+            Stage::Infer => unreachable!("a class without a value is asked about at a fixpoint"),
+            Stage::Fixpoint => mem::take(&mut self.valueless),
+            Stage::AtLastFixpoint => mem::take(&mut self.valueless_at_last),
+        }
     }
 
     /// `class`, a name, may be on a cycle of lower bounds that was not
@@ -157,6 +180,9 @@ impl Agenda {
         if self.valueless.remove(&from) {
             self.valueless.insert(into);
         }
+        // What two classes are made into has changed: it is asked about at
+        // the next fixpoint, which whoever makes them one says.
+        self.valueless_at_last.remove(&from);
         if self.rebounded.remove(&from) {
             self.rebounded.insert(into);
         }
@@ -216,8 +242,30 @@ impl Agenda {
             return;
         }
         self.to_ask.push_back(request);
-        self.resting_instances.remove(&request);
-        self.resting_signatures.remove(&request);
+        for resting in self.resting() {
+            resting.remove(&request);
+        }
+    }
+
+    /// The four sets a request rests in.
+    fn resting(&mut self) -> [&mut HashSet<RequestId>; 4] {
+        [
+            &mut self.resting_instances,
+            &mut self.resting_signatures,
+            &mut self.last_instances,
+            &mut self.last_signatures,
+        ]
+    }
+
+    /// The set a request for `kind` rests in until `until`, a fixpoint.
+    fn resting_until(&mut self, kind: Kind, until: Stage) -> &mut HashSet<RequestId> {
+        match (kind, until) {
+            (_, Stage::Infer) => unreachable!("a request rests until a fixpoint"),
+            (Kind::Instance, Stage::Fixpoint) => &mut self.resting_instances,
+            (Kind::Signature, Stage::Fixpoint) => &mut self.resting_signatures,
+            (Kind::Instance, Stage::AtLastFixpoint) => &mut self.last_instances,
+            (Kind::Signature, Stage::AtLastFixpoint) => &mut self.last_signatures,
+        }
     }
 
     /// Takes the next request that is to be asked off the queue. It is in
@@ -228,21 +276,17 @@ impl Agenda {
         Some(request)
     }
 
-    /// `request`, which is for `kind` and is in no place, rests.
-    pub(super) fn rest(&mut self, request: RequestId, kind: Kind) {
+    /// `request`, which is for `kind` and is in no place, rests until
+    /// `until`, a fixpoint.
+    pub(super) fn rest(&mut self, request: RequestId, kind: Kind, until: Stage) {
         debug_assert!(self.is_in_no_place(request), "{request:?} is in a place");
-        match kind {
-            Kind::Instance => self.resting_instances.insert(request),
-            Kind::Signature => self.resting_signatures.insert(request),
-        };
+        self.resting_until(kind, until).insert(request);
     }
 
-    /// The requests for `kind` that rest. They are in no place.
-    pub(super) fn take_resting(&mut self, kind: Kind) -> HashSet<RequestId> {
-        match kind {
-            Kind::Instance => mem::take(&mut self.resting_instances),
-            Kind::Signature => mem::take(&mut self.resting_signatures),
-        }
+    /// The requests for `kind` that rest until `stage`, a fixpoint. They are
+    /// in no place.
+    pub(super) fn take_resting(&mut self, kind: Kind, stage: Stage) -> HashSet<RequestId> {
+        mem::take(self.resting_until(kind, stage))
     }
 
     /// Whether `request` is neither on the queue nor resting.
@@ -250,6 +294,8 @@ impl Agenda {
         !self.is_to_be_asked[request.index()]
             && !self.resting_instances.contains(&request)
             && !self.resting_signatures.contains(&request)
+            && !self.last_instances.contains(&request)
+            && !self.last_signatures.contains(&request)
     }
 
     /// Whether what is said of the queues is so, and a request is in one
@@ -286,16 +332,29 @@ impl Agenda {
                 .iter()
                 .all(|request| self.is_to_be_asked[request.index()]);
 
-        let (instances, signatures) = (&self.resting_instances, &self.resting_signatures);
+        let resting = [
+            &self.resting_instances,
+            &self.resting_signatures,
+            &self.last_instances,
+            &self.last_signatures,
+        ];
         let is_off_queue = |request: &RequestId| !self.is_to_be_asked[request.index()];
-        let is_in_one_place = instances.is_disjoint(signatures)
-            && instances.iter().chain(signatures).all(is_off_queue);
+        let rests_once =
+            |request: &RequestId| resting.iter().filter(|set| set.contains(request)).count() == 1;
+        let is_in_one_place = resting
+            .iter()
+            .flat_map(|set| set.iter())
+            .all(|request| is_off_queue(request) && rests_once(request));
 
         let to_decide: HashSet<ClassId> = self.to_decide.iter().copied().map(find).collect();
         let is_on_queue = |class: &ClassId| {
             !self.classes.of(*class).is_to_be_decided || to_decide.contains(class)
         };
-        let aside = self.valueless.iter().chain(&self.rebounded);
+        let aside = self
+            .valueless
+            .iter()
+            .chain(&self.valueless_at_last)
+            .chain(&self.rebounded);
         let are_classes_as_said =
             names.iter().all(is_on_queue) && aside.into_iter().all(|id| self.is_class(*id));
 
@@ -338,14 +397,18 @@ mod tests {
         let (mut graph, mut agenda, classes, [a, b, c]) = agenda::<1, 3>();
         assert_eq!(asked(&mut agenda), [a, b, c]);
 
-        agenda.rest(a, Kind::Instance);
+        agenda.rest(a, Kind::Instance, Stage::Fixpoint);
         assert!(agenda.is_in_no_place(b) && !agenda.is_in_no_place(a));
         for request in [b, a, a, c, b] {
             agenda.ask(request);
         }
 
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
-        assert!(agenda.take_resting(Kind::Instance).is_empty());
+        assert!(
+            agenda
+                .take_resting(Kind::Instance, Stage::Fixpoint)
+                .is_empty()
+        );
         assert!(
             ![a, b, c]
                 .into_iter()
@@ -360,13 +423,27 @@ mod tests {
         let (mut graph, mut agenda, classes, [a, b, c]) = agenda::<1, 3>();
         asked(&mut agenda);
 
-        agenda.rest(a, Kind::Instance);
-        agenda.rest(b, Kind::Signature);
+        agenda.rest(a, Kind::Instance, Stage::Fixpoint);
+        agenda.rest(b, Kind::Signature, Stage::Fixpoint);
+        agenda.rest(c, Kind::Instance, Stage::AtLastFixpoint);
 
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
-        assert_eq!(agenda.take_resting(Kind::Signature), HashSet::from([b]));
-        assert_eq!(agenda.take_resting(Kind::Instance), HashSet::from([a]));
-        assert!(agenda.take_resting(Kind::Instance).is_empty());
+        let fixpoint = Stage::Fixpoint;
+        assert_eq!(
+            agenda.take_resting(Kind::Signature, fixpoint),
+            HashSet::from([b])
+        );
+        assert_eq!(
+            agenda.take_resting(Kind::Instance, fixpoint),
+            HashSet::from([a])
+        );
+        assert!(agenda.take_resting(Kind::Instance, fixpoint).is_empty());
+        let last = Stage::AtLastFixpoint;
+        assert_eq!(
+            agenda.take_resting(Kind::Instance, last),
+            HashSet::from([c])
+        );
+        assert!(agenda.take_resting(Kind::Signature, last).is_empty());
         assert!(
             [a, b, c]
                 .into_iter()
@@ -409,7 +486,10 @@ mod tests {
             assert_eq!(readers, HashSet::from([x, y]));
             assert!(agenda.readers(into).is_empty());
             assert!(agenda.is_coherent(&[into], |id| graph.find(id)));
-            assert_eq!(agenda.take_valueless(), HashSet::from([into]));
+            assert_eq!(
+                agenda.take_valueless(Stage::Fixpoint),
+                HashSet::from([into])
+            );
             assert_eq!(agenda.take_rebounded(), HashSet::from([into]));
         }
     }
@@ -447,6 +527,6 @@ mod tests {
         agenda.decide(a);
         agenda.decided(b);
 
-        assert!(agenda.take_valueless().is_empty());
+        assert!(agenda.take_valueless(Stage::Fixpoint).is_empty());
     }
 }

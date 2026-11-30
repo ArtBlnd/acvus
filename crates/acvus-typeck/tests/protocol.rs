@@ -416,7 +416,8 @@ impl TypeModel for Reading {
 
 /// An instance read `x` the first time it was asked, and not when it was
 /// asked again. `x` then changes: nothing it last answered from has, and it
-/// is not asked. Its own class then changes, and it is.
+/// is not asked. Its own class then changes, and it is: while inferring, at
+/// the fixpoint, and at the last one.
 #[test]
 fn a_request_is_asked_again_for_what_it_read_when_it_was_last_asked_and_for_its_class() {
     let (mut solver, mut reads) = (Solver::<Reading>::default(), Reads::default());
@@ -425,17 +426,17 @@ fn a_request_is_asked_again_for_what_it_read_when_it_was_last_asked_and_for_its_
     solver.flow(lower, upper);
     reads.at_first = vec![x];
     solver.solve(&mut reads);
-    assert_eq!(reads.asked, 2, "while inferring, and at the fixpoint");
+    assert_eq!(reads.asked, 3, "once in each stage");
 
     let other = solver.domain(());
     solver.same(x, other);
     solver.solve(&mut reads);
-    assert_eq!(reads.asked, 2);
+    assert_eq!(reads.asked, 3);
 
     let other = solver.domain(());
     solver.same(upper, other);
     solver.solve(&mut reads);
-    assert_eq!(reads.asked, 4, "while inferring, and at the fixpoint");
+    assert_eq!(reads.asked, 6, "once in each stage");
 }
 
 /// A type system in which an instance, at the fixpoint and only there,
@@ -692,7 +693,8 @@ impl TypeModel for Sequenced {
 /// It is asked for nothing until both below have their signatures. Its
 /// instance is then given both, and its signature is asked for once, at the
 /// fixpoint, after its instance was asked there; what it says then is made,
-/// and `user` is instantiated from it.
+/// and `user` is instantiated from it. Its instance, which is still not
+/// ready, is asked once more at the last fixpoint.
 #[test]
 fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_instance_has_answered()
 {
@@ -708,7 +710,7 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
     solver.solve(&mut sequence);
 
     use Asking::{Generalize, Instantiate};
-    use Stage::{Fixpoint, Infer};
+    use Stage::{AtLastFixpoint, Fixpoint, Infer};
     let of_function = |asking: &&Asking| match asking {
         Generalize(class, _) | Instantiate(class, ..) => *class == function,
     };
@@ -720,6 +722,7 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
             Instantiate(function, Infer, 2),
             Instantiate(function, Fixpoint, 2),
             Generalize(function, Fixpoint),
+            Instantiate(function, AtLastFixpoint, 2),
         ]
     );
     let at = |asking: Asking| sequence.asked.iter().position(|asked| *asked == asking);
@@ -768,4 +771,242 @@ fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits
     let generalized = at(Generalize(class, Stage::Fixpoint)).expect("it is asked for");
     assert!(at(Generalize(late, Stage::Fixpoint)).expect("it is ready there") < given_both);
     assert!(given_both < generalized);
+}
+
+/// A type system in which one instance answers at the fixpoint and another
+/// only at the last one, and that keeps what each was asked.
+struct Last;
+
+#[derive(Default)]
+struct Lasts {
+    /// An id of the class whose instance answers at the fixpoint, and the
+    /// class it then says is `1`.
+    at_fixpoint: Option<(ClassId, ClassId)>,
+    /// An id of the class whose instance answers at the last fixpoint, and
+    /// the class it reads there.
+    at_last: Option<(ClassId, ClassId)>,
+    /// Whether the class read at the last fixpoint had its quotient, each
+    /// time it was read.
+    seen_at_last: Vec<bool>,
+    /// The class and the stage of each asking of `instantiate`.
+    asked: Vec<(ClassId, Stage)>,
+}
+
+impl TypeModel for Last {
+    type Domain = ();
+    type Quotient = u32;
+    type Signature = u32;
+    type Instance = ();
+    type WhereClause = u32;
+    type Context = Lasts;
+
+    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Lasts) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, Last>>,
+    {
+        sum(nodes, said)
+    }
+
+    fn instantiate<'g, S, R>(
+        (): (),
+        _: S,
+        _: &[ClassId],
+        read: &mut R,
+        stage: Stage,
+        lasts: &mut Lasts,
+    ) -> Instantiated<Last>
+    where
+        S: Iterator<Item = (ClassId, &'g u32)>,
+        R: Read<'g, Last>,
+    {
+        let me = read.class();
+        lasts.asked.push((me, stage));
+        let is_of = |of: Option<(ClassId, ClassId)>, read: &mut R| {
+            of.filter(|(class, _)| read.find(*class) == me)
+                .map(|(_, other)| other)
+        };
+        if stage == Stage::Fixpoint
+            && let Some(says_of) = is_of(lasts.at_fixpoint, read)
+        {
+            return Instantiated::Ready {
+                where_clauses: vec![(says_of.into(), 1)],
+            };
+        }
+        if stage == Stage::AtLastFixpoint
+            && let Some(reads) = is_of(lasts.at_last, read)
+        {
+            lasts.seen_at_last.push(read.quotient(reads).is_some());
+            return Instantiated::Ready {
+                where_clauses: Vec::new(),
+            };
+        }
+        Instantiated::Pending {
+            so_far: (),
+            holes: Vec::new(),
+            where_clauses: Vec::new(),
+        }
+    }
+
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Lasts) -> Step<u32>
+    where
+        R: Read<'g, Last>,
+    {
+        quotient_as_signature(read)
+    }
+}
+
+/// What is not ready is asked in each stage in turn: while inferring, at the
+/// fixpoint, and at a fixpoint that is the last. After that it is not asked
+/// until the graph changes.
+#[test]
+fn what_is_not_ready_is_asked_once_in_each_stage_in_turn() {
+    let (mut solver, mut lasts) = (Solver::<Last>::default(), Lasts::default());
+    let lower = solver.value(1, Vec::new());
+    let upper = solver.domain(());
+    solver.flow(lower, upper);
+
+    solver.solve(&mut lasts);
+    solver.solve(&mut lasts);
+
+    assert_eq!(
+        lasts.asked,
+        [Stage::Infer, Stage::Fixpoint, Stage::AtLastFixpoint].map(|stage| (upper, stage))
+    );
+}
+
+/// `first` answers at the fixpoint: it says `x` is `1`. `second` answers
+/// only at the last fixpoint, and reads `x` there for the first time.
+///
+/// The last fixpoint is one at which what is asked at the fixpoint had
+/// nothing to answer: so `second` is not asked there until what `first`
+/// said is in the graph, and finds `x` with its quotient.
+#[test]
+fn the_last_fixpoint_is_after_everything_that_is_answered_at_a_fixpoint() {
+    let (mut solver, mut lasts) = (Solver::<Last>::default(), Lasts::default());
+    let lower = solver.value(1, Vec::new());
+    let [first, second, x] = [(); 3].map(|()| solver.domain(()));
+    solver.flow(lower, first);
+    solver.flow(lower, second);
+    lasts.at_fixpoint = Some((first, x));
+    lasts.at_last = Some((second, x));
+
+    solver.solve(&mut lasts);
+
+    assert_eq!(lasts.seen_at_last, [true]);
+    let stages = |class: ClassId| -> Vec<Stage> {
+        let of_class = lasts.asked.iter().filter(|(asked, _)| *asked == class);
+        of_class.map(|(_, stage)| *stage).collect()
+    };
+    assert_eq!(stages(first), [Stage::Infer, Stage::Fixpoint]);
+    assert_eq!(
+        stages(second),
+        [Stage::Infer, Stage::Fixpoint, Stage::AtLastFixpoint]
+    );
+}
+
+/// A type system in which a class without a value that is marked is `7` at
+/// the fixpoint, with one place that two other classes are the part of; and
+/// that keeps how many ids `decide` was given, each time it was asked.
+struct Paired;
+
+#[derive(Default)]
+struct Pairs {
+    /// The two classes that are the part of the marked class.
+    part: Option<[ClassId; 2]>,
+    /// The stage, and how many ids were given, each time `decide` was asked
+    /// about a class without a value.
+    given: Vec<(Stage, usize)>,
+}
+
+impl TypeModel for Paired {
+    /// Whether the class is the marked one.
+    type Domain = bool;
+    type Quotient = u32;
+    type Signature = u32;
+    type Instance = ();
+    type WhereClause = ();
+    type Context = Pairs;
+
+    fn decide<'g, N>(
+        nodes: N,
+        _: Option<()>,
+        stage: Stage,
+        pairs: &mut Pairs,
+    ) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, Paired>>,
+    {
+        let nodes: Vec<Held<'g, Paired>> = nodes.collect();
+        if let Some(Node::Value(value)) = nodes.iter().map(|held| held.node).next() {
+            return Some(Decided {
+                quotient: *value,
+                parts: Vec::new(),
+            });
+        }
+        pairs.given.push((stage, nodes.len()));
+        let is_marked = nodes
+            .iter()
+            .any(|held| matches!(held.node, Node::Domain(true)));
+        let part = pairs
+            .part
+            .filter(|_| is_marked && stage == Stage::Fixpoint)?;
+        Some(Decided {
+            quotient: 7,
+            parts: Same::of(part).into_iter().collect(),
+        })
+    }
+
+    fn instantiate<'g, S, R>(
+        (): (),
+        _: S,
+        _: &[ClassId],
+        _: &mut R,
+        _: Stage,
+        _: &mut Pairs,
+    ) -> Instantiated<Paired>
+    where
+        S: Iterator<Item = (ClassId, &'g u32)>,
+        R: Read<'g, Paired>,
+    {
+        Instantiated::Ready {
+            where_clauses: Vec::new(),
+        }
+    }
+
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Pairs) -> Step<u32>
+    where
+        R: Read<'g, Paired>,
+    {
+        quotient_as_signature(read)
+    }
+}
+
+/// Three classes have no value. At the fixpoint one of them is decided, and
+/// that makes the other two one class.
+///
+/// All three are asked about the graph as it is at the fixpoint, before
+/// what is said of any is taken: each is one id when it is asked, whichever
+/// is asked first. The class the two are made into has changed, and is
+/// asked about again at the next fixpoint, and then at the last.
+#[test]
+fn classes_without_a_value_are_all_asked_about_the_one_graph_at_a_fixpoint() {
+    let (mut solver, mut pairs) = (Solver::<Paired>::default(), Pairs::default());
+    let marked = solver.domain(true);
+    let [b, c] = [(); 2].map(|()| solver.domain(false));
+    pairs.part = Some([b, c]);
+
+    solver.solve(&mut pairs);
+
+    assert_eq!(solver.quotient(marked).map(|(value, _)| *value), Some(7));
+    assert_eq!(solver.find(b), solver.find(c));
+    assert_eq!(
+        pairs.given,
+        [
+            (Stage::Fixpoint, 1),
+            (Stage::Fixpoint, 1),
+            (Stage::Fixpoint, 1),
+            (Stage::Fixpoint, 2),
+            (Stage::AtLastFixpoint, 2),
+        ]
+    );
 }

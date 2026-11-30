@@ -68,7 +68,7 @@ use requests::{Kind, RequestId, Requests};
 use unsigned_below::UnsignedBelow;
 
 use crate::graph::{ClassId, Graph, Merged};
-use crate::model::{Node, Same, Stage, TypeModel};
+use crate::model::{Node, Same, TypeModel};
 
 /// A graph of the ids a type system `M` made, and what solving it has come
 /// to.
@@ -115,8 +115,10 @@ use crate::model::{Node, Same, Stage, TypeModel};
 /// When the agenda is empty, classes that have no signature and are below
 /// one another are made one class: being below is an order, and each waits
 /// for the next. When there are none, the graph is a fixpoint of inferring,
-/// and what rests is asked in [`Stage::Fixpoint`]: see there. Solving ends
-/// when that changes nothing.
+/// and what rests is asked in [`Stage::Fixpoint`](crate::Stage::Fixpoint): see there. When that
+/// changes nothing either, the fixpoint is the last, and what is still not
+/// made is asked once more, in [`Stage::AtLastFixpoint`](crate::Stage::AtLastFixpoint). Solving ends when
+/// that changes nothing.
 ///
 /// # What it costs
 ///
@@ -226,7 +228,8 @@ where
             let changed = self.merge_cycles()
                 || self.ask_instances_at_fixpoint(context)
                 || self.ask_signatures_at_fixpoint(context)
-                || self.decide_at_fixpoint(context);
+                || self.decide_at_fixpoint(context)
+                || self.ask_at_last_fixpoint(context);
             if !changed {
                 break;
             }
@@ -243,7 +246,7 @@ where
         loop {
             let Self { graph, agenda, .. } = self;
             if let Some(class) = agenda.next_class(|id| graph.find(id)) {
-                self.decide(class, None, Stage::Infer, context);
+                self.decide(class, None, context);
             } else if let Some(request) = agenda.next_request() {
                 self.ask_now(request, context);
             } else {
