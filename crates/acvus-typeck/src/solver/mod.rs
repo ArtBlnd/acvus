@@ -24,11 +24,11 @@
 //!
 //! | | graph, nodes | members | requests | unsigned below | agenda |
 //! |---|---|---|---|---|---|
-//! | `add`: an id is added | the id | a class of that id | a class with none, or with the instance the id was made with | a class with none | a class; the instance, to be asked |
+//! | `add`: an id is added | the id | a class of that id | a class with none | a class with none | a class |
 //! | `union`: two classes are made one | one class, with the bounds of both | the ids of both | what both had | the counts above the two, and of the one class | what was kept of either |
-//! | `flow`: a class is put below another | the bound | | the settled instances of the upper are being made again | one more below the upper | |
+//! | `flow`: a class is put below another | the bound | | | one more below the upper | |
 //! | `take`, `take_alone`: a quotient is taken | the id that is the quotient | that id alone | | | |
-//! | `sign`: a signature is made | | | the request is made, and its class has the signature; the settled instances of each class above are being made again | the counts above, if it is the first | |
+//! | `sign`: a signature is made | | | the request is made, and its class has the signature | the counts above, if it is the first | |
 //!
 //! # What follows
 //!
@@ -70,53 +70,10 @@ use unsigned_below::UnsignedBelow;
 use crate::graph::{ClassId, Graph, Merged};
 use crate::model::{Node, Same, TypeModel};
 
-/// An id that classes may be put below: it was made with the instance it
-/// is of them. Only [`Solver::domain_with`] and [`Solver::value_with`] make
-/// one, so nothing is below an id that has no instance.
-///
-/// ```
-/// # use acvus_typeck::{ClassId, Solver, TypeModel};
-/// fn below_what_was_made_with_an_instance<M>(
-///     solver: &mut Solver<M>,
-///     lower: ClassId,
-///     domain: M::Domain,
-///     instance: M::Instance,
-/// ) where
-///     M: TypeModel,
-/// {
-///     let upper = solver.domain_with(domain, instance);
-///     solver.flow(lower, upper);
-/// }
-/// ```
-///
-/// An id that was made without one is not something a class is put below:
-///
-/// ```compile_fail,E0308
-/// # use acvus_typeck::{ClassId, Solver, TypeModel};
-/// fn below_what_has_no_instance<M>(solver: &mut Solver<M>, lower: ClassId, domain: M::Domain)
-/// where
-///     M: TypeModel,
-/// {
-///     let upper = solver.domain(domain);
-///     solver.flow(lower, upper);
-/// }
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Upper(ClassId);
-
-impl Upper {
-    /// The id.
-    pub fn id(self) -> ClassId {
-        self.0
-    }
-}
-
 /// A graph of the ids a type system `M` made, and what solving it has come
 /// to.
 ///
 /// It is built with [`Solver::domain`] and [`Solver::value`], which add ids;
-/// [`Solver::domain_with`] and [`Solver::value_with`], which add ids that
-/// classes may be put below, each with the instance it is of them;
 /// [`Solver::same`], which makes two classes one; and [`Solver::flow`],
 /// which puts a class below another. Whoever builds it makes one class of
 /// whatever it knows to be one type: only what is not known to be one is
@@ -131,17 +88,10 @@ impl Upper {
 ///   what its ids are, as one. The quotient then stands for those ids: an
 ///   id is given to `decide` once. The parts of the quotient are made one
 ///   class at each place, and those classes are decided next.
-/// - **Instantiating.** An id that classes are put below was made with the
-///   instance it is of them, and that is the only instance there is.
-///   [`TypeModel::instantiate`] is asked for each instance of a class once
-///   each class below has its signature, which is at once where nothing is
-///   below; what it says holds of a set of classes makes them one class,
-///   which is decided with it. An instance that is ready is settled, and is
-///   asked again, as it was handed back, when a class is put below its
-///   class or a class below has a signature it had not. Making its class
-///   one with another asks nothing of it: each signature below the one
-///   class was given to an instance of it, and what the instances said is
-///   in the quotients, which `decide` is given.
+/// - **Instantiating.** A class that classes are below is an instance of
+///   them. [`TypeModel::instantiate`] is asked once each of them has its
+///   signature, and what it says holds of a set of classes makes them one
+///   class, which is decided with it.
 /// - **Generalizing.** A class that is below a class has its signature made
 ///   by [`TypeModel::generalize`], once, after its instances have answered.
 ///
@@ -181,8 +131,7 @@ impl Upper {
 /// - A signature is handed to each instance of a class above its class, and
 ///   is found without going through anything else.
 /// - Having a class instantiate costs the requests of it that are still
-///   being made, and its instances that are settled, each of which is asked
-///   again. A signature that is made is gone through for nothing.
+///   being made. A request that is made is gone through for nothing.
 /// - Looking for classes that are below one another goes through the
 ///   classes without a signature that are below a class that was given a
 ///   bound or merged since the last look, and their bounds, once for each
@@ -195,12 +144,10 @@ impl Upper {
 /// classes are made one fewer times than there are ids. A class is decided
 /// at most once for each id that is added, each time two classes are made
 /// one, and each where clause. A signature is made once for each request
-/// for one, which only [`Solver::flow`] begins; an instance is begun only
-/// with its id, and one that is settled is asked again only when a class is
-/// put below or a signature is made. So solving
-/// ends where each instance, over all the times it is asked, asks for
-/// finitely many ids and says finitely many where clauses: see
-/// [`TypeModel`].
+/// for one, and a request is begun only by [`Solver::flow`] or by one of
+/// those changes. So solving ends where each instance, over all the times
+/// it is asked, asks for finitely many ids and says finitely many where
+/// clauses: see [`TypeModel`].
 pub struct Solver<M>
 where
     M: TypeModel,
@@ -239,33 +186,14 @@ where
     /// Adds an id that has no value, a class of its own, of which `domain`
     /// is known.
     pub fn domain(&mut self, domain: M::Domain) -> ClassId {
-        self.add(Node::Domain(domain), None)
+        self.add(Node::Domain(domain))
     }
 
     /// Adds an id that is a constructor with `parts`, a class of its own.
     pub fn value(&mut self, value: M::Quotient, parts: Vec<ClassId>) -> ClassId {
-        let id = self.add(Node::Value(value), None);
+        let id = self.add(Node::Value(value));
         self.graph.set_parts(id, parts);
         id
-    }
-
-    /// Adds an id as [`Solver::domain`] does, that classes may be put below:
-    /// it is `instance` of them.
-    pub fn domain_with(&mut self, domain: M::Domain, instance: M::Instance) -> Upper {
-        Upper(self.add(Node::Domain(domain), Some(instance)))
-    }
-
-    /// Adds an id as [`Solver::value`] does, that classes may be put below:
-    /// it is `instance` of them.
-    pub fn value_with(
-        &mut self,
-        value: M::Quotient,
-        parts: Vec<ClassId>,
-        instance: M::Instance,
-    ) -> Upper {
-        let id = self.add(Node::Value(value), Some(instance));
-        self.graph.set_parts(id, parts);
-        Upper(id)
     }
 
     /// Makes the classes of `a` and `b` one class: they are one type.
@@ -329,9 +257,8 @@ where
 
     // What happens to a solver: see the table of this file.
 
-    /// An id is added, made as `node`: a class of its own. With `instance`,
-    /// it is that of whatever is put below it, from here on.
-    fn add(&mut self, node: Node<M>, instance: Option<M::Instance>) -> ClassId {
+    /// An id is added, made as `node`: a class of its own.
+    fn add(&mut self, node: Node<M>) -> ClassId {
         let Self {
             graph,
             nodes,
@@ -346,9 +273,6 @@ where
         requests.add(id);
         unsigned_below.add(id);
         agenda.add(id);
-        if let Some(instance) = instance {
-            agenda.begin(requests.begin_instance(id, instance));
-        }
 
         self.redecide(id);
         id
@@ -400,7 +324,7 @@ where
 
     /// The class of `lower` is put below the class of `upper`: the upper is
     /// an instance of the lower, which is generalized for it.
-    pub fn flow(&mut self, lower: ClassId, upper: Upper) {
+    pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
         let Self {
             graph,
             nodes: _,
@@ -409,7 +333,7 @@ where
             unsigned_below,
             agenda: _,
         } = self;
-        let (lower, upper) = (graph.find(lower), graph.find(upper.id()));
+        let (lower, upper) = (graph.find(lower), graph.find(upper));
         if !graph.put_below(lower, upper) {
             return;
         }
@@ -420,8 +344,7 @@ where
 
         self.agenda.rebound(upper);
         if !is_signed && !self.requests.is_generalizing(lower) {
-            let request = self.requests.begin_signature(lower);
-            self.agenda.begin(request);
+            self.begin(lower, Kind::Signature);
         }
         self.instantiate(upper);
     }
@@ -548,23 +471,34 @@ where
     /// What is below `class`, a name, is not what it was: a class was put
     /// below it, or a class below it has a signature it had not.
     ///
-    /// The instances of the class that are settled had said all there was
-    /// of what was below: they are being made again, each as it was. One
-    /// is settled from when it answers, before what it answered is applied:
-    /// so a signature that comes below the class by its own answer has it
-    /// asked again, too.
+    /// There is an instance of the class to be given it: where none is
+    /// pending, one is begun. An instance that has answered is not asked
+    /// again, and while what it answered is being applied it is not
+    /// pending: so what comes below the class by then is for an instance
+    /// that begins.
     ///
     /// And where every class below has its signature now, whatever the
     /// class is asked for comes up: its instances, to be given what is
     /// below, and its signatures, which waited for that.
     fn instantiate(&mut self, class: ClassId) {
-        for request in self.requests.reopen(class) {
-            self.wake(request);
+        let is_one_pending = {
+            let mut pending = self.requests.pending_of(class, Kind::Instance);
+            pending.next().is_some()
+        };
+        if !is_one_pending {
+            self.begin(class, Kind::Instance);
         }
         if self.unsigned_below.is_none(class) {
             self.wake_requests_of(class, Kind::Instance);
             self.wake_requests_of(class, Kind::Signature);
         }
+    }
+
+    /// Begins a request of `class`, a name, for `kind`, and puts it on the
+    /// agenda.
+    fn begin(&mut self, class: ClassId, kind: Kind) {
+        let request = self.requests.begin(class, kind);
+        self.agenda.begin(request);
     }
 
     /// Whether what is kept beside what it is found from is what is found,
@@ -602,17 +536,18 @@ where
         let is_pending = |request: &RequestId| requests.pending(*request).is_some();
         let mut readers = names.iter().flat_map(|class| agenda.readers(*class));
         // A request that is pending comes up again: it is in a place, or
-        // its class changing puts it in one. And a class that classes are
-        // below has an instance to be given them.
+        // its class changing puts it in one. And a class that waits for a
+        // signature below has an instance to be given it.
         let comes_up = |class: ClassId, kind: Kind| {
             let mut pending = requests.pending_of(class, kind);
             let readers = agenda.readers(class);
             pending.all(|request| !agenda.is_in_no_place(request) || readers.contains(&request))
         };
         let is_in_order = |class: &ClassId| {
+            let has_instance = requests.pending_of(*class, Kind::Instance).next().is_some();
             comes_up(*class, Kind::Instance)
                 && comes_up(*class, Kind::Signature)
-                && (graph.below(*class).is_empty() || requests.has_instance(*class))
+                && (unsigned_below.is_none(*class) || has_instance)
         };
         members.is_coherent(is_value)
             && unsigned_below.is_coherent(graph, &names, is_signed)

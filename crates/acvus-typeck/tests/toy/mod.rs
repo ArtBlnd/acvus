@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use acvus_typeck::{
-    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, Step, TypeModel, Upper,
+    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, Step, TypeModel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,10 +315,7 @@ impl TypeModel for Toy {
                 where_clauses,
             }
         } else {
-            Instantiated::Ready {
-                so_far: instance,
-                where_clauses,
-            }
+            Instantiated::Ready { where_clauses }
         }
     }
 
@@ -327,15 +324,8 @@ impl TypeModel for Toy {
     /// body still ask of them. That is known at the fixpoint, when nothing
     /// more will be asked. Anything else is only itself, as soon as it is a
     /// value or a parameter, and at the fixpoint whatever it is.
-    fn generalize<'g, I, R>(
-        _: Signature,
-        _: I,
-        read: &mut R,
-        stage: Stage,
-        (): &mut (),
-    ) -> Step<Signature>
+    fn generalize<'g, R>(_: Signature, read: &mut R, stage: Stage, (): &mut ()) -> Step<Signature>
     where
-        I: Iterator<Item = &'g Instance>,
         R: Read<'g, Toy>,
     {
         let class = read.class();
@@ -595,25 +585,6 @@ pub fn function(solver: &mut Solver<Toy>, parameters: &[ClassId], returned: Clas
     solver.value(Ty::Fn, parts)
 }
 
-/// A function that is an instance of `below`: a lambda whose body is one use
-/// of it, on its own parameters.
-pub fn function_of(
-    solver: &mut Solver<Toy>,
-    below: ClassId,
-    parameters: &[ClassId],
-    returned: ClassId,
-) -> ClassId {
-    let parts = [parameters, &[returned]].concat();
-    let function = solver.value_with(Ty::Fn, parts, Instance::default());
-    solver.flow(below, function);
-    function.id()
-}
-
-/// Something of which nothing is known, that values flow into.
-pub fn place(solver: &mut Solver<Toy>) -> Upper {
-    solver.domain_with(Domain::Any, Instance::default())
-}
-
 /// A call of `function` with `arguments`, as a program is lowered: what it
 /// returns.
 ///
@@ -622,26 +593,25 @@ pub fn place(solver: &mut Solver<Toy>) -> Upper {
 /// `function` is below it, and each argument is below what the call is given
 /// at its place: it flows into it.
 pub fn call(solver: &mut Solver<Toy>, function: ClassId, arguments: &[ClassId]) -> ClassId {
-    let mut parts = Vec::with_capacity(arguments.len() + 1);
+    let mut given = Vec::with_capacity(arguments.len());
     for argument in arguments {
-        let at_place = place(solver);
+        let at_place = hole(solver);
         solver.flow(*argument, at_place);
-        parts.push(at_place.id());
+        given.push(at_place);
     }
     let result = hole(solver);
-    parts.push(result);
-    let called_as = solver.value_with(Ty::Fn, parts, Instance::default());
+    let called_as = self::function(solver, &given, result);
     solver.flow(function, called_as);
     result
 }
 
 /// Something that every one of `from` flows into.
 pub fn above(solver: &mut Solver<Toy>, from: &[ClassId]) -> ClassId {
-    let to = place(solver);
+    let to = hole(solver);
     for from in from {
         solver.flow(*from, to);
     }
-    to.id()
+    to
 }
 
 // Reading a solved graph.

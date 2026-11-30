@@ -20,9 +20,8 @@ use crate::graph::ClassId;
 /// - It is **generalized**: [`TypeModel::generalize`] makes its signature,
 ///   once, for the classes above it to be instantiated from.
 ///
-/// An id that classes may be put below is made with its instance, and only
-/// such an id has classes below it. A class that nothing is above is not
-/// generalized.
+/// A class that nothing is below is not instantiated, and one that nothing
+/// is above is not generalized.
 ///
 /// # The order
 ///
@@ -91,12 +90,11 @@ where
     /// anything: it is only given to [`TypeModel::instantiate`].
     type Signature: Default;
 
-    /// What an id that classes are put below is, of them: its rule, and how
-    /// far that has come. Whoever makes the id gives it, and it is the id's
-    /// for good: [`TypeModel::instantiate`] is given it and hands it back
-    /// each time, ready or not, whatever becomes of the class. There is no
-    /// instance but one that was given.
-    type Instance;
+    /// One use of the signatures below a class, as far as it has been made:
+    /// [`TypeModel::instantiate`] is given it, beginning with its default,
+    /// and hands it back until it is ready. What it has come to is kept
+    /// whatever becomes of the class.
+    type Instance: Default;
 
     /// What holds of one class: which value it is to be, and of what parts.
     /// The solver hands it to [`TypeModel::decide`] with the class, and
@@ -139,11 +137,7 @@ where
     ///
     /// It is asked again whenever its class, or a class it read when it
     /// was last asked, has changed, once more in [`Stage::Fixpoint`], and
-    /// once more in [`Stage::AtLastFixpoint`], until it is ready. One that
-    /// is ready has said all there is of what is below its class now: it is
-    /// asked again, as it was handed back, when a class is put below its
-    /// class or a class below has a signature the class was not given.
-    /// Its class being made one with another is not such a change.
+    /// once more in [`Stage::AtLastFixpoint`], until it is ready.
     fn instantiate<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
@@ -159,24 +153,19 @@ where
 
     /// Brings the signature of a class further.
     ///
-    /// `instances` are those of the class, each as it was last handed back:
-    /// a signature is made of what they have come to.
-    ///
     /// It is asked once every class below the class has its signature and
     /// the instances of the class have answered: see [`TypeModel`]. Until it
     /// is ready it is asked again whenever the class, or a class it read
     /// when it was last asked, has changed, in [`Stage::Fixpoint`], and in
     /// [`Stage::AtLastFixpoint`].
     /// What it says is ready is made at once, and it is not asked again.
-    fn generalize<'g, I, R>(
+    fn generalize<'g, R>(
         so_far: Self::Signature,
-        instances: I,
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
     ) -> Step<Self::Signature>
     where
-        I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
         Self: 'g;
 }
@@ -291,11 +280,9 @@ pub enum Instantiated<M>
 where
     M: TypeModel,
 {
-    /// It has said all there is of what is below its class now. It is kept
-    /// as `so_far`, and the function is asked again with it when what is
-    /// below changes.
+    /// The instance is made, and the function is not asked again. What it
+    /// was made of is in the where clauses, and nothing else is kept of it.
     Ready {
-        so_far: M::Instance,
         where_clauses: Vec<(Same, M::WhereClause)>,
     },
     /// It is not made yet. The function is asked again with `so_far`.

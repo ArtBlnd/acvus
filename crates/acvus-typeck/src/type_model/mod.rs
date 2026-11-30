@@ -103,15 +103,13 @@ impl TypeModel for Acvus {
         instantiate_class(so_far, signatures, holes, read, stage, context)
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, R>(
         so_far: Self::Signature,
-        _instances: I,
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
     ) -> SolverStep<Self::Signature>
     where
-        I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
         Self: 'g,
     {
@@ -756,10 +754,7 @@ where
             );
             let asked = holes.into_asked();
             match step {
-                TaskStep::Done => Instantiated::Ready {
-                    so_far: instance,
-                    where_clauses,
-                },
+                TaskStep::Done => Instantiated::Ready { where_clauses },
                 TaskStep::Waiting => Instantiated::Pending {
                     so_far: instance,
                     holes: asked,
@@ -768,10 +763,7 @@ where
                 TaskStep::Failed(err) => {
                     where_clauses.push((me.into(), WhereClause::fail(origin, err)));
                     where_clauses.push((dst.into(), WhereClause::fail(origin, err)));
-                    Instantiated::Ready {
-                        so_far: instance,
-                        where_clauses,
-                    }
+                    Instantiated::Ready { where_clauses }
                 }
             }
         }
@@ -804,10 +796,7 @@ where
                     }
                 }
             }
-            Instantiated::Ready {
-                so_far: instance,
-                where_clauses,
-            }
+            Instantiated::Ready { where_clauses }
         }
     }
 }
@@ -836,7 +825,6 @@ where
         .next()
     else {
         return Instantiated::Ready {
-            so_far: instance,
             where_clauses: Vec::new(),
         };
     };
@@ -848,13 +836,11 @@ where
 
     match read.quotient(src) {
         Some((Quotient::Error(err), _)) => Instantiated::Ready {
-            so_far: instance,
             where_clauses: vec![(me.into(), WhereClause::fail(origin, *err))],
         },
         Some((Quotient::Type(head), parts)) => {
             let (head, parts) = (*head, parts.to_vec());
             Instantiated::Ready {
-                so_far: instance,
                 where_clauses: vec![(me.into(), WhereClause::head(origin, head, parts))],
             }
         }
@@ -864,7 +850,6 @@ where
             where_clauses: Vec::new(),
         },
         None => Instantiated::Ready {
-            so_far: instance,
             where_clauses: vec![(
                 Same {
                     first: me,
@@ -874,7 +859,6 @@ where
             )],
         },
         Some((Quotient::Adjustment(_) | Quotient::Applied(_), _)) => Instantiated::Ready {
-            so_far: instance,
             where_clauses: Vec::new(),
         },
     }
@@ -952,10 +936,7 @@ where
         TaskStep::Failed(err) => {
             where_clauses.push((me.into(), WhereClause::fail(main_origin, err)));
             where_clauses.push((main.ret.into(), WhereClause::fail(main_origin, err)));
-            return Instantiated::Ready {
-                so_far: instance,
-                where_clauses,
-            };
+            return Instantiated::Ready { where_clauses };
         }
         TaskStep::Done => {}
     }
@@ -1081,10 +1062,7 @@ where
     if let Some(err) = req_failure {
         where_clauses.push((me.into(), WhereClause::fail(apply_origin, err)));
         where_clauses.push((main.ret.into(), WhereClause::fail(apply_origin, err)));
-        return Instantiated::Ready {
-            so_far: instance,
-            where_clauses,
-        };
+        return Instantiated::Ready { where_clauses };
     }
 
     let asked = holes.into_asked();
@@ -1102,10 +1080,7 @@ where
             WhereClause::applied(apply_origin, applied_id, applied_parts),
         ));
     }
-    Instantiated::Ready {
-        so_far: instance,
-        where_clauses,
-    }
+    Instantiated::Ready { where_clauses }
 }
 
 // ============================================================================

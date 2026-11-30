@@ -11,8 +11,8 @@ use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
     Acvus, AdaptPolicy, ApplySpec, BrandId, Candidate, CandidateId, CastingTable, Context, Domain,
-    ErrorRecord, Exact, Indexed, Instance, IntRange, Mutability, NameSetId, Quotient, Scalar,
-    ScopeId, SigId, Step, TypeHead,
+    ErrorRecord, Exact, Indexed, IntRange, Mutability, NameSetId, Quotient, Scalar, ScopeId, SigId,
+    Step, TypeHead,
 };
 use crate::{ClassId, Solver};
 
@@ -235,12 +235,8 @@ impl TypeGraph {
         I: IntoIterator<Item = ClassId>,
     {
         let body = self.declared_scope(body);
-        let mut parts: Vec<ClassId> = params.into_iter().collect();
-        let arity = parts.len();
-        parts.push(ret);
-        let head = Quotient::Type(TypeHead::Exact(Exact::Fn(arity)));
-        let vertex = self.solver.value_with(head, parts, Instance::default());
-        self.context.declare_lambda(body, vertex.id());
+        let vertex = self.fn_type(params, ret);
+        self.context.declare_lambda(body, vertex);
 
         let mut scopes = vec![body];
         while let Some(scope) = scopes.pop() {
@@ -249,7 +245,7 @@ impl TypeGraph {
             }
             scopes.extend(self.scopes_within.get(&scope).into_iter().flatten());
         }
-        vertex.id()
+        vertex
     }
 
     pub fn struct_ty<I>(&mut self, name: QualifiedRef, type_args: I) -> ClassId
@@ -331,6 +327,10 @@ impl TypeGraph {
         self.solver.same(a, b);
     }
 
+    pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
+        self.solver.flow(lower, upper);
+    }
+
     /// Registers a declared signature or overload set as a graph node.
     pub fn declared<I>(&mut self, candidates: I) -> ClassId
     where
@@ -360,15 +360,14 @@ impl TypeGraph {
         policy: AdaptPolicy,
     ) -> ClassId {
         let scope = self.declared_scope(scope);
-        let domain = Domain::Adapt {
+        let node = self.solver.domain(Domain::Adapt {
             src,
             dst,
             policy,
             scope,
-        };
-        let node = self.solver.domain_with(domain, Instance::default());
+        });
         self.solver.flow(src, node);
-        self.task(scope, node.id())
+        self.task(scope, node)
     }
 
     /// Target-driven boundary adaptation (`flow(dst, node)`): use when `dst`
@@ -382,24 +381,24 @@ impl TypeGraph {
         policy: AdaptPolicy,
     ) -> ClassId {
         let scope = self.declared_scope(scope);
-        let domain = Domain::Adapt {
+        let node = self.solver.domain(Domain::Adapt {
             src,
             dst,
             policy,
             scope,
-        };
-        let node = self.solver.domain_with(domain, Instance::default());
+        });
         self.solver.flow(dst, node);
-        self.task(scope, node.id())
+        self.task(scope, node)
     }
 
     /// Single-node one-way detachment (`as _`): settles `src` (including
     /// numeric defaults) before forwarding its type to the returned class.
     pub fn detach(&mut self, scope: ScopeId, src: ClassId) -> ClassId {
-        let domain = Domain::Detach(self.declared_scope(scope));
-        let node = self.solver.domain_with(domain, Instance::default());
+        let node = self
+            .solver
+            .domain(Domain::Detach(self.declared_scope(scope)));
         self.solver.flow(src, node);
-        self.task(scope, node.id())
+        self.task(scope, node)
     }
 
     /// Applies a signature/overload node `sig_node` to `args`, returning
@@ -432,13 +431,11 @@ impl TypeGraph {
             ret,
             scope,
         });
-        let node = self
-            .solver
-            .domain_with(Domain::Apply(spec_id), Instance::default());
+        let node = self.solver.domain(Domain::Apply(spec_id));
         for sig in sig_nodes {
             self.solver.flow(sig, node);
         }
-        self.task(scope, node.id())
+        self.task(scope, node)
     }
 
     // -- Solving & lowerer queries -------------------------------------------

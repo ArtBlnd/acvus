@@ -380,7 +380,7 @@ mod tests {
             id
         });
         let requests = [(); R].map(|()| {
-            let request = made.begin_instance(classes[0], 0);
+            let request = made.begin(classes[0], Kind::Instance);
             agenda.begin(request);
             request
         });

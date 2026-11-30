@@ -3,10 +3,7 @@
 mod toy;
 
 use acvus_typeck::{ClassId, Solver};
-use toy::{
-    Bound, Domain, Toy, Ty, above, call, function, function_of, hole, parameter, part, place, ty,
-    value,
-};
+use toy::{Bound, Domain, Toy, Ty, above, call, function, hole, parameter, part, ty, value};
 
 /// `fn new<T>() -> Vec<T>`.
 fn vec_new(solver: &mut Solver<Toy>) -> ClassId {
@@ -204,7 +201,8 @@ fn a_function_is_generalized_with_what_its_body_asks_of_its_parameters() {
     let x = parameter(&mut solver, None);
     let y = parameter(&mut solver, None);
     let sum = hole(&mut solver);
-    let add = function_of(&mut solver, plus, &[x, y], sum);
+    let add = function(&mut solver, &[x, y], sum);
+    solver.flow(plus, add);
     let [one, two] = [(); 2].map(|()| ty(&mut solver, Ty::I32, &[]));
     let [a, b] = [(); 2].map(|()| ty(&mut solver, Ty::Str, &[]));
     let of_integers = call(&mut solver, add, &[one, two]);
@@ -246,13 +244,13 @@ fn a_literal_is_the_integer_type_it_meets_and_its_default_when_it_meets_none() {
 fn classes_that_flow_into_one_another_are_one_type() {
     let mut solver = Solver::default();
     let zero = ty(&mut solver, Ty::U8, &[]);
-    let [a, b] = [(); 2].map(|()| place(&mut solver));
-    solver.flow(a.id(), b);
-    solver.flow(b.id(), a);
+    let [a, b] = [(); 2].map(|()| hole(&mut solver));
+    solver.flow(a, b);
+    solver.flow(b, a);
     solver.flow(zero, a);
 
     solver.solve(&mut ());
 
-    assert_eq!(solver.find(a.id()), solver.find(b.id()));
-    assert_eq!(value(&mut solver, b.id()), Some(Ty::U8));
+    assert_eq!(solver.find(a), solver.find(b));
+    assert_eq!(value(&mut solver, b), Some(Ty::U8));
 }
