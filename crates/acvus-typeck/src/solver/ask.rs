@@ -1,24 +1,24 @@
-//! Asking the type system, and applying what it answers.
+//! Calling [`TypeModel`] methods (`decide`, `instantiate`, `generalize`) and
+//! applying instance answers back into the solver graph.
 
 use std::collections::HashSet;
 
-use super::agenda::Agenda;
-use super::members::Members;
-use super::requests::{Kind, Making, RequestId};
-use super::{Solver, value};
-use crate::graph::{ClassId, Graph, Reader};
+use super::class::ClassTable;
+use super::instance::{InstanceData, InstanceId};
+use super::{Solver, node_value};
+use crate::graph::{ClassId, Reader};
 use crate::model::{Decided, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
 
-/// What an instance answered.
+/// Result returned by [`Solver::try_ask_instance`], ready to be applied to the graph.
 pub(super) struct Answer<M>
 where
     M: TypeModel,
 {
-    /// Whether it is ready: its request is made, and its class has it as it
-    /// was handed back.
+    /// Whether the instance finished (`Instantiated::Ready`).
     pub(super) is_ready: bool,
-    /// What the ids it asked for are to be made with.
+    /// Domains for fresh hole ids requested by a pending instance.
     pub(super) holes: Vec<M::Domain>,
+    /// Equivalence + where-clause constraints emitted by the instance.
     pub(super) where_clauses: Vec<(Same, M::WhereClause)>,
 }
 
@@ -26,31 +26,22 @@ impl<M> Answer<M>
 where
     M: TypeModel,
 {
-    /// Whether applying it changes anything.
-    pub(super) fn says_something(&self) -> bool {
+    /// Whether applying this answer mutates solver state.
+    pub(super) fn has_effect(&self) -> bool {
         self.is_ready || !self.holes.is_empty() || !self.where_clauses.is_empty()
     }
-}
-
-/// That it is the turn of a request to be asked for, in a stage. Only
-/// [`Solver::turn`] makes one, and nothing is asked for without one.
-pub(super) struct Turn {
-    request: RequestId,
-    kind: Kind,
-    stage: Stage,
 }
 
 impl<M> Solver<M>
 where
     M: TypeModel,
 {
-    /// Asks the type system for the quotient of `class`, a name, and takes
-    /// it; says whether it has one that it had not.
+    /// Decides `class` in [`Stage::Infer`], optionally with `where_clause`.
+    /// Returns whether a new quotient was committed.
     ///
-    /// A class that is one value alone is that value, which is its
-    /// quotient without asking. One that has no value is asked about here
-    /// only with a where clause: at a fixpoint it is asked with the others,
-    /// about one graph.
+    /// Without a where clause, a singleton value commits directly without
+    /// invoking [`TypeModel::decide`], and a class that needs no decision
+    /// (valueless or already solely its own quotient) is skipped.
     pub(super) fn decide(
         &mut self,
         class: ClassId,
@@ -58,24 +49,21 @@ where
         context: &mut M::Context,
     ) -> bool {
         if where_clause.is_none() {
-            if !self.members.is_to_be_decided(class) {
+            if !self.classes.of(class).members().needs_decide() {
                 return false;
             }
-            if self.take_alone(class) {
+            if self.commit_singleton(class) {
                 return true;
             }
         }
-        let Some(Decided { quotient, parts }) =
-            self.ask_decide(class, where_clause, Stage::Infer, context)
-        else {
+        let Some(decided) = self.ask_decide(class, where_clause, Stage::Infer, context) else {
             return false;
         };
-        self.take(class, quotient, parts);
+        self.commit_quotient(class, decided);
         true
     }
 
-    /// Asks the type system for the quotient of `class`, a name, and returns
-    /// what it says, without taking it.
+    /// Invokes [`TypeModel::decide`] on `class` without mutating the graph.
     pub(super) fn ask_decide(
         &mut self,
         class: ClassId,
@@ -86,116 +74,82 @@ where
         let Self {
             graph,
             nodes,
-            members,
+            classes,
             ..
         } = self;
-        let held = members.ids(class).map(|id| Held {
+        let held = classes.member_ids(class).map(|id| Held {
             node: &nodes[id.index()],
             parts: graph.parts(id),
         });
         M::decide(held, where_clause, stage, context)
     }
 
-    /// Says whether it is the turn of `request`, which is pending and in no
-    /// place, to be asked for in `stage`. Nothing is asked for but by way
-    /// of this: what asks takes a [`Turn`].
+    /// Single gate checked before invoking [`TypeModel::instantiate`].
     ///
-    /// The bounds give the order, which is one for whatever a class is asked
-    /// for and whenever it is asked:
-    ///
-    /// - A class is asked for nothing while a class below it has no
-    ///   signature. A request of it waits as a reader of the class, and is
-    ///   put on the agenda when the last class below has its signature, or
-    ///   when the class is made one with another.
-    /// - A class is asked for its signature once its instances are made. A
-    ///   signature waits for that as a reader of the class too, and is put
-    ///   on the agenda when the last of them is made.
-    pub(super) fn turn(&mut self, request: RequestId, stage: Stage) -> Option<Turn> {
-        let pending = self.requests.pending(request);
-        let kind = pending.expect("what comes up to be asked is pending");
-        let class = self.graph.find(self.requests.class(request));
-        let is_instantiating = self.requests.is_instantiating(class);
-        let waits_for_instances = kind == Kind::Signature && is_instantiating;
-        if !self.unsigned_below.is_none(class) || waits_for_instances {
-            self.agenda.read(request, class);
+    /// If any class below `inst`'s class still lacks a signature, moves `inst`
+    /// to `Blocked` and returns `None`. Otherwise invokes `instantiate` and
+    /// updates `inst`'s lifecycle state before returning its [`Answer`].
+    pub(super) fn try_ask_instance(
+        &mut self,
+        inst: InstanceId,
+        stage: Stage,
+        context: &mut M::Context,
+    ) -> Option<Answer<M>> {
+        let class = self.graph.find(self.instances.get(inst).class());
+        if !self.classes.of(class).all_below_signed() {
+            self.instances.get_mut(inst).set_blocked();
             return None;
         }
-        Some(Turn {
-            request,
-            kind,
-            stage,
-        })
+        Some(self.ask_instance(inst, class, stage, context))
     }
 
-    /// Asks `request`, which was taken off the agenda, if it is its turn,
-    /// and applies what it answers.
-    pub(super) fn ask_now(&mut self, request: RequestId, context: &mut M::Context) {
-        let Some(turn) = self.turn(request, Stage::Infer) else {
-            return;
-        };
-        match turn.kind {
-            Kind::Instance => {
-                let answer = self.ask_instance(turn, context);
-                self.apply_instance(request, answer, context);
-            }
-            Kind::Signature => {
-                let signature = self.ask_signature(turn, context);
-                self.sign(request, signature);
-            }
-        }
-    }
-
-    /// Hands the instance whose turn it is to the type system, and returns
-    /// what it answered.
-    ///
-    /// The instance is handed back at once, before anything it answered is
-    /// applied. One that is not ready is pending with its request, and
-    /// waits: so whatever is applied after this, by this answer or by
-    /// another that was asked for about the same graph, finds it waiting.
-    /// One that is ready is made, and its class has it: so what comes below
-    /// the class by then has a request begin as it.
-    pub(super) fn ask_instance(&mut self, turn: Turn, context: &mut M::Context) -> Answer<M> {
-        let Turn { request, stage, .. } = turn;
+    fn ask_instance(
+        &mut self,
+        inst: InstanceId,
+        class: ClassId,
+        stage: Stage,
+        context: &mut M::Context,
+    ) -> Answer<M> {
         let Self {
             graph,
             nodes,
-            members,
-            requests,
-            unsigned_below,
-            agenda,
+            classes,
+            instances,
+            worklist,
         } = self;
-        let class = graph.find(requests.class(request));
-        debug_assert!(
-            unsigned_below.is_none(class)
-                && unsigned_below.is_counted(graph, class, |lower| requests.has_signature(lower)),
-            "an instance is asked for once every class below {class:?} has its signature"
-        );
-        let Making::Instance { so_far, holes } = requests.take(request) else {
-            unreachable!("an instance is asked for as one");
-        };
-        agenda.forget_reads(request, |id| graph.find(id));
 
-        // The class it is of is one it read.
+        let InstanceData { so_far, holes } = instances.get_mut(inst).checkout();
+
+        // An instance always watches its own class in addition to any class it reads.
         let mut reads = HashSet::from([class]);
-        let (reader, made) = (graph.read(), &*requests);
-        let below = reader.still().below(class).iter();
-        let signatures = below.flat_map(|lower| {
-            let of_lower = made.signatures(*lower).iter();
-            of_lower.map(move |signature| (*lower, signature))
+        let reader = graph.read();
+        let classes_ref = &*classes;
+        let signatures = reader.still().below(class).iter().flat_map(|&lower| {
+            classes_ref
+                .of(lower)
+                .signatures()
+                .iter()
+                .map(move |signature| (lower, signature))
         });
         let mut view = View {
             class,
             graph: reader,
             nodes: nodes.as_slice(),
-            members: &*members,
+            classes: classes_ref,
             reads: &mut reads,
         };
-        match M::instantiate(so_far, signatures, &holes, &mut view, stage, context) {
+
+        let result = M::instantiate(so_far, signatures, &holes, &mut view, stage, context);
+
+        match result {
             Instantiated::Ready {
                 so_far,
                 where_clauses,
             } => {
-                requests.instance_made(request, class, Making::Instance { so_far, holes });
+                instances
+                    .get_mut(inst)
+                    .finish_ready(InstanceData { so_far, holes });
+                classes.of_mut(class).finish_instance(inst);
                 Answer {
                     is_ready: true,
                     holes: Vec::new(),
@@ -207,8 +161,18 @@ where
                 holes: wanted,
                 where_clauses,
             } => {
-                requests.hand_back(request, Making::Instance { so_far, holes });
-                wait(graph, agenda, request, reads, stage);
+                let next_fixpoint = instances
+                    .get_mut(inst)
+                    .finish_pending(InstanceData { so_far, holes }, stage);
+                if let Some(fixpoint) = next_fixpoint {
+                    worklist.push_resting(fixpoint, inst);
+                }
+                for read_id in reads {
+                    let target = graph.find(read_id);
+                    if classes.of_mut(target).add_reader(inst) {
+                        instances.get_mut(inst).record_read(target);
+                    }
+                }
                 Answer {
                     is_ready: false,
                     holes: wanted,
@@ -218,47 +182,50 @@ where
         }
     }
 
-    /// Asks the type system for the signature whose turn it is, and returns
-    /// it: it is to be made. It is given the instances of the class, which
-    /// are all made, each as it was handed back.
-    pub(super) fn ask_signature(&mut self, turn: Turn, context: &mut M::Context) -> M::Signature {
-        let Turn { request, .. } = turn;
+    /// Invokes [`TypeModel::generalize`] on `class` with all of its ready instances.
+    ///
+    /// Called only after [`ClassState::take_generalize`](super::class::ClassState::take_generalize)
+    /// verified `can_generalize()`.
+    pub(super) fn ask_signature(
+        &mut self,
+        class: ClassId,
+        context: &mut M::Context,
+    ) -> M::Signature {
         let Self {
             graph,
             nodes,
-            members,
-            requests,
-            unsigned_below: _,
-            agenda,
+            classes,
+            instances,
+            ..
         } = self;
-        let class = graph.find(requests.class(request));
-        let Making::Signature = requests.take(request) else {
-            unreachable!("a signature is asked for as one");
-        };
-        agenda.forget_reads(request, |id| graph.find(id));
 
-        // What it reads is not kept: it is not asked again.
+        debug_assert!(
+            classes.of(class).can_generalize(),
+            "generalize called before lower bounds signed and instances ready"
+        );
+
         let mut reads = HashSet::new();
         let mut view = View {
             class,
             graph: graph.read(),
             nodes: nodes.as_slice(),
-            members: &*members,
+            classes: &*classes,
             reads: &mut reads,
         };
-        M::generalize(requests.instances(class), &mut view, context)
+        let ready = classes
+            .of(class)
+            .ready_instances()
+            .iter()
+            .map(|&id| instances.get(id).ready_so_far());
+        M::generalize(ready, &mut view, context)
     }
 
-    /// Applies what the instance `request` is for answered: the ids it
-    /// asked for are added, and each set of classes a where clause is said
-    /// of is made one class and decided with it.
-    ///
-    /// One that is not ready is asked again at once if ids were added for
-    /// it, and otherwise when a class it read changes: by what it said
-    /// itself, too.
+    /// Applies an instance's [`Answer`]: allocates requested holes, merges and
+    /// decides each where clause, and wakes either generalization (if ready) or
+    /// the instance itself (if it requested holes).
     pub(super) fn apply_instance(
         &mut self,
-        request: RequestId,
+        inst: InstanceId,
         answer: Answer<M>,
         context: &mut M::Context,
     ) {
@@ -267,10 +234,11 @@ where
             holes,
             where_clauses,
         } = answer;
-        let asked_for_holes = !holes.is_empty();
+
+        let requested_holes = !holes.is_empty();
         for domain in holes {
-            let id = self.add(Node::Domain(domain));
-            self.requests.add_hole(request, id);
+            let hole = self.add(Node::Domain(domain));
+            self.instances.get_mut(inst).add_hole(hole);
         }
         for (same, where_clause) in where_clauses {
             for other in same.rest {
@@ -279,41 +247,17 @@ where
             let class = self.graph.find(same.first);
             self.decide(class, Some(where_clause), context);
         }
+
         if is_ready {
-            let class = self.graph.find(self.requests.class(request));
-            if !self.requests.is_instantiating(class) {
-                // A signature is made of a class that is instantiated.
-                self.wake_requests_of(class, Kind::Signature);
-            }
-        } else if asked_for_holes {
-            self.wake(request);
+            let class = self.graph.find(self.instances.get(inst).class());
+            self.sync_generalize(class);
+        } else if requested_holes {
+            self.wake_instance(inst);
         }
     }
 }
 
-/// The instance `request` is for was asked in `stage`, was not ready, and
-/// was handed back: it is asked again when one of the classes it read
-/// changes. One that was asked while inferring rests until the next
-/// fixpoint; one that was asked at a fixpoint rests until one that is the
-/// last; and one that was asked at the last has answered.
-fn wait(
-    graph: &mut Graph,
-    agenda: &mut Agenda,
-    request: RequestId,
-    reads: HashSet<ClassId>,
-    stage: Stage,
-) {
-    for read in reads {
-        agenda.read(request, graph.find(read));
-    }
-    match stage {
-        Stage::Infer => agenda.rest(request, Stage::Fixpoint),
-        Stage::Fixpoint => agenda.rest(request, Stage::AtLastFixpoint),
-        Stage::AtLastFixpoint => {}
-    }
-}
-
-/// A solver's graph, as the type system reads it for one answer.
+/// Read-only view of the solver graph passed to `instantiate` and `generalize`.
 struct View<'v, 'g, M>
 where
     M: TypeModel,
@@ -321,8 +265,8 @@ where
     class: ClassId,
     graph: Reader<'g>,
     nodes: &'g [Node<M>],
-    members: &'g Members,
-    /// The classes read so far, each by its name.
+    classes: &'g ClassTable<M::Signature>,
+    /// Classes read during this call (each canonicalized via `find`).
     reads: &'v mut HashSet<ClassId>,
 }
 
@@ -342,16 +286,15 @@ where
 
     fn quotient(&mut self, id: ClassId) -> Option<(&'g M::Quotient, &'g [ClassId])> {
         let class = self.find(id);
-        let quotient = self.members.quotient(class)?;
+        let quotient = self.classes.of(class).members().quotient()?;
         let parts = self.graph.still().parts(quotient);
-        Some((value(self.nodes, quotient), parts))
+        Some((node_value(self.nodes, quotient), parts))
     }
 
     fn nodes(&mut self, id: ClassId) -> impl Iterator<Item = Held<'g, M>> + use<'v, 'g, M> {
         let class = self.find(id);
         let (nodes, still) = (self.nodes, self.graph.still());
-        let ids = self.members.ids(class);
-        ids.map(move |id| Held {
+        self.classes.member_ids(class).map(move |id| Held {
             node: &nodes[id.index()],
             parts: still.parts(id),
         })

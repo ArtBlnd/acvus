@@ -1,170 +1,177 @@
-//! What is done when the agenda is empty: classes that are below one
-//! another are made one, what rests is asked at the fixpoint, and the
-//! instances that leaves not ready are asked at a fixpoint that is the last.
+//! Fixpoint phases run once the inference worklist is empty:
+//!
+//! 1. [`Solver::merge_cycles`]: collapse strongly connected components of
+//!    unsigned lower-bound edges.
+//! 2. [`Solver::ask_instances_at_fixpoint`]: snapshot-ask all instances resting
+//!    until [`Stage::Fixpoint`], then apply their answers.
+//! 3. [`Solver::decide_at_fixpoint`]: snapshot-decide all valueless classes
+//!    waiting for [`Stage::Fixpoint`], then commit the resulting quotients.
+//! 4. [`Solver::ask_at_last_fixpoint`]: snapshot-ask all remaining instances
+//!    and valueless classes at [`Stage::AtLastFixpoint`], then apply all
+//!    answers and decisions.
 
 use super::Solver;
+use super::ask::Answer;
+use super::instance::{Fixpoint, InstanceId, InstancePhase};
 use crate::graph::ClassId;
-use crate::model::{Decided, Stage, TypeModel};
+use crate::model::{Decided, TypeModel};
+
+/// Quotient returned for a valueless class during a fixpoint snapshot, before
+/// any answers from that round are applied.
+struct PendingDecision<Q> {
+    class: ClassId,
+    member_len: usize,
+    decided: Decided<Q>,
+}
 
 impl<M> Solver<M>
 where
     M: TypeModel,
 {
-    /// Makes one class of each group of classes that have no signature and
-    /// are below one another, and says whether there was one. Being below
-    /// is an order, so such classes are one type: see [`TypeModel`]. And
-    /// each waits for the signature of the next, which is asked for only
-    /// after that one has what is below it: nothing that is asked ends
-    /// that. They are made one each time the agenda is empty, before
-    /// anything is asked at the fixpoint.
+    /// Collapses each strongly connected component of unsigned classes under
+    /// lower-bound edges into a single equivalence class.
     ///
-    /// A class that has its signature is in no group, and no group is
-    /// looked for by way of it: nothing waits for it, and what flows into
-    /// it and out of it is for the type system to say, as of any other
-    /// bound.
-    ///
-    /// A class never comes to have no signature, so a group that was not
-    /// there when this last looked has a bound in it that was not: one that
-    /// [`Solver::flow`] put, or one that an end of was merged. So it has in
-    /// it the class that was put above another, or the class that the merge
-    /// left; each has a class below it, and was kept for this. A group is
-    /// found whole from any class of it.
-    ///
-    /// It goes once through the classes without a signature that are below
-    /// those that were kept, and through the bounds of each.
+    /// Only searches downward from classes whose lower bounds changed since
+    /// the last cycle check (`cycle_roots`), skipping signed classes.
     pub(super) fn merge_cycles(&mut self) -> bool {
-        let Self {
-            graph,
-            requests,
-            agenda,
-            ..
-        } = self;
-        let has_no_signature = |class: ClassId| !requests.has_signature(class);
-        let groups = graph.below_one_another(agenda.take_rebounded(), has_no_signature);
-        let merged = !groups.is_empty();
+        let mut roots = Vec::new();
+        for id in self.worklist.take_cycle_roots() {
+            let class = self.graph.find(id);
+            if self.classes.of_mut(class).take_dirty_for_cycles() {
+                roots.push(class);
+            }
+        }
+        if roots.is_empty() {
+            return false;
+        }
+
+        let groups = self
+            .graph
+            .below_one_another(roots, |class| !self.classes.of(class).has_signature());
+        if groups.is_empty() {
+            return false;
+        }
+
         for group in groups {
             for pair in group.windows(2) {
                 self.union(pair[0], pair[1]);
             }
         }
-        // The classes these merges changed are on no cycle. Were two of them
-        // on one, or one of them and a class below it, they were below one
-        // another before, and are one class now.
-        self.agenda.forget_rebounded();
-        merged
+        // Merging SCCs cannot introduce a new cycle among unsigned classes, so
+        // clear the cycle-root flags set by the merges above.
+        for id in self.worklist.take_cycle_roots() {
+            let class = self.graph.find(id);
+            self.classes.of_mut(class).clear_dirty_for_cycles();
+        }
+        true
     }
 
-    /// Asks the instances that rest and whose turn it is, all about the
-    /// graph as it is, and applies what they answer; says whether that
-    /// changed anything.
-    ///
-    /// Each that is not ready waits from when it is asked, which is before
-    /// anything is applied: so it is asked again for what another answered
-    /// in this round, too.
+    /// Asks every instance resting for [`Stage::Fixpoint`] against the current
+    /// snapshot graph, then applies all answers.
     pub(super) fn ask_instances_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let mut answers = Vec::new();
-        for request in self.agenda.take_resting(Stage::Fixpoint) {
-            if let Some(turn) = self.turn(request, Stage::Fixpoint) {
-                answers.push((request, self.ask_instance(turn, context)));
-            }
-        }
-        let mut changed = false;
-        for (request, answer) in answers {
-            changed |= answer.says_something();
-            self.apply_instance(request, answer, context);
-        }
-        changed
+        let answers = self.collect_resting_answers(Fixpoint::Next, context);
+        self.apply_answers(answers, context)
     }
 
-    /// Asks about the classes that have no value and have changed since
-    /// they were last asked about at a fixpoint, all about the graph as it
-    /// is, and takes what is said; says whether one was decided.
-    ///
-    /// One that is not decided is asked about again at a fixpoint that is
-    /// the last.
+    /// Asks [`TypeModel::decide`] for every valueless class waiting for
+    /// [`Stage::Fixpoint`] against the current snapshot graph, then commits
+    /// the resulting quotients.
     pub(super) fn decide_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let mut said = Vec::new();
-        for class in self.agenda.take_valueless(Stage::Fixpoint) {
-            match self.ask_decide(class, None, Stage::Fixpoint, context) {
-                Some(decided) => said.push(Said::of(self, class, decided)),
-                None => self.agenda.decide_at_last(class),
-            }
-        }
-        let decided = !said.is_empty();
-        for said in said {
-            self.take_said(said);
-        }
-        decided
+        let decisions = self.collect_valueless_decisions(Fixpoint::Next, context);
+        let changed = !decisions.is_empty();
+        self.apply_decisions(decisions);
+        changed
     }
 
-    /// Asks every instance that is still not ready, and about every class
-    /// that still has no value, at a fixpoint that is the last: all about
-    /// the graph as it is, before any answer is applied. Says whether that
-    /// changed anything.
-    ///
-    /// It is done when everything that is asked at the fixpoint had nothing
-    /// to answer. What does not answer now is not asked again until the
-    /// graph changes.
+    /// Asks all remaining resting instances and undecided valueless classes
+    /// against one snapshot graph at [`Stage::AtLastFixpoint`], then applies
+    /// all instance answers followed by all valueless decisions.
     pub(super) fn ask_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let stage = Stage::AtLastFixpoint;
+        let answers = self.collect_resting_answers(Fixpoint::Last, context);
+        let decisions = self.collect_valueless_decisions(Fixpoint::Last, context);
+
+        let mut changed = !decisions.is_empty();
+        changed |= self.apply_answers(answers, context);
+        self.apply_decisions(decisions);
+        changed
+    }
+
+    /// Snapshot-asks every instance currently in `Resting(fixpoint)`.
+    fn collect_resting_answers(
+        &mut self,
+        fixpoint: Fixpoint,
+        context: &mut M::Context,
+    ) -> Vec<(InstanceId, Answer<M>)> {
+        let stage = fixpoint.stage();
         let mut answers = Vec::new();
-        for request in self.agenda.take_resting(stage) {
-            if let Some(turn) = self.turn(request, stage) {
-                answers.push((request, self.ask_instance(turn, context)));
+        for inst in self.worklist.take_resting(fixpoint) {
+            if self.instances.get(inst).phase() != InstancePhase::Resting(fixpoint) {
+                continue;
+            }
+            self.forget_reads(inst);
+            if let Some(answer) = self.try_ask_instance(inst, stage, context) {
+                answers.push((inst, answer));
             }
         }
-        let mut said = Vec::new();
-        for class in self.agenda.take_valueless(stage) {
-            let decided = self.ask_decide(class, None, stage, context);
-            said.extend(decided.map(|decided| Said::of(self, class, decided)));
-        }
+        answers
+    }
 
-        let mut changed = !said.is_empty();
-        for (request, answer) in answers {
-            changed |= answer.says_something();
-            self.apply_instance(request, answer, context);
+    /// Snapshot-asks `decide` for every valueless class waiting at `fixpoint`.
+    fn collect_valueless_decisions(
+        &mut self,
+        fixpoint: Fixpoint,
+        context: &mut M::Context,
+    ) -> Vec<PendingDecision<M::Quotient>> {
+        let stage = fixpoint.stage();
+        let mut decisions = Vec::new();
+        for id in self.worklist.take_valueless(fixpoint) {
+            let class = self.graph.find(id);
+            if !self.classes.of_mut(class).take_fixpoint_decide(fixpoint) {
+                continue;
+            }
+            match self.ask_decide(class, None, stage, context) {
+                Some(decided) => decisions.push(PendingDecision {
+                    class,
+                    member_len: self.classes.of(class).members().len(),
+                    decided,
+                }),
+                None if fixpoint == Fixpoint::Next => {
+                    self.schedule_decide_at_last(class);
+                }
+                None => {}
+            }
         }
-        for said in said {
-            self.take_said(said);
+        decisions
+    }
+
+    fn apply_answers(
+        &mut self,
+        answers: Vec<(InstanceId, Answer<M>)>,
+        context: &mut M::Context,
+    ) -> bool {
+        let mut changed = false;
+        for (inst, answer) in answers {
+            changed |= answer.has_effect();
+            self.apply_instance(inst, answer, context);
         }
         changed
     }
 
-    /// Takes the quotient that was said of a class at a fixpoint, if the
-    /// class is still what it was asked about as. One that an answer applied
-    /// before this made one with another has changed: it is to be decided
-    /// again, of everything that is in it now, and what was said of a part
-    /// of it is dropped.
-    fn take_said(&mut self, said: Said<M::Quotient>) {
-        let Said {
+    /// Commits each snapshot decision whose class has neither been merged nor
+    /// decided by an earlier answer in the same fixpoint round.
+    fn apply_decisions(&mut self, decisions: Vec<PendingDecision<M::Quotient>>) {
+        for PendingDecision {
             class,
-            len,
-            decided: Decided { quotient, parts },
-        } = said;
-        if self.members.is_class(class) && self.members.len(class) == len {
-            self.take(class, quotient, parts);
-        }
-    }
-}
-
-/// What the type system said a class without a value is, at a fixpoint.
-struct Said<Q> {
-    /// The class, by the name it was asked about by.
-    class: ClassId,
-    /// How many ids `decide` was given of it.
-    len: usize,
-    decided: Decided<Q>,
-}
-
-impl<Q> Said<Q> {
-    fn of<M>(solver: &Solver<M>, class: ClassId, decided: Decided<Q>) -> Self
-    where
-        M: TypeModel<Quotient = Q>,
-    {
-        Self {
-            class,
-            len: solver.members.len(class),
+            member_len,
             decided,
+        } in decisions
+        {
+            if self.classes.is_class(class) {
+                let members = self.classes.of(class).members();
+                if members.len() == member_len && members.quotient().is_none() {
+                    self.commit_quotient(class, decided);
+                }
+            }
         }
     }
 }

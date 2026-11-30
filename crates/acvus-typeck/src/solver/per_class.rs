@@ -54,11 +54,6 @@ impl<T> PerClass<T> {
         let moved = moved.expect("a class is found by its name");
         (self.of_mut(into), moved)
     }
-
-    /// What is kept of every class.
-    pub(super) fn all(&self) -> impl Iterator<Item = &T> {
-        self.of.iter().flatten()
-    }
 }
 
 #[cfg(test)]
@@ -83,7 +78,6 @@ mod tests {
 
         assert_eq!(*kept.of(b), 3);
         assert!(!kept.is_class(a));
-        assert_eq!(kept.all().copied().collect::<Vec<_>>(), [3]);
     }
 
     #[test]

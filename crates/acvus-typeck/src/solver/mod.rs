@@ -1,174 +1,94 @@
-//! Solving a graph: making classes one, taking their quotients, and asking
-//! the type system for what is not known to be one.
+//! Constraint-graph solver driven by a [`TypeModel`].
 //!
-//! # What a solver keeps
+//! # State layout (primary state vs. derived indices)
 //!
-//! The graph, what each id was made as, and four things of the classes,
-//! each in a type of its own. What a type keeps so that nothing is gone
-//! through, it keeps beside what that is found from, and nothing outside it
-//! writes either: see each for what holds of it.
-//!
-//! | | what it says | what it keeps so as to go through nothing |
+//! | Owner | Primary state | Derived indices (avoid scanning) |
 //! |---|---|---|
-//! | `Members` | the ids `decide` is still to be given of a class, and its quotient | how many ids, and how many of them values |
-//! | `Requests` | the instances and the signatures that are asked for, and the instances and the signatures that are made | the requests of each class that are still being made |
-//! | `UnsignedBelow` | nothing of its own | how many classes below a class have no signature, from the bounds of the graph and the signatures of the requests |
-//! | `Agenda` | what is done again, and when; which requests read which class | whether a class or a request is on its queue; the classes a request is a reader of |
+//! | [`Graph`] | equivalence classes, lower/upper bounds, node parts | — |
+//! | [`ClassTable`] / [`ClassState`](class::ClassState) | member ring & current quotient, `DecideState`, `GeneralizeState`, `signatures`, `dirty_for_cycles` | `unsigned_below` (count of unsigned lower bounds), `pending_instances`, `ready_instances`, `readers` |
+//! | [`Instances`] / [`Instance`](instance::Instance) | permanent [`InstanceId`], [`InstancePhase`], payload (`so_far`, `holes`), watched `reads` | — |
+//! | [`Worklist`] | FIFO queues (`to_decide`, `to_ask`) and fixpoint/cycle buffers | lazily deduplicated against `ClassState` and `Instance` on pop |
 //!
-//! # What happens to it
+//! All fields of [`ClassState`](class::ClassState) and
+//! [`Instance`](instance::Instance) are private to their modules so coupled
+//! transitions stay localized. Both asking paths funnel through a single O(1)
+//! gate that re-verifies ordering preconditions before calling [`TypeModel`]:
+//! - [`Solver::try_ask_instance`] checks `all_below_signed()`.
+//! - [`ClassState::take_generalize`](class::ClassState::take_generalize)
+//!   checks `can_generalize()`.
 //!
-//! Five things, each of them one function of this file. Each begins by
-//! naming everything a solver keeps, and what the thing that happened does
-//! not change it names as `_`: so this table is read off them, and something
-//! more cannot be kept of each class without saying what each does to it.
+//! # Generalization rule
 //!
-//! | | graph, nodes | members | requests | unsigned below | agenda |
-//! |---|---|---|---|---|---|
-//! | `add`: an id is added | the id | a class of that id | a class with none | a class with none | a class |
-//! | `union`: two classes are made one | one class, with the bounds of both | the ids of both | what both had | the counts above the two, and of the one class | what was kept of either |
-//! | `flow`: a class is put below another | the bound | | | one more below the upper | |
-//! | `take`, `take_alone`: a quotient is taken | the id that is the quotient | that id alone | | | |
-//! | `sign`: a signature is made | | | the request is made, and its class has the signature | the counts above, if it is the first | |
+//! Each class has at most one pending generalization (`GeneralizeState`).
+//! Merging two classes that both await generalization collapses them into a
+//! single pending generalization (so `generalize` runs once on the merged
+//! class). Merging an already-signed class with an unsigned class awaiting
+//! generalization retains the pending generalization until the merged class
+//! satisfies `can_generalize()`.
 //!
-//! # What follows
+//! # Complexity
 //!
-//! What follows from each comes after that in the function, and is that
-//! something is done again: a request is begun, or a class or a request is
-//! put on the agenda. It is all done by the functions after those five.
-//! [`Solver::instance`] is none of the five: it begins a request, for the
-//! instance a class is given, and does nothing else.
+//! - Merging two classes moves the bounds of the lower-degree class (in
+//!   [`Graph::union`]), joins member rings in O(1), small-to-large merges
+//!   `pending_instances`, `ready_instances`, and `signatures`, updates
+//!   `unsigned_below` on affected upper classes, and wakes readers of both
+//!   classes.
+//! - Each `ClassId` is passed to [`TypeModel::decide`] at most once; committing
+//!   a quotient collapses its member ring to that single id.
+//! - Whether every lower bound of a class has a signature is an O(1) counter
+//!   (`unsigned_below == 0`).
+//! - Restarting or waking instances on lower-bound changes visits only
+//!   `ready_instances` (and `pending_instances` when `unsigned_below == 0`),
+//!   reusing existing `InstanceId`s with no tombstone buildup.
+//! - Forgetting an instance's reads touches only the classes it read during its
+//!   previous `instantiate` call.
+//! - Cycle merging searches downward only through unsigned classes reachable
+//!   from `cycle_roots` (classes whose lower bounds changed since the last
+//!   check).
 //!
-//! ```text
-//! union ──► the class is decided ──► take ──► union, of the parts at each place
-//!   │                                 │
-//!   └────────────────┬────────────────┘
-//!                    ▼
-//!     the requests that read the class are asked again
-//!                    │
-//!          ┌─────────┴──────────┐
-//!     instantiate           generalize
-//!          │                    │
-//!     where clauses:          sign ──► each class above instantiates
-//!     union, and decide
-//!     with the clause
-//! ```
+//! # Termination
 //!
-//! Asking, and applying what is answered, is in `ask`; what is asked when
-//! the agenda is empty is in `fixpoint`.
+//! An instance is re-asked only after a monotonic change (two classes merged,
+//! a quotient committed, a signature committed, or holes added for it), or
+//! once per fixpoint stage (`Fixpoint`, then `AtLastFixpoint`). Two classes
+//! merge fewer times than there are ids; a class is decided at most once per
+//! added id, merge, or where clause; and a class generalizes at most once per
+//! `flow` on an unsigned class. Solving therefore terminates whenever every
+//! instance requests finitely many holes and emits finitely many where clauses
+//! across all calls (see [`TypeModel`]).
 
-mod agenda;
 mod ask;
+mod class;
 mod fixpoint;
+mod instance;
 mod members;
 mod per_class;
-mod requests;
-mod unsigned_below;
+mod worklist;
 
-use agenda::Agenda;
-use members::Members;
-use requests::{Kind, Making, RequestId, Requests};
-use unsigned_below::UnsignedBelow;
+use std::collections::HashSet;
+
+use class::{ClassTable, DecideSchedule, DecideState, GeneralizeState, MergeOutcome};
+use instance::{Fixpoint, InstanceId, InstancePhase, Instances};
+use worklist::{WorkItem, Worklist};
 
 use crate::graph::{ClassId, Graph, Merged};
-use crate::model::{Node, Same, TypeModel};
+use crate::model::{Decided, Node, Stage, TypeModel};
 
-/// A graph of the ids a type system `M` made, and what solving it has come
-/// to.
+/// A constraint graph over [`ClassId`]s and the solver state for a [`TypeModel`].
 ///
-/// It is built with [`Solver::domain`] and [`Solver::value`], which add ids;
-/// [`Solver::instance`], which gives a class what it is of the classes
-/// below it; [`Solver::same`], which makes two classes one; and
-/// [`Solver::flow`], which puts a class below another. Whoever builds it
-/// makes one class of whatever it knows to be one type: only what is not
-/// known to be one is left to the type system to find.
-///
-/// # What solving does
-///
-/// The solver makes classes one and takes their quotients, and does nothing
-/// else to the graph: it puts no class below another.
-///
-/// - **Deciding.** A class has a quotient once [`TypeModel::decide`] says
-///   what its ids are, as one. The quotient then stands for those ids: an
-///   id is given to `decide` once. The parts of the quotient are made one
-///   class at each place, and those classes are decided next.
-/// - **Instantiating.** A class is an instance of the classes below it:
-///   the one it was given, for the solver makes none.
-///   [`TypeModel::instantiate`] is asked with it once each class below has
-///   its signature, and what it says holds of a set of classes makes them
-///   one class, which is decided with it. When what is below the class is
-///   not what it was, it is asked again, with the instance as it was handed
-///   back.
-/// - **Generalizing.** A class that is below a class has its signature made
-///   by [`TypeModel::generalize`], once, when its instances are made.
-///
-/// A quotient goes one way: a class has none, then a value, and, if a value
-/// that is not that value is made one with it, whatever `decide` says of the
-/// two, which is a failure.
-///
-/// # What is asked, and when
-///
-/// The bounds give the order, which is one for whatever a class is asked
-/// for and whenever it is asked: a class is asked for nothing while a class
-/// below it has no signature, and for its signature only once its instances
-/// are made. See [`TypeModel`].
-///
-/// Classes that are to be decided and requests that are to be asked are on
-/// an agenda, and classes are taken first: a request is asked about
-/// quotients that are taken. An instance that is not ready is put on the
-/// agenda again when a class it read when it was last asked, or its own
-/// class, is made one with another or has its quotient taken. A signature
-/// is asked for once, and is made then.
-///
-/// When the agenda is empty, classes that have no signature and are below
-/// one another are made one class: being below is an order, and each waits
-/// for the next. When there are none, the graph is a fixpoint of inferring,
-/// and what rests is asked in [`Stage::Fixpoint`](crate::Stage::Fixpoint):
-/// see there. When that changes nothing either, the fixpoint is the last,
-/// and each instance that is still not ready is asked once more, in
-/// [`Stage::AtLastFixpoint`](crate::Stage::AtLastFixpoint). Solving ends
-/// when that changes nothing.
-///
-/// # What it costs
-///
-/// - Making two classes one costs the bounds the lighter is an end of, the
-///   less that the two have of requests, and the readers of both. A request
-///   is a reader of a class once for each time it is asked and reads it,
-///   and is one no more once the class has changed.
-/// - An id is given to `decide` once.
-/// - Whether everything below a class has its signature is a count.
-/// - A signature is handed to each instance of a class above its class, and
-///   is found without going through anything else.
-/// - Having a class instantiate costs the requests of it that are still
-///   being made, and its instances that are made. A request that is made is
-///   gone through for nothing.
-/// - Looking for classes that are below one another goes through the
-///   classes without a signature that are below a class that was given a
-///   bound or merged since the last look, and their bounds, once for each
-///   look. Where no class was, it goes through nothing.
-///
-/// # What ends it
-///
-/// An instance is asked again only after a change: two classes are made
-/// one, a quotient is taken, a signature is made, or ids are added for it. A
-/// signature is asked for once. Two
-/// classes are made one fewer times than there are ids. A class is decided
-/// at most once for each id that is added, each time two classes are made
-/// one, and each where clause. A signature is made once for each request
-/// for one, and a request is begun only by [`Solver::flow`], by
-/// [`Solver::instance`], or by one of those changes. So solving ends where
-/// each instance, over all the times it is asked, asks for finitely many
-/// ids and says finitely many where clauses: see [`TypeModel`].
+/// Build a graph with [`Solver::domain`], [`Solver::value`], [`Solver::same`],
+/// [`Solver::flow`], and [`Solver::instance`], then run [`Solver::solve`].
+/// A solved graph can be extended and solved again.
 pub struct Solver<M>
 where
     M: TypeModel,
 {
     graph: Graph,
-    /// What each id was made as. It is written once, when the id is added.
+    /// Immutable creation node for each allocated `ClassId`.
     nodes: Vec<Node<M>>,
-    members: Members,
-    requests: Requests<M::Instance, M::Signature>,
-    unsigned_below: UnsignedBelow,
-    agenda: Agenda,
+    classes: ClassTable<M::Signature>,
+    instances: Instances<M::Instance>,
+    worklist: Worklist,
 }
 
 impl<M> Default for Solver<M>
@@ -179,10 +99,9 @@ where
         Self {
             graph: Graph::default(),
             nodes: Vec::new(),
-            members: Members::default(),
-            requests: Requests::default(),
-            unsigned_below: UnsignedBelow::default(),
-            agenda: Agenda::default(),
+            classes: ClassTable::default(),
+            instances: Instances::default(),
+            worklist: Worklist::default(),
         }
     }
 }
@@ -191,57 +110,83 @@ impl<M> Solver<M>
 where
     M: TypeModel,
 {
-    // Building a graph.
+    // -- Building a graph ----------------------------------------------------
 
-    /// Adds an id that has no value, a class of its own, of which `domain`
-    /// is known.
+    /// Adds a valueless node with `domain` as its own equivalence class.
     pub fn domain(&mut self, domain: M::Domain) -> ClassId {
         self.add(Node::Domain(domain))
     }
 
-    /// Adds an id that is a constructor with `parts`, a class of its own.
+    /// Adds a constructor node with `value` and `parts` as its own class.
     pub fn value(&mut self, value: M::Quotient, parts: Vec<ClassId>) -> ClassId {
         let id = self.add(Node::Value(value));
         self.graph.set_parts(id, parts);
         id
     }
 
-    /// Makes the classes of `a` and `b` one class: they are one type.
+    /// Merges the equivalence classes of `a` and `b`.
     pub fn same(&mut self, a: ClassId, b: ClassId) {
         self.union(a, b);
     }
 
-    /// Gives the class of `id` the instance it is of the classes below it.
-    /// [`TypeModel::instantiate`] is asked with it once each class below has
-    /// its signature, which is at once where nothing is below, and from then
-    /// on with what it handed back.
+    /// Attaches `instance` to the class of `id`.
+    ///
+    /// [`TypeModel::instantiate`] is invoked once every class below this class
+    /// has a signature, and re-invoked with its returned state whenever its
+    /// lower bounds or watched classes change.
     pub fn instance(&mut self, id: ClassId, instance: M::Instance) {
         let class = self.graph.find(id);
-        let (so_far, holes) = (instance, Vec::new());
-        self.begin(class, Making::Instance { so_far, holes });
+        let inst = self.instances.add(class, instance);
+        let state = self.classes.of_mut(class);
+        state.add_pending_instance(inst);
+        if state.all_below_signed() {
+            self.worklist.push_ask(WorkItem::Instance(inst));
+        } else {
+            self.instances.get_mut(inst).set_blocked();
+        }
     }
 
-    // Reading a graph.
+    /// Records a directed lower-bound edge from `lower` to `upper`.
+    pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
+        let (lower, upper) = (self.graph.find(lower), self.graph.find(upper));
+        if !self.graph.put_below(lower, upper) {
+            return;
+        }
 
-    /// The name of the class `id` is in. Two ids are of one class exactly
-    /// when this is the same for both.
+        let lower_signed = self.classes.of(lower).has_signature();
+        if !lower_signed {
+            self.classes.of_mut(upper).add_unsigned_below();
+        }
+
+        self.mark_cycle_root(upper);
+        if !lower_signed {
+            self.request_generalize(lower);
+        }
+        self.notify_lower_changed(upper);
+    }
+
+    // -- Reading a graph -----------------------------------------------------
+
+    /// Returns the canonical representative of `id`'s equivalence class.
     pub fn find(&mut self, id: ClassId) -> ClassId {
         self.graph.find(id)
     }
 
-    /// The quotient of the class `id` is in, if it has one: its value, and
-    /// its parts in the order of their places.
+    /// Returns the current quotient and parts of `id`'s equivalence class.
     pub fn quotient(&mut self, id: ClassId) -> Option<(&M::Quotient, &[ClassId])> {
         let class = self.graph.find(id);
-        let quotient = self.members.quotient(class)?;
-        Some((value(&self.nodes, quotient), self.graph.parts(quotient)))
+        let quotient = self.classes.of(class).members().quotient()?;
+        Some((
+            node_value(&self.nodes, quotient),
+            self.graph.parts(quotient),
+        ))
     }
 
-    // Solving.
+    // -- Solving -------------------------------------------------------------
 
-    /// Solves the graph: see [`Solver`].
+    /// Runs the solver to a global fixpoint.
     ///
-    /// A graph that has been solved can be built further and solved again.
+    /// A solved graph can be extended and solved again.
     pub fn solve(&mut self, context: &mut M::Context) {
         loop {
             self.infer(context);
@@ -253,148 +198,131 @@ where
                 break;
             }
         }
-        debug_assert!(
-            self.is_coherent(),
-            "what is kept is what it is counted from"
-        );
+        debug_assert!(self.is_coherent(), "solver state must remain coherent");
     }
 
-    /// Takes classes and requests off the agenda until it is empty, classes
-    /// first.
+    /// Drains `to_decide` before each item on `to_ask` until both are empty.
     fn infer(&mut self, context: &mut M::Context) {
         loop {
-            let Self { graph, agenda, .. } = self;
-            if let Some(class) = agenda.next_class(|id| graph.find(id)) {
+            if let Some(class) = self.next_class_to_decide() {
                 self.decide(class, None, context);
-            } else if let Some(request) = agenda.next_request() {
-                self.ask_now(request, context);
+            } else if let Some(item) = self.worklist.pop_ask() {
+                match item {
+                    WorkItem::Instance(inst) => self.run_queued_instance(inst, context),
+                    WorkItem::Generalize(id) => self.run_queued_generalize(id, context),
+                }
             } else {
                 break;
             }
         }
     }
 
-    // What happens to a solver: see the table of this file.
+    fn next_class_to_decide(&mut self) -> Option<ClassId> {
+        while let Some(id) = self.worklist.pop_decide() {
+            let class = self.graph.find(id);
+            if self.classes.of_mut(class).take_queued_decide() {
+                return Some(class);
+            }
+        }
+        None
+    }
 
-    /// An id is added, made as `node`: a class of its own.
+    fn run_queued_instance(&mut self, inst: InstanceId, context: &mut M::Context) {
+        if self.instances.get(inst).phase() != InstancePhase::Queued {
+            return;
+        }
+        if let Some(answer) = self.try_ask_instance(inst, Stage::Infer, context) {
+            self.apply_instance(inst, answer, context);
+        }
+    }
+
+    fn run_queued_generalize(&mut self, id: ClassId, context: &mut M::Context) {
+        let class = self.graph.find(id);
+        if !self.classes.of_mut(class).take_generalize() {
+            return;
+        }
+        let signature = self.ask_signature(class, context);
+        self.commit_signature(class, signature);
+    }
+
+    // -- Core graph mutations ------------------------------------------------
+
     fn add(&mut self, node: Node<M>) -> ClassId {
-        let Self {
-            graph,
-            nodes,
-            members,
-            requests,
-            unsigned_below,
-            agenda,
-        } = self;
-        let id = graph.add();
-        members.add(id, matches!(node, Node::Value(_)));
-        nodes.push(node);
-        requests.add(id);
-        unsigned_below.add(id);
-        agenda.add(id);
-
-        self.redecide(id);
+        let is_value = matches!(node, Node::Value(_));
+        let id = self.graph.add();
+        self.nodes.push(node);
+        self.classes.add(id, is_value);
+        self.schedule_decide(id);
         id
     }
 
-    /// The classes of `a` and `b` are made one class; says whether they
-    /// were two.
-    ///
-    /// It costs what the lighter of the two is an end of, as
-    /// [`Graph::union`] does; the less that the two have of requests; and
-    /// the readers of both, each of which is one for an answer that read
-    /// the class. Where one of the two has a signature that classes above
-    /// the other have not been given, it costs those classes too: each is
-    /// to instantiate it, as when a signature is made.
     fn union(&mut self, a: ClassId, b: ClassId) -> bool {
-        let Self {
-            graph,
-            nodes: _,
-            members,
-            requests,
-            unsigned_below,
-            agenda,
-        } = self;
-        let merged = graph.union(a, b, |graph, merged| {
-            unsigned_below.merge(graph, merged, |class| requests.has_signature(class))
-        });
-        let Some((merged, signed_for)) = merged else {
+        let classes = &mut self.classes;
+        let merged = self
+            .graph
+            .union(a, b, |graph, merged| classes.merge(graph, merged));
+        let Some((Merged { into, .. }, outcome)) = merged else {
             return false;
         };
-        members.merge(merged);
-        requests.merge(merged);
-        let readers = agenda.merge(merged);
 
-        let Merged { into, .. } = merged;
-        self.redecide(into);
+        let MergeOutcome {
+            readers_into,
+            readers_from,
+            signed_for,
+            became_unblocked,
+            queue_generalize,
+        } = outcome;
+
+        self.schedule_decide(into);
         if !self.graph.below(into).is_empty() {
-            self.agenda.rebound(into);
+            self.mark_cycle_root(into);
         }
-        // A request of the two that waits for its class to change is among
-        // them: its own class is one it read.
-        for request in readers {
-            self.wake(request);
+        if queue_generalize {
+            self.worklist.push_ask(WorkItem::Generalize(into));
+        }
+
+        for inst in readers_into {
+            self.wake_instance(inst);
+        }
+        for inst in readers_from {
+            self.wake_instance(inst);
+        }
+        if became_unblocked {
+            let pending: Vec<InstanceId> = self
+                .classes
+                .of(into)
+                .pending_instances()
+                .iter()
+                .copied()
+                .collect();
+            for inst in pending {
+                if self.instances.get(inst).phase() == InstancePhase::Blocked {
+                    self.wake_instance(inst);
+                }
+            }
         }
         for upper in signed_for {
-            self.instantiate(upper);
+            self.notify_lower_changed(upper);
         }
         true
     }
 
-    /// The class of `lower` is put below the class of `upper`: the lower is
-    /// generalized for the upper, which is an instance of it as the instance
-    /// it was given.
-    pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
-        let Self {
-            graph,
-            nodes: _,
-            members: _,
-            requests,
-            unsigned_below,
-            agenda: _,
-        } = self;
-        let (lower, upper) = (graph.find(lower), graph.find(upper));
-        if !graph.put_below(lower, upper) {
-            return;
-        }
-        let is_signed = requests.has_signature(lower);
-        if !is_signed {
-            unsigned_below.put_below(upper);
-        }
-
-        self.agenda.rebound(upper);
-        if !is_signed && !self.requests.is_generalizing(lower) {
-            self.begin(lower, Making::Signature);
-        }
-        self.instantiate(upper);
-    }
-
-    /// The quotient of `class`, a name, is taken: `quotient`, with the
-    /// first class of each of `parts` for its part at that place. It is one
-    /// more id of the class, and stands for the ids `decide` was given.
-    ///
-    /// The classes at each place are made one, and are decided next.
-    fn take(&mut self, class: ClassId, quotient: M::Quotient, parts: Vec<Same>) {
-        let Self {
-            graph,
-            nodes,
-            members,
-            requests: _,
-            unsigned_below: _,
-            agenda: _,
-        } = self;
-        let id = graph.add();
-        nodes.push(Node::Value(quotient));
-        graph.set_parts(id, parts.iter().map(|same| same.first).collect());
-        let linked = graph.union(class, id, |_, _| ());
+    /// Commits a newly decided quotient for `class`, wakes its readers, and
+    /// merges the part classes at each position.
+    fn commit_quotient(&mut self, class: ClassId, decided: Decided<M::Quotient>) {
+        let Decided { quotient, parts } = decided;
+        let id = self.graph.add();
+        self.nodes.push(Node::Value(quotient));
+        self.graph
+            .set_parts(id, parts.iter().map(|same| same.first).collect());
+        let linked = self.graph.union(class, id, |_, _| ());
         debug_assert!(
             linked.is_some_and(|(merged, ())| merged.into == class),
-            "the class keeps its name: its quotient is an end of no bound"
+            "fresh quotient node has degree 0, so class keeps its representative"
         );
-        members.take(class, id);
+        self.classes.commit_quotient(class, id);
 
-        self.agenda.decided(class);
-        self.tell_readers(class);
+        self.wake_readers(class);
         for same in parts {
             for other in same.rest {
                 self.union(same.first, other);
@@ -402,178 +330,521 @@ where
         }
     }
 
-    /// Where `class`, a name, is one value alone, that value is taken for
-    /// its quotient, without asking; says whether it was.
-    fn take_alone(&mut self, class: ClassId) -> bool {
-        let Self {
-            graph: _,
-            nodes: _,
-            members,
-            requests: _,
-            unsigned_below: _,
-            agenda: _,
-        } = self;
-        if !members.take_alone(class) {
+    /// Fast-path commitment of a singleton value class without calling `decide`.
+    fn commit_singleton(&mut self, class: ClassId) -> bool {
+        if !self.classes.of_mut(class).commit_singleton() {
             return false;
         }
-
-        self.tell_readers(class);
+        self.wake_readers(class);
         true
     }
 
-    /// The signature `request` is for is made: `signature`, for good.
-    fn sign(&mut self, request: RequestId, signature: M::Signature) {
-        let Self {
-            graph,
-            nodes: _,
-            members: _,
-            requests,
-            unsigned_below,
-            agenda: _,
-        } = self;
-        let class = graph.find(requests.class(request));
-        let is_first = !requests.has_signature(class);
-        requests.signature_made(request, class, signature);
-        if is_first {
-            unsigned_below.signed(graph, class);
-        }
-
-        // Each class above is to instantiate it. They are kept aside while
-        // requests are begun and put on the agenda.
-        let above: Vec<ClassId> = graph.above(class).iter().copied().collect();
+    /// Installs `signature` on `class` and notifies every class above `class`.
+    fn commit_signature(&mut self, class: ClassId, signature: M::Signature) {
+        self.classes.record_signature(&self.graph, class, signature);
+        let above: Vec<ClassId> = self.graph.above(class).iter().copied().collect();
         for upper in above {
-            self.instantiate(upper);
+            self.notify_lower_changed(upper);
         }
     }
 
-    // What follows: what is to be done again is put on the agenda.
+    // -- Scheduling helpers --------------------------------------------------
 
-    /// What `decide` is to be given of `class`, a name, has changed: it is
-    /// decided now if it has a value, and is asked about at the fixpoint if
-    /// it has none.
-    fn redecide(&mut self, class: ClassId) {
-        if self.members.has_value(class) {
-            self.agenda.decide(class);
+    /// Schedules `class` for `decide` in `Infer` (if it has a value) or
+    /// `Fixpoint` (if valueless).
+    fn schedule_decide(&mut self, class: ClassId) {
+        match self.classes.of_mut(class).schedule_decide() {
+            Some(DecideSchedule::Infer) => self.worklist.push_decide(class),
+            Some(DecideSchedule::Fixpoint) => self.worklist.push_valueless(Fixpoint::Next, class),
+            None => {}
+        }
+    }
+
+    fn schedule_decide_at_last(&mut self, class: ClassId) {
+        if self.classes.of_mut(class).schedule_decide_at_last() {
+            self.worklist.push_valueless(Fixpoint::Last, class);
+        }
+    }
+
+    fn mark_cycle_root(&mut self, class: ClassId) {
+        if self.classes.of_mut(class).mark_dirty_for_cycles() {
+            self.worklist.push_cycle_root(class);
+        }
+    }
+
+    /// Requests generalization for `class` if none is currently pending.
+    fn request_generalize(&mut self, class: ClassId) {
+        if self.classes.of_mut(class).request_generalize() {
+            self.worklist.push_ask(WorkItem::Generalize(class));
+        }
+    }
+
+    /// Promotes `GeneralizeState::Waiting` to `Queued` if preconditions now hold.
+    fn sync_generalize(&mut self, class: ClassId) {
+        if self.classes.of_mut(class).promote_generalize() {
+            self.worklist.push_ask(WorkItem::Generalize(class));
+        }
+    }
+
+    /// Wakes every instance currently watching `class`.
+    fn wake_readers(&mut self, class: ClassId) {
+        let readers = self.classes.of_mut(class).take_readers();
+        for inst in readers {
+            self.wake_instance(inst);
+        }
+    }
+
+    /// Removes `inst` from every class's `readers` set and clears `inst.reads`.
+    fn forget_reads(&mut self, inst: InstanceId) {
+        let reads = self.instances.get_mut(inst).take_reads();
+        for id in reads {
+            let class = self.graph.find(id);
+            self.classes.of_mut(class).remove_reader(inst);
+        }
+    }
+
+    /// Moves a `Blocked`, `Resting`, or `Stalled` instance to `Queued` (if its
+    /// class's lower bounds are all signed) or `Blocked` (otherwise).
+    /// Idempotent if already `Queued`.
+    fn wake_instance(&mut self, inst: InstanceId) {
+        if self.instances.get(inst).phase() == InstancePhase::Queued {
+            return;
+        }
+        self.forget_reads(inst);
+        let class = self.graph.find(self.instances.get(inst).class());
+        if self.classes.of(class).all_below_signed() {
+            if self.instances.get_mut(inst).set_queued() {
+                self.worklist.push_ask(WorkItem::Instance(inst));
+            }
         } else {
-            self.agenda.decide_at_fixpoint(class);
+            self.instances.get_mut(inst).set_blocked();
         }
     }
 
-    /// `class`, a name, has changed: the requests that read it are asked
-    /// again.
-    fn tell_readers(&mut self, class: ClassId) {
-        for request in self.agenda.take_readers(class) {
-            self.wake(request);
-        }
-    }
-
-    /// Puts `request`, which is pending, on the agenda.
-    fn wake(&mut self, request: RequestId) {
-        debug_assert!(
-            self.requests.pending(request).is_some(),
-            "{request:?} is asked again, and is not pending"
-        );
-        self.agenda.ask(request);
-    }
-
-    /// Puts the requests of `class`, a name, that are pending and for
-    /// `kind` on the agenda. It costs the requests of the class for `kind`
-    /// that are still being made.
-    fn wake_requests_of(&mut self, class: ClassId, kind: Kind) {
-        let Self {
-            requests, agenda, ..
-        } = self;
-        for request in requests.pending_of(class, kind) {
-            agenda.ask(request);
-        }
-    }
-
-    /// What is below `class`, a name, is not what it was: a class was put
-    /// below it, or a class below it has a signature it had not.
+    /// Handles a change to `class`'s lower bounds (a new lower bound was added
+    /// or a lower bound gained a signature):
     ///
-    /// Each instance of the class that is made is to be given it: a request
-    /// begins as the instance was handed back. One that is still being made
-    /// is given it when it is asked.
-    ///
-    /// And where every class below has its signature now, whatever the
-    /// class is asked for comes up: its instances, to be given what is
-    /// below, and its signatures, which waited for that.
-    fn instantiate(&mut self, class: ClassId) {
-        for instance in self.requests.take_instances(class) {
-            self.begin(class, instance);
+    /// - Restarts every `Ready` instance of `class` (reusing its `InstanceId`).
+    /// - If every class below `class` now has a signature, wakes all pending
+    ///   instances of `class` and promotes waiting generalization if ready.
+    fn notify_lower_changed(&mut self, class: ClassId) {
+        let ready = self.classes.of_mut(class).restart_ready_instances();
+        let unblocked = self.classes.of(class).all_below_signed();
+
+        for inst in ready {
+            if unblocked {
+                if self.instances.get_mut(inst).set_queued() {
+                    self.worklist.push_ask(WorkItem::Instance(inst));
+                }
+            } else {
+                self.instances.get_mut(inst).set_blocked();
+            }
         }
-        if self.unsigned_below.is_none(class) {
-            self.wake_requests_of(class, Kind::Instance);
-            self.wake_requests_of(class, Kind::Signature);
+
+        if unblocked {
+            let pending: Vec<InstanceId> = self
+                .classes
+                .of(class)
+                .pending_instances()
+                .iter()
+                .copied()
+                .collect();
+            for inst in pending {
+                self.wake_instance(inst);
+            }
+            self.sync_generalize(class);
         }
     }
 
-    /// Begins a request of `class`, a name, which is pending as `beginning`,
-    /// and puts it on the agenda.
-    fn begin(&mut self, class: ClassId, beginning: Making<M::Instance>) {
-        let request = self.requests.begin(class, beginning);
-        self.agenda.begin(request);
-    }
+    // -- Coherence verification (debug builds) -------------------------------
 
-    /// Whether what is kept beside what it is found from is what is found,
-    /// in each of what a solver keeps; whether each of them keeps something
-    /// of exactly the ids that name a class; whether every reader of a
-    /// class is pending; and whether every request that is pending comes up
-    /// to be asked again.
+    /// Verifies every internal state-machine invariant at a quiescent point.
     fn is_coherent(&mut self) -> bool {
-        let Self {
-            graph,
-            nodes,
-            members,
-            requests,
-            unsigned_below,
-            agenda,
-        } = self;
         let mut names = Vec::new();
-        for id in graph.ids() {
-            let is_name = graph.find(id) == id;
-            let kept = [
-                members.is_class(id),
-                requests.is_class(id),
-                unsigned_below.is_class(id),
-                agenda.is_class(id),
-            ];
-            if kept != [is_name; 4] {
+        for id in self.graph.ids() {
+            let is_rep = self.graph.find(id) == id;
+            if self.classes.is_class(id) != is_rep {
                 return false;
             }
-            if is_name {
+            if is_rep {
                 names.push(id);
             }
         }
-        let is_value = |id: ClassId| matches!(nodes[id.index()], Node::Value(_));
-        let is_signed = |class: ClassId| requests.has_signature(class);
-        let is_pending = |request: &RequestId| requests.pending(*request).is_some();
-        let mut readers = names.iter().flat_map(|class| agenda.readers(*class));
-        // A request that is pending comes up again: it is in a place, or
-        // its class changing puts it in one.
-        let comes_up = |class: ClassId, kind: Kind| {
-            let mut pending = requests.pending_of(class, kind);
-            let readers = agenda.readers(class);
-            pending.all(|request| !agenda.is_in_no_place(request) || readers.contains(&request))
-        };
-        let is_in_order =
-            |class: &ClassId| comes_up(*class, Kind::Instance) && comes_up(*class, Kind::Signature);
-        members.is_coherent(is_value)
-            && unsigned_below.is_coherent(graph, &names, is_signed)
-            && readers.all(is_pending)
-            && names.iter().all(is_in_order)
-            && requests.is_coherent(&names, |id| graph.find(id))
-            && agenda.is_coherent(&names, |id| graph.find(id))
+
+        let is_value = |id: ClassId| matches!(self.nodes[id.index()], Node::Value(_));
+        if !self
+            .classes
+            .is_members_and_counts_coherent(&self.graph, &names, is_value)
+        {
+            return false;
+        }
+
+        // Collect canonicalized worklist reachability sets.
+        let queued_decide: HashSet<ClassId> = self
+            .worklist
+            .decide_entries()
+            .map(|id| self.graph.find(id))
+            .collect();
+        let valueless_next: HashSet<ClassId> = self
+            .worklist
+            .valueless_entries(Fixpoint::Next)
+            .map(|id| self.graph.find(id))
+            .collect();
+        let valueless_last: HashSet<ClassId> = self
+            .worklist
+            .valueless_entries(Fixpoint::Last)
+            .map(|id| self.graph.find(id))
+            .collect();
+        let mut queued_instances = HashSet::new();
+        let mut queued_generalize = HashSet::new();
+        for item in self.worklist.ask_entries() {
+            match item {
+                WorkItem::Instance(inst) => {
+                    queued_instances.insert(inst);
+                }
+                WorkItem::Generalize(id) => {
+                    queued_generalize.insert(self.graph.find(id));
+                }
+            }
+        }
+        let resting_next: HashSet<InstanceId> =
+            self.worklist.resting_entries(Fixpoint::Next).collect();
+        let resting_last: HashSet<InstanceId> =
+            self.worklist.resting_entries(Fixpoint::Last).collect();
+        let cycle_roots: HashSet<ClassId> = self
+            .worklist
+            .cycle_root_entries()
+            .map(|id| self.graph.find(id))
+            .collect();
+
+        // Check per-class invariants.
+        let mut total_pending_on_classes = 0usize;
+        let mut total_ready_on_classes = 0usize;
+        for &class in &names {
+            let state = self.classes.of(class);
+            total_pending_on_classes += state.pending_instances().len();
+            total_ready_on_classes += state.ready_instances().len();
+
+            if state.is_dirty_for_cycles() && !cycle_roots.contains(&class) {
+                return false;
+            }
+
+            // DecideState matches worklists.
+            let decide_ok = match state.decide_state() {
+                DecideState::Idle => true,
+                DecideState::Queued => queued_decide.contains(&class),
+                DecideState::AtFixpoint => valueless_next.contains(&class),
+                DecideState::AtLastFixpoint => valueless_last.contains(&class),
+            };
+            if !decide_ok {
+                return false;
+            }
+
+            // GeneralizeState matches preconditions and worklist.
+            let gen_ok = match state.generalize_state() {
+                GeneralizeState::Idle => true,
+                GeneralizeState::Waiting => !state.can_generalize(),
+                GeneralizeState::Queued => {
+                    state.can_generalize() && queued_generalize.contains(&class)
+                }
+            };
+            if !gen_ok {
+                return false;
+            }
+
+            // Every reader of `class` must be watching reads and list `class`.
+            for &reader in state.readers() {
+                let inst = self.instances.get(reader);
+                if !inst.is_watching_reads()
+                    || !inst.reads().iter().any(|&id| self.graph.find(id) == class)
+                {
+                    return false;
+                }
+            }
+        }
+
+        // Check per-instance invariants.
+        let mut actual_pending = 0usize;
+        let mut actual_ready = 0usize;
+        for (id, inst) in self.instances.iter() {
+            let class = self.graph.find(inst.class());
+            let state = self.classes.of(class);
+            match inst.phase() {
+                InstancePhase::Ready => {
+                    actual_ready += 1;
+                    if !inst.reads().is_empty() || !state.ready_instances().contains(&id) {
+                        return false;
+                    }
+                }
+                InstancePhase::InFlight => return false,
+                phase => {
+                    actual_pending += 1;
+                    if !state.pending_instances().contains(&id) {
+                        return false;
+                    }
+                    let phase_ok = match phase {
+                        InstancePhase::Queued => {
+                            inst.reads().is_empty() && queued_instances.contains(&id)
+                        }
+                        InstancePhase::Blocked => {
+                            inst.reads().is_empty() && !state.all_below_signed()
+                        }
+                        InstancePhase::Resting(Fixpoint::Next) => {
+                            resting_next.contains(&id) && state.readers().contains(&id)
+                        }
+                        InstancePhase::Resting(Fixpoint::Last) => {
+                            resting_last.contains(&id) && state.readers().contains(&id)
+                        }
+                        InstancePhase::Stalled => state.readers().contains(&id),
+                        InstancePhase::InFlight | InstancePhase::Ready => unreachable!(),
+                    };
+                    if !phase_ok {
+                        return false;
+                    }
+                    if inst.is_watching_reads() {
+                        let watches_own_class = inst
+                            .reads()
+                            .iter()
+                            .any(|&read_id| self.graph.find(read_id) == class);
+                        if !watches_own_class {
+                            return false;
+                        }
+                        for &read_id in inst.reads() {
+                            let target = self.graph.find(read_id);
+                            if !self.classes.of(target).readers().contains(&id) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        actual_pending == total_pending_on_classes && actual_ready == total_ready_on_classes
     }
 }
 
-/// The value `id`, the quotient of a class, was made as.
-fn value<M>(nodes: &[Node<M>], id: ClassId) -> &M::Quotient
+/// Extracts the [`TypeModel::Quotient`] stored in a `Node::Value`.
+fn node_value<M>(nodes: &[Node<M>], id: ClassId) -> &M::Quotient
 where
     M: TypeModel,
 {
     match &nodes[id.index()] {
         Node::Value(value) => value,
-        Node::Domain(_) => unreachable!("a quotient is a value"),
+        Node::Domain(_) => unreachable!("a quotient node must be a value"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Held, Instantiated, Read, Stage};
+
+    /// Minimal model tracking generalization and instantiation counts.
+    struct Counter;
+
+    #[derive(Default)]
+    struct Counts {
+        generalized: Vec<ClassId>,
+        instantiated: Vec<(ClassId, Stage, usize)>,
+        /// Classes whose instance stays pending until `Stage::Fixpoint`.
+        late: HashSet<ClassId>,
+        /// Classes whose instance never completes (reaches `Stalled`).
+        never: HashSet<ClassId>,
+    }
+
+    impl TypeModel for Counter {
+        type Domain = ();
+        type Quotient = u32;
+        type Signature = u32;
+        type Instance = u32;
+        type WhereClause = ();
+        type Context = Counts;
+
+        fn decide<'g, N>(nodes: N, _: Option<()>, _: Stage, _: &mut Counts) -> Option<Decided<u32>>
+        where
+            N: Iterator<Item = Held<'g, Counter>>,
+        {
+            let quotient = nodes
+                .filter_map(|held| match held.node {
+                    Node::Value(v) => Some(*v),
+                    Node::Domain(()) => None,
+                })
+                .reduce(|a, b| a + b)?;
+            Some(Decided {
+                quotient,
+                parts: Vec::new(),
+            })
+        }
+
+        fn instantiate<'g, S, R>(
+            so_far: u32,
+            signatures: S,
+            _: &[ClassId],
+            read: &mut R,
+            stage: Stage,
+            counts: &mut Counts,
+        ) -> Instantiated<Counter>
+        where
+            S: Iterator<Item = (ClassId, &'g u32)>,
+            R: Read<'g, Counter>,
+        {
+            let me = read.class();
+            let sig_count = signatures.count();
+            counts.instantiated.push((me, stage, sig_count));
+            let is_never = counts.never.iter().any(|&id| read.find(id) == me);
+            let is_late = counts.late.iter().any(|&id| read.find(id) == me);
+            if is_never || (is_late && stage == Stage::Infer) {
+                return Instantiated::Pending {
+                    so_far,
+                    holes: Vec::new(),
+                    where_clauses: Vec::new(),
+                };
+            }
+            Instantiated::Ready {
+                so_far,
+                where_clauses: Vec::new(),
+            }
+        }
+
+        fn generalize<'g, I, R>(instances: I, read: &mut R, counts: &mut Counts) -> u32
+        where
+            I: Iterator<Item = &'g u32>,
+            R: Read<'g, Counter>,
+        {
+            let me = read.class();
+            counts.generalized.push(me);
+            instances.sum()
+        }
+    }
+
+    /// Merging two classes that both await generalization generalizes the
+    /// merged class once rather than redundantly twice.
+    #[test]
+    fn merged_classes_awaiting_generalization_generalize_once() {
+        let mut solver = Solver::<Counter>::default();
+        let mut counts = Counts::default();
+        let [a, b, u1, u2] = [(); 4].map(|()| solver.domain(()));
+        solver.instance(a, 1);
+        solver.instance(b, 2);
+        solver.flow(a, u1);
+        solver.flow(b, u2);
+        solver.same(a, b);
+
+        solver.solve(&mut counts);
+
+        let merged = solver.find(a);
+        assert_eq!(counts.generalized, [merged]);
+        assert_eq!(solver.classes.of(merged).signatures(), [3]);
+    }
+
+    /// Merging a signed class with an unsigned class whose instance is still
+    /// pending still generalizes once that pending instance completes.
+    #[test]
+    fn merging_signed_with_unsigned_still_generalizes_when_ready() {
+        let mut solver = Solver::<Counter>::default();
+        let mut counts = Counts::default();
+        let [signed, unsigned, u1, u2] = [(); 4].map(|()| solver.domain(()));
+        solver.flow(signed, u1);
+        solver.solve(&mut counts);
+        assert_eq!(counts.generalized, [signed]);
+
+        solver.instance(unsigned, 9);
+        solver.flow(unsigned, u2);
+        counts.late.insert(unsigned);
+        solver.same(signed, unsigned);
+
+        solver.solve(&mut counts);
+
+        let merged = solver.find(signed);
+        assert_eq!(counts.generalized, [signed, merged]);
+        assert_eq!(solver.classes.of(merged).signatures(), [0, 9]);
+    }
+
+    /// A `Blocked` instance wakes immediately when `union` eliminates its only
+    /// unsigned lower bound.
+    #[test]
+    fn blocked_instance_unblocks_when_merged_with_its_unsigned_lower_bound() {
+        let mut solver = Solver::<Counter>::default();
+        let mut counts = Counts::default();
+        let [lower, upper] = [(); 2].map(|()| solver.domain(()));
+        solver.instance(lower, 1);
+        solver.instance(upper, 2);
+        counts.late.insert(lower);
+        solver.flow(lower, upper);
+        solver.same(lower, upper);
+
+        solver.solve(&mut counts);
+
+        let merged = solver.find(upper);
+        assert_eq!(solver.classes.of(merged).ready_instances().len(), 2);
+        assert!(solver.classes.of(merged).pending_instances().is_empty());
+    }
+
+    /// A `Resting` instance whose class receives a new unsigned lower bound
+    /// blocks until that lower bound is signed, then resumes.
+    #[test]
+    fn resting_instance_blocks_on_new_unsigned_lower_and_resumes_when_signed() {
+        let mut solver = Solver::<Counter>::default();
+        let mut counts = Counts::default();
+        let [target, late_lower] = [(); 2].map(|()| solver.domain(()));
+        solver.instance(target, 1);
+        counts.late.insert(target);
+        // Step through infer so `target` rests for Fixpoint.
+        solver.infer(&mut counts);
+        let target_inst = *solver
+            .classes
+            .of(target)
+            .pending_instances()
+            .iter()
+            .next()
+            .expect("target has one pending instance");
+        assert_eq!(
+            solver.instances.get(target_inst).phase(),
+            InstancePhase::Resting(Fixpoint::Next)
+        );
+
+        // Put a new unsigned lower bound below `target`.
+        solver.instance(late_lower, 2);
+        counts.late.insert(late_lower);
+        solver.flow(late_lower, target);
+
+        // Now solve to completion: `late_lower` finishes at Fixpoint, signs,
+        // and wakes `target` with 1 signature.
+        solver.solve(&mut counts);
+
+        assert!(
+            counts
+                .instantiated
+                .iter()
+                .any(|&(c, _, sigs)| c == target && sigs == 1)
+        );
+        assert!(solver.classes.of(target).pending_instances().is_empty());
+        assert_eq!(solver.classes.of(target).ready_instances().len(), 1);
+    }
+
+    /// `is_coherent` rejects a `Stalled` instance that stopped watching its own class.
+    #[test]
+    fn coherence_requires_stalled_instance_to_watch_its_own_class() {
+        let mut solver = Solver::<Counter>::default();
+        let mut counts = Counts::default();
+        let class = solver.domain(());
+        solver.instance(class, 1);
+        counts.never.insert(class);
+        solver.solve(&mut counts);
+
+        let inst = *solver
+            .classes
+            .of(class)
+            .pending_instances()
+            .iter()
+            .next()
+            .expect("one stalled instance");
+        assert_eq!(solver.instances.get(inst).phase(), InstancePhase::Stalled);
+        assert!(solver.is_coherent());
+
+        // Break the invariant: drop `inst` from its own class's readers.
+        solver.classes.of_mut(class).remove_reader(inst);
+        assert!(!solver.is_coherent());
     }
 }
