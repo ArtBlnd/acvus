@@ -11,7 +11,7 @@
 //! | | what it says | what it keeps so as to go through nothing |
 //! |---|---|---|
 //! | `Members` | the ids `decide` is still to be given of a class, and its quotient | how many ids, and how many of them values |
-//! | `Requests` | the instances and the signatures that are asked for, and the signatures that are made | the requests of each class that are still being made |
+//! | `Requests` | the instances and the signatures that are asked for, and the instances and the signatures that are made | the requests of each class that are still being made |
 //! | `UnsignedBelow` | nothing of its own | how many classes below a class have no signature, from the bounds of the graph and the signatures of the requests |
 //! | `Agenda` | what is done again, and when; which requests read which class | whether a class or a request is on its queue; the classes a request is a reader of |
 //!
@@ -35,6 +35,8 @@
 //! What follows from each comes after that in the function, and is that
 //! something is done again: a request is begun, or a class or a request is
 //! put on the agenda. It is all done by the functions after those five.
+//! [`Solver::instance`] is none of the five: it begins a request, for the
+//! instance a class is given, and does nothing else.
 //!
 //! ```text
 //! union ──► the class is decided ──► take ──► union, of the parts at each place
@@ -64,7 +66,7 @@ mod unsigned_below;
 
 use agenda::Agenda;
 use members::Members;
-use requests::{Kind, RequestId, Requests};
+use requests::{Kind, Making, RequestId, Requests};
 use unsigned_below::UnsignedBelow;
 
 use crate::graph::{ClassId, Graph, Merged};
@@ -74,10 +76,11 @@ use crate::model::{Node, Same, TypeModel};
 /// to.
 ///
 /// It is built with [`Solver::domain`] and [`Solver::value`], which add ids;
-/// [`Solver::same`], which makes two classes one; and [`Solver::flow`],
-/// which puts a class below another. Whoever builds it makes one class of
-/// whatever it knows to be one type: only what is not known to be one is
-/// left to the type system to find.
+/// [`Solver::instance`], which gives a class what it is of the classes
+/// below it; [`Solver::same`], which makes two classes one; and
+/// [`Solver::flow`], which puts a class below another. Whoever builds it
+/// makes one class of whatever it knows to be one type: only what is not
+/// known to be one is left to the type system to find.
 ///
 /// # What solving does
 ///
@@ -88,10 +91,13 @@ use crate::model::{Node, Same, TypeModel};
 ///   what its ids are, as one. The quotient then stands for those ids: an
 ///   id is given to `decide` once. The parts of the quotient are made one
 ///   class at each place, and those classes are decided next.
-/// - **Instantiating.** A class that classes are below is an instance of
-///   them. [`TypeModel::instantiate`] is asked once each of them has its
-///   signature, and what it says holds of a set of classes makes them one
-///   class, which is decided with it.
+/// - **Instantiating.** A class is an instance of the classes below it:
+///   the one it was given, for the solver makes none.
+///   [`TypeModel::instantiate`] is asked with it once each class below has
+///   its signature, and what it says holds of a set of classes makes them
+///   one class, which is decided with it. When what is below the class is
+///   not what it was, it is asked again, with the instance as it was handed
+///   back.
 /// - **Generalizing.** A class that is below a class has its signature made
 ///   by [`TypeModel::generalize`], once, after its instances have answered.
 ///
@@ -131,7 +137,8 @@ use crate::model::{Node, Same, TypeModel};
 /// - A signature is handed to each instance of a class above its class, and
 ///   is found without going through anything else.
 /// - Having a class instantiate costs the requests of it that are still
-///   being made. A request that is made is gone through for nothing.
+///   being made, and its instances that are made. A request that is made is
+///   gone through for nothing.
 /// - Looking for classes that are below one another goes through the
 ///   classes without a signature that are below a class that was given a
 ///   bound or merged since the last look, and their bounds, once for each
@@ -144,10 +151,10 @@ use crate::model::{Node, Same, TypeModel};
 /// classes are made one fewer times than there are ids. A class is decided
 /// at most once for each id that is added, each time two classes are made
 /// one, and each where clause. A signature is made once for each request
-/// for one, and a request is begun only by [`Solver::flow`] or by one of
-/// those changes. So solving ends where each instance, over all the times
-/// it is asked, asks for finitely many ids and says finitely many where
-/// clauses: see [`TypeModel`].
+/// for one, and a request is begun only by [`Solver::flow`], by
+/// [`Solver::instance`], or by one of those changes. So solving ends where
+/// each instance, over all the times it is asked, asks for finitely many
+/// ids and says finitely many where clauses: see [`TypeModel`].
 pub struct Solver<M>
 where
     M: TypeModel,
@@ -199,6 +206,16 @@ where
     /// Makes the classes of `a` and `b` one class: they are one type.
     pub fn same(&mut self, a: ClassId, b: ClassId) {
         self.union(a, b);
+    }
+
+    /// Gives the class of `id` the instance it is of the classes below it.
+    /// [`TypeModel::instantiate`] is asked with it once each class below has
+    /// its signature, which is at once where nothing is below, and from then
+    /// on with what it handed back.
+    pub fn instance(&mut self, id: ClassId, instance: M::Instance) {
+        let class = self.graph.find(id);
+        let (so_far, holes) = (instance, Vec::new());
+        self.begin(class, Making::Instance { so_far, holes });
     }
 
     // Reading a graph.
@@ -322,8 +339,9 @@ where
         true
     }
 
-    /// The class of `lower` is put below the class of `upper`: the upper is
-    /// an instance of the lower, which is generalized for it.
+    /// The class of `lower` is put below the class of `upper`: the lower is
+    /// generalized for the upper, which is an instance of it as the instance
+    /// it was given.
     pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
         let Self {
             graph,
@@ -344,7 +362,7 @@ where
 
         self.agenda.rebound(upper);
         if !is_signed && !self.requests.is_generalizing(lower) {
-            self.begin(lower, Kind::Signature);
+            self.begin(lower, Making::Signature(M::Signature::default()));
         }
         self.instantiate(upper);
     }
@@ -471,22 +489,16 @@ where
     /// What is below `class`, a name, is not what it was: a class was put
     /// below it, or a class below it has a signature it had not.
     ///
-    /// There is an instance of the class to be given it: where none is
-    /// pending, one is begun. An instance that has answered is not asked
-    /// again, and while what it answered is being applied it is not
-    /// pending: so what comes below the class by then is for an instance
-    /// that begins.
+    /// Each instance of the class that is made is to be given it: a request
+    /// begins as the instance was handed back. One that is still being made
+    /// is given it when it is asked.
     ///
     /// And where every class below has its signature now, whatever the
     /// class is asked for comes up: its instances, to be given what is
     /// below, and its signatures, which waited for that.
     fn instantiate(&mut self, class: ClassId) {
-        let is_one_pending = {
-            let mut pending = self.requests.pending_of(class, Kind::Instance);
-            pending.next().is_some()
-        };
-        if !is_one_pending {
-            self.begin(class, Kind::Instance);
+        for instance in self.requests.take_instances(class) {
+            self.begin(class, instance);
         }
         if self.unsigned_below.is_none(class) {
             self.wake_requests_of(class, Kind::Instance);
@@ -494,10 +506,10 @@ where
         }
     }
 
-    /// Begins a request of `class`, a name, for `kind`, and puts it on the
-    /// agenda.
-    fn begin(&mut self, class: ClassId, kind: Kind) {
-        let request = self.requests.begin(class, kind);
+    /// Begins a request of `class`, a name, which is pending as `beginning`,
+    /// and puts it on the agenda.
+    fn begin(&mut self, class: ClassId, beginning: Making<M::Instance, M::Signature>) {
+        let request = self.requests.begin(class, beginning);
         self.agenda.begin(request);
     }
 
@@ -536,19 +548,14 @@ where
         let is_pending = |request: &RequestId| requests.pending(*request).is_some();
         let mut readers = names.iter().flat_map(|class| agenda.readers(*class));
         // A request that is pending comes up again: it is in a place, or
-        // its class changing puts it in one. And a class that waits for a
-        // signature below has an instance to be given it.
+        // its class changing puts it in one.
         let comes_up = |class: ClassId, kind: Kind| {
             let mut pending = requests.pending_of(class, kind);
             let readers = agenda.readers(class);
             pending.all(|request| !agenda.is_in_no_place(request) || readers.contains(&request))
         };
-        let is_in_order = |class: &ClassId| {
-            let has_instance = requests.pending_of(*class, Kind::Instance).next().is_some();
-            comes_up(*class, Kind::Instance)
-                && comes_up(*class, Kind::Signature)
-                && (unsigned_below.is_none(*class) || has_instance)
-        };
+        let is_in_order =
+            |class: &ClassId| comes_up(*class, Kind::Instance) && comes_up(*class, Kind::Signature);
         members.is_coherent(is_value)
             && unsigned_below.is_coherent(graph, &names, is_signed)
             && readers.all(is_pending)

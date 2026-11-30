@@ -3,7 +3,9 @@
 mod toy;
 
 use acvus_typeck::{ClassId, Solver};
-use toy::{Bound, Domain, Toy, Ty, above, call, function, hole, parameter, part, ty, value};
+use toy::{
+    Bound, Domain, Instance, Toy, Ty, above, call, function, hole, parameter, part, ty, value,
+};
 
 /// `fn new<T>() -> Vec<T>`.
 fn vec_new(solver: &mut Solver<Toy>) -> ClassId {
@@ -202,6 +204,7 @@ fn a_function_is_generalized_with_what_its_body_asks_of_its_parameters() {
     let y = parameter(&mut solver, None);
     let sum = hole(&mut solver);
     let add = function(&mut solver, &[x, y], sum);
+    solver.instance(add, Instance::default());
     solver.flow(plus, add);
     let [one, two] = [(); 2].map(|()| ty(&mut solver, Ty::I32, &[]));
     let [a, b] = [(); 2].map(|()| ty(&mut solver, Ty::Str, &[]));
@@ -245,6 +248,8 @@ fn classes_that_flow_into_one_another_are_one_type() {
     let mut solver = Solver::default();
     let zero = ty(&mut solver, Ty::U8, &[]);
     let [a, b] = [(); 2].map(|()| hole(&mut solver));
+    solver.instance(a, Instance::default());
+    solver.instance(b, Instance::default());
     solver.flow(a, b);
     solver.flow(b, a);
     solver.flow(zero, a);

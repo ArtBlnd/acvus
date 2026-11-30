@@ -315,7 +315,10 @@ impl TypeModel for Toy {
                 where_clauses,
             }
         } else {
-            Instantiated::Ready { where_clauses }
+            Instantiated::Ready {
+                so_far: instance,
+                where_clauses,
+            }
         }
     }
 
@@ -596,11 +599,13 @@ pub fn call(solver: &mut Solver<Toy>, function: ClassId, arguments: &[ClassId]) 
     let mut given = Vec::with_capacity(arguments.len());
     for argument in arguments {
         let at_place = hole(solver);
+        solver.instance(at_place, Instance::default());
         solver.flow(*argument, at_place);
         given.push(at_place);
     }
     let result = hole(solver);
     let called_as = self::function(solver, &given, result);
+    solver.instance(called_as, Instance::default());
     solver.flow(function, called_as);
     result
 }
@@ -608,6 +613,7 @@ pub fn call(solver: &mut Solver<Toy>, function: ClassId, arguments: &[ClassId]) 
 /// Something that every one of `from` flows into.
 pub fn above(solver: &mut Solver<Toy>, from: &[ClassId]) -> ClassId {
     let to = hole(solver);
+    solver.instance(to, Instance::default());
     for from in from {
         solver.flow(*from, to);
     }

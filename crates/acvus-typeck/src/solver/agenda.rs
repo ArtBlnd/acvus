@@ -366,7 +366,7 @@ impl Agenda {
 mod tests {
     use super::*;
     use crate::graph::Graph;
-    use crate::solver::requests::Requests;
+    use crate::solver::requests::{Making, Requests};
 
     /// An agenda of a few classes, each of one id, and a few requests of
     /// the first of them, all on the queue.
@@ -380,7 +380,8 @@ mod tests {
             id
         });
         let requests = [(); R].map(|()| {
-            let request = made.begin(classes[0], Kind::Instance);
+            let (so_far, holes) = (0, Vec::new());
+            let request = made.begin(classes[0], Making::Instance { so_far, holes });
             agenda.begin(request);
             request
         });

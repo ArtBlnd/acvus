@@ -8,9 +8,9 @@ use std::mem::size_of;
 
 use acvus_typeck::type_model::{
     Acvus, AdaptPolicy, ApplySpec, Candidate, CandidateId, CastDecl, CastingTable, Coercion,
-    Context, Domain, Exact, Indexed, IntRange, MismatchReason, Mutability, Quotient, Resolved,
-    Scalar, ScopeId, SelectionFailure, Signature, Step, Template, TypeDomain, TypeError, TypeGraph,
-    TypeHead, WhereOrigin, WhereRequirement,
+    Context, Domain, Exact, Indexed, Instance, IntRange, MismatchReason, Mutability, Quotient,
+    Resolved, Scalar, ScopeId, SelectionFailure, Signature, Step, Template, TypeDomain, TypeError,
+    TypeGraph, TypeHead, WhereOrigin, WhereRequirement,
 };
 use acvus_typeck::{ClassId, Node, Solver};
 use acvus_utils::{Interner, QualifiedRef};
@@ -80,12 +80,14 @@ fn adapt(
         policy,
         scope,
     });
+    solver.instance(node, Instance::default());
     solver.flow(src, node);
     node
 }
 
 fn detach(solver: &mut Solver<Acvus>, scope: ScopeId, src: ClassId) -> ClassId {
     let node = solver.domain(Domain::Detach(scope));
+    solver.instance(node, Instance::default());
     solver.flow(src, node);
     node
 }
@@ -104,6 +106,7 @@ fn apply(
         scope,
     });
     let node = solver.domain(Domain::Apply(spec_id));
+    solver.instance(node, Instance::default());
     solver.flow(sig_node, node);
     (node, ret)
 }
@@ -1120,6 +1123,7 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
     );
     let lambda = ty(&mut solver, TypeHead::Exact(Exact::Fn(2)), &[x, y, out]);
     ctx.declare_lambda(body, lambda);
+    solver.instance(lambda, Instance::default());
     solver.flow(plus, lambda);
 
     let [a1, a2] = [
@@ -1987,6 +1991,7 @@ fn a_literal_in_the_body_of_a_lambda_is_each_use_s_own() {
         );
         let inc = ty(&mut solver, TypeHead::Exact(Exact::Fn(1)), &[x, sum]);
         ctx.declare_lambda(body, inc);
+        solver.instance(inc, Instance::default());
         solver.flow(in_body, inc);
 
         let of_u8 = scalar(&mut solver, Scalar::U8);
@@ -2118,5 +2123,31 @@ fn what_a_use_has_of_its_own_keeps_the_domain_of_what_the_lambda_generalized() {
     assert!(matches!(
         g.resolve(a),
         Resolved::Error(record) if matches!(record.kind, TypeError::DomainViolation { .. })
+    ));
+}
+
+/// `let h; h = 0u8;`, written with nothing but a bound: a value that is put
+/// below a vertex of which nothing else is asked flows into it, and the two
+/// are one type. Any vertex may have a class put below it.
+#[test]
+fn a_value_put_below_a_plain_vertex_is_one_type_with_it() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let value = g.scalar(Scalar::U8);
+    let other = g.scalar(Scalar::U8);
+    let place = g.hole(root);
+
+    g.flow(value, place);
+    g.flow(other, place);
+    g.solve();
+
+    assert_eq!(g.find(place), g.find(value));
+    assert_eq!(g.find(place), g.find(other));
+    assert!(matches!(
+        g.resolve(place),
+        Resolved::Type {
+            head: TypeHead::Exact(Exact::Scalar(Scalar::U8)),
+            ..
+        }
     ));
 }

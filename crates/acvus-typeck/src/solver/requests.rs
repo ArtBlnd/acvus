@@ -27,8 +27,8 @@ pub(super) enum Kind {
     Signature,
 }
 
-/// Something that is being made, as it is handed to the type system and
-/// handed back.
+/// An instance or a signature, as far as it has been made: what is handed to
+/// the type system and handed back.
 pub(super) enum Making<I, S> {
     /// An instance, as far as it has been made, and the ids that were added
     /// for it.
@@ -66,26 +66,30 @@ struct Request<I, S> {
 }
 
 /// What one class has of requests.
-struct OfClass<S> {
+struct OfClass<I, S> {
     /// The instances of the class that are still being made.
     instantiating: HashSet<RequestId>,
     /// The signatures of the class that are still being made.
     generalizing: HashSet<RequestId>,
     /// The signatures of the class that are made. None is ever changed.
     signatures: Vec<S>,
+    /// The instances of the class that are made, each as it was handed
+    /// back. They are kept until what is below the class changes.
+    instances: Vec<Making<I, S>>,
 }
 
-impl<S> Default for OfClass<S> {
+impl<I, S> Default for OfClass<I, S> {
     fn default() -> Self {
         Self {
             instantiating: HashSet::new(),
             generalizing: HashSet::new(),
             signatures: Vec::new(),
+            instances: Vec::new(),
         }
     }
 }
 
-impl<S> OfClass<S> {
+impl<I, S> OfClass<I, S> {
     /// The requests of the class for `kind` that are still being made.
     fn making(&mut self, kind: Kind) -> &mut HashSet<RequestId> {
         match kind {
@@ -102,20 +106,23 @@ impl<S> OfClass<S> {
 /// it has come to is kept with it whatever becomes of its class, and two
 /// classes that are made one have what both had.
 ///
-/// Of a class, two things are asked: which requests of it are still being
-/// made, and which signatures it has. Each is kept as it is asked for, so
-/// neither is found by going through requests that are made: a request that
-/// is made is among those of no class, and a signature that is made is kept
-/// with its class and not with its request.
+/// Of a class, three things are asked: which requests of it are still being
+/// made, which signatures it has, and which of its instances are made. Each
+/// is kept as it is asked for, so none is found by going through requests
+/// that are made: a request that is made is among those of no class, and
+/// what it made is kept with its class and not with it. A signature is kept
+/// for good. An instance is kept as it was handed back, until what is below
+/// the class changes: a request then begins as it.
 ///
 /// So, of every class, whatever is done here: the requests kept as still
-/// being made are those of it whose state says so, and it has one signature
-/// for each request for one that was made of it. A request begins, and is
-/// made, where its state and what its class has are changed together:
-/// nothing else writes either.
+/// being made are those of it whose state says so; it has one signature for
+/// each request for one that was made of it; and it has one instance for
+/// each request for one that was made of it, less those a request has begun
+/// as since. A request begins, and is made, where its state and what its
+/// class has are changed together: nothing else writes either.
 pub(super) struct Requests<I, S> {
     all: Vec<Request<I, S>>,
-    classes: PerClass<OfClass<S>>,
+    classes: PerClass<OfClass<I, S>>,
 }
 
 impl<I, S> Default for Requests<I, S> {
@@ -139,23 +146,14 @@ impl<I, S> Requests<I, S> {
         self.classes.is_class(id)
     }
 
-    /// Begins a request of `class`, a name, for `kind`, which is pending
-    /// and has come to nothing: the default of what it is made as.
-    pub(super) fn begin(&mut self, class: ClassId, kind: Kind) -> RequestId
-    where
-        I: Default,
-        S: Default,
-    {
+    /// Begins a request of `class`, a name, which is pending as `beginning`:
+    /// an instance as the class was given it or as it was made, or a
+    /// signature that has come to nothing.
+    pub(super) fn begin(&mut self, class: ClassId, beginning: Making<I, S>) -> RequestId {
         let request = RequestId(self.all.len());
+        let state = State::Pending(beginning);
+        let kind = state.making().expect("a request does not begin made");
         self.classes.of_mut(class).making(kind).insert(request);
-        let making = match kind {
-            Kind::Instance => {
-                let (so_far, holes) = (I::default(), Vec::new());
-                Making::Instance { so_far, holes }
-            }
-            Kind::Signature => Making::Signature(S::default()),
-        };
-        let state = State::Pending(making);
         self.all.push(Request { class, state });
         request
     }
@@ -201,13 +199,25 @@ impl<I, S> Requests<I, S> {
         holes.push(id);
     }
 
-    /// The instance `request`, which is asked, is for is made. `class` is
-    /// the name of its class.
+    /// The instance `request`, which is asked, is for is made: `class`, the
+    /// name of its class, has `instance`, as it was handed back.
     ///
     /// # Panics
     /// `request` is not an instance of `class` that is still being made.
-    pub(super) fn instance_made(&mut self, request: RequestId, class: ClassId) {
+    pub(super) fn instance_made(
+        &mut self,
+        request: RequestId,
+        class: ClassId,
+        instance: Making<I, S>,
+    ) {
         self.made(request, class, Kind::Instance);
+        self.classes.of_mut(class).instances.push(instance);
+    }
+
+    /// Takes the instances `class`, a name, has, which are made: what is
+    /// below the class has changed, and a request is to begin as each.
+    pub(super) fn take_instances(&mut self, class: ClassId) -> Vec<Making<I, S>> {
+        mem::take(&mut self.classes.of_mut(class).instances)
     }
 
     /// The signature `request`, which is asked, is for is made: `class`,
@@ -277,7 +287,7 @@ impl<I, S> Requests<I, S> {
     }
 
     /// `from` is merged into `into`: the one class has what both had. It
-    /// costs the less that the two had, of each of the three.
+    /// costs the less that the two had, of each of the four.
     pub(super) fn merge(&mut self, merged: Merged) {
         let (kept, mut moved) = self.classes.merge(merged);
         // The larger of each two is the one that is added to.
@@ -292,6 +302,10 @@ impl<I, S> Requests<I, S> {
             mem::swap(&mut kept.signatures, &mut moved.signatures);
         }
         kept.signatures.extend(moved.signatures);
+        if kept.instances.len() < moved.instances.len() {
+            mem::swap(&mut kept.instances, &mut moved.instances);
+        }
+        kept.instances.extend(moved.instances);
     }
 
     /// Whether what each class has is what the states of the requests say:
@@ -345,6 +359,17 @@ mod tests {
         (graph, requests, ids)
     }
 
+    /// An instance that is `so_far`, with no id added for it.
+    fn instance(so_far: u8) -> Making<u8, u8> {
+        let holes = Vec::new();
+        Making::Instance { so_far, holes }
+    }
+
+    /// A signature that has come to nothing.
+    fn signature() -> Making<u8, u8> {
+        Making::Signature(0)
+    }
+
     /// The requests of `class` that are pending and for `kind`.
     fn pending(requests: &Requests<u8, u8>, class: ClassId, kind: Kind) -> HashSet<RequestId> {
         requests.pending_of(class, kind).collect()
@@ -353,8 +378,8 @@ mod tests {
     #[test]
     fn a_class_has_its_requests_from_when_each_begins_until_it_is_made() {
         let (mut graph, mut requests, [class]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
-        let signature = requests.begin(class, Kind::Signature);
+        let instance = requests.begin(class, instance(0));
+        let signature = requests.begin(class, signature());
         assert!(requests.is_instantiating(class) && requests.is_generalizing(class));
         assert_eq!(
             pending(&requests, class, Kind::Instance),
@@ -368,7 +393,7 @@ mod tests {
         assert!(requests.is_coherent(&[class], |id| graph.find(id)));
 
         requests.take(instance);
-        requests.instance_made(instance, class);
+        requests.instance_made(instance, class, self::instance(0));
         requests.take(signature);
         requests.signature_made(signature, class, 7);
 
@@ -388,11 +413,11 @@ mod tests {
     fn requests_that_are_made_are_not_among_those_of_their_class() {
         let (mut graph, mut requests, [class]) = classes();
         for _ in 0..100 {
-            let made = requests.begin(class, Kind::Instance);
+            let made = requests.begin(class, instance(0));
             requests.take(made);
-            requests.instance_made(made, class);
+            requests.instance_made(made, class, instance(0));
         }
-        let pending = requests.begin(class, Kind::Instance);
+        let pending = requests.begin(class, instance(0));
 
         let of = requests.classes.of(class);
         assert_eq!(of.instantiating, HashSet::from([pending]));
@@ -402,7 +427,7 @@ mod tests {
     #[test]
     fn what_a_request_has_come_to_is_handed_over_and_back() {
         let (_, mut requests, [class, hole]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
+        let instance = requests.begin(class, instance(0));
         assert_eq!(requests.so_far(instance), Some(&0));
 
         let Making::Instance { holes, .. } = requests.take(instance) else {
@@ -423,7 +448,7 @@ mod tests {
     #[test]
     fn a_request_that_is_asked_is_still_being_made_and_is_not_pending() {
         let (mut graph, mut requests, [class]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
+        let instance = requests.begin(class, instance(0));
 
         requests.take(instance);
 
@@ -438,9 +463,9 @@ mod tests {
     fn the_class_made_of_two_has_the_requests_and_the_signatures_of_both() {
         for is_first_kept in [true, false] {
             let (mut graph, mut requests, [a, b]) = classes();
-            let of_a = requests.begin(a, Kind::Instance);
-            let of_b = [Kind::Instance, Kind::Signature, Kind::Signature]
-                .map(|kind| requests.begin(b, kind));
+            let of_a = requests.begin(a, instance(0));
+            let of_b = [instance(0), signature(), signature()]
+                .map(|beginning| requests.begin(b, beginning));
             requests.take(of_b[1]);
             requests.signature_made(of_b[1], b, 7);
 
@@ -465,9 +490,36 @@ mod tests {
     #[should_panic(expected = "is made as what it is of")]
     fn a_request_is_made_as_of_the_class_it_is_of() {
         let (_, mut requests, [class, other]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
+        let instance = requests.begin(class, instance(0));
         requests.take(instance);
 
-        requests.instance_made(instance, other);
+        requests.instance_made(instance, other, self::instance(0));
+    }
+
+    /// An instance that is made is kept with its class, as it was handed
+    /// back, until it is taken for a request to begin as: with the class
+    /// that its class is made one with, too.
+    #[test]
+    fn a_class_has_its_instances_that_are_made_as_they_were_handed_back() {
+        let (mut graph, mut requests, [class, other]) = classes();
+        let first = requests.begin(class, instance(1));
+        assert_eq!(requests.so_far(first), Some(&1));
+        assert!(requests.take_instances(class).is_empty());
+
+        requests.take(first);
+        requests.instance_made(first, class, instance(5));
+        let (merged, ()) = graph.union(other, class, |_, _| ()).expect("two classes");
+        requests.merge(merged);
+        assert!(!requests.is_instantiating(merged.into));
+
+        let made = requests.take_instances(merged.into);
+        let [made] = <[_; 1]>::try_from(made)
+            .ok()
+            .expect("the one that was made");
+        let second = requests.begin(merged.into, made);
+        assert_eq!(requests.so_far(second), Some(&5));
+        assert_eq!(requests.pending(first), None);
+        assert!(requests.take_instances(merged.into).is_empty());
+        assert!(requests.is_coherent(&[merged.into], |id| graph.find(id)));
     }
 }

@@ -15,13 +15,14 @@ use crate::graph::ClassId;
 ///   and what holds of it, and takes its quotient. The parts of the
 ///   quotient are decided next.
 /// - It is **instantiated**: [`TypeModel::instantiate`] is given the
-///   signature of every class below it, and says which classes are thereby
-///   one class and what holds of each, as a [`TypeModel::WhereClause`].
+///   instance the class was given and the signature of every class below
+///   it, and says which classes are thereby one class and what holds of
+///   each, as a [`TypeModel::WhereClause`].
 /// - It is **generalized**: [`TypeModel::generalize`] makes its signature,
 ///   once, for the classes above it to be instantiated from.
 ///
-/// A class that nothing is below is not instantiated, and one that nothing
-/// is above is not generalized.
+/// A class that was given no instance is not instantiated, and one that
+/// nothing is above is not generalized.
 ///
 /// # The order
 ///
@@ -90,11 +91,12 @@ where
     /// anything: it is only given to [`TypeModel::instantiate`].
     type Signature: Default;
 
-    /// One use of the signatures below a class, as far as it has been made:
-    /// [`TypeModel::instantiate`] is given it, beginning with its default,
-    /// and hands it back until it is ready. What it has come to is kept
-    /// whatever becomes of the class.
-    type Instance: Default;
+    /// What a class is of the signatures below it. Whoever builds the graph
+    /// gives it to the class: the solver makes none.
+    /// [`TypeModel::instantiate`] is given it and hands it back, and each
+    /// time after that is given what it last handed back, whatever has
+    /// become of the class.
+    type Instance;
 
     /// What holds of one class: which value it is to be, and of what parts.
     /// The solver hands it to [`TypeModel::decide`] with the class, and
@@ -130,14 +132,17 @@ where
 
     /// Brings the instance a class is of what is below it further.
     ///
-    /// `signatures` are those of the classes below the class, each with the
-    /// class it is the signature of: it is not asked until every one of
-    /// them has its signature. `holes` are the ids that were added for it,
-    /// in the order it asked for them.
+    /// `so_far` is the instance as the class was given it, or as this last
+    /// handed it back. `signatures` are those of the classes below the
+    /// class, each with the class it is the signature of: it is not asked
+    /// until every one of them has its signature. `holes` are the ids that
+    /// were added for it, in the order it asked for them.
     ///
-    /// It is asked again whenever its class, or a class it read when it
-    /// was last asked, has changed, once more in [`Stage::Fixpoint`], and
-    /// once more in [`Stage::AtLastFixpoint`], until it is ready.
+    /// Until it is ready it is asked again whenever its class, or a class it
+    /// read when it was last asked, has changed, once more in
+    /// [`Stage::Fixpoint`], and once more in [`Stage::AtLastFixpoint`]. Once
+    /// it is ready it is asked again when a class is put below its class, or
+    /// a class below has a signature it had not.
     fn instantiate<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
@@ -273,19 +278,22 @@ pub enum Step<T> {
 
 /// What instantiating a class has come to.
 ///
-/// Either way it says what it has found so far, as where clauses: each is
-/// said of classes that are thereby one class. They are made one, and
-/// [`TypeModel::decide`] is given the class with the clause.
+/// Either way it hands the instance back as `so_far`, which is what the
+/// function is given the next time it is asked, and says what it has found
+/// so far, as where clauses: each is said of classes that are thereby one
+/// class. They are made one, and [`TypeModel::decide`] is given the class
+/// with the clause.
 pub enum Instantiated<M>
 where
     M: TypeModel,
 {
-    /// The instance is made, and the function is not asked again. What it
-    /// was made of is in the where clauses, and nothing else is kept of it.
+    /// The instance is made. The function is not asked again until what is
+    /// below the class is not what it was.
     Ready {
+        so_far: M::Instance,
         where_clauses: Vec<(Same, M::WhereClause)>,
     },
-    /// It is not made yet. The function is asked again with `so_far`.
+    /// It is not made yet: the function is asked again.
     Pending {
         so_far: M::Instance,
         /// Ids to be added for the instance, each made with this domain.

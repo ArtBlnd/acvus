@@ -5,14 +5,14 @@
 //! every method maps to the minimal underlying primitives while maintaining
 //! canonical name-set part ordering and structured lowerer views.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
     Acvus, AdaptPolicy, ApplySpec, BrandId, Candidate, CandidateId, CastingTable, Context, Domain,
-    ErrorRecord, Exact, Indexed, IntRange, Mutability, NameSetId, Quotient, Scalar, ScopeId, SigId,
-    Step, TypeHead,
+    ErrorRecord, Exact, Indexed, Instance, IntRange, Mutability, NameSetId, Quotient, Scalar,
+    ScopeId, SigId, Step, TypeHead,
 };
 use crate::{ClassId, Solver};
 
@@ -55,7 +55,9 @@ pub enum Resolved<'a> {
 ///
 /// It keeps, of the scopes, what it needs to put below a lambda what the
 /// lambda's signature waits for: which scopes are directly within each, and
-/// which vertices that are asked for something are written in each.
+/// which vertices that are asked for something are written in each. And it
+/// keeps which vertices a class was put below: the solver makes no instance,
+/// so a vertex is given its own when a class is first put below it.
 #[derive(Default)]
 pub struct TypeGraph {
     solver: Solver<Acvus>,
@@ -65,6 +67,8 @@ pub struct TypeGraph {
     /// For each scope, the application, adaptation and detachment vertices
     /// written in it.
     tasks_in: HashMap<ScopeId, Vec<ClassId>>,
+    /// The vertices a class was put below: each was given its instance then.
+    instantiated: HashSet<ClassId>,
 }
 
 impl TypeGraph {
@@ -241,7 +245,7 @@ impl TypeGraph {
         let mut scopes = vec![body];
         while let Some(scope) = scopes.pop() {
             for task in self.tasks_in.get(&scope).into_iter().flatten() {
-                self.solver.flow(*task, vertex);
+                put_below(&mut self.solver, &mut self.instantiated, *task, vertex);
             }
             scopes.extend(self.scopes_within.get(&scope).into_iter().flatten());
         }
@@ -327,8 +331,10 @@ impl TypeGraph {
         self.solver.same(a, b);
     }
 
+    /// Puts `lower` below `upper`: see [`Solver::flow`]. A vertex is given
+    /// its instance when a class is first put below it.
     pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
-        self.solver.flow(lower, upper);
+        put_below(&mut self.solver, &mut self.instantiated, lower, upper);
     }
 
     /// Registers a declared signature or overload set as a graph node.
@@ -366,7 +372,7 @@ impl TypeGraph {
             policy,
             scope,
         });
-        self.solver.flow(src, node);
+        self.flow(src, node);
         self.task(scope, node)
     }
 
@@ -387,7 +393,7 @@ impl TypeGraph {
             policy,
             scope,
         });
-        self.solver.flow(dst, node);
+        self.flow(dst, node);
         self.task(scope, node)
     }
 
@@ -397,7 +403,7 @@ impl TypeGraph {
         let node = self
             .solver
             .domain(Domain::Detach(self.declared_scope(scope)));
-        self.solver.flow(src, node);
+        self.flow(src, node);
         self.task(scope, node)
     }
 
@@ -433,7 +439,7 @@ impl TypeGraph {
         });
         let node = self.solver.domain(Domain::Apply(spec_id));
         for sig in sig_nodes {
-            self.solver.flow(sig, node);
+            self.flow(sig, node);
         }
         self.task(scope, node)
     }
@@ -489,4 +495,18 @@ impl TypeGraph {
         let index = head.named_part_index(name, &self.context)?;
         parts.get(index).copied()
     }
+}
+
+/// Puts `lower` below `upper`. The first time a class is put below `upper`,
+/// it is given its instance, which has said nothing: the solver makes none.
+fn put_below(
+    solver: &mut Solver<Acvus>,
+    instantiated: &mut HashSet<ClassId>,
+    lower: ClassId,
+    upper: ClassId,
+) {
+    if instantiated.insert(upper) {
+        solver.instance(upper, Instance::default());
+    }
+    solver.flow(lower, upper);
 }
