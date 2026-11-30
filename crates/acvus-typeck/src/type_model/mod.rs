@@ -920,10 +920,10 @@ where
         TaskStep::Done => {}
     }
 
-    requirements.append(&mut spawned);
-
-    // Step 2: Discharge all instantiated `where` requirements using the exact
-    // same `step_apply_task` / `step_adapt_task` functions.
+    // Step 2: Discharge the `where` requirements taken on in an earlier
+    // answer, using the exact same `step_apply_task` / `step_adapt_task`
+    // functions. One that is taken on in this answer is not among them: what
+    // this answer says of the classes it is about is not in the graph yet.
     let chosen = main.chosen.as_ref().expect("main done implies chosen");
     let owner_id = chosen.candidate_id;
     let owner_name = chosen.candidate_name;

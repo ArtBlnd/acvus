@@ -2141,3 +2141,37 @@ fn variables_assigned_to_one_another_are_one_type_and_each_assignment_is_its_adj
         ));
     }
 }
+
+/// `let f = |x| g(x);` for `g(u8)`, used with a `u8` and with a `str`. What
+/// the body asks of `x` is asked of each use about the graph in which that
+/// use's argument is `x`: the `str` is refused, in whichever order the two
+/// uses are made.
+#[test]
+fn what_a_use_takes_on_is_asked_once_what_the_use_says_is_in_the_graph() {
+    for str_first in [false, true] {
+        let mut g = TypeGraph::default();
+        let root = graph_scope(&mut g, 0, None);
+        let body = graph_scope(&mut g, 1, Some(root));
+        let x = g.parameter(body);
+        let taker = g.declared([Candidate::new(
+            CandidateId(1),
+            0,
+            [Template::scalar(Scalar::U8)],
+            Template::scalar(Scalar::Unit),
+        )]);
+        let (_, ret) = g.apply(body, taker, [(x, AdaptPolicy::CAST)]);
+        let f = g.lambda(body, [x], ret);
+        let (a, b) = (g.scalar(Scalar::U8), g.scalar(Scalar::Str));
+        let order = if str_first { [b, a] } else { [a, b] };
+        let uses = order.map(|arg| g.apply(root, f, [(arg, AdaptPolicy::CAST)]).0);
+        g.solve();
+
+        let [of_u8, of_str] = if str_first { [uses[1], uses[0]] } else { uses };
+        assert!(matches!(g.resolve(of_u8), Resolved::Applied { .. }));
+        let Resolved::Error(record) = g.resolve(of_str) else {
+            panic!("the use with a `str` is refused");
+        };
+        assert!(matches!(record.kind, TypeError::WhereUnsatisfied { .. }));
+        assert!(matches!(g.resolve(x), Resolved::Undecided));
+    }
+}
