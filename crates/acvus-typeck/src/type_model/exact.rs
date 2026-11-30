@@ -2,7 +2,7 @@
 
 use acvus_utils::QualifiedRef;
 
-use super::TypeError;
+use super::{BrandId, JoinError};
 
 /// A type with no part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -92,6 +92,8 @@ pub enum Exact {
     Extern(QualifiedRef),
     /// `Error<E>`, the error that names no variant.
     Error,
+    /// An existential brand type scoped to the lexical scope that created it.
+    Brand(BrandId),
 }
 
 impl Exact {
@@ -100,11 +102,25 @@ impl Exact {
     ///
     /// # Errors
     /// The constructors differ.
-    pub fn join(self, other: Exact) -> Result<Exact, TypeError> {
+    pub fn join(self, other: Exact) -> Result<Exact, JoinError> {
         if self == other {
             Ok(self)
         } else {
-            Err(TypeError::DifferentConstructors)
+            Err(JoinError::DifferentConstructors)
+        }
+    }
+
+    /// The expected number of child parts for this constructor, when fixed by
+    /// the constructor itself. `Struct` and `Extern` have arities fixed by
+    /// their declarations, not by the constructor alone.
+    pub fn fixed_arity(self) -> Option<usize> {
+        match self {
+            Exact::Scalar(_) | Exact::Brand(_) => Some(0),
+            Exact::Array(_) | Exact::Slice | Exact::Option | Exact::Error => Some(1),
+            Exact::Result => Some(2),
+            Exact::Tuple(len) => Some(len),
+            Exact::Fn(params) => Some(params + 1),
+            Exact::Struct(_) | Exact::Extern(_) => None,
         }
     }
 }
@@ -119,6 +135,9 @@ mod tests {
     fn a_constructor_joins_with_itself_and_with_no_other() {
         let interner = Interner::new();
         let [a, b] = ["A", "B"].map(|name| QualifiedRef::root(interner.intern(name)));
+        let mut context = crate::type_model::Context::default();
+        let root = context.root_scope();
+        let [brand_a, brand_b] = [context.fresh_brand(root), context.fresh_brand(root)];
         let constructors = [
             Exact::Scalar(Scalar::U8),
             Exact::Scalar(Scalar::I32),
@@ -133,6 +152,8 @@ mod tests {
             Exact::Struct(b),
             Exact::Extern(a),
             Exact::Error,
+            Exact::Brand(brand_a),
+            Exact::Brand(brand_b),
         ];
 
         for (i, left) in constructors.into_iter().enumerate() {
@@ -140,7 +161,7 @@ mod tests {
                 let joined = if i == j {
                     Ok(left)
                 } else {
-                    Err(TypeError::DifferentConstructors)
+                    Err(JoinError::DifferentConstructors)
                 };
                 assert_eq!(left.join(right), joined, "{left:?}, {right:?}");
             }

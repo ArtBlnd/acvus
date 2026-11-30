@@ -2,7 +2,7 @@
 
 use acvus_utils::QualifiedRef;
 
-use super::{Context, NameSetId, TypeError};
+use super::{Context, JoinError, NameSetId};
 
 /// Whether a reference is the only one to what it refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,7 +53,7 @@ impl Indexed {
     ///
     /// # Errors
     /// The constructors differ.
-    pub fn join(self, other: Indexed, context: &mut Context) -> Result<Indexed, TypeError> {
+    pub fn join(self, other: Indexed, context: &mut Context) -> Result<Indexed, JoinError> {
         match (self, other) {
             (Indexed::Ref(a), Indexed::Ref(b)) => Ok(Indexed::Ref(a.join(b))),
             (Indexed::Object(a), Indexed::Object(b)) => Ok(Indexed::Object(context.union(a, b))),
@@ -61,7 +61,7 @@ impl Indexed {
                 if name == other {
                     Ok(Indexed::Enum(name, context.union(a, b)))
                 } else {
-                    Err(TypeError::DifferentConstructors)
+                    Err(JoinError::DifferentConstructors)
                 }
             }
             (Indexed::ErrorVariants(a), Indexed::ErrorVariants(b)) => {
@@ -82,7 +82,15 @@ impl Indexed {
             | (
                 Indexed::ErrorVariants(_),
                 Indexed::Ref(_) | Indexed::Object(_) | Indexed::Enum(..),
-            ) => Err(TypeError::DifferentConstructors),
+            ) => Err(JoinError::DifferentConstructors),
+        }
+    }
+
+    /// The name set indexing this constructor, if it is indexed by names.
+    pub fn name_set(self) -> Option<NameSetId> {
+        match self {
+            Indexed::Ref(_) => None,
+            Indexed::Object(set) | Indexed::Enum(_, set) | Indexed::ErrorVariants(set) => Some(set),
         }
     }
 }
@@ -133,7 +141,7 @@ mod tests {
         );
         assert_eq!(
             Indexed::Enum(color, only_x).join(Indexed::Enum(shape, only_x), &mut context),
-            Err(TypeError::DifferentConstructors),
+            Err(JoinError::DifferentConstructors),
         );
     }
 
@@ -155,7 +163,7 @@ mod tests {
                 let joined = if i == j {
                     Ok(left)
                 } else {
-                    Err(TypeError::DifferentConstructors)
+                    Err(JoinError::DifferentConstructors)
                 };
                 assert_eq!(
                     left.join(right, &mut context),

@@ -1,12 +1,2025 @@
-//! The types of Acvus: what the type system that is put on the solver is
-//! made of.
+//! The Acvus type system, built on top of [`crate::Solver`] via [`TypeModel`].
+//!
+//! No syntactic concepts (`call`, `receiver`, `method`, `let`, `if`, `return`)
+//! exist here: the AST builder lowers syntactic contexts into pure type-domain
+//! vertices, declared signature sets, boundary adaptations (`Adapt`), one-way
+//! detachments (`Detach`, for `as _`), and signature/overload applications
+//! (`Apply`).
 
+mod adapt;
+mod casting;
 mod context;
+mod domain;
 mod exact;
+mod head;
 mod indexed;
+mod instance;
+mod quotient;
+mod signature;
 mod type_error;
+mod type_graph;
+mod where_clause;
 
-pub use context::{Context, NameSetId};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub use adapt::{AdaptCursor, AdaptPolicy, Coercion, Grade, MatchOutcome, Step, TypeBinding};
+pub use casting::{CastDecl, CastId, CastingTable, CastingTableBuilder};
+pub use context::{
+    AdjustmentId, AppliedId, ApplySpecId, BrandId, Context, ErrorId, NameSetId, ScopeId, SigId,
+};
+pub use domain::{ApplySpec, Domain, EffectiveDomain, EffectiveKind, IntRange, TypeDomain};
 pub use exact::{Exact, Scalar};
+pub use head::{JoinError, TypeHead};
 pub use indexed::{Indexed, Mutability};
-pub use type_error::TypeError;
+pub use instance::Instance;
+pub use quotient::{Applied, Quotient};
+pub use signature::{Candidate, CandidateId, Signature, Template, WhereRequirement};
+pub use type_error::{
+    AdjustmentAttempt, AttemptOutcome, CandidateArgReport, CandidateArgResult, CandidateReport,
+    ClassSnapshot, ErrorRecord, MismatchReason, SelectionFailure, TypeError, TypeEvidence,
+};
+pub use type_graph::{Resolved, TypeGraph};
+pub use where_clause::{WhereClause, WhereClauseKind, WhereOrigin};
+
+use adapt::{
+    collect_type_domains, inspect_class_domains, is_parameter, match_adaptation,
+    match_adaptation_readonly, target_from_class,
+};
+use casting::CastStepMatch;
+use instance::{
+    ActiveReq, AdaptTask, ApplyTask, ChosenCandidate, HoleSlice, InstanceKind, PendingConstraint,
+};
+
+use crate::{
+    ClassId, Decided, Held, Instantiated, Node, Read, Same, Stage, Step as SolverStep, TypeModel,
+};
+
+/// The Acvus [`TypeModel`] implementation.
+pub struct Acvus;
+
+impl TypeModel for Acvus {
+    type Domain = Domain;
+    type Quotient = Quotient;
+    type Signature = Signature;
+    type Instance = Instance;
+    type WhereClause = WhereClause;
+    type Context = Context;
+
+    fn decide<'g, N>(
+        nodes: N,
+        where_clause: Option<Self::WhereClause>,
+        stage: Stage,
+        context: &mut Self::Context,
+    ) -> Option<Decided<Self::Quotient>>
+    where
+        N: Iterator<Item = Held<'g, Self>>,
+        Self: 'g,
+    {
+        decide_class(nodes, where_clause, stage, context)
+    }
+
+    fn instantiate<'g, S, R>(
+        so_far: Self::Instance,
+        signatures: S,
+        holes: &[ClassId],
+        read: &mut R,
+        stage: Stage,
+        context: &mut Self::Context,
+    ) -> Instantiated<Self>
+    where
+        S: Iterator<Item = (ClassId, &'g Self::Signature)>,
+        R: Read<'g, Self>,
+        Self: 'g,
+    {
+        instantiate_class(so_far, signatures, holes, read, stage, context)
+    }
+
+    fn generalize<'g, R>(
+        so_far: Self::Signature,
+        read: &mut R,
+        stage: Stage,
+        context: &mut Self::Context,
+    ) -> SolverStep<Self::Signature>
+    where
+        R: Read<'g, Self>,
+        Self: 'g,
+    {
+        generalize_class(so_far, read, stage, context)
+    }
+}
+
+// ============================================================================
+// 1. decide (borrowing fast path; error payloads allocated only on failure)
+// ============================================================================
+
+fn decide_class<'g, N>(
+    nodes: N,
+    where_clause: Option<WhereClause>,
+    stage: Stage,
+    context: &mut Context,
+) -> Option<Decided<Quotient>>
+where
+    N: Iterator<Item = Held<'g, Acvus>>,
+{
+    let mut errors: Vec<ErrorId> = Vec::new();
+    let mut type_entries: Vec<(TypeHead, &[ClassId], Option<WhereOrigin>)> = Vec::new();
+    let mut decisions: Vec<(Quotient, &[ClassId])> = Vec::new();
+    let mut effective = Some(EffectiveDomain::default());
+    let mut raw_domains: Vec<TypeDomain> = Vec::new();
+    let mut has_task_domain = false;
+
+    for Held { node, parts } in nodes {
+        match node {
+            Node::Value(Quotient::Error(err)) => errors.push(*err),
+            Node::Value(Quotient::Type(head)) => type_entries.push((*head, parts, None)),
+            Node::Value(q @ (Quotient::Adjustment(_) | Quotient::Applied(_))) => {
+                decisions.push((*q, parts));
+            }
+            Node::Domain(Domain::Type(td)) => {
+                effective = effective.and_then(|e| e.intersect_with(*td, context));
+                if *td != TypeDomain::Any {
+                    raw_domains.push(*td);
+                }
+            }
+            Node::Domain(_) => has_task_domain = true,
+        }
+    }
+
+    if let Some(ref clause) = where_clause {
+        match &clause.kind {
+            WhereClauseKind::Same => {}
+            WhereClauseKind::Type(head, parts) => {
+                type_entries.push((*head, parts.as_slice(), Some(clause.origin)));
+            }
+            WhereClauseKind::ResolveAdjustment(id, parts) => {
+                decisions.push((Quotient::Adjustment(*id), parts.as_slice()));
+            }
+            WhereClauseKind::ResolveApplied(id, parts) => {
+                decisions.push((Quotient::Applied(*id), parts.as_slice()));
+            }
+            WhereClauseKind::Fail(err) => errors.push(*err),
+        }
+    }
+
+    // 1. Error absorption (order-independent merge).
+    if !errors.is_empty() {
+        let merged = context.merge_errors(stage, &errors);
+        return Some(Decided {
+            quotient: Quotient::Error(merged),
+            parts: Vec::new(),
+        });
+    }
+
+    // 2. Decision quotients (`Adjustment` / `Applied`).
+    if !decisions.is_empty() {
+        if !type_entries.is_empty() {
+            let mut quotients: Vec<Quotient> = decisions.iter().map(|(q, _)| *q).collect();
+            quotients.extend(type_entries.iter().map(|(h, _, _)| Quotient::Type(*h)));
+            let err = context.record_error(
+                stage,
+                TypeError::KindConflict {
+                    quotients: quotients.into(),
+                    where_clause,
+                },
+            );
+            return Some(Decided {
+                quotient: Quotient::Error(err),
+                parts: Vec::new(),
+            });
+        }
+        let (first_q, first_parts) = decisions[0];
+        if !decisions
+            .iter()
+            .all(|(q, parts)| *q == first_q && parts.len() == first_parts.len())
+        {
+            let quotients: Box<[Quotient]> = decisions.iter().map(|(q, _)| *q).collect();
+            let err = context.record_error(
+                stage,
+                TypeError::KindConflict {
+                    quotients,
+                    where_clause,
+                },
+            );
+            return Some(Decided {
+                quotient: Quotient::Error(err),
+                parts: Vec::new(),
+            });
+        }
+        let merged_parts = if decisions.len() == 1 {
+            first_parts.iter().copied().map(Same::from).collect()
+        } else {
+            let mut buckets: Vec<Vec<ClassId>> = vec![Vec::new(); first_parts.len()];
+            for (_, parts) in &decisions {
+                for (bucket, part) in buckets.iter_mut().zip(*parts) {
+                    bucket.push(*part);
+                }
+            }
+            buckets
+                .into_iter()
+                .map(|b| Same::of(b).expect("non-empty"))
+                .collect()
+        };
+        return Some(Decided {
+            quotient: first_q,
+            parts: merged_parts,
+        });
+    }
+
+    // 3. Domain intersection violation.
+    let Some(effective) = effective else {
+        let found = type_entries
+            .first()
+            .map(|(head, parts, from_where)| TypeEvidence {
+                head: *head,
+                parts: (*parts).into(),
+                from_where: *from_where,
+            });
+        let err = context.record_error(
+            stage,
+            TypeError::DomainViolation {
+                domains: raw_domains.into(),
+                found,
+                where_clause,
+            },
+        );
+        return Some(Decided {
+            quotient: Quotient::Error(err),
+            parts: Vec::new(),
+        });
+    };
+
+    // 4. Join type inputs (fast path when single entry).
+    if !type_entries.is_empty() {
+        let joined = if type_entries.len() == 1 {
+            let (head, parts, _) = type_entries[0];
+            let valid_arity = match head {
+                TypeHead::Bottom => parts.is_empty(),
+                TypeHead::Exact(e) => e.fixed_arity().is_none_or(|n| n == parts.len()),
+                TypeHead::Indexed(Indexed::Ref(_)) => parts.len() == 1,
+                TypeHead::Indexed(i) => i
+                    .name_set()
+                    .is_none_or(|s| context.names(s).len() == parts.len()),
+            };
+            if valid_arity {
+                Ok((head, parts.iter().copied().map(Same::from).collect()))
+            } else {
+                Err(JoinError::ArityMismatch)
+            }
+        } else {
+            let pairs: Vec<(TypeHead, &[ClassId])> =
+                type_entries.iter().map(|(h, p, _)| (*h, *p)).collect();
+            TypeHead::join_with_parts(&pairs, context)
+        };
+
+        return match joined {
+            Ok((head, parts)) if effective.accepts(head, context) => Some(Decided {
+                quotient: Quotient::Type(head),
+                parts,
+            }),
+            Ok((head, parts)) => {
+                let err = context.record_error(
+                    stage,
+                    TypeError::DomainViolation {
+                        domains: raw_domains.into(),
+                        found: Some(TypeEvidence {
+                            head,
+                            parts: parts.iter().map(|s| s.first).collect(),
+                            from_where: where_clause.as_ref().map(|w| w.origin),
+                        }),
+                        where_clause,
+                    },
+                );
+                Some(Decided {
+                    quotient: Quotient::Error(err),
+                    parts: Vec::new(),
+                })
+            }
+            Err(_) => {
+                let types: Box<[TypeEvidence]> = type_entries
+                    .iter()
+                    .map(|(head, parts, from_where)| TypeEvidence {
+                        head: *head,
+                        parts: (*parts).into(),
+                        from_where: *from_where,
+                    })
+                    .collect();
+                let err = context.record_error(
+                    stage,
+                    TypeError::ConstructorConflict {
+                        types,
+                        domains: raw_domains.into(),
+                        where_clause,
+                    },
+                );
+                Some(Decided {
+                    quotient: Quotient::Error(err),
+                    parts: Vec::new(),
+                })
+            }
+        };
+    }
+
+    // 5. Fixpoint defaults for valueless type classes.
+    if stage == Stage::Fixpoint && !has_task_domain {
+        if let Some(default_head) = effective.default_head() {
+            return Some(Decided {
+                quotient: Quotient::Type(default_head),
+                parts: Vec::new(),
+            });
+        }
+        if !effective.is_parameter
+            && matches!(
+                effective.kind,
+                EffectiveKind::Integer(_) | EffectiveKind::Brand(_)
+            )
+        {
+            let err = context.record_error(
+                stage,
+                TypeError::Undecided {
+                    domains: raw_domains.into(),
+                    where_clause,
+                },
+            );
+            return Some(Decided {
+                quotient: Quotient::Error(err),
+                parts: Vec::new(),
+            });
+        }
+    }
+
+    None
+}
+
+// ============================================================================
+// 2. generalize
+// ============================================================================
+
+fn generalize_class<'g, R>(
+    _so_far: Signature,
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> SolverStep<Signature>
+where
+    R: Read<'g, Acvus>,
+{
+    let class = read.class();
+
+    // Declared signature/overload sets generalize immediately in `Stage::Infer`.
+    let mut effective = Some(EffectiveDomain::default());
+    for held in read.nodes(class) {
+        match held.node {
+            Node::Domain(Domain::Declared(sig_id)) => {
+                return SolverStep::Ready(Signature::Candidates(*sig_id));
+            }
+            Node::Domain(Domain::Type(td)) => {
+                effective = effective.and_then(|e| e.intersect_with(*td, context));
+            }
+            _ => {}
+        }
+    }
+
+    match read.quotient(class) {
+        Some((Quotient::Type(TypeHead::Exact(Exact::Fn(_))), fn_parts)) => {
+            let fn_parts: Vec<ClassId> = fn_parts.to_vec();
+            if stage == Stage::Infer {
+                return SolverStep::Pending(Signature::Empty);
+            }
+            let candidate = generalize_lambda(class, &fn_parts, read);
+            let sig_id = context.add_candidates([candidate]);
+            SolverStep::Ready(Signature::Candidates(sig_id))
+        }
+        Some(_) => SolverStep::Ready(Signature::Value(class)),
+        None => {
+            // Numeric literals settle their fixpoint default (`i32`/`f64`) in
+            // `decide_at_fixpoint` before generalizing to downstream `Detach` (`as _`).
+            if effective.is_some_and(EffectiveDomain::awaits_numeric_default) {
+                return SolverStep::Pending(Signature::Empty);
+            }
+            if stage == Stage::Fixpoint {
+                SolverStep::Ready(Signature::Value(class))
+            } else {
+                SolverStep::Pending(Signature::Empty)
+            }
+        }
+    }
+}
+
+/// Lifts a lambda `Exact::Fn` into a [`Candidate`] by collecting reachable
+/// `Parameter`s and following [`Read::waiting`] via BFS to extract pending
+/// body constraints as [`WhereRequirement`]s.
+fn generalize_lambda<'g, R>(fn_class: ClassId, fn_parts: &[ClassId], read: &mut R) -> Candidate
+where
+    R: Read<'g, Acvus>,
+{
+    let mut generalized: Vec<ClassId> = Vec::new();
+    let mut gen_index: HashMap<ClassId, usize> = HashMap::new();
+    let mut queue: VecDeque<ClassId> = VecDeque::new();
+
+    for class in reach(read, fn_parts) {
+        if is_parameter(read, class) && !gen_index.contains_key(&class) {
+            let idx = generalized.len();
+            generalized.push(class);
+            gen_index.insert(class, idx);
+            queue.push_back(class);
+        }
+    }
+
+    let mut seen_vertices: HashSet<ClassId> = HashSet::new();
+    let mut lifted: Vec<PendingConstraint> = Vec::new();
+
+    while let Some(class) = queue.pop_front() {
+        let constraints: Vec<PendingConstraint> = read
+            .waiting(class)
+            .filter_map(|inst| inst.pending_constraint().cloned())
+            .collect();
+        for constraint in constraints {
+            let vertex = read.find(constraint.vertex());
+            if !seen_vertices.insert(vertex) {
+                continue;
+            }
+            let out = read.find(constraint.output_class());
+            if read.quotient(out).is_none() && !gen_index.contains_key(&out) {
+                let idx = generalized.len();
+                generalized.push(out);
+                gen_index.insert(out, idx);
+                queue.push_back(out);
+            }
+            lifted.push(constraint);
+        }
+    }
+
+    let (ret_class, param_classes) = fn_parts
+        .split_last()
+        .expect("Exact::Fn always has at least a return part");
+
+    let params: Box<[Template]> = param_classes
+        .iter()
+        .map(|p| class_to_template(*p, &gen_index, read, &mut HashSet::new()))
+        .collect();
+    let ret = class_to_template(*ret_class, &gen_index, read, &mut HashSet::new());
+
+    let where_clauses: Box<[WhereRequirement]> = lifted
+        .into_iter()
+        .map(|constraint| match constraint {
+            PendingConstraint::Apply {
+                sigs, args, ret, ..
+            } => WhereRequirement::Apply {
+                label: None,
+                candidates: sigs,
+                args: args
+                    .iter()
+                    .map(|(arg, policy)| {
+                        (
+                            class_to_template(*arg, &gen_index, read, &mut HashSet::new()),
+                            *policy,
+                        )
+                    })
+                    .collect(),
+                ret: class_to_template(ret, &gen_index, read, &mut HashSet::new()),
+            },
+            PendingConstraint::Adapt {
+                src, dst, policy, ..
+            } => WhereRequirement::Adapt {
+                src: class_to_template(src, &gen_index, read, &mut HashSet::new()),
+                dst: class_to_template(dst, &gen_index, read, &mut HashSet::new()),
+                policy,
+            },
+        })
+        .collect();
+
+    Candidate {
+        id: CandidateId(u32::try_from(fn_class.index()).expect("class id fits in u32")),
+        name: None,
+        type_params: generalized.len(),
+        params,
+        ret,
+        where_clauses,
+    }
+}
+
+fn reach<'g, R>(read: &mut R, roots: &[ClassId]) -> Vec<ClassId>
+where
+    R: Read<'g, Acvus>,
+{
+    let mut reached = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<ClassId> = roots.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let class = read.find(id);
+        if !seen.insert(class) {
+            continue;
+        }
+        reached.push(class);
+        if let Some((Quotient::Type(_), parts)) = read.quotient(class) {
+            let parts: Vec<ClassId> = parts.to_vec();
+            stack.extend(parts.into_iter().rev());
+        }
+    }
+    reached
+}
+
+fn class_to_template<'g, R>(
+    id: ClassId,
+    gen_index: &HashMap<ClassId, usize>,
+    read: &mut R,
+    visiting: &mut HashSet<ClassId>,
+) -> Template
+where
+    R: Read<'g, Acvus>,
+{
+    let class = read.find(id);
+    if let Some(&index) = gen_index.get(&class) {
+        return Template::Param(index);
+    }
+    if !visiting.insert(class) {
+        return Template::Class(class);
+    }
+    let result = match read.quotient(class) {
+        Some((Quotient::Type(head), parts)) => {
+            let head = *head;
+            let parts: Vec<ClassId> = parts.to_vec();
+            let children: Box<[Template]> = parts
+                .iter()
+                .map(|part| class_to_template(*part, gen_index, read, visiting))
+                .collect();
+            if children.iter().any(Template::has_param) {
+                Template::Head(head, children)
+            } else {
+                Template::Class(class)
+            }
+        }
+        _ => Template::Class(class),
+    };
+    visiting.remove(&class);
+    result
+}
+
+// ============================================================================
+// 3. instantiate (unified `AdaptTask`, single-node `Detach`, unified `ApplyTask`)
+// ============================================================================
+
+fn instantiate_class<'g, S, R>(
+    mut instance: Instance,
+    signatures: S,
+    holes: &[ClassId],
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> Instantiated<Acvus>
+where
+    S: Iterator<Item = (ClassId, &'g Signature)>,
+    R: Read<'g, Acvus>,
+{
+    let me = read.class();
+    let role = read.nodes(me).find_map(|held| match held.node {
+        Node::Domain(d @ (Domain::Adapt { .. } | Domain::Detach | Domain::Apply(_))) => Some(*d),
+        _ => None,
+    });
+
+    match role {
+        Some(Domain::Adapt { src, dst, policy }) => {
+            if !matches!(instance.kind, InstanceKind::Adapt(_)) {
+                instance.kind = InstanceKind::Adapt(AdaptTask::new(src, dst, policy));
+            }
+            let InstanceKind::Adapt(ref mut task) = instance.kind else {
+                unreachable!("initialized above");
+            };
+            let origin = WhereOrigin::Adapt { vertex: me };
+            let mut next_hole = holes.len();
+            let mut where_clauses = Vec::new();
+            let mut holes_to_request = Vec::new();
+            match step_adapt_task(
+                task,
+                Some(me),
+                origin,
+                None,
+                holes,
+                &mut next_hole,
+                &mut holes_to_request,
+                &mut where_clauses,
+                read,
+                stage,
+                context,
+            ) {
+                TaskStep::Done => {
+                    instance.pending = None;
+                    Instantiated::Ready { where_clauses }
+                }
+                TaskStep::Waiting => {
+                    instance.pending = Some(PendingConstraint::Adapt {
+                        vertex: me,
+                        src,
+                        dst,
+                        policy,
+                    });
+                    Instantiated::Pending {
+                        so_far: instance,
+                        holes: holes_to_request,
+                        where_clauses,
+                    }
+                }
+                TaskStep::Failed(err) => {
+                    instance.pending = None;
+                    where_clauses.push((me.into(), WhereClause::fail(origin, err)));
+                    where_clauses.push((dst.into(), WhereClause::fail(origin, err)));
+                    Instantiated::Ready { where_clauses }
+                }
+            }
+        }
+        Some(Domain::Detach) => instantiate_detach(instance, me, signatures, read, stage),
+        Some(Domain::Apply(spec_id)) => {
+            let sig_ids: Box<[SigId]> = signatures
+                .filter_map(|(_, sig)| match sig {
+                    Signature::Candidates(id) => Some(*id),
+                    Signature::Empty | Signature::Value(_) => None,
+                })
+                .collect();
+            instantiate_apply(instance, me, spec_id, sig_ids, holes, read, stage, context)
+        }
+        _ => {
+            let mut where_clauses = Vec::new();
+            let is_fn = matches!(
+                read.quotient(me),
+                Some((Quotient::Type(TypeHead::Exact(Exact::Fn(_))), _))
+            );
+            if !is_fn {
+                for (_, sig) in signatures {
+                    if let Signature::Value(lower) = sig {
+                        where_clauses.push((
+                            Same {
+                                first: me,
+                                rest: vec![*lower],
+                            },
+                            WhereClause::same(WhereOrigin::Adapt { vertex: me }),
+                        ));
+                    }
+                }
+            }
+            instance.pending = None;
+            Instantiated::Ready { where_clauses }
+        }
+    }
+}
+
+/// Single-node `as _` detachment: copies the settled head and parts of the
+/// upstream `Signature::Value(src)` directly onto `me` without unifying `src`
+/// and `me` (blocking upper-bound back-propagation into `src`).
+fn instantiate_detach<'g, S, R>(
+    mut instance: Instance,
+    me: ClassId,
+    signatures: S,
+    read: &mut R,
+    stage: Stage,
+) -> Instantiated<Acvus>
+where
+    S: Iterator<Item = (ClassId, &'g Signature)>,
+    R: Read<'g, Acvus>,
+{
+    instance.kind = InstanceKind::Detach;
+    instance.pending = None;
+
+    let Some(src) = signatures
+        .filter_map(|(_, sig)| match sig {
+            Signature::Value(class) => Some(*class),
+            _ => None,
+        })
+        .next()
+    else {
+        return Instantiated::Ready {
+            where_clauses: Vec::new(),
+        };
+    };
+
+    let origin = WhereOrigin::Detach {
+        vertex: me,
+        source: src,
+    };
+
+    match read.quotient(src) {
+        Some((Quotient::Error(err), _)) => Instantiated::Ready {
+            where_clauses: vec![(me.into(), WhereClause::fail(origin, *err))],
+        },
+        Some((Quotient::Type(head), parts)) => {
+            let (head, parts) = (*head, parts.to_vec());
+            Instantiated::Ready {
+                where_clauses: vec![(me.into(), WhereClause::head(origin, head, parts))],
+            }
+        }
+        None if stage == Stage::Infer => Instantiated::Pending {
+            so_far: instance,
+            holes: Vec::new(),
+            where_clauses: Vec::new(),
+        },
+        None => Instantiated::Ready {
+            where_clauses: vec![(
+                Same {
+                    first: me,
+                    rest: vec![src],
+                },
+                WhereClause::same(origin),
+            )],
+        },
+        Some((Quotient::Adjustment(_) | Quotient::Applied(_), _)) => Instantiated::Ready {
+            where_clauses: Vec::new(),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn instantiate_apply<'g, R>(
+    mut instance: Instance,
+    me: ClassId,
+    spec_id: ApplySpecId,
+    sig_ids: Box<[SigId]>,
+    holes: &[ClassId],
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> Instantiated<Acvus>
+where
+    R: Read<'g, Acvus>,
+{
+    if !matches!(instance.kind, InstanceKind::Apply { .. }) {
+        let spec = context.apply_spec(spec_id);
+        let main = ApplyTask::new(None, sig_ids.clone(), spec.args.clone(), spec.ret);
+        instance.kind = InstanceKind::Apply {
+            main,
+            requirements: Vec::new(),
+            next_hole: 0,
+            discharged_keys: Vec::new(),
+        };
+    }
+
+    let InstanceKind::Apply {
+        ref mut main,
+        ref mut requirements,
+        ref mut next_hole,
+        ref mut discharged_keys,
+    } = instance.kind
+    else {
+        unreachable!("initialized above");
+    };
+
+    // Keep candidate signature set updated if additional `flow` edges merged in.
+    if main.chosen.is_none() && main.sigs != sig_ids {
+        main.sigs = sig_ids;
+    }
+
+    let mut where_clauses: Vec<(Same, WhereClause)> = Vec::new();
+    let mut holes_to_request: Vec<Domain> = Vec::new();
+    let mut spawned: Vec<ActiveReq> = Vec::new();
+
+    // Step 1: Main application task.
+    let main_origin = WhereOrigin::Apply {
+        vertex: me,
+        candidate: main.chosen.as_ref().map(|c| c.candidate_id),
+        name: main.chosen.as_ref().and_then(|c| c.candidate_name),
+    };
+    match step_apply_task(
+        main,
+        true,
+        main_origin,
+        None,
+        holes,
+        next_hole,
+        &mut holes_to_request,
+        &mut where_clauses,
+        &mut spawned,
+        read,
+        stage,
+        context,
+    ) {
+        TaskStep::Waiting => {
+            instance.pending = if main.chosen.is_none() {
+                Some(PendingConstraint::Apply {
+                    vertex: me,
+                    sigs: main.sigs.clone(),
+                    args: main.args.clone(),
+                    ret: main.ret,
+                })
+            } else {
+                None
+            };
+            return Instantiated::Pending {
+                so_far: instance,
+                holes: holes_to_request,
+                where_clauses,
+            };
+        }
+        TaskStep::Failed(err) => {
+            where_clauses.push((me.into(), WhereClause::fail(main_origin, err)));
+            where_clauses.push((main.ret.into(), WhereClause::fail(main_origin, err)));
+            instance.pending = None;
+            return Instantiated::Ready { where_clauses };
+        }
+        TaskStep::Done => {}
+    }
+
+    requirements.append(&mut spawned);
+
+    // Step 2: Discharge all instantiated `where` requirements using the exact
+    // same `step_apply_task` / `step_adapt_task` functions.
+    let chosen = main.chosen.as_ref().expect("main done implies chosen");
+    let owner_id = chosen.candidate_id;
+    let owner_name = chosen.candidate_name;
+    let apply_origin = WhereOrigin::Apply {
+        vertex: me,
+        candidate: Some(owner_id),
+        name: owner_name,
+    };
+
+    let mut any_waiting = false;
+    let mut req_failure: Option<ErrorId> = None;
+
+    for req in requirements.iter_mut() {
+        match req {
+            ActiveReq::Apply(task) => {
+                if task.emitted {
+                    continue;
+                }
+                let req_origin = WhereOrigin::Requirement {
+                    vertex: me,
+                    owner: owner_id,
+                    owner_name,
+                    requirement_label: task.label,
+                };
+                let key = (
+                    task.label,
+                    task.args.iter().map(|(a, _)| read.find(*a)).collect(),
+                );
+                if task.chosen.is_none() && discharged_keys.contains(&key) {
+                    task.emitted = true;
+                    continue;
+                }
+                match step_apply_task(
+                    task,
+                    false,
+                    req_origin,
+                    Some(req_origin),
+                    holes,
+                    next_hole,
+                    &mut holes_to_request,
+                    &mut where_clauses,
+                    &mut spawned,
+                    read,
+                    stage,
+                    context,
+                ) {
+                    TaskStep::Done => {
+                        if !discharged_keys.contains(&key) {
+                            discharged_keys.push(key);
+                        }
+                    }
+                    TaskStep::Waiting => any_waiting = true,
+                    TaskStep::Failed(cause) => {
+                        let snaps: Box<[ClassSnapshot]> = task
+                            .args
+                            .iter()
+                            .map(|(a, _)| snapshot_class(read, *a))
+                            .collect();
+                        let err = context.record_error(
+                            stage,
+                            TypeError::WhereUnsatisfied {
+                                origin: req_origin,
+                                instantiated_args: snaps,
+                                cause,
+                            },
+                        );
+                        req_failure = Some(err);
+                        break;
+                    }
+                }
+            }
+            ActiveReq::Adapt(task) => {
+                if task.done {
+                    continue;
+                }
+                let req_origin = WhereOrigin::Requirement {
+                    vertex: me,
+                    owner: owner_id,
+                    owner_name,
+                    requirement_label: None,
+                };
+                match step_adapt_task(
+                    task,
+                    None,
+                    req_origin,
+                    Some(req_origin),
+                    holes,
+                    next_hole,
+                    &mut holes_to_request,
+                    &mut where_clauses,
+                    read,
+                    stage,
+                    context,
+                ) {
+                    TaskStep::Done => {}
+                    TaskStep::Waiting => any_waiting = true,
+                    TaskStep::Failed(cause) => {
+                        let err = context.record_error(
+                            stage,
+                            TypeError::WhereUnsatisfied {
+                                origin: req_origin,
+                                instantiated_args: Box::new([snapshot_class(read, task.src)]),
+                                cause,
+                            },
+                        );
+                        req_failure = Some(err);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !spawned.is_empty() {
+        requirements.extend(spawned);
+        any_waiting = true;
+    }
+
+    if let Some(err) = req_failure {
+        where_clauses.push((me.into(), WhereClause::fail(apply_origin, err)));
+        where_clauses.push((main.ret.into(), WhereClause::fail(apply_origin, err)));
+        instance.pending = None;
+        return Instantiated::Ready { where_clauses };
+    }
+
+    if any_waiting || !holes_to_request.is_empty() {
+        instance.pending = None;
+        return Instantiated::Pending {
+            so_far: instance,
+            holes: holes_to_request,
+            where_clauses,
+        };
+    }
+
+    if let Some((applied_id, applied_parts)) = main.pending_applied.take() {
+        where_clauses.push((
+            me.into(),
+            WhereClause::applied(apply_origin, applied_id, applied_parts),
+        ));
+    }
+    instance.pending = None;
+    Instantiated::Ready { where_clauses }
+}
+
+// ============================================================================
+// 4. Unified task steppers (`step_adapt_task`, `step_apply_task`)
+// ============================================================================
+
+enum TaskStep {
+    Done,
+    Waiting,
+    Failed(ErrorId),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_adapt_task<'g, R>(
+    task: &mut AdaptTask,
+    record_on: Option<ClassId>,
+    origin: WhereOrigin,
+    from_where: Option<WhereOrigin>,
+    holes: &[ClassId],
+    next_hole: &mut usize,
+    holes_to_request: &mut Vec<Domain>,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> TaskStep
+where
+    R: Read<'g, Acvus>,
+{
+    if task.done {
+        return TaskStep::Done;
+    }
+    let target = match target_from_class(read, task.dst) {
+        Ok(tmpl) => tmpl,
+        Err(err) => return TaskStep::Failed(err),
+    };
+
+    match match_adaptation(
+        &mut task.cursor,
+        &target,
+        Some(task.dst),
+        task.policy,
+        None,
+        read,
+        stage,
+        context,
+        None,
+    ) {
+        MatchOutcome::Waiting => TaskStep::Waiting,
+        MatchOutcome::Error(err) => TaskStep::Failed(err),
+        MatchOutcome::Ambiguous | MatchOutcome::Failed => {
+            // Re-run once with diagnostic collection enabled (cold path only).
+            let mut attempts = Vec::new();
+            let mut diag_cursor = AdaptCursor::new(task.src);
+            let _ = match_adaptation(
+                &mut diag_cursor,
+                &target,
+                Some(task.dst),
+                task.policy,
+                None,
+                read,
+                stage,
+                context,
+                Some(&mut attempts),
+            );
+            let err = context.record_error(
+                stage,
+                TypeError::AdjustmentFailed {
+                    source: snapshot_class(read, task.src),
+                    target: snapshot_class(read, task.dst),
+                    policy: task.policy,
+                    attempts: attempts.into(),
+                    from_where,
+                },
+            );
+            TaskStep::Failed(err)
+        }
+        MatchOutcome::Matched(matched) => {
+            let needed =
+                count_binding_holes(&matched.bindings) + count_cast_arg_holes(&matched.cast_steps);
+            let slice = *task.holes_alloc.get_or_insert_with(|| {
+                let start = *next_hole;
+                *next_hole += needed;
+                HoleSlice { start, len: needed }
+            });
+            if !ensure_holes(slice.start + slice.len, holes, holes_to_request) {
+                return TaskStep::Waiting;
+            }
+            let mut cursor = slice.start;
+            let cast_parts = emit_cast_arg_classes(
+                &matched.cast_steps,
+                holes,
+                &mut cursor,
+                origin,
+                where_clauses,
+            );
+            emit_bindings(
+                &matched.bindings,
+                &[],
+                holes,
+                &mut cursor,
+                origin,
+                where_clauses,
+            );
+            if let Some(vertex) = record_on {
+                let adj_id = context.intern_adjustment(matched.steps);
+                where_clauses.push((
+                    vertex.into(),
+                    WhereClause::adjustment(origin, adj_id, cast_parts),
+                ));
+            }
+            task.done = true;
+            TaskStep::Done
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_apply_task<'g, R>(
+    task: &mut ApplyTask,
+    record_applied: bool,
+    origin: WhereOrigin,
+    from_where: Option<WhereOrigin>,
+    holes: &[ClassId],
+    next_hole: &mut usize,
+    holes_to_request: &mut Vec<Domain>,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+    spawned: &mut Vec<ActiveReq>,
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> TaskStep
+where
+    R: Read<'g, Acvus>,
+{
+    if task.emitted {
+        return TaskStep::Done;
+    }
+
+    if task.chosen.is_none() {
+        match select_candidate(
+            &task.sigs,
+            &task.args,
+            &mut task.cursors,
+            from_where,
+            read,
+            stage,
+            context,
+        ) {
+            SelectOutcome::Waiting => return TaskStep::Waiting,
+            SelectOutcome::Error(err) => return TaskStep::Failed(err),
+            SelectOutcome::Chosen(choice) => {
+                let cand = &context.candidates(choice.sig)[choice.index_in_sig];
+                let param_start = *next_hole;
+                let param_len = cand.type_params;
+                *next_hole += param_len;
+
+                let aux_start = *next_hole;
+                let mut aux_len = cand.ret.count_inner_head_nodes();
+                for (_, cast_steps, bindings) in &choice.arg_matches {
+                    aux_len += count_cast_arg_holes(cast_steps) + count_binding_holes(bindings);
+                }
+                for req in &cand.where_clauses {
+                    aux_len += req.count_head_nodes();
+                }
+                *next_hole += aux_len;
+
+                task.chosen = Some(ChosenCandidate {
+                    sig: choice.sig,
+                    index_in_sig: choice.index_in_sig,
+                    candidate_id: cand.id,
+                    candidate_name: cand.name,
+                    type_param_holes: HoleSlice {
+                        start: param_start,
+                        len: param_len,
+                    },
+                    aux_holes: HoleSlice {
+                        start: aux_start,
+                        len: aux_len,
+                    },
+                    arg_matches: choice.arg_matches,
+                });
+            }
+        }
+    }
+
+    let chosen = task.chosen.as_ref().expect("chosen above");
+    let needed_end = chosen.aux_holes.start + chosen.aux_holes.len;
+    if !ensure_holes(needed_end, holes, holes_to_request) {
+        return TaskStep::Waiting;
+    }
+
+    let emit_origin = match origin {
+        WhereOrigin::Apply { vertex, .. } => WhereOrigin::Apply {
+            vertex,
+            candidate: Some(chosen.candidate_id),
+            name: chosen.candidate_name,
+        },
+        other => other,
+    };
+
+    let param_holes = &holes[chosen.type_param_holes.start
+        ..chosen.type_param_holes.start + chosen.type_param_holes.len];
+    let mut aux_cursor = chosen.aux_holes.start;
+
+    let mut adj_ids = Vec::with_capacity(chosen.arg_matches.len());
+    let mut applied_parts: Vec<ClassId> = if record_applied {
+        param_holes.to_vec()
+    } else {
+        Vec::new()
+    };
+
+    for (steps, cast_steps, bindings) in &chosen.arg_matches {
+        let cast_parts = emit_cast_arg_classes(
+            cast_steps,
+            holes,
+            &mut aux_cursor,
+            emit_origin,
+            where_clauses,
+        );
+        if record_applied {
+            applied_parts.extend(cast_parts);
+            adj_ids.push(context.intern_adjustment(steps.iter().copied()));
+        }
+        emit_bindings(
+            bindings,
+            param_holes,
+            holes,
+            &mut aux_cursor,
+            emit_origin,
+            where_clauses,
+        );
+    }
+
+    // Clone only the selected candidate's `ret` and `where_clauses` (the rest of
+    // the overload set is never cloned).
+    let (cand_ret, cand_reqs) = {
+        let cand = &context.candidates(chosen.sig)[chosen.index_in_sig];
+        (cand.ret.clone(), cand.where_clauses.clone())
+    };
+    emit_template_into_class(
+        &cand_ret,
+        task.ret,
+        param_holes,
+        holes,
+        &mut aux_cursor,
+        emit_origin,
+        where_clauses,
+    );
+
+    if record_applied {
+        let applied_id = context.record_applied(Applied {
+            candidate: chosen.candidate_id,
+            type_arg_count: param_holes.len(),
+            adjustments: adj_ids.into(),
+        });
+        task.pending_applied = Some((applied_id, applied_parts));
+    }
+
+    for req in &cand_reqs {
+        spawned.push(instantiate_requirement(
+            req,
+            param_holes,
+            holes,
+            &mut aux_cursor,
+            emit_origin,
+            where_clauses,
+        ));
+    }
+
+    task.emitted = true;
+    TaskStep::Done
+}
+
+fn ensure_holes(needed_end: usize, holes: &[ClassId], holes_to_request: &mut Vec<Domain>) -> bool {
+    if holes.len() >= needed_end {
+        return true;
+    }
+    let already = holes.len() + holes_to_request.len();
+    if needed_end > already {
+        holes_to_request.extend(std::iter::repeat_n(Domain::hole(), needed_end - already));
+    }
+    false
+}
+
+// ============================================================================
+// 5. Candidate selection (zero-report happy path, full diagnostics on failure)
+// ============================================================================
+
+struct ChosenInfo {
+    sig: SigId,
+    index_in_sig: usize,
+    arg_matches: Vec<(Vec<Step>, Vec<CastStepMatch>, Vec<TypeBinding>)>,
+}
+
+enum SelectOutcome {
+    Waiting,
+    Chosen(ChosenInfo),
+    Error(ErrorId),
+}
+
+struct MatchedCandidate {
+    sig: SigId,
+    index_in_sig: usize,
+    grades: Vec<Grade>,
+    arg_matches: Vec<(Vec<Step>, Vec<CastStepMatch>, Vec<TypeBinding>)>,
+}
+
+struct FastEval {
+    matched: Vec<MatchedCandidate>,
+    any_waiting: bool,
+    upstream_error: Option<ErrorId>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_candidate<'g, R>(
+    sigs: &[SigId],
+    args: &[(ClassId, AdaptPolicy)],
+    cursors: &mut [AdaptCursor],
+    from_where: Option<WhereOrigin>,
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> SelectOutcome
+where
+    R: Read<'g, Acvus>,
+{
+    let total_candidates: usize = sigs.iter().map(|s| context.candidates(*s).len()).sum();
+    if total_candidates == 0 {
+        let err = record_candidate_failure(
+            SelectionFailure::NoMatchingCandidate,
+            sigs,
+            args,
+            &[],
+            from_where,
+            read,
+            stage,
+            context,
+        );
+        return SelectOutcome::Error(err);
+    }
+
+    let use_cursors = total_candidates == 1;
+    let eval = evaluate_fast(
+        sigs,
+        args,
+        use_cursors.then_some(cursors),
+        &[],
+        read,
+        stage,
+        context,
+    );
+
+    if let Some(err) = eval.upstream_error {
+        return SelectOutcome::Error(err);
+    }
+
+    let has_param_arg = args.iter().any(|(a, _)| is_parameter(read, *a));
+    if eval.any_waiting {
+        if stage == Stage::Infer || has_param_arg {
+            return SelectOutcome::Waiting;
+        }
+        let defaults = collect_numeric_defaults(args, read, context);
+        if defaults.is_empty() {
+            if eval.matched.is_empty() {
+                return SelectOutcome::Waiting;
+            }
+        } else {
+            return select_with_defaults(sigs, args, &defaults, from_where, read, stage, context);
+        }
+    }
+
+    let best = best_candidates(&eval.matched);
+    match best.as_slice() {
+        [only] => SelectOutcome::Chosen(ChosenInfo {
+            sig: only.sig,
+            index_in_sig: only.index_in_sig,
+            arg_matches: only.arg_matches.clone(),
+        }),
+        [] => {
+            let err = record_candidate_failure(
+                SelectionFailure::NoMatchingCandidate,
+                sigs,
+                args,
+                &[],
+                from_where,
+                read,
+                stage,
+                context,
+            );
+            SelectOutcome::Error(err)
+        }
+        _ => {
+            if has_param_arg {
+                return SelectOutcome::Waiting;
+            }
+            if stage == Stage::Fixpoint {
+                let defaults = collect_numeric_defaults(args, read, context);
+                if !defaults.is_empty() {
+                    return select_with_defaults(
+                        sigs, args, &defaults, from_where, read, stage, context,
+                    );
+                }
+            }
+            if stage == Stage::Infer && args.iter().any(|(a, _)| read.quotient(*a).is_none()) {
+                return SelectOutcome::Waiting;
+            }
+            let err = record_candidate_failure(
+                SelectionFailure::AmbiguousCandidates,
+                sigs,
+                args,
+                &[],
+                from_where,
+                read,
+                stage,
+                context,
+            );
+            SelectOutcome::Error(err)
+        }
+    }
+}
+
+fn select_with_defaults<'g, R>(
+    sigs: &[SigId],
+    args: &[(ClassId, AdaptPolicy)],
+    defaults: &[(usize, TypeHead)],
+    from_where: Option<WhereOrigin>,
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> SelectOutcome
+where
+    R: Read<'g, Acvus>,
+{
+    let eval = evaluate_fast(sigs, args, None, defaults, read, stage, context);
+    if let Some(err) = eval.upstream_error {
+        return SelectOutcome::Error(err);
+    }
+    let best = best_candidates(&eval.matched);
+    match best.as_slice() {
+        [only] => SelectOutcome::Chosen(ChosenInfo {
+            sig: only.sig,
+            index_in_sig: only.index_in_sig,
+            arg_matches: only.arg_matches.clone(),
+        }),
+        [] => SelectOutcome::Error(record_candidate_failure(
+            SelectionFailure::NoMatchingCandidate,
+            sigs,
+            args,
+            defaults,
+            from_where,
+            read,
+            stage,
+            context,
+        )),
+        _ => SelectOutcome::Error(record_candidate_failure(
+            SelectionFailure::AmbiguousCandidates,
+            sigs,
+            args,
+            defaults,
+            from_where,
+            read,
+            stage,
+            context,
+        )),
+    }
+}
+
+/// Fast-path candidate evaluator: allocates zero [`CandidateReport`],
+/// [`ClassSnapshot`], or [`AdjustmentAttempt`] objects.
+fn evaluate_fast<'g, R>(
+    sigs: &[SigId],
+    args: &[(ClassId, AdaptPolicy)],
+    mut shared_cursors: Option<&mut [AdaptCursor]>,
+    overrides: &[(usize, TypeHead)],
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> FastEval
+where
+    R: Read<'g, Acvus>,
+{
+    let mut matched = Vec::new();
+    let mut any_waiting = false;
+
+    for &sig in sigs {
+        let len = context.candidates(sig).len();
+        for index_in_sig in 0..len {
+            let param_count = context.candidates(sig)[index_in_sig].params.len();
+            if param_count != args.len() {
+                continue;
+            }
+            let mut grades = Vec::with_capacity(args.len());
+            let mut arg_matches = Vec::with_capacity(args.len());
+            let mut cand_waiting = false;
+            let mut cand_failed = false;
+
+            for (arg_idx, (arg_class, policy)) in args.iter().enumerate() {
+                let override_head = overrides
+                    .iter()
+                    .find_map(|(i, h)| (*i == arg_idx).then_some(*h));
+                let mut local_cursor = AdaptCursor::new(*arg_class);
+                let cursor = match shared_cursors.as_deref_mut() {
+                    Some(slice) => &mut slice[arg_idx],
+                    None => &mut local_cursor,
+                };
+
+                let outcome = if policy.error_wrap {
+                    let param_tmpl = context.candidates(sig)[index_in_sig].params[arg_idx].clone();
+                    match_adaptation(
+                        cursor,
+                        &param_tmpl,
+                        None,
+                        *policy,
+                        override_head,
+                        read,
+                        stage,
+                        context,
+                        None,
+                    )
+                } else {
+                    let param_tmpl = &context.candidates(sig)[index_in_sig].params[arg_idx];
+                    match_adaptation_readonly(
+                        cursor,
+                        param_tmpl,
+                        *policy,
+                        override_head,
+                        read,
+                        stage,
+                        context,
+                        None,
+                    )
+                };
+
+                match outcome {
+                    MatchOutcome::Error(err) => {
+                        return FastEval {
+                            matched: Vec::new(),
+                            any_waiting: false,
+                            upstream_error: Some(err),
+                        };
+                    }
+                    MatchOutcome::Waiting => cand_waiting = true,
+                    MatchOutcome::Matched(m) => {
+                        grades.push(m.grade);
+                        arg_matches.push((m.steps, m.cast_steps, m.bindings));
+                    }
+                    MatchOutcome::Ambiguous | MatchOutcome::Failed => {
+                        cand_failed = true;
+                        break;
+                    }
+                }
+            }
+
+            if !cand_failed && !cand_waiting {
+                if check_param_consistency(&arg_matches, read, context).is_some() {
+                    cand_failed = true;
+                } else {
+                    matched.push(MatchedCandidate {
+                        sig,
+                        index_in_sig,
+                        grades,
+                        arg_matches,
+                    });
+                }
+            }
+            if cand_waiting && !cand_failed {
+                any_waiting = true;
+            }
+        }
+    }
+
+    FastEval {
+        matched,
+        any_waiting,
+        upstream_error: None,
+    }
+}
+
+/// Cold-path diagnostic builder: invoked only after candidate selection has
+/// failed, producing full per-candidate and per-argument reports.
+#[allow(clippy::too_many_arguments)]
+fn record_candidate_failure<'g, R>(
+    reason: SelectionFailure,
+    sigs: &[SigId],
+    args: &[(ClassId, AdaptPolicy)],
+    overrides: &[(usize, TypeHead)],
+    from_where: Option<WhereOrigin>,
+    read: &mut R,
+    stage: Stage,
+    context: &mut Context,
+) -> ErrorId
+where
+    R: Read<'g, Acvus>,
+{
+    let arg_snaps: Box<[ClassSnapshot]> =
+        args.iter().map(|(a, _)| snapshot_class(read, *a)).collect();
+    let mut reports = Vec::new();
+
+    for &sig in sigs {
+        let len = context.candidates(sig).len();
+        for index_in_sig in 0..len {
+            let (cand_id, cand_name, param_count) = {
+                let c = &context.candidates(sig)[index_in_sig];
+                (c.id, c.name, c.params.len())
+            };
+            if param_count != args.len() {
+                reports.push(CandidateReport {
+                    candidate: cand_id,
+                    name: cand_name,
+                    arity_mismatch: Some((param_count, args.len())),
+                    args: Box::new([]),
+                    param_conflict: None,
+                    overall_grade: None,
+                });
+                continue;
+            }
+
+            let mut arg_reports = Vec::with_capacity(args.len());
+            let mut grades = Vec::with_capacity(args.len());
+            let mut arg_matches = Vec::with_capacity(args.len());
+            let mut cand_failed = false;
+            let mut cand_waiting = false;
+
+            for (arg_idx, (arg_class, policy)) in args.iter().enumerate() {
+                let param_tmpl = context.candidates(sig)[index_in_sig].params[arg_idx].clone();
+                let override_head = overrides
+                    .iter()
+                    .find_map(|(i, h)| (*i == arg_idx).then_some(*h));
+                let mut cursor = AdaptCursor::new(*arg_class);
+                let mut attempts = Vec::new();
+                let outcome = match_adaptation(
+                    &mut cursor,
+                    &param_tmpl,
+                    None,
+                    *policy,
+                    override_head,
+                    read,
+                    stage,
+                    context,
+                    Some(&mut attempts),
+                );
+                let result = match outcome {
+                    MatchOutcome::Waiting => {
+                        cand_waiting = true;
+                        CandidateArgResult::Waiting
+                    }
+                    MatchOutcome::Matched(m) => {
+                        let adj_id = context.intern_adjustment(m.steps.iter().copied());
+                        grades.push(m.grade);
+                        arg_matches.push((m.steps, m.cast_steps, m.bindings));
+                        CandidateArgResult::Matched {
+                            grade: m.grade,
+                            adjustment: adj_id,
+                        }
+                    }
+                    MatchOutcome::Ambiguous => {
+                        cand_failed = true;
+                        CandidateArgResult::Ambiguous {
+                            attempts: attempts.into(),
+                        }
+                    }
+                    MatchOutcome::Failed => {
+                        cand_failed = true;
+                        CandidateArgResult::Failed {
+                            attempts: attempts.into(),
+                        }
+                    }
+                    MatchOutcome::Error(err) => {
+                        cand_failed = true;
+                        CandidateArgResult::Failed {
+                            attempts: Box::new([AdjustmentAttempt {
+                                steps: Box::new([]),
+                                outcome: AttemptOutcome::Rejected(MismatchReason::PropagatedError(
+                                    err,
+                                )),
+                            }]),
+                        }
+                    }
+                };
+                arg_reports.push(CandidateArgReport {
+                    arg_index: arg_idx,
+                    argument: arg_snaps[arg_idx].clone(),
+                    expected: param_tmpl,
+                    policy: *policy,
+                    result,
+                });
+            }
+
+            let param_conflict = if !cand_failed && !cand_waiting {
+                check_param_consistency(&arg_matches, read, context)
+            } else {
+                None
+            };
+            if param_conflict.is_some() {
+                cand_failed = true;
+            }
+            let overall_grade = (!cand_failed && !cand_waiting)
+                .then(|| grades.iter().copied().min().unwrap_or(Grade::Identity));
+
+            reports.push(CandidateReport {
+                candidate: cand_id,
+                name: cand_name,
+                arity_mismatch: None,
+                args: arg_reports.into(),
+                param_conflict,
+                overall_grade,
+            });
+        }
+    }
+
+    context.record_error(
+        stage,
+        TypeError::CandidateFailed {
+            reason,
+            arguments: arg_snaps,
+            candidates: reports.into(),
+            defaulted_args: overrides.into(),
+            from_where,
+        },
+    )
+}
+
+fn collect_numeric_defaults<'g, R>(
+    args: &[(ClassId, AdaptPolicy)],
+    read: &mut R,
+    context: &Context,
+) -> Vec<(usize, TypeHead)>
+where
+    R: Read<'g, Acvus>,
+{
+    let mut defaults = Vec::new();
+    for (idx, (arg, _)) in args.iter().enumerate() {
+        if read.quotient(*arg).is_some() {
+            continue;
+        }
+        let info = inspect_class_domains(read, *arg, context);
+        if let Some(eff) = info.effective
+            && let Some(head) = eff.default_head()
+        {
+            defaults.push((idx, head));
+        }
+    }
+    defaults
+}
+
+fn check_param_consistency<'g, R>(
+    arg_matches: &[(Vec<Step>, Vec<CastStepMatch>, Vec<TypeBinding>)],
+    read: &mut R,
+    context: &mut Context,
+) -> Option<MismatchReason>
+where
+    R: Read<'g, Acvus>,
+{
+    let mut bound_heads: HashMap<usize, TypeHead> = HashMap::new();
+    for (_, _, bindings) in arg_matches {
+        for binding in bindings {
+            let TypeBinding::Unify(lhs, rhs) = binding else {
+                continue;
+            };
+            let (param, other) = match (lhs, rhs) {
+                (Template::Param(p), o) | (o, Template::Param(p)) => (*p, o),
+                _ => continue,
+            };
+            let head_opt = match other {
+                Template::Class(class) => match read.quotient(*class) {
+                    Some((Quotient::Type(head), _)) => Some(*head),
+                    _ => None,
+                },
+                Template::Head(head, _) => Some(*head),
+                Template::Param(_) => None,
+            };
+            let Some(head) = head_opt else {
+                continue;
+            };
+            match bound_heads.get(&param).copied() {
+                None => {
+                    bound_heads.insert(param, head);
+                }
+                Some(prev) => match prev.join(head, context) {
+                    Ok(joined) => {
+                        bound_heads.insert(param, joined);
+                    }
+                    Err(_) => {
+                        return Some(MismatchReason::ParamConflict {
+                            param,
+                            first: prev,
+                            second: head,
+                        });
+                    }
+                },
+            }
+        }
+    }
+    None
+}
+
+fn best_candidates(matched: &[MatchedCandidate]) -> Vec<&MatchedCandidate> {
+    if matched.len() <= 1 {
+        return matched.iter().collect();
+    }
+    let arg_count = matched[0].grades.len();
+    let max_per_arg: Vec<Grade> = (0..arg_count)
+        .map(|i| {
+            matched
+                .iter()
+                .map(|c| c.grades[i])
+                .max()
+                .unwrap_or(Grade::Identity)
+        })
+        .collect();
+
+    let all_best: Vec<&MatchedCandidate> = matched
+        .iter()
+        .filter(|c| c.grades.iter().zip(&max_per_arg).all(|(g, m)| g == m))
+        .collect();
+
+    if !all_best.is_empty() {
+        all_best
+    } else {
+        matched.iter().collect()
+    }
+}
+
+// ============================================================================
+// 6. Single-representation `Template` materialization helpers
+// ============================================================================
+
+fn snapshot_class<'g, R>(read: &mut R, id: ClassId) -> ClassSnapshot
+where
+    R: Read<'g, Acvus>,
+{
+    let class = read.find(id);
+    let (quotient, parts): (Option<Quotient>, Box<[ClassId]>) = match read.quotient(class) {
+        Some((q, p)) => (Some(*q), p.to_vec().into()),
+        None => (None, Box::new([])),
+    };
+    ClassSnapshot {
+        class,
+        quotient,
+        parts,
+        domains: collect_type_domains(read, class).into(),
+    }
+}
+
+fn count_cast_arg_holes(cast_steps: &[CastStepMatch]) -> usize {
+    cast_steps
+        .iter()
+        .flat_map(|step| step.type_args.iter())
+        .map(Template::count_head_nodes)
+        .sum()
+}
+
+fn count_unify_holes(lhs: &Template, rhs: &Template) -> usize {
+    match (lhs, rhs) {
+        (Template::Class(_) | Template::Param(_), other)
+        | (other, Template::Class(_) | Template::Param(_)) => other.count_inner_head_nodes(),
+        (Template::Head(_, lhs_parts), Template::Head(_, rhs_parts)) => lhs_parts
+            .iter()
+            .zip(rhs_parts.iter())
+            .map(|(l, r)| count_unify_holes(l, r))
+            .sum(),
+    }
+}
+
+fn count_binding_holes(bindings: &[TypeBinding]) -> usize {
+    bindings
+        .iter()
+        .map(|binding| match binding {
+            TypeBinding::Same(_, _) | TypeBinding::ConstrainHead(_, _, _) => 0,
+            TypeBinding::Unify(lhs, rhs) => count_unify_holes(lhs, rhs),
+        })
+        .sum()
+}
+
+fn materialize_template(
+    template: &Template,
+    param_holes: &[ClassId],
+    holes: &[ClassId],
+    cursor: &mut usize,
+    origin: WhereOrigin,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+) -> ClassId {
+    match template {
+        Template::Param(index) => param_holes[*index],
+        Template::Class(class) => *class,
+        Template::Head(head, parts) => {
+            let class = holes[*cursor];
+            *cursor += 1;
+            let part_classes: Vec<ClassId> = parts
+                .iter()
+                .map(|p| materialize_template(p, param_holes, holes, cursor, origin, where_clauses))
+                .collect();
+            where_clauses.push((class.into(), WhereClause::head(origin, *head, part_classes)));
+            class
+        }
+    }
+}
+
+fn emit_template_into_class(
+    template: &Template,
+    target: ClassId,
+    param_holes: &[ClassId],
+    holes: &[ClassId],
+    cursor: &mut usize,
+    origin: WhereOrigin,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+) {
+    match template {
+        Template::Param(index) => where_clauses.push((
+            Same {
+                first: target,
+                rest: vec![param_holes[*index]],
+            },
+            WhereClause::same(origin),
+        )),
+        Template::Class(class) => where_clauses.push((
+            Same {
+                first: target,
+                rest: vec![*class],
+            },
+            WhereClause::same(origin),
+        )),
+        Template::Head(head, parts) => {
+            let part_classes: Vec<ClassId> = parts
+                .iter()
+                .map(|p| materialize_template(p, param_holes, holes, cursor, origin, where_clauses))
+                .collect();
+            where_clauses.push((
+                target.into(),
+                WhereClause::head(origin, *head, part_classes),
+            ));
+        }
+    }
+}
+
+fn emit_unify_templates(
+    lhs: &Template,
+    rhs: &Template,
+    param_holes: &[ClassId],
+    holes: &[ClassId],
+    cursor: &mut usize,
+    origin: WhereOrigin,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+) {
+    match (lhs, rhs) {
+        (Template::Class(a), other) | (other, Template::Class(a)) => {
+            emit_template_into_class(other, *a, param_holes, holes, cursor, origin, where_clauses);
+        }
+        (Template::Param(index), other) | (other, Template::Param(index)) => {
+            emit_template_into_class(
+                other,
+                param_holes[*index],
+                param_holes,
+                holes,
+                cursor,
+                origin,
+                where_clauses,
+            );
+        }
+        (Template::Head(_, lhs_parts), Template::Head(_, rhs_parts)) => {
+            for (l, r) in lhs_parts.iter().zip(rhs_parts.iter()) {
+                emit_unify_templates(l, r, param_holes, holes, cursor, origin, where_clauses);
+            }
+        }
+    }
+}
+
+fn emit_cast_arg_classes(
+    cast_steps: &[CastStepMatch],
+    holes: &[ClassId],
+    cursor: &mut usize,
+    origin: WhereOrigin,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+) -> Vec<ClassId> {
+    cast_steps
+        .iter()
+        .flat_map(|step| step.type_args.iter())
+        .map(|arg| materialize_template(arg, &[], holes, cursor, origin, where_clauses))
+        .collect()
+}
+
+fn emit_bindings(
+    bindings: &[TypeBinding],
+    param_holes: &[ClassId],
+    holes: &[ClassId],
+    cursor: &mut usize,
+    origin: WhereOrigin,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+) {
+    for binding in bindings {
+        match binding {
+            TypeBinding::Same(a, b) => where_clauses.push((
+                Same {
+                    first: *a,
+                    rest: vec![*b],
+                },
+                WhereClause::same(origin),
+            )),
+            TypeBinding::ConstrainHead(class, head, parts) => {
+                where_clauses.push((
+                    (*class).into(),
+                    WhereClause::head(origin, *head, parts.clone()),
+                ));
+            }
+            TypeBinding::Unify(lhs, rhs) => {
+                emit_unify_templates(lhs, rhs, param_holes, holes, cursor, origin, where_clauses);
+            }
+        }
+    }
+}
+
+fn instantiate_requirement(
+    req: &WhereRequirement,
+    param_holes: &[ClassId],
+    holes: &[ClassId],
+    cursor: &mut usize,
+    origin: WhereOrigin,
+    where_clauses: &mut Vec<(Same, WhereClause)>,
+) -> ActiveReq {
+    match req {
+        WhereRequirement::Apply {
+            label,
+            candidates,
+            args,
+            ret,
+        } => {
+            let inst_args: Box<[(ClassId, AdaptPolicy)]> = args
+                .iter()
+                .map(|(tmpl, policy)| {
+                    (
+                        materialize_template(
+                            tmpl,
+                            param_holes,
+                            holes,
+                            cursor,
+                            origin,
+                            where_clauses,
+                        ),
+                        *policy,
+                    )
+                })
+                .collect();
+            let inst_ret =
+                materialize_template(ret, param_holes, holes, cursor, origin, where_clauses);
+            ActiveReq::Apply(ApplyTask::new(
+                *label,
+                candidates.clone(),
+                inst_args,
+                inst_ret,
+            ))
+        }
+        WhereRequirement::Adapt { src, dst, policy } => {
+            let inst_src =
+                materialize_template(src, param_holes, holes, cursor, origin, where_clauses);
+            let inst_dst =
+                materialize_template(dst, param_holes, holes, cursor, origin, where_clauses);
+            ActiveReq::Adapt(AdaptTask::new(inst_src, inst_dst, *policy))
+        }
+    }
+}
