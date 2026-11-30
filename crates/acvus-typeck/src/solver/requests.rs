@@ -27,6 +27,13 @@ pub(super) enum Kind {
     Signature,
 }
 
+/// Which of two classes that are made one had a class below it.
+#[derive(Clone, Copy)]
+pub(super) struct HadBelow {
+    pub(super) into: bool,
+    pub(super) from: bool,
+}
+
 /// Something that is being made, as it is handed to the type system and
 /// handed back.
 pub(super) enum Making<I, S> {
@@ -43,8 +50,11 @@ enum State<I, S> {
     /// It was taken to be asked for, and is neither handed back nor made
     /// yet: the type system has it, or what it answered is being applied.
     Asked(Kind),
-    /// It is made, and is not asked for again.
-    Made(Kind),
+    /// An instance that has said all there is of what is below its class
+    /// now. It is kept as it is, and is asked again when that changes.
+    Settled(Making<I, S>),
+    /// A signature that is made, and is not asked for again.
+    Made,
 }
 
 impl<I, S> State<I, S> {
@@ -54,7 +64,7 @@ impl<I, S> State<I, S> {
             Self::Pending(Making::Instance { .. }) => Some(Kind::Instance),
             Self::Pending(Making::Signature(_)) => Some(Kind::Signature),
             Self::Asked(kind) => Some(*kind),
-            Self::Made(_) => None,
+            Self::Settled(_) | Self::Made => None,
         }
     }
 }
@@ -69,6 +79,8 @@ struct Request<I, S> {
 struct OfClass<S> {
     /// The instances of the class that are still being made.
     instantiating: HashSet<RequestId>,
+    /// The instances of the class that are settled.
+    settled: HashSet<RequestId>,
     /// The signatures of the class that are still being made.
     generalizing: HashSet<RequestId>,
     /// The signatures of the class that are made. None is ever changed.
@@ -79,6 +91,7 @@ impl<S> Default for OfClass<S> {
     fn default() -> Self {
         Self {
             instantiating: HashSet::new(),
+            settled: HashSet::new(),
             generalizing: HashSet::new(),
             signatures: Vec::new(),
         }
@@ -101,6 +114,11 @@ impl<S> OfClass<S> {
 /// and `S`. It is still being made until it is made: pending, or asked. What
 /// it has come to is kept with it whatever becomes of its class, and two
 /// classes that are made one have what both had.
+///
+/// An instance is of the id it was begun with, as whoever made the id gave
+/// it, and is never gone: when it has said all there is of what is below its
+/// class it is settled, and is being made again when that changes. A
+/// signature begins as its default, and is made once.
 ///
 /// Of a class, two things are asked: which requests of it are still being
 /// made, and which signatures it has. Each is kept as it is asked for, so
@@ -139,23 +157,26 @@ impl<I, S> Requests<I, S> {
         self.classes.is_class(id)
     }
 
-    /// Begins a request of `class`, a name, for `kind`, which is pending
-    /// and has come to nothing: the default of what it is made as.
-    pub(super) fn begin(&mut self, class: ClassId, kind: Kind) -> RequestId
+    /// Begins the instance of `class`, a name, as `instance`: it is pending.
+    pub(super) fn begin_instance(&mut self, class: ClassId, instance: I) -> RequestId {
+        let (so_far, holes) = (instance, Vec::new());
+        self.begin(class, Making::Instance { so_far, holes })
+    }
+
+    /// Begins a request for the signature of `class`, a name, which is
+    /// pending and has come to nothing: the default of a signature.
+    pub(super) fn begin_signature(&mut self, class: ClassId) -> RequestId
     where
-        I: Default,
         S: Default,
     {
+        self.begin(class, Making::Signature(S::default()))
+    }
+
+    fn begin(&mut self, class: ClassId, making: Making<I, S>) -> RequestId {
         let request = RequestId(self.all.len());
-        self.classes.of_mut(class).making(kind).insert(request);
-        let making = match kind {
-            Kind::Instance => {
-                let (so_far, holes) = (I::default(), Vec::new());
-                Making::Instance { so_far, holes }
-            }
-            Kind::Signature => Making::Signature(S::default()),
-        };
         let state = State::Pending(making);
+        let kind = state.making().expect("what is pending is being made");
+        self.classes.of_mut(class).making(kind).insert(request);
         self.all.push(Request { class, state });
         request
     }
@@ -170,7 +191,7 @@ impl<I, S> Requests<I, S> {
         match &self.all[request.0].state {
             State::Pending(Making::Instance { .. }) => Some(Kind::Instance),
             State::Pending(Making::Signature(_)) => Some(Kind::Signature),
-            State::Asked(_) | State::Made(_) => None,
+            State::Asked(_) | State::Settled(_) | State::Made => None,
         }
     }
 
@@ -201,13 +222,50 @@ impl<I, S> Requests<I, S> {
         holes.push(id);
     }
 
-    /// The instance `request`, which is asked, is for is made. `class` is
-    /// the name of its class.
+    /// The instance `request`, which is asked, is for has said all there is
+    /// of what is below `class`, the name of its class, now: it is settled
+    /// as `making`.
     ///
     /// # Panics
     /// `request` is not an instance of `class` that is still being made.
-    pub(super) fn instance_made(&mut self, request: RequestId, class: ClassId) {
-        self.made(request, class, Kind::Instance);
+    pub(super) fn instance_settled(
+        &mut self,
+        request: RequestId,
+        class: ClassId,
+        making: Making<I, S>,
+    ) {
+        let state = &mut self.all[request.0].state;
+        debug_assert!(
+            matches!(state, State::Asked(Kind::Instance)),
+            "it was taken"
+        );
+        debug_assert!(matches!(making, Making::Instance { .. }), "an instance");
+        *state = State::Settled(making);
+        let of = self.classes.of_mut(class);
+        let was_being_made = of.instantiating.remove(&request);
+        assert!(
+            was_being_made,
+            "{request:?} is settled as what it is of {class:?}"
+        );
+        of.settled.insert(request);
+    }
+
+    /// What is below `class`, a name, has changed: the instances of it that
+    /// are settled are being made again, each as it was. Returns them.
+    ///
+    /// It costs the instances of the class that are settled.
+    pub(super) fn reopen(&mut self, class: ClassId) -> Vec<RequestId> {
+        let of = self.classes.of_mut(class);
+        let reopened: Vec<RequestId> = of.settled.drain().collect();
+        of.instantiating.extend(reopened.iter().copied());
+        for request in &reopened {
+            let state = &mut self.all[request.0].state;
+            let State::Settled(making) = mem::replace(state, State::Asked(Kind::Instance)) else {
+                unreachable!("what is kept as settled is settled");
+            };
+            *state = State::Pending(making);
+        }
+        reopened
     }
 
     /// The signature `request`, which is asked, is for is made: `class`,
@@ -216,24 +274,31 @@ impl<I, S> Requests<I, S> {
     /// # Panics
     /// `request` is not a signature of `class` that is still being made.
     pub(super) fn signature_made(&mut self, request: RequestId, class: ClassId, signature: S) {
-        self.made(request, class, Kind::Signature);
-        self.classes.of_mut(class).signatures.push(signature);
-    }
-
-    fn made(&mut self, request: RequestId, class: ClassId, kind: Kind) {
         let state = &mut self.all[request.0].state;
-        debug_assert!(matches!(state, State::Asked(_)), "it was taken");
-        *state = State::Made(kind);
-        let was_being_made = self.classes.of_mut(class).making(kind).remove(&request);
+        debug_assert!(
+            matches!(state, State::Asked(Kind::Signature)),
+            "it was taken"
+        );
+        *state = State::Made;
+        let of = self.classes.of_mut(class);
+        let was_being_made = of.generalizing.remove(&request);
         assert!(
             was_being_made,
             "{request:?} is made as what it is of {class:?}"
         );
+        of.signatures.push(signature);
     }
 
     /// Whether an instance of `class`, a name, is still being made.
     pub(super) fn is_instantiating(&self, class: ClassId) -> bool {
         !self.classes.of(class).instantiating.is_empty()
+    }
+
+    /// Whether `class`, a name, has an instance: an id of it was made with
+    /// one.
+    pub(super) fn has_instance(&self, class: ClassId) -> bool {
+        let of = self.classes.of(class);
+        !of.instantiating.is_empty() || !of.settled.is_empty()
     }
 
     /// Whether a signature of `class`, a name, is still being made.
@@ -276,9 +341,22 @@ impl<I, S> Requests<I, S> {
         }
     }
 
-    /// `from` is merged into `into`: the one class has what both had. It
-    /// costs the less that the two had, of each of the three.
-    pub(super) fn merge(&mut self, merged: Merged) {
+    /// `from` is merged into `into`: the one class has what both had. The
+    /// instances of either that are settled are being made again where the
+    /// other had classes below it, as `had_below` says: those are below
+    /// their class now. Returns them.
+    ///
+    /// It costs the less that the two had, of each of the four, and the
+    /// instances that are being made again.
+    pub(super) fn merge(&mut self, merged: Merged, had_below: HadBelow) -> Vec<RequestId> {
+        let Merged { into, from } = merged;
+        let mut reopened = Vec::new();
+        if had_below.from {
+            reopened.extend(self.reopen(into));
+        }
+        if had_below.into {
+            reopened.extend(self.reopen(from));
+        }
         let (kept, mut moved) = self.classes.merge(merged);
         // The larger of each two is the one that is added to.
         for kind in [Kind::Instance, Kind::Signature] {
@@ -288,10 +366,15 @@ impl<I, S> Requests<I, S> {
             }
             kept.extend(moved.drain());
         }
+        if kept.settled.len() < moved.settled.len() {
+            mem::swap(&mut kept.settled, &mut moved.settled);
+        }
+        kept.settled.extend(moved.settled.drain());
         if kept.signatures.len() < moved.signatures.len() {
             mem::swap(&mut kept.signatures, &mut moved.signatures);
         }
         kept.signatures.extend(moved.signatures);
+        reopened
     }
 
     /// Whether what each class has is what the states of the requests say:
@@ -303,10 +386,14 @@ impl<I, S> Requests<I, S> {
     where
         F: FnMut(ClassId) -> ClassId,
     {
-        let (mut being_made, mut signed) = (0, 0);
+        let (mut being_made, mut settled, mut signed) = (0, 0, 0);
         let is_each_kept = self.all.iter().enumerate().all(|(index, request)| {
             let of = self.classes.of(find(request.class));
             match request.state {
+                State::Settled(_) => {
+                    settled += 1;
+                    of.settled.contains(&RequestId(index))
+                }
                 State::Pending(Making::Instance { .. }) | State::Asked(Kind::Instance) => {
                     being_made += 1;
                     of.instantiating.contains(&RequestId(index))
@@ -315,17 +402,20 @@ impl<I, S> Requests<I, S> {
                     being_made += 1;
                     of.generalizing.contains(&RequestId(index))
                 }
-                State::Made(Kind::Signature) => {
+                State::Made => {
                     signed += 1;
                     true
                 }
-                State::Made(Kind::Instance) => true,
             }
         });
         let of_classes = || names.iter().map(|name| self.classes.of(*name));
         let kept = of_classes().map(|of| of.instantiating.len() + of.generalizing.len());
+        let kept_settled = of_classes().map(|of| of.settled.len());
         let signatures = of_classes().map(|of| of.signatures.len());
-        is_each_kept && kept.sum::<usize>() == being_made && signatures.sum::<usize>() == signed
+        is_each_kept
+            && kept.sum::<usize>() == being_made
+            && kept_settled.sum::<usize>() == settled
+            && signatures.sum::<usize>() == signed
     }
 }
 
@@ -350,11 +440,19 @@ mod tests {
         requests.pending_of(class, kind).collect()
     }
 
+    /// What `request`, an instance that was taken, came to, to settle it as.
+    fn as_it_is(so_far: u8) -> Making<u8, u8> {
+        Making::Instance {
+            so_far,
+            holes: Vec::new(),
+        }
+    }
+
     #[test]
     fn a_class_has_its_requests_from_when_each_begins_until_it_is_made() {
         let (mut graph, mut requests, [class]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
-        let signature = requests.begin(class, Kind::Signature);
+        let instance = requests.begin_instance(class, 0);
+        let signature = requests.begin_signature(class);
         assert!(requests.is_instantiating(class) && requests.is_generalizing(class));
         assert_eq!(
             pending(&requests, class, Kind::Instance),
@@ -368,7 +466,7 @@ mod tests {
         assert!(requests.is_coherent(&[class], |id| graph.find(id)));
 
         requests.take(instance);
-        requests.instance_made(instance, class);
+        requests.instance_settled(instance, class, as_it_is(3));
         requests.take(signature);
         requests.signature_made(signature, class, 7);
 
@@ -382,17 +480,17 @@ mod tests {
         assert!(requests.is_coherent(&[class], |id| graph.find(id)));
     }
 
-    /// However many requests of a class are made, what is gone through to
-    /// find those that are pending is the one that is.
+    /// However many instances of a class are settled, what is gone through
+    /// to find those that are pending is the one that is.
     #[test]
-    fn requests_that_are_made_are_not_among_those_of_their_class() {
+    fn instances_that_are_settled_are_not_among_those_being_made() {
         let (mut graph, mut requests, [class]) = classes();
         for _ in 0..100 {
-            let made = requests.begin(class, Kind::Instance);
-            requests.take(made);
-            requests.instance_made(made, class);
+            let settled = requests.begin_instance(class, 0);
+            requests.take(settled);
+            requests.instance_settled(settled, class, as_it_is(0));
         }
-        let pending = requests.begin(class, Kind::Instance);
+        let pending = requests.begin_instance(class, 0);
 
         let of = requests.classes.of(class);
         assert_eq!(of.instantiating, HashSet::from([pending]));
@@ -402,7 +500,7 @@ mod tests {
     #[test]
     fn what_a_request_has_come_to_is_handed_over_and_back() {
         let (_, mut requests, [class, hole]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
+        let instance = requests.begin_instance(class, 0);
         assert_eq!(requests.so_far(instance), Some(&0));
 
         let Making::Instance { holes, .. } = requests.take(instance) else {
@@ -423,7 +521,7 @@ mod tests {
     #[test]
     fn a_request_that_is_asked_is_still_being_made_and_is_not_pending() {
         let (mut graph, mut requests, [class]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
+        let instance = requests.begin_instance(class, 0);
 
         requests.take(instance);
 
@@ -438,16 +536,23 @@ mod tests {
     fn the_class_made_of_two_has_the_requests_and_the_signatures_of_both() {
         for is_first_kept in [true, false] {
             let (mut graph, mut requests, [a, b]) = classes();
-            let of_a = requests.begin(a, Kind::Instance);
-            let of_b = [Kind::Instance, Kind::Signature, Kind::Signature]
-                .map(|kind| requests.begin(b, kind));
+            let of_a = requests.begin_instance(a, 0);
+            let of_b = [
+                requests.begin_instance(b, 0),
+                requests.begin_signature(b),
+                requests.begin_signature(b),
+            ];
             requests.take(of_b[1]);
             requests.signature_made(of_b[1], b, 7);
 
             // Of two classes with no bounds, the one named first is kept.
             let (into, from) = if is_first_kept { (a, b) } else { (b, a) };
             let (merged, ()) = graph.union(into, from, |_, _| ()).expect("two classes");
-            requests.merge(merged);
+            let neither = HadBelow {
+                into: false,
+                from: false,
+            };
+            assert!(requests.merge(merged, neither).is_empty());
 
             let instances = HashSet::from([of_a, of_b[0]]);
             assert_eq!(pending(&requests, into, Kind::Instance), instances);
@@ -461,13 +566,69 @@ mod tests {
         }
     }
 
+    /// What is below a class that is made of two is what was below either:
+    /// an instance that is settled is being made again where the other of
+    /// the two had classes below it, and is left as it is where it had not.
     #[test]
-    #[should_panic(expected = "is made as what it is of")]
-    fn a_request_is_made_as_of_the_class_it_is_of() {
+    fn a_settled_instance_is_being_made_again_where_the_other_class_had_classes_below() {
+        let cases = [(true, true), (true, false), (false, true), (false, false)];
+        for (into_had_below, from_had_below) in cases {
+            let (mut graph, mut requests, [into, from]) = classes();
+            let [of_into, of_from] = [into, from].map(|class| {
+                let instance = requests.begin_instance(class, 0);
+                requests.take(instance);
+                requests.instance_settled(instance, class, as_it_is(4));
+                instance
+            });
+
+            let (merged, ()) = graph.union(into, from, |_, _| ()).expect("two classes");
+            let had_below = HadBelow {
+                into: into_had_below,
+                from: from_had_below,
+            };
+            let reopened: HashSet<RequestId> =
+                requests.merge(merged, had_below).into_iter().collect();
+
+            let expected = [(of_into, from_had_below), (of_from, into_had_below)];
+            let expected = expected.into_iter().filter(|(_, is_reopened)| *is_reopened);
+            let expected: HashSet<RequestId> = expected.map(|(instance, _)| instance).collect();
+            assert_eq!(reopened, expected);
+            assert_eq!(pending(&requests, into, Kind::Instance), expected);
+            for instance in [of_into, of_from] {
+                let so_far = requests.so_far(instance);
+                assert_eq!(so_far, expected.contains(&instance).then_some(&4));
+            }
+            assert!(requests.is_coherent(&[into], |id| graph.find(id)));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "is settled as what it is of")]
+    fn an_instance_is_settled_as_of_the_class_it_is_of() {
         let (_, mut requests, [class, other]) = classes();
-        let instance = requests.begin(class, Kind::Instance);
+        let instance = requests.begin_instance(class, 0);
         requests.take(instance);
 
-        requests.instance_made(instance, other);
+        requests.instance_settled(instance, other, as_it_is(0));
+    }
+
+    /// An instance that is settled is kept as it was handed back, and is
+    /// pending again, as that, when what is below its class changes.
+    #[test]
+    fn an_instance_that_is_settled_is_being_made_again_as_it_was() {
+        let (mut graph, mut requests, [class]) = classes();
+        let instance = requests.begin_instance(class, 1);
+        requests.take(instance);
+        requests.instance_settled(instance, class, as_it_is(5));
+        assert!(!requests.is_instantiating(class));
+        assert_eq!(requests.pending(instance), None);
+        assert!(requests.is_coherent(&[class], |id| graph.find(id)));
+
+        assert_eq!(requests.reopen(class), [instance]);
+
+        assert!(requests.is_instantiating(class));
+        assert_eq!(requests.so_far(instance), Some(&5));
+        assert!(requests.reopen(class).is_empty());
+        assert!(requests.is_coherent(&[class], |id| graph.find(id)));
     }
 }

@@ -8,9 +8,9 @@ use std::mem::size_of;
 
 use acvus_typeck::type_model::{
     Acvus, AdaptPolicy, ApplySpec, Candidate, CandidateId, CastDecl, CastingTable, Coercion,
-    Context, Domain, Exact, Indexed, IntRange, MismatchReason, Mutability, Quotient, Resolved,
-    Scalar, ScopeId, SelectionFailure, Signature, Step, Template, TypeDomain, TypeError, TypeGraph,
-    TypeHead, WhereOrigin, WhereRequirement,
+    Context, Domain, Exact, Indexed, Instance, IntRange, MismatchReason, Mutability, Quotient,
+    Resolved, Scalar, ScopeId, SelectionFailure, Signature, Step, Template, TypeDomain, TypeError,
+    TypeGraph, TypeHead, WhereOrigin, WhereRequirement,
 };
 use acvus_typeck::{ClassId, Node, Solver};
 use acvus_utils::{Interner, QualifiedRef};
@@ -74,20 +74,21 @@ fn adapt(
     dst: ClassId,
     policy: AdaptPolicy,
 ) -> ClassId {
-    let node = solver.domain(Domain::Adapt {
+    let domain = Domain::Adapt {
         src,
         dst,
         policy,
         scope,
-    });
+    };
+    let node = solver.domain_with(domain, Instance::default());
     solver.flow(src, node);
-    node
+    node.id()
 }
 
 fn detach(solver: &mut Solver<Acvus>, scope: ScopeId, src: ClassId) -> ClassId {
-    let node = solver.domain(Domain::Detach(scope));
+    let node = solver.domain_with(Domain::Detach(scope), Instance::default());
     solver.flow(src, node);
-    node
+    node.id()
 }
 
 fn apply(
@@ -103,9 +104,24 @@ fn apply(
         ret,
         scope,
     });
-    let node = solver.domain(Domain::Apply(spec_id));
+    let node = solver.domain_with(Domain::Apply(spec_id), Instance::default());
     solver.flow(sig_node, node);
-    (node, ret)
+    (node.id(), ret)
+}
+
+/// A lambda whose body is `body`: a function type that `below` is put below.
+fn lambda_of(
+    ctx: &mut Context,
+    solver: &mut Solver<Acvus>,
+    body: ScopeId,
+    below: ClassId,
+    parts: &[ClassId],
+) -> ClassId {
+    let head = Quotient::Type(TypeHead::Exact(Exact::Fn(parts.len() - 1)));
+    let lambda = solver.value_with(head, parts.to_vec(), Instance::default());
+    ctx.declare_lambda(body, lambda.id());
+    solver.flow(below, lambda);
+    lambda.id()
 }
 
 fn declared(ctx: &mut Context, solver: &mut Solver<Acvus>, candidates: Vec<Candidate>) -> ClassId {
@@ -1118,9 +1134,7 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
         plus,
         &[(z, AdaptPolicy::CAST), (y, AdaptPolicy::CAST)],
     );
-    let lambda = ty(&mut solver, TypeHead::Exact(Exact::Fn(2)), &[x, y, out]);
-    ctx.declare_lambda(body, lambda);
-    solver.flow(plus, lambda);
+    let lambda = lambda_of(&mut ctx, &mut solver, body, plus, &[x, y, out]);
 
     let [a1, a2] = [
         scalar(&mut solver, Scalar::U8),
@@ -1626,7 +1640,6 @@ fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
         [(x1, AdaptPolicy::CAST), (y1, AdaptPolicy::CAST)],
     );
     let f1 = g.lambda(body1, [y1], sum1);
-    g.flow(plus, f1);
 
     let arg_u8 = g.scalar(Scalar::U8);
     let (call1, ret1) = g.apply(root, f1, [(arg_u8, AdaptPolicy::CAST)]);
@@ -1837,7 +1850,6 @@ fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_
     let x = g.parameter(body);
     let (_, doubled) = g.apply(body, double, [(x, AdaptPolicy::CAST)]);
     let f = g.lambda(body, [x], doubled);
-    g.flow(double, f);
 
     let one = g.scalar(Scalar::U8);
     let a = g.scalar(Scalar::Str);
@@ -1985,9 +1997,7 @@ fn a_literal_in_the_body_of_a_lambda_is_each_use_s_own() {
             add,
             &[(x, AdaptPolicy::CAST), (one, AdaptPolicy::CAST)],
         );
-        let inc = ty(&mut solver, TypeHead::Exact(Exact::Fn(1)), &[x, sum]);
-        ctx.declare_lambda(body, inc);
-        solver.flow(in_body, inc);
+        let inc = lambda_of(&mut ctx, &mut solver, body, in_body, &[x, sum]);
 
         let of_u8 = scalar(&mut solver, Scalar::U8);
         let of_i32 = scalar(&mut solver, Scalar::I32);

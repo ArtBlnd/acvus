@@ -14,7 +14,7 @@ pub(super) struct Answer<M>
 where
     M: TypeModel,
 {
-    /// Whether it is ready. One that is is made once this is applied.
+    /// Whether it is ready: it is settled, from when it answered.
     pub(super) is_ready: bool,
     /// What the ids it asked for are to be made with.
     pub(super) holes: Vec<M::Domain>,
@@ -155,10 +155,11 @@ where
     /// Hands the instance whose turn it is to the type system, and returns
     /// what it answered.
     ///
-    /// One that is not ready is handed back to the request and waits, at
-    /// once: so whatever is applied after this, by this answer or by
-    /// another that was asked for about the same graph, finds it waiting.
-    /// One that is ready is made when what it answered is applied.
+    /// Either way it is handed back to the request at once: one that is not
+    /// ready waits, and one that is ready is settled. So whatever is applied
+    /// after this, by this answer or by another that was asked for about the
+    /// same graph, finds it as it is: a class that comes below by then has
+    /// it asked again.
     pub(super) fn ask_instance(&mut self, turn: Turn, context: &mut M::Context) -> Answer<M> {
         let Turn { request, stage, .. } = turn;
         let Self {
@@ -198,11 +199,17 @@ where
             reads: &mut reads,
         };
         match M::instantiate(so_far, signatures, &holes, &mut view, stage, context) {
-            Instantiated::Ready { where_clauses } => Answer {
-                is_ready: true,
-                holes: Vec::new(),
+            Instantiated::Ready {
+                so_far,
                 where_clauses,
-            },
+            } => {
+                requests.instance_settled(request, class, Making::Instance { so_far, holes });
+                Answer {
+                    is_ready: true,
+                    holes: Vec::new(),
+                    where_clauses,
+                }
+            }
             Instantiated::Pending {
                 so_far,
                 holes: wanted,
@@ -265,8 +272,7 @@ where
 
     /// Applies what the instance `request` is for answered: the ids it
     /// asked for are added, and each set of classes a where clause is said
-    /// of is made one class and decided with it. One that is ready is made
-    /// by this.
+    /// of is made one class and decided with it.
     ///
     /// One that is not ready is asked again at once if ids were added for
     /// it, and otherwise when a class it read changes: by what it said
@@ -284,7 +290,7 @@ where
         } = answer;
         let asked_for_holes = !holes.is_empty();
         for domain in holes {
-            let id = self.add(Node::Domain(domain));
+            let id = self.add(Node::Domain(domain), None);
             self.requests.add_hole(request, id);
         }
         for (same, where_clause) in where_clauses {
@@ -296,9 +302,9 @@ where
         }
         if is_ready {
             let class = self.graph.find(self.requests.class(request));
-            self.requests.instance_made(request, class);
             if !self.requests.is_instantiating(class) {
-                // A signature is made of a class that is instantiated.
+                // A signature is made of a class whose instances are
+                // settled.
                 self.wake_requests_of(class, Kind::Signature);
             }
         } else if asked_for_holes {

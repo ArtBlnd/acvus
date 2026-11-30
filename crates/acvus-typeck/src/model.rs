@@ -20,8 +20,9 @@ use crate::graph::ClassId;
 /// - It is **generalized**: [`TypeModel::generalize`] makes its signature,
 ///   once, for the classes above it to be instantiated from.
 ///
-/// A class that nothing is below is not instantiated, and one that nothing
-/// is above is not generalized.
+/// An id that classes may be put below is made with its instance, and only
+/// such an id has classes below it. A class that nothing is above is not
+/// generalized.
 ///
 /// # The order
 ///
@@ -90,11 +91,12 @@ where
     /// anything: it is only given to [`TypeModel::instantiate`].
     type Signature: Default;
 
-    /// One use of the signatures below a class, as far as it has been made:
-    /// [`TypeModel::instantiate`] is given it, beginning with its default,
-    /// and hands it back until it is ready. What it has come to is kept
-    /// whatever becomes of the class.
-    type Instance: Default;
+    /// What an id that classes are put below is, of them: its rule, and how
+    /// far that has come. Whoever makes the id gives it, and it is the id's
+    /// for good: [`TypeModel::instantiate`] is given it and hands it back
+    /// each time, ready or not, whatever becomes of the class. There is no
+    /// instance but one that was given.
+    type Instance;
 
     /// What holds of one class: which value it is to be, and of what parts.
     /// The solver hands it to [`TypeModel::decide`] with the class, and
@@ -137,7 +139,10 @@ where
     ///
     /// It is asked again whenever its class, or a class it read when it
     /// was last asked, has changed, once more in [`Stage::Fixpoint`], and
-    /// once more in [`Stage::AtLastFixpoint`], until it is ready.
+    /// once more in [`Stage::AtLastFixpoint`], until it is ready. One that
+    /// is ready has said all there is of what is below its class now: it is
+    /// asked again, as it was handed back, when a class comes below or a
+    /// class below has a signature it was not given.
     fn instantiate<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
@@ -280,9 +285,11 @@ pub enum Instantiated<M>
 where
     M: TypeModel,
 {
-    /// The instance is made, and the function is not asked again. What it
-    /// was made of is in the where clauses, and nothing else is kept of it.
+    /// It has said all there is of what is below its class now. It is kept
+    /// as `so_far`, and the function is asked again with it when what is
+    /// below changes.
     Ready {
+        so_far: M::Instance,
         where_clauses: Vec<(Same, M::WhereClause)>,
     },
     /// It is not made yet. The function is asked again with `so_far`.

@@ -2,8 +2,18 @@
 //! back, and how often.
 
 use acvus_typeck::{
-    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, Step, TypeModel,
+    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, Step, TypeModel, Upper,
 };
+
+/// Adds an id that has no value and that classes are put below, with the
+/// instance the type system's instances begin as here.
+fn above<M>(solver: &mut Solver<M>) -> Upper
+where
+    M: TypeModel<Domain = ()>,
+    M::Instance: Default,
+{
+    solver.domain_with((), M::Instance::default())
+}
 
 /// A type system that says nothing of types, and keeps what it was asked.
 ///
@@ -95,6 +105,7 @@ impl TypeModel for Probe {
             rest: holes.to_vec(),
         };
         Instantiated::Ready {
+            so_far,
             where_clauses: vec![(same, sum)],
         }
     }
@@ -119,8 +130,9 @@ fn quotient(solver: &mut Solver<Probe>, id: ClassId) -> Option<u32> {
 fn an_instance_is_handed_what_it_has_come_to_and_the_ids_it_asked_for() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
-    let upper = solver.domain(());
-    solver.flow(lower, upper);
+    let upper_above = above(&mut solver);
+    let upper = upper_above.id();
+    solver.flow(lower, upper_above);
 
     solver.solve(&mut asked);
 
@@ -135,8 +147,9 @@ fn an_instance_is_handed_what_it_has_come_to_and_the_ids_it_asked_for() {
 fn what_an_instance_has_come_to_is_kept_when_its_class_is_made_one_with_another() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(0, Vec::new());
-    let upper = solver.domain(());
-    solver.flow(lower, upper);
+    let upper_above = above(&mut solver);
+    let upper = upper_above.id();
+    solver.flow(lower, upper_above);
     solver.solve(&mut asked);
     let asks = asked.instantiated.len();
     assert_eq!(asked.instantiated[asks - 1], (2, 2));
@@ -154,10 +167,11 @@ fn what_an_instance_has_come_to_is_kept_when_its_class_is_made_one_with_another(
 #[test]
 fn an_instance_is_asked_once_every_class_below_has_its_signature() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
-    let upper = solver.domain(());
+    let upper_above = above(&mut solver);
+    let upper = upper_above.id();
     for value in 1..=100 {
         let lower = solver.value(value, Vec::new());
-        solver.flow(lower, upper);
+        solver.flow(lower, upper_above);
     }
 
     solver.solve(&mut asked);
@@ -173,13 +187,15 @@ fn an_instance_is_asked_once_every_class_below_has_its_signature() {
 fn a_signature_is_made_once_and_every_class_above_is_instantiated_from_it() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
-    let upper = solver.domain(());
-    solver.flow(lower, upper);
+    let upper_above = above(&mut solver);
+    let upper = upper_above.id();
+    solver.flow(lower, upper_above);
     solver.solve(&mut asked);
     assert_eq!(asked.generalized, 1);
 
-    let later = solver.domain(());
-    solver.flow(lower, later);
+    let later_above = above(&mut solver);
+    let later = later_above.id();
+    solver.flow(lower, later_above);
     solver.solve(&mut asked);
 
     assert_eq!(asked.generalized, 1);
@@ -285,6 +301,7 @@ impl TypeModel for Joining {
             Same::of(same.into_iter().filter(|_| is_asked_of))
         });
         Instantiated::Ready {
+            so_far: (),
             where_clauses: same.into_iter().map(|same| (same, ())).collect(),
         }
     }
@@ -308,9 +325,11 @@ impl TypeModel for Joining {
 fn a_class_is_instantiated_again_when_what_its_instance_said_puts_a_signature_below_it() {
     let (mut solver, mut joined) = (Solver::<Joining>::default(), Joined::default());
     let [lower, other] = [1, 2].map(|value| solver.value(value, Vec::new()));
-    let [upper, above_other] = [(); 2].map(|()| solver.domain(()));
-    solver.flow(other, above_other);
-    solver.flow(lower, upper);
+    let upper_above = above(&mut solver);
+    let upper = upper_above.id();
+    let above_other_above = above(&mut solver);
+    solver.flow(other, above_other_above);
+    solver.flow(lower, upper_above);
     joined.join = Some((upper, [lower, other]));
 
     solver.solve(&mut joined);
@@ -422,8 +441,10 @@ impl TypeModel for Reading {
 fn a_request_is_asked_again_for_what_it_read_when_it_was_last_asked_and_for_its_class() {
     let (mut solver, mut reads) = (Solver::<Reading>::default(), Reads::default());
     let lower = solver.value(1, Vec::new());
-    let [upper, x] = [(); 2].map(|()| solver.domain(()));
-    solver.flow(lower, upper);
+    let upper_above = above(&mut solver);
+    let upper = upper_above.id();
+    let x = solver.domain(());
+    solver.flow(lower, upper_above);
     reads.at_first = vec![x];
     solver.solve(&mut reads);
     assert_eq!(reads.asked, 3, "once in each stage");
@@ -487,7 +508,10 @@ impl TypeModel for Crossing {
             let (_, reads, says_of) = *mine.expect("every instance is one of these");
             if read.quotient(reads).is_some() {
                 crossed.ready.push(me);
-                return Instantiated::Ready { where_clauses };
+                return Instantiated::Ready {
+                    so_far: (),
+                    where_clauses,
+                };
             }
             where_clauses.push((says_of.into(), 1));
         }
@@ -514,9 +538,14 @@ impl TypeModel for Crossing {
 fn an_instance_is_asked_again_for_what_another_said_in_the_same_round_at_the_fixpoint() {
     let (mut solver, mut crossed) = (Solver::<Crossing>::default(), Crossed::default());
     let lower = solver.value(1, Vec::new());
-    let [first, second, a, b] = [(); 4].map(|()| solver.domain(()));
-    solver.flow(lower, first);
-    solver.flow(lower, second);
+    let first_above = above(&mut solver);
+    let first = first_above.id();
+    let second_above = above(&mut solver);
+    let second = second_above.id();
+    let a = solver.domain(());
+    let b = solver.domain(());
+    solver.flow(lower, first_above);
+    solver.flow(lower, second_above);
     crossed.of = vec![(first, b, a), (second, a, b)];
 
     solver.solve(&mut crossed);
@@ -543,10 +572,13 @@ where
 fn classes_below_one_another_are_made_one_class_when_each_waits_for_the_other() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
-    let [a, b] = [(); 2].map(|()| solver.domain(()));
-    solver.flow(a, b);
-    solver.flow(b, a);
-    solver.flow(lower, a);
+    let a_above = above(&mut solver);
+    let a = a_above.id();
+    let b_above = above(&mut solver);
+    let b = b_above.id();
+    solver.flow(a, b_above);
+    solver.flow(b, a_above);
+    solver.flow(lower, a_above);
 
     solver.solve(&mut asked);
 
@@ -560,9 +592,12 @@ fn classes_below_one_another_are_made_one_class_when_each_waits_for_the_other() 
 #[test]
 fn classes_without_a_signature_are_made_one_for_being_below_one_another_whatever_they_are() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
-    let [a, b] = [1, 2].map(|value| solver.value(value, Vec::new()));
-    solver.flow(a, b);
-    solver.flow(b, a);
+    let a_above = solver.value_with(1, Vec::new(), Default::default());
+    let a = a_above.id();
+    let b_above = solver.value_with(2, Vec::new(), Default::default());
+    let b = b_above.id();
+    solver.flow(a, b_above);
+    solver.flow(b, a_above);
 
     solver.solve(&mut asked);
 
@@ -577,14 +612,17 @@ fn classes_without_a_signature_are_made_one_for_being_below_one_another_whatever
 fn a_class_that_has_its_signature_is_not_made_one_with_what_is_below_and_above_it() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
-    let [a, b] = [(); 2].map(|()| solver.domain(()));
-    solver.flow(lower, a);
-    solver.flow(a, b);
+    let a_above = above(&mut solver);
+    let a = a_above.id();
+    let b_above = above(&mut solver);
+    let b = b_above.id();
+    solver.flow(lower, a_above);
+    solver.flow(a, b_above);
     solver.solve(&mut asked);
     assert_eq!(quotient(&mut solver, a), Some(5));
     assert_eq!(quotient(&mut solver, b), Some(5));
 
-    solver.flow(b, a);
+    solver.flow(b, a_above);
     solver.solve(&mut asked);
 
     assert_ne!(solver.find(a), solver.find(b));
@@ -668,7 +706,10 @@ impl TypeModel for Sequenced {
                 where_clauses,
             };
         }
-        Instantiated::Ready { where_clauses }
+        Instantiated::Ready {
+            so_far: (),
+            where_clauses,
+        }
     }
 
     fn generalize<'g, R>((): (), read: &mut R, stage: Stage, sequence: &mut Sequence) -> Step<()>
@@ -700,10 +741,13 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
 {
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let [plus, capture] = [1, 2].map(|value| solver.value(value, Vec::new()));
-    let [function, user] = [(); 2].map(|()| solver.domain(()));
-    solver.flow(plus, function);
-    solver.flow(capture, function);
-    solver.flow(function, user);
+    let function_above = above(&mut solver);
+    let function = function_above.id();
+    let user_above = above(&mut solver);
+    let user = user_above.id();
+    solver.flow(plus, function_above);
+    solver.flow(capture, function_above);
+    solver.flow(function, user_above);
     sequence.late = vec![plus];
     sequence.never = vec![function];
 
@@ -746,11 +790,18 @@ fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits
 {
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let early = solver.value(1, Vec::new());
-    let [late, a, b, user, joiner] = [(); 5].map(|()| solver.domain(()));
-    solver.flow(early, a);
-    solver.flow(a, user);
-    solver.flow(late, b);
-    solver.flow(early, joiner);
+    let late = solver.domain(());
+    let a_above = above(&mut solver);
+    let a = a_above.id();
+    let b_above = above(&mut solver);
+    let b = b_above.id();
+    let user_above = above(&mut solver);
+    let joiner_above = above(&mut solver);
+    let joiner = joiner_above.id();
+    solver.flow(early, a_above);
+    solver.flow(a, user_above);
+    solver.flow(late, b_above);
+    solver.flow(early, joiner_above);
     sequence.late = vec![late];
     sequence.never = vec![a, b];
     sequence.join = Some((joiner, [a, b]));
@@ -829,6 +880,7 @@ impl TypeModel for Last {
             && let Some(says_of) = is_of(lasts.at_fixpoint, read)
         {
             return Instantiated::Ready {
+                so_far: (),
                 where_clauses: vec![(says_of.into(), 1)],
             };
         }
@@ -837,6 +889,7 @@ impl TypeModel for Last {
         {
             lasts.seen_at_last.push(read.quotient(reads).is_some());
             return Instantiated::Ready {
+                so_far: (),
                 where_clauses: Vec::new(),
             };
         }
@@ -862,8 +915,9 @@ impl TypeModel for Last {
 fn what_is_not_ready_is_asked_once_in_each_stage_in_turn() {
     let (mut solver, mut lasts) = (Solver::<Last>::default(), Lasts::default());
     let lower = solver.value(1, Vec::new());
-    let upper = solver.domain(());
-    solver.flow(lower, upper);
+    let upper_above = above(&mut solver);
+    let upper = upper_above.id();
+    solver.flow(lower, upper_above);
 
     solver.solve(&mut lasts);
     solver.solve(&mut lasts);
@@ -884,9 +938,13 @@ fn what_is_not_ready_is_asked_once_in_each_stage_in_turn() {
 fn the_last_fixpoint_is_after_everything_that_is_answered_at_a_fixpoint() {
     let (mut solver, mut lasts) = (Solver::<Last>::default(), Lasts::default());
     let lower = solver.value(1, Vec::new());
-    let [first, second, x] = [(); 3].map(|()| solver.domain(()));
-    solver.flow(lower, first);
-    solver.flow(lower, second);
+    let first_above = above(&mut solver);
+    let first = first_above.id();
+    let second_above = above(&mut solver);
+    let second = second_above.id();
+    let x = solver.domain(());
+    solver.flow(lower, first_above);
+    solver.flow(lower, second_above);
     lasts.at_fixpoint = Some((first, x));
     lasts.at_last = Some((second, x));
 
@@ -969,6 +1027,7 @@ impl TypeModel for Paired {
         R: Read<'g, Paired>,
     {
         Instantiated::Ready {
+            so_far: (),
             where_clauses: Vec::new(),
         }
     }
@@ -1009,4 +1068,124 @@ fn classes_without_a_value_are_all_asked_about_the_one_graph_at_a_fixpoint() {
             (Stage::AtLastFixpoint, 2),
         ]
     );
+}
+
+/// A type system in which an instance is a number: it is ready whenever it
+/// is asked, and hands itself back with as many more as it was given
+/// signatures. It keeps what each instance was when it was asked.
+struct Given;
+
+#[derive(Default)]
+struct Gave {
+    /// The class and what its instance was, each time `instantiate` was
+    /// asked.
+    asked_as: Vec<(ClassId, u32)>,
+}
+
+impl TypeModel for Given {
+    type Domain = ();
+    type Quotient = u32;
+    type Signature = u32;
+    type Instance = u32;
+    type WhereClause = u32;
+    type Context = Gave;
+
+    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Gave) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, Given>>,
+    {
+        sum(nodes, said)
+    }
+
+    fn instantiate<'g, S, R>(
+        so_far: u32,
+        signatures: S,
+        _: &[ClassId],
+        read: &mut R,
+        _: Stage,
+        gave: &mut Gave,
+    ) -> Instantiated<Given>
+    where
+        S: Iterator<Item = (ClassId, &'g u32)>,
+        R: Read<'g, Given>,
+    {
+        gave.asked_as.push((read.class(), so_far));
+        let given = u32::try_from(signatures.count()).expect("a few");
+        Instantiated::Ready {
+            so_far: so_far + given,
+            where_clauses: Vec::new(),
+        }
+    }
+
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Gave) -> Step<u32>
+    where
+        R: Read<'g, Given>,
+    {
+        quotient_as_signature(read)
+    }
+}
+
+/// An instance is what the id was made with. Once it is ready it is kept as
+/// it was handed back, and is asked again as that when a class comes below.
+#[test]
+fn an_instance_begins_as_it_was_given_and_is_asked_again_as_it_was_handed_back() {
+    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
+    let lower = solver.value(1, Vec::new());
+    let upper = solver.domain_with((), 7);
+    solver.flow(lower, upper);
+
+    solver.solve(&mut gave);
+    assert_eq!(gave.asked_as, [(upper.id(), 7)]);
+
+    let later = solver.value(2, Vec::new());
+    solver.flow(later, upper);
+    solver.solve(&mut gave);
+
+    assert_eq!(gave.asked_as, [(upper.id(), 7), (upper.id(), 8)]);
+}
+
+/// What is below a class that is made of two is what was below either. So an
+/// instance that is settled is asked again, as it was handed back, when its
+/// class is made one with a class that has classes below it: it is given
+/// those, too.
+#[test]
+fn a_settled_instance_is_asked_again_when_its_class_is_made_one_with_one_that_has_classes_below() {
+    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
+    let [one, two] = [1, 2].map(|value| solver.value(value, Vec::new()));
+    let [first, second] = [10, 20].map(|instance| solver.domain_with((), instance));
+    solver.flow(one, first);
+    solver.flow(two, second);
+    solver.solve(&mut gave);
+    let asked_apart = [(first.id(), 10), (second.id(), 20)];
+    assert_eq!(as_set(&gave.asked_as), as_set(&asked_apart));
+
+    solver.same(first.id(), second.id());
+    solver.solve(&mut gave);
+
+    // Each was given one signature, and is given two.
+    let class = solver.find(first.id());
+    let asked_as_one = [(class, 11), (class, 21)];
+    assert_eq!(as_set(&gave.asked_as[2..]), as_set(&asked_as_one));
+}
+
+/// A class that is made one with a class that has nothing below it has below
+/// it what it had: its instance, which is settled, is not asked again.
+#[test]
+fn a_settled_instance_is_not_asked_again_when_its_class_is_made_one_with_one_that_has_nothing_below()
+ {
+    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
+    let one = solver.value(1, Vec::new());
+    let upper = solver.domain_with((), 10);
+    solver.flow(one, upper);
+    solver.solve(&mut gave);
+
+    let other = solver.domain(());
+    solver.same(upper.id(), other);
+    solver.solve(&mut gave);
+
+    assert_eq!(gave.asked_as, [(upper.id(), 10)]);
+}
+
+fn as_set(asked: &[(ClassId, u32)]) -> std::collections::HashSet<(ClassId, u32)> {
+    asked.iter().copied().collect()
 }
