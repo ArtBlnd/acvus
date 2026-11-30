@@ -1,0 +1,14 @@
+[package]
+name = "acvus-frontend"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+
+[dependencies]
+acvus-ast = { path = "../acvus-ast" }
+acvus-mir = { path = "../acvus-mir" }
+acvus-typeck = { path = "../acvus-typeck" }
+acvus-utils = { path = "../acvus-utils" }
+
+[lints]
+workspace = true
