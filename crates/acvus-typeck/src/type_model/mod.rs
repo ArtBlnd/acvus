@@ -261,33 +261,33 @@ where
     // never another value later. What flows into a place is joined by the
     // instance of the place, which says the one head.
     if !type_entries.is_empty() {
-        let joined = if type_entries.len() == 1 {
-            let (head, parts, _) = type_entries[0];
-            let valid_arity = match head {
-                TypeHead::Bottom => parts.is_empty(),
-                TypeHead::Exact(e) => e.fixed_arity().is_none_or(|n| n == parts.len()),
-                TypeHead::Indexed(Indexed::Ref(_)) => parts.len() == 1,
-                TypeHead::Indexed(i) => i
-                    .name_set()
-                    .is_none_or(|s| context.names(s).len() == parts.len()),
-            };
-            if valid_arity {
-                Ok((head, parts.iter().copied().map(Same::from).collect()))
-            } else {
-                Err(JoinError::ArityMismatch)
-            }
+        let (head, first_parts, _) = type_entries[0];
+        let valid_arity = match head {
+            TypeHead::Bottom => first_parts.is_empty(),
+            TypeHead::Exact(e) => e.fixed_arity().is_none_or(|n| n == first_parts.len()),
+            TypeHead::Indexed(Indexed::Ref(_)) => first_parts.len() == 1,
+            TypeHead::Indexed(i) => i
+                .name_set()
+                .is_none_or(|s| context.names(s).len() == first_parts.len()),
+        };
+        let others = &type_entries[1..];
+        let is_one_head = others
+            .iter()
+            .all(|(other, parts, _)| *other == head && parts.len() == first_parts.len());
+        let one_type = if !is_one_head {
+            Err(JoinError::DifferentConstructors)
+        } else if !valid_arity {
+            Err(JoinError::ArityMismatch)
         } else {
-            let pairs: Vec<(TypeHead, &[ClassId])> =
-                type_entries.iter().map(|(h, p, _)| (*h, *p)).collect();
-            if pairs.windows(2).all(|pair| pair[0].0 == pair[1].0) {
-                // Of one head, joining only lines the parts up.
-                TypeHead::join_with_parts(&pairs, context)
-            } else {
-                Err(JoinError::DifferentConstructors)
-            }
+            // One head has its parts at the same places: each place is one class.
+            let lined_up = first_parts.iter().enumerate().map(|(at, first)| Same {
+                first: *first,
+                rest: others.iter().map(|(_, parts, _)| parts[at]).collect(),
+            });
+            Ok((head, lined_up.collect::<Vec<Same>>()))
         };
 
-        return match joined {
+        return match one_type {
             Ok((head, parts)) if effective.accepts(head, context) => Some(Decided {
                 quotient: Quotient::Type(head),
                 parts,
