@@ -1,10 +1,10 @@
 //! What is known of a graph vertex before it has a quotient.
 //!
-//! `Domain` is small and `Copy`: multi-argument apply specs and declared
-//! signature sets live in append-only tables on [`super::Context`].
+//! `Domain` is small and `Copy`: declared signature sets live in an
+//! append-only table on [`super::Context`]. What a vertex is asked to do is
+//! not here: that is its [`super::Instance`].
 
-use super::{AdaptPolicy, ApplySpecId, Context, Exact, Scalar, ScopeId, SigId, TypeHead};
-use crate::ClassId;
+use super::{Context, Exact, Scalar, ScopeId, SigId, TypeHead};
 
 /// A subset of the nine Acvus integer scalar types stored as a `u16` bitmask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -301,16 +301,6 @@ impl EffectiveDomain {
     }
 }
 
-/// Application arguments and return target stored in [`super::Context`] under
-/// [`ApplySpecId`], keeping [`Domain`] compact and `Copy`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApplySpec {
-    pub args: Box<[(ClassId, AdaptPolicy)]>,
-    pub ret: ClassId,
-    /// The lexical scope the application is written in.
-    pub scope: ScopeId,
-}
-
 /// What a valueless graph vertex represents.
 ///
 /// Compact and `Copy`: no syntactic notions (`call`, `receiver`, `method`) and
@@ -322,25 +312,15 @@ pub enum Domain {
     /// A declared signature or overload set stored in [`super::Context`].
     /// Generalizes immediately to [`super::Signature::Candidates`].
     Declared(SigId),
-    /// A boundary adaptation vertex from `src` to `dst` under `policy`.
-    /// Driven by `flow(src, node)` (or `flow(dst, node)` when driven by target).
-    /// `scope` is the lexical scope the boundary is written in.
-    Adapt {
-        src: ClassId,
-        dst: ClassId,
-        policy: AdaptPolicy,
-        scope: ScopeId,
-    },
+    /// A vertex whose quotient is a decision, not a type: the adjustment of
+    /// a value that enters a place, or the candidate an application took.
+    Decision,
     /// A one-way detachment vertex (`as _`). Driven by `flow(src, self)`:
     /// waits until `src` settles (including numeric defaults) and then takes
     /// `src`'s settled type as its own quotient without letting upper bounds
     /// flow back into `src`. It is a type class, of the lexical scope the
     /// detachment is written in.
     Detach(ScopeId),
-    /// A signature/overload application vertex whose arguments and return
-    /// target are stored in [`super::Context`] under [`ApplySpecId`]. Driven by
-    /// one or more `flow(sig_node, self)` edges.
-    Apply(ApplySpecId),
 }
 
 impl Domain {

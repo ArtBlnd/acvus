@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
-    Acvus, AdaptPolicy, ApplySpec, BrandId, Candidate, CandidateId, CastingTable, Context, Domain,
+    Acvus, AdaptPolicy, BrandId, Candidate, CandidateId, CastingTable, Context, Domain,
     ErrorRecord, Exact, Indexed, Instance, IntRange, Mutability, NameSetId, Quotient, Scalar,
     ScopeId, SigId, Step, TypeHead,
 };
@@ -55,9 +55,10 @@ pub enum Resolved<'a> {
 ///
 /// It keeps, of the scopes, what it needs to put below a lambda what the
 /// lambda's signature waits for: which scopes are directly within each, and
-/// which vertices that are asked for something are written in each. And it
-/// keeps which vertices a class was put below: the solver makes no instance,
-/// so a vertex is given its own when a class is first put below it.
+/// which vertices that are asked for something are written in each. A vertex
+/// that is written as a rule is given its instance as it is made. One that
+/// values are only put below is given its own when the first is: so it keeps
+/// which vertices have theirs.
 #[derive(Default)]
 pub struct TypeGraph {
     solver: Solver<Acvus>,
@@ -67,8 +68,10 @@ pub struct TypeGraph {
     /// For each scope, the application, adaptation and detachment vertices
     /// written in it.
     tasks_in: HashMap<ScopeId, Vec<ClassId>>,
-    /// The vertices a class was put below: each was given its instance then.
+    /// The vertices that were given their instance.
     instantiated: HashSet<ClassId>,
+    /// The scopes that are the body of a lambda.
+    bodies: HashSet<ScopeId>,
 }
 
 impl TypeGraph {
@@ -105,6 +108,13 @@ impl TypeGraph {
         if let Some(parent) = parent {
             self.scopes_within.entry(parent).or_default().push(scope);
         }
+    }
+
+    /// Gives `vertex` the instance it is written as.
+    fn instance(&mut self, vertex: ClassId, instance: Instance) {
+        let is_first = self.instantiated.insert(vertex);
+        assert!(is_first, "{vertex:?} is given an instance twice");
+        self.solver.instance(vertex, instance);
     }
 
     /// `vertex`, which is asked for something, is written in `scope`.
@@ -234,18 +244,23 @@ impl TypeGraph {
     /// lambda's own parameters and result.
     ///
     /// It costs the scopes within `body` and the vertices put below.
+    ///
+    /// # Panics
+    /// `body` is the body of a lambda already.
     pub fn lambda<I>(&mut self, body: ScopeId, params: I, ret: ClassId) -> ClassId
     where
         I: IntoIterator<Item = ClassId>,
     {
         let body = self.declared_scope(body);
+        let is_first = self.bodies.insert(body);
+        assert!(is_first, "{body:?} is the body of two lambdas");
         let vertex = self.fn_type(params, ret);
-        self.context.declare_lambda(body, vertex);
+        self.instance(vertex, Instance::lambda(body));
 
         let mut scopes = vec![body];
         while let Some(scope) = scopes.pop() {
             for task in self.tasks_in.get(&scope).into_iter().flatten() {
-                put_below(&mut self.solver, &mut self.instantiated, *task, vertex);
+                self.solver.flow(*task, vertex);
             }
             scopes.extend(self.scopes_within.get(&scope).into_iter().flatten());
         }
@@ -331,10 +346,14 @@ impl TypeGraph {
         self.solver.same(a, b);
     }
 
-    /// Puts `lower` below `upper`: see [`Solver::flow`]. A vertex is given
-    /// its instance when a class is first put below it.
+    /// Puts `lower` below `upper`: see [`Solver::flow`]. A vertex that is
+    /// written as no rule is a place from the first class put below it:
+    /// what is below is one type with it.
     pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
-        put_below(&mut self.solver, &mut self.instantiated, lower, upper);
+        if !self.instantiated.contains(&upper) {
+            self.instance(upper, Instance::place());
+        }
+        self.solver.flow(lower, upper);
     }
 
     /// Registers a declared signature or overload set as a graph node.
@@ -366,13 +385,9 @@ impl TypeGraph {
         policy: AdaptPolicy,
     ) -> ClassId {
         let scope = self.declared_scope(scope);
-        let node = self.solver.domain(Domain::Adapt {
-            src,
-            dst,
-            policy,
-            scope,
-        });
-        self.flow(src, node);
+        let node = self.solver.domain(Domain::Decision);
+        self.instance(node, Instance::adapt(scope, src, dst, policy));
+        self.solver.flow(src, node);
         self.task(scope, node)
     }
 
@@ -387,13 +402,9 @@ impl TypeGraph {
         policy: AdaptPolicy,
     ) -> ClassId {
         let scope = self.declared_scope(scope);
-        let node = self.solver.domain(Domain::Adapt {
-            src,
-            dst,
-            policy,
-            scope,
-        });
-        self.flow(dst, node);
+        let node = self.solver.domain(Domain::Decision);
+        self.instance(node, Instance::adapt(scope, src, dst, policy));
+        self.solver.flow(dst, node);
         self.task(scope, node)
     }
 
@@ -403,7 +414,8 @@ impl TypeGraph {
         let node = self
             .solver
             .domain(Domain::Detach(self.declared_scope(scope)));
-        self.flow(src, node);
+        self.instance(node, Instance::detach());
+        self.solver.flow(src, node);
         self.task(scope, node)
     }
 
@@ -432,14 +444,10 @@ impl TypeGraph {
         A: IntoIterator<Item = (ClassId, AdaptPolicy)>,
     {
         let scope = self.declared_scope(scope);
-        let spec_id = self.context.add_apply_spec(ApplySpec {
-            args: args.into_iter().collect(),
-            ret,
-            scope,
-        });
-        let node = self.solver.domain(Domain::Apply(spec_id));
+        let node = self.solver.domain(Domain::Decision);
+        self.instance(node, Instance::apply(scope, args, ret));
         for sig in sig_nodes {
-            self.flow(sig, node);
+            self.solver.flow(sig, node);
         }
         self.task(scope, node)
     }
@@ -497,16 +505,19 @@ impl TypeGraph {
     }
 }
 
-/// Puts `lower` below `upper`. The first time a class is put below `upper`,
-/// it is given its instance, which has said nothing: the solver makes none.
-fn put_below(
-    solver: &mut Solver<Acvus>,
-    instantiated: &mut HashSet<ClassId>,
-    lower: ClassId,
-    upper: ClassId,
-) {
-    if instantiated.insert(upper) {
-        solver.instance(upper, Instance::default());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "is the body of two lambdas")]
+    fn a_scope_is_the_body_of_one_lambda() {
+        let mut graph = TypeGraph::default();
+        let body = ScopeId(0);
+        graph.declare_scope(body, None);
+        let unit = graph.scalar(Scalar::Unit);
+        graph.lambda(body, [], unit);
+
+        graph.lambda(body, [], unit);
     }
-    solver.flow(lower, upper);
 }

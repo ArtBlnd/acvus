@@ -5,15 +5,12 @@ use std::collections::HashMap;
 
 use acvus_utils::{Astr, LocalFactory, LocalVec};
 
-use super::{
-    Applied, ApplySpec, Candidate, CastingTable, ErrorRecord, OpenConstraint, Step, TypeError,
-};
-use crate::{ClassId, Stage};
+use super::{Applied, Candidate, CastingTable, ErrorRecord, OpenConstraint, Step, TypeError};
+use crate::Stage;
 
 acvus_utils::declare_unordered_local_id!(pub NameSetId);
 acvus_utils::declare_unordered_local_id!(pub BrandId);
 acvus_utils::declare_unordered_local_id!(pub SigId);
-acvus_utils::declare_unordered_local_id!(pub ApplySpecId);
 acvus_utils::declare_unordered_local_id!(pub OpenId);
 acvus_utils::declare_unordered_local_id!(pub AdjustmentId);
 acvus_utils::declare_unordered_local_id!(pub AppliedId);
@@ -48,11 +45,8 @@ pub struct Context {
     name_set_ids: HashMap<Box<[Astr]>, NameSetId>,
     /// Each scope that was declared, with the scope it is directly within.
     scopes: HashMap<ScopeId, ScopeEntry>,
-    /// For each scope that is the body of a lambda, the vertex of the lambda.
-    lambdas: HashMap<ScopeId, ClassId>,
     brands: LocalVec<BrandId, ScopeId>,
     signatures: LocalVec<SigId, Box<[Candidate]>>,
-    apply_specs: LocalVec<ApplySpecId, ApplySpec>,
     /// What each vertex whose instance was made with constraints open holds
     /// open.
     open: LocalVec<OpenId, Box<[OpenConstraint]>>,
@@ -77,12 +71,9 @@ impl Context {
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             name_set_ids: HashMap::new(),
             scopes: HashMap::new(),
-            lambdas: HashMap::new(),
             brands: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             signatures: LocalFactory::new()
-                .build_vec(|| unreachable!("the factory has allocated no id")),
-            apply_specs: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             open: LocalFactory::new().build_vec(|| unreachable!("the factory has allocated no id")),
             adjustments: LocalFactory::new()
@@ -175,30 +166,6 @@ impl Context {
         assert!(declared.is_none(), "{scope:?} is declared twice");
     }
 
-    /// Tells that `scope` is the body of the lambda whose vertex is `lambda`.
-    ///
-    /// Which scope is whose body is the program's to say: a lambda generalizes
-    /// what is of its body, and a function type that is the body of no scope
-    /// generalizes nothing.
-    ///
-    /// # Panics
-    /// `scope` is not declared, or is the body of a lambda already.
-    pub fn declare_lambda(&mut self, scope: ScopeId, lambda: ClassId) {
-        self.scope_entry(scope);
-        let declared = self.lambdas.insert(scope, lambda);
-        assert!(declared.is_none(), "{scope:?} is the body of two lambdas");
-    }
-
-    /// The vertex of the lambda whose body `scope` is, if it is one.
-    pub fn lambda_of(&self, scope: ScopeId) -> Option<ClassId> {
-        self.lambdas.get(&scope).copied()
-    }
-
-    /// The scope `scope` is directly within, if it is not the outermost.
-    pub fn scope_outside(&self, scope: ScopeId) -> Option<ScopeId> {
-        self.scope_entry(scope).parent
-    }
-
     /// Whether `scope` was declared.
     pub fn is_scope(&self, scope: ScopeId) -> bool {
         self.scopes.contains_key(&scope)
@@ -256,7 +223,7 @@ impl Context {
         self.brands[brand]
     }
 
-    // -- Signatures and apply specs ------------------------------------------
+    // -- Signatures ----------------------------------------------------------
 
     /// Stores a candidate signature set (single declaration, overload set, or
     /// generalized lambda) and returns its `Copy` [`SigId`].
@@ -270,17 +237,6 @@ impl Context {
     /// The candidates belonging to `id`.
     pub fn candidates(&self, id: SigId) -> &[Candidate] {
         &self.signatures[id]
-    }
-
-    /// Stores an application's arguments and return target, returning its
-    /// `Copy` [`ApplySpecId`].
-    pub fn add_apply_spec(&mut self, spec: ApplySpec) -> ApplySpecId {
-        self.apply_specs.push(spec)
-    }
-
-    /// The application specification for `id`.
-    pub fn apply_spec(&self, id: ApplySpecId) -> &ApplySpec {
-        &self.apply_specs[id]
     }
 
     /// Stores what a vertex holds open, for its signature to name.
@@ -431,20 +387,5 @@ mod tests {
         context.declare_scope(ScopeId(0), None);
 
         context.declare_scope(ScopeId(1), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "is the body of two lambdas")]
-    fn a_scope_is_the_body_of_one_lambda() {
-        let mut solver = crate::Solver::<crate::type_model::Acvus>::default();
-        let scope = ScopeId(0);
-        let [first, second] =
-            [(); 2].map(|()| solver.domain(crate::type_model::Domain::hole(scope)));
-        let mut context = Context::default();
-        context.declare_scope(scope, None);
-        context.declare_lambda(scope, first);
-        assert_eq!(context.lambda_of(scope), Some(first));
-
-        context.declare_lambda(scope, second);
     }
 }

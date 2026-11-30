@@ -7,10 +7,10 @@
 use std::mem::size_of;
 
 use acvus_typeck::type_model::{
-    Acvus, AdaptPolicy, ApplySpec, Candidate, CandidateId, CastDecl, CastingTable, Coercion,
-    Context, Domain, Exact, Indexed, Instance, IntRange, MismatchReason, Mutability, Quotient,
-    Resolved, Scalar, ScopeId, SelectionFailure, Signature, Step, Template, TypeDomain, TypeError,
-    TypeGraph, TypeHead, WhereOrigin, WhereRequirement,
+    Acvus, AdaptPolicy, Candidate, CandidateId, CastDecl, CastingTable, Coercion, Context, Domain,
+    Exact, Indexed, Instance, IntRange, MismatchReason, Mutability, Quotient, Resolved, Scalar,
+    ScopeId, SelectionFailure, Signature, Step, Template, TypeDomain, TypeError, TypeGraph,
+    TypeHead, WhereOrigin, WhereRequirement,
 };
 use acvus_typeck::{ClassId, Node, Solver};
 use acvus_utils::{Interner, QualifiedRef};
@@ -74,39 +74,28 @@ fn adapt(
     dst: ClassId,
     policy: AdaptPolicy,
 ) -> ClassId {
-    let node = solver.domain(Domain::Adapt {
-        src,
-        dst,
-        policy,
-        scope,
-    });
-    solver.instance(node, Instance::default());
+    let node = solver.domain(Domain::Decision);
+    solver.instance(node, Instance::adapt(scope, src, dst, policy));
     solver.flow(src, node);
     node
 }
 
 fn detach(solver: &mut Solver<Acvus>, scope: ScopeId, src: ClassId) -> ClassId {
     let node = solver.domain(Domain::Detach(scope));
-    solver.instance(node, Instance::default());
+    solver.instance(node, Instance::detach());
     solver.flow(src, node);
     node
 }
 
 fn apply(
-    ctx: &mut Context,
     solver: &mut Solver<Acvus>,
     scope: ScopeId,
     sig_node: ClassId,
     args: &[(ClassId, AdaptPolicy)],
 ) -> (ClassId, ClassId) {
     let ret = hole(solver, scope);
-    let spec_id = ctx.add_apply_spec(ApplySpec {
-        args: args.into(),
-        ret,
-        scope,
-    });
-    let node = solver.domain(Domain::Apply(spec_id));
-    solver.instance(node, Instance::default());
+    let node = solver.domain(Domain::Decision);
+    solver.instance(node, Instance::apply(scope, args.iter().copied(), ret));
     solver.flow(sig_node, node);
     (node, ret)
 }
@@ -331,7 +320,6 @@ fn nested_references_peel_incrementally_one_layer_at_a_time_until_target_head() 
 
     let layer0 = hole(&mut solver, root);
     let (applied_node, ret) = apply(
-        &mut ctx,
         &mut solver,
         root,
         take_vec,
@@ -441,27 +429,14 @@ fn autoref_and_coercion_select_mut_or_shared_reference_for_receiver_adjustment()
     let zero = scalar(&mut solver, Scalar::U8);
 
     let (push_node, _) = apply(
-        &mut ctx,
         &mut solver,
         root,
         push,
         &[(v, AdaptPolicy::ADJUST), (zero, AdaptPolicy::CAST)],
     );
-    let (len_owned_node, len_ret) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        len,
-        &[(v, AdaptPolicy::ADJUST)],
-    );
+    let (len_owned_node, len_ret) = apply(&mut solver, root, len, &[(v, AdaptPolicy::ADJUST)]);
     let mut_ref_v = ref_of(&mut solver, Mutability::Mut, v);
-    let (len_mut_node, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        len,
-        &[(mut_ref_v, AdaptPolicy::ADJUST)],
-    );
+    let (len_mut_node, _) = apply(&mut solver, root, len, &[(mut_ref_v, AdaptPolicy::ADJUST)]);
 
     solver.solve(&mut ctx);
 
@@ -600,13 +575,7 @@ fn declared_casting_bridges_vec_to_slice_with_deref_coercion_and_chaining() {
         &[u8_ty],
     );
     let mut_vec = ref_of(&mut solver, Mutability::Mut, vec_u8);
-    let (node_a, ret_a) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        first,
-        &[(mut_vec, AdaptPolicy::CAST)],
-    );
+    let (node_a, ret_a) = apply(&mut solver, root, first, &[(mut_vec, AdaptPolicy::CAST)]);
 
     let i32_ty = scalar(&mut solver, Scalar::I32);
     let buf_i32 = ty(
@@ -617,13 +586,7 @@ fn declared_casting_bridges_vec_to_slice_with_deref_coercion_and_chaining() {
     let r1 = ref_of(&mut solver, Mutability::Shared, buf_i32);
     let r2 = ref_of(&mut solver, Mutability::Shared, r1);
     let r3 = ref_of(&mut solver, Mutability::Shared, r2);
-    let (node_b, ret_b) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        first,
-        &[(r3, AdaptPolicy::ADJUST)],
-    );
+    let (node_b, ret_b) = apply(&mut solver, root, first, &[(r3, AdaptPolicy::ADJUST)]);
 
     solver.solve(&mut ctx);
 
@@ -750,24 +713,12 @@ fn as_underscore_detaches_literal_so_it_falls_back_to_i32_instead_of_taking_u8_u
 
     // Direct: `let x_direct = 0; f(x_direct);` -> `x_direct == u8`, succeeds.
     let x_direct = int_lit(&mut solver, root, 0);
-    let (direct_call, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        f,
-        &[(x_direct, AdaptPolicy::CAST)],
-    );
+    let (direct_call, _) = apply(&mut solver, root, f, &[(x_direct, AdaptPolicy::CAST)]);
 
     // Detached: `let x_detached = 0; f(x_detached as _);` -> `x_detached == i32`, call fails.
     let x_detached = int_lit(&mut solver, root, 0);
     let detached = detach(&mut solver, root, x_detached);
-    let (detached_call, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        f,
-        &[(detached, AdaptPolicy::CAST)],
-    );
+    let (detached_call, _) = apply(&mut solver, root, f, &[(detached, AdaptPolicy::CAST)]);
 
     solver.solve(&mut ctx);
 
@@ -865,21 +816,9 @@ fn as_underscore_enables_casting_after_upstream_variable_settles() {
     let a = hole(&mut solver, root);
     let ref_a1 = ref_of(&mut solver, Mutability::Shared, a);
     let ref_a2 = ref_of(&mut solver, Mutability::Shared, a);
-    let (_h_call, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        h,
-        &[(ref_a1, AdaptPolicy::EXACT)],
-    );
+    let (_h_call, _) = apply(&mut solver, root, h, &[(ref_a1, AdaptPolicy::EXACT)]);
     let detached_ref_a = detach(&mut solver, root, ref_a2);
-    let (g_call, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        g,
-        &[(detached_ref_a, AdaptPolicy::CAST)],
-    );
+    let (g_call, _) = apply(&mut solver, root, g, &[(detached_ref_a, AdaptPolicy::CAST)]);
 
     solver.solve(&mut ctx);
 
@@ -977,13 +916,7 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
         &[u8_ty],
     );
     let ref_vec = ref_of(&mut solver, Mutability::Shared, vec_u8);
-    let (inspect_call, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        inspect,
-        &[(ref_vec, AdaptPolicy::CAST)],
-    );
+    let (inspect_call, _) = apply(&mut solver, root, inspect, &[(ref_vec, AdaptPolicy::CAST)]);
 
     let add = declared(
         &mut ctx,
@@ -1017,7 +950,6 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
     let lit1 = int_lit(&mut solver, root, 1);
     let lit2 = int_lit(&mut solver, root, 2);
     let (add_lits_call, add_lits_ret) = apply(
-        &mut ctx,
         &mut solver,
         root,
         add,
@@ -1027,7 +959,6 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
     let lit3 = int_lit(&mut solver, root, 1);
     let two_u8 = scalar(&mut solver, Scalar::U8);
     let (add_u8_call, add_u8_ret) = apply(
-        &mut ctx,
         &mut solver,
         root,
         add,
@@ -1108,22 +1039,19 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
     let x = param(&mut solver, body);
     let y = param(&mut solver, body);
     let (first, z) = apply(
-        &mut ctx,
         &mut solver,
         body,
         plus,
         &[(x, AdaptPolicy::CAST), (y, AdaptPolicy::CAST)],
     );
     let (second, out) = apply(
-        &mut ctx,
         &mut solver,
         body,
         plus,
         &[(z, AdaptPolicy::CAST), (y, AdaptPolicy::CAST)],
     );
     let lambda = ty(&mut solver, TypeHead::Exact(Exact::Fn(2)), &[x, y, out]);
-    ctx.declare_lambda(body, lambda);
-    solver.instance(lambda, Instance::default());
+    solver.instance(lambda, Instance::lambda(body));
     solver.flow(plus, lambda);
     // What the body calls is below the lambda: its signature takes what
     // those hold open.
@@ -1135,7 +1063,6 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
         scalar(&mut solver, Scalar::U8),
     ];
     let (use_u8, ret_u8) = apply(
-        &mut ctx,
         &mut solver,
         root,
         lambda,
@@ -1147,7 +1074,6 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
         scalar(&mut solver, Scalar::I32),
     ];
     let (use_i32, ret_i32) = apply(
-        &mut ctx,
         &mut solver,
         root,
         lambda,
@@ -1159,7 +1085,6 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
         scalar(&mut solver, Scalar::Str),
     ];
     let (use_str, ret_str) = apply(
-        &mut ctx,
         &mut solver,
         root,
         lambda,
@@ -1225,20 +1150,13 @@ fn lambda_with_captured_variable_shares_capture_across_uses() {
     let write = adapt(&mut solver, body, some_x, last, AdaptPolicy::COERCE);
     let unit = scalar(&mut solver, Scalar::Unit);
     let rem = ty(&mut solver, TypeHead::Exact(Exact::Fn(1)), &[x, unit]);
-    ctx.declare_lambda(body, rem);
     // What the body writes is below the lambda: its signature takes what
     // that holds open.
-    solver.instance(rem, Instance::default());
+    solver.instance(rem, Instance::lambda(body));
     solver.flow(write, rem);
 
     let one_u8 = scalar(&mut solver, Scalar::U8);
-    let (use1, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        rem,
-        &[(one_u8, AdaptPolicy::CAST)],
-    );
+    let (use1, _) = apply(&mut solver, root, rem, &[(one_u8, AdaptPolicy::CAST)]);
     solver.solve(&mut ctx);
 
     assert!(matches!(
@@ -1251,13 +1169,7 @@ fn lambda_with_captured_variable_shares_capture_across_uses() {
     );
 
     let a_str = scalar(&mut solver, Scalar::Str);
-    let (use2, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        rem,
-        &[(a_str, AdaptPolicy::CAST)],
-    );
+    let (use2, _) = apply(&mut solver, root, rem, &[(a_str, AdaptPolicy::CAST)]);
     solver.solve(&mut ctx);
 
     match quotient_error(&mut solver, &ctx, use2) {
@@ -1399,13 +1311,7 @@ fn array_reference_coerces_to_slice_reference_and_propagates_element_type() {
     let elem = int_lit(&mut solver, root, 0);
     let arr = ty(&mut solver, TypeHead::Exact(Exact::Array(4)), &[elem]);
     let mut_arr = ref_of(&mut solver, Mutability::Mut, arr);
-    let (call_node, _) = apply(
-        &mut ctx,
-        &mut solver,
-        root,
-        fill,
-        &[(mut_arr, AdaptPolicy::COERCE)],
-    );
+    let (call_node, _) = apply(&mut solver, root, fill, &[(mut_arr, AdaptPolicy::COERCE)]);
 
     solver.solve(&mut ctx);
 
@@ -1578,13 +1484,7 @@ fn thousand_overloaded_casted_applications_solve_linearly() {
         );
         let r1 = ref_of(&mut solver, Mutability::Shared, vec_u8);
         let r2 = ref_of(&mut solver, Mutability::Shared, r1);
-        let (_, ret) = apply(
-            &mut ctx,
-            &mut solver,
-            root,
-            overloaded,
-            &[(r2, AdaptPolicy::ADJUST)],
-        );
+        let (_, ret) = apply(&mut solver, root, overloaded, &[(r2, AdaptPolicy::ADJUST)]);
         rets.push(ret);
     }
 
@@ -1991,15 +1891,13 @@ fn a_literal_in_the_body_of_a_lambda_is_each_use_s_own() {
         let x = param(&mut solver, body);
         let one = int_lit(&mut solver, body, 1);
         let (in_body, sum) = apply(
-            &mut ctx,
             &mut solver,
             body,
             add,
             &[(x, AdaptPolicy::CAST), (one, AdaptPolicy::CAST)],
         );
         let inc = ty(&mut solver, TypeHead::Exact(Exact::Fn(1)), &[x, sum]);
-        ctx.declare_lambda(body, inc);
-        solver.instance(inc, Instance::default());
+        solver.instance(inc, Instance::lambda(body));
         solver.flow(in_body, inc);
 
         let of_u8 = scalar(&mut solver, Scalar::U8);
@@ -2009,20 +1907,9 @@ fn a_literal_in_the_body_of_a_lambda_is_each_use_s_own() {
         } else {
             (of_i32, of_u8)
         };
-        let (use_first, ret_first) = apply(
-            &mut ctx,
-            &mut solver,
-            root,
-            inc,
-            &[(first, AdaptPolicy::CAST)],
-        );
-        let (use_second, ret_second) = apply(
-            &mut ctx,
-            &mut solver,
-            root,
-            inc,
-            &[(second, AdaptPolicy::CAST)],
-        );
+        let (use_first, ret_first) = apply(&mut solver, root, inc, &[(first, AdaptPolicy::CAST)]);
+        let (use_second, ret_second) =
+            apply(&mut solver, root, inc, &[(second, AdaptPolicy::CAST)]);
 
         solver.solve(&mut ctx);
 
@@ -2158,4 +2045,99 @@ fn a_value_put_below_a_plain_vertex_is_one_type_with_it() {
             ..
         }
     ));
+}
+
+/// Whether `id` is a `u8`.
+fn is_u8(g: &mut TypeGraph, id: ClassId) -> bool {
+    matches!(
+        g.resolve(id),
+        Resolved::Type {
+            head: TypeHead::Exact(Exact::Scalar(Scalar::U8)),
+            ..
+        }
+    )
+}
+
+/// `let a; a = 0u8;`, and later that `0u8` is made one class with another
+/// `u8` that enters a place of its own. The vertex of `a = 0u8` is asked
+/// again, as the rule it was written as: it is the adjustment it was, and is
+/// not made one with its source.
+#[test]
+fn a_vertex_that_has_its_decision_is_asked_again_as_the_rule_it_was_written_as() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let a = g.hole(root);
+    let zero = g.scalar(Scalar::U8);
+    let done = g.adapt(root, zero, a, AdaptPolicy::COERCE);
+    g.solve();
+    assert!(matches!(
+        g.resolve(done),
+        Resolved::Adjustment { steps: [], .. }
+    ));
+
+    let other = g.scalar(Scalar::U8);
+    let b = g.hole(root);
+    g.adapt(root, other, b, AdaptPolicy::COERCE);
+    g.solve();
+    g.same(zero, other);
+    g.solve();
+
+    assert!(matches!(
+        g.resolve(done),
+        Resolved::Adjustment { steps: [], .. }
+    ));
+    assert_ne!(g.find(done), g.find(zero));
+    assert!(is_u8(&mut g, a));
+    assert!(is_u8(&mut g, b));
+}
+
+/// `let s: str = 0u8;` fails. That `0u8` is later made one class with
+/// another `u8`: the failure is the vertex's and the place's, and the `u8`s
+/// are `u8` still.
+#[test]
+fn a_vertex_that_failed_is_asked_again_as_the_rule_it_was_written_as() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let zero = g.scalar(Scalar::U8);
+    let s = g.scalar(Scalar::Str);
+    let failed = g.adapt(root, zero, s, AdaptPolicy::COERCE);
+    g.solve();
+    assert!(matches!(g.resolve(failed), Resolved::Error(_)));
+
+    let other = g.scalar(Scalar::U8);
+    let b = g.hole(root);
+    g.adapt(root, other, b, AdaptPolicy::COERCE);
+    g.solve();
+    g.same(zero, other);
+    g.solve();
+
+    assert!(matches!(g.resolve(failed), Resolved::Error(_)));
+    assert!(is_u8(&mut g, zero));
+    assert!(is_u8(&mut g, other));
+    assert!(is_u8(&mut g, b));
+}
+
+/// `let a; let b; a = b; b = a; a = 0u8;`: each assignment is its own
+/// adjustment, and both variables are `u8`.
+#[test]
+fn variables_assigned_to_one_another_are_one_type_and_each_assignment_is_its_adjustment() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let [a, b] = [(); 2].map(|()| g.hole(root));
+    let zero = g.scalar(Scalar::U8);
+    let assignments = [
+        g.adapt(root, b, a, AdaptPolicy::COERCE),
+        g.adapt(root, a, b, AdaptPolicy::COERCE),
+        g.adapt(root, zero, a, AdaptPolicy::COERCE),
+    ];
+    g.solve();
+
+    assert!(is_u8(&mut g, a));
+    assert!(is_u8(&mut g, b));
+    for assignment in assignments {
+        assert!(matches!(
+            g.resolve(assignment),
+            Resolved::Adjustment { steps: [], .. }
+        ));
+    }
 }

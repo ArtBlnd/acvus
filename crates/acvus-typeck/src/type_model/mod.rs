@@ -30,12 +30,9 @@ use std::collections::{HashMap, HashSet};
 pub use adapt::{AdaptCursor, AdaptPolicy, Coercion, Grade, MatchOutcome, Step, TypeBinding};
 pub use casting::{CastDecl, CastId, CastingTable, CastingTableBuilder};
 pub use context::{
-    AdjustmentId, AppliedId, ApplySpecId, BrandId, Context, ErrorId, NameSetId, OpenId, ScopeId,
-    SigId,
+    AdjustmentId, AppliedId, BrandId, Context, ErrorId, NameSetId, OpenId, ScopeId, SigId,
 };
-pub use domain::{
-    ApplySpec, Domain, EffectiveDomain, EffectiveKind, IntRange, TypeDomain, TypeSlot,
-};
+pub use domain::{Domain, EffectiveDomain, EffectiveKind, IntRange, TypeDomain, TypeSlot};
 pub use exact::{Exact, Scalar};
 pub use head::{JoinError, TypeHead};
 pub use indexed::{Indexed, Mutability};
@@ -151,7 +148,7 @@ where
                 effective = effective.map(|e| e.place(*scope, context));
                 has_task_domain = true;
             }
-            Node::Domain(Domain::Declared(_) | Domain::Adapt { .. } | Domain::Apply(_)) => {
+            Node::Domain(Domain::Declared(_) | Domain::Decision) => {
                 has_task_domain = true;
             }
         }
@@ -368,20 +365,28 @@ where
 
 /// The signature of the class that is asked about.
 ///
-/// A declared vertex is its candidates. A function type is generalized: it
-/// takes what the vertices below it hold open, which its instances were
-/// handed. Any other class is itself, or, where an instance of it is made
-/// with a constraint still open, what that holds open: for the lambda above.
+/// A declared vertex is its candidates. A function type is generalized: where
+/// it is a lambda, which its instance says, over what is of the body, with
+/// what the vertices below it hold open. Any other class is itself, or, where
+/// an instance of it is made with a constraint still open, what that holds
+/// open: for the lambda above.
 fn generalize_class<'g, I, R>(instances: I, read: &mut R, context: &mut Context) -> Signature
 where
     I: Iterator<Item = &'g Instance>,
     R: Read<'g, Acvus>,
 {
     let class = read.class();
-    let (mut open, mut lifted) = (Vec::new(), Vec::new());
+    let (mut open, mut lifted, mut body) = (Vec::new(), Vec::new(), None);
     for instance in instances {
         open.extend(instance.open_constraints());
-        lifted.extend(instance.lifted.iter().copied());
+        if let InstanceKind::Lambda {
+            body: of,
+            lifted: held,
+        } = &instance.kind
+        {
+            body = Some(*of);
+            lifted.extend(held.iter().copied());
+        }
     }
     let declared = read.nodes(class).find_map(|held| match held.node {
         Node::Domain(Domain::Declared(sig_id)) => Some(*sig_id),
@@ -395,54 +400,12 @@ where
             let fn_parts: Vec<ClassId> = fn_parts.to_vec();
             let held = lifted.iter().flat_map(|id| context.open(*id));
             let held: Vec<OpenConstraint> = held.cloned().collect();
-            let candidate = generalize_lambda(class, &fn_parts, held, read, context);
+            let candidate = generalize_lambda(class, &fn_parts, body, held, read, context);
             Signature::Candidates(context.add_candidates([candidate]))
         }
         _ if open.is_empty() => Signature::Value(class),
         _ => Signature::Open(context.add_open(open)),
     }
-}
-
-/// The scope that is the body of the lambda `fn_class`, a name, if it is the
-/// lambda of one.
-///
-/// It is found from the classes the lambda's type reaches that have no
-/// quotient: one that is of the body is written in the body, or in a scope
-/// within it. So it costs those classes, their vertices, and the scopes each
-/// is within. A lambda whose type reaches nothing of its body has nothing of
-/// it to generalize, and is not found.
-fn body_scope_of<'g, R>(
-    fn_class: ClassId,
-    fn_parts: &[ClassId],
-    read: &mut R,
-    context: &Context,
-) -> Option<ScopeId>
-where
-    R: Read<'g, Acvus>,
-{
-    for class in reach(read, fn_parts) {
-        let written_in: Vec<ScopeId> = read
-            .nodes(class)
-            .filter_map(|held| match held.node {
-                Node::Domain(Domain::Type(slot)) => Some(slot.scope),
-                Node::Domain(Domain::Detach(scope)) => Some(*scope),
-                _ => None,
-            })
-            .collect();
-        for written in written_in {
-            let mut scope = Some(written);
-            while let Some(at) = scope {
-                if context
-                    .lambda_of(at)
-                    .is_some_and(|lambda| read.find(lambda) == fn_class)
-                {
-                    return Some(at);
-                }
-                scope = context.scope_outside(at);
-            }
-        }
-    }
-    None
 }
 
 /// Whether the class of `id` is `body`'s own: it has no quotient, and is of
@@ -461,7 +424,8 @@ where
     scope.is_some_and(|scope| context.scope_contains(body, scope))
 }
 
-/// Makes a [`Candidate`] of the function type `fn_class`.
+/// Makes a [`Candidate`] of the function type `fn_class`, a lambda whose body
+/// is `body` where it is one.
 ///
 /// A lambda generalizes what is its body's own ([`is_own`]) among what its
 /// type reaches and what the constraints it takes on are about: those of
@@ -472,6 +436,7 @@ where
 fn generalize_lambda<'g, R>(
     fn_class: ClassId,
     fn_parts: &[ClassId],
+    body: Option<ScopeId>,
     held: Vec<OpenConstraint>,
     read: &mut R,
     context: &Context,
@@ -479,7 +444,6 @@ fn generalize_lambda<'g, R>(
 where
     R: Read<'g, Acvus>,
 {
-    let body = body_scope_of(fn_class, fn_parts, read, context);
     let mut generalized: Vec<ClassId> = Vec::new();
     let mut gen_index: HashMap<ClassId, usize> = HashMap::new();
 
@@ -678,32 +642,13 @@ where
             where_clauses: Vec::new(),
         };
     }
-    let lifted = signatures
-        .iter()
-        .filter_map(|(_, signature)| match signature {
-            Signature::Open(open) => Some(*open),
-            Signature::Value(_) | Signature::Candidates(_) => None,
-        });
-    let lifted: Vec<OpenId> = lifted.collect();
     let signatures = signatures.into_iter();
-    let role = read.nodes(me).find_map(|held| match held.node {
-        Node::Domain(d @ (Domain::Adapt { .. } | Domain::Detach(_) | Domain::Apply(_))) => Some(*d),
-        _ => None,
-    });
-
-    match role {
-        Some(Domain::Adapt {
-            src,
-            dst,
-            policy,
+    match instance.kind {
+        InstanceKind::Adapt {
+            ref mut task,
             scope,
-        }) => {
-            if !matches!(instance.kind, InstanceKind::Adapt(_)) {
-                instance.kind = InstanceKind::Adapt(AdaptTask::new(src, dst, policy));
-            }
-            let InstanceKind::Adapt(ref mut task) = instance.kind else {
-                unreachable!("initialized above");
-            };
+        } => {
+            let dst = task.dst;
             let origin = WhereOrigin::Adapt { vertex: me };
             let mut holes = Holes::new(holes, &mut instance.taken, scope);
             let mut where_clauses = Vec::new();
@@ -735,41 +680,49 @@ where
                 }
             }
         }
-        Some(Domain::Detach(_)) => instantiate_detach(instance, me, signatures, read, stage),
-        Some(Domain::Apply(spec_id)) => {
+        InstanceKind::Detach => instantiate_detach(instance, me, signatures, read, stage),
+        InstanceKind::Apply { .. } => {
             let sig_ids: Box<[SigId]> = signatures
                 .filter_map(|(_, sig)| match sig {
                     Signature::Candidates(id) => Some(*id),
                     Signature::Value(_) | Signature::Open(_) => None,
                 })
                 .collect();
-            instantiate_apply(instance, me, spec_id, sig_ids, holes, read, stage, context)
+            instantiate_apply(instance, me, sig_ids, holes, read, stage, context)
         }
-        _ => {
-            let mut where_clauses = Vec::new();
-            let is_fn = matches!(
-                read.quotient(me),
-                Some((Quotient::Type(TypeHead::Exact(Exact::Fn(_))), _))
-            );
-            if is_fn {
-                // A lambda takes what the vertices of its body hold open.
-                instance.lifted = lifted;
-            } else {
-                for (_, sig) in signatures {
-                    if let Signature::Value(lower) = sig {
-                        where_clauses.push((
-                            Same {
-                                first: me,
-                                rest: vec![*lower],
-                            },
-                            WhereClause::same(WhereOrigin::Adapt { vertex: me }),
-                        ));
-                    }
-                }
-            }
+        InstanceKind::Place => {
+            let lowers = signatures.filter_map(|(_, signature)| match signature {
+                Signature::Value(lower) => Some(*lower),
+                Signature::Candidates(_) | Signature::Open(_) => None,
+            });
+            let origin = WhereOrigin::Adapt { vertex: me };
+            let same = |lower| {
+                let same = Same {
+                    first: me,
+                    rest: vec![lower],
+                };
+                (same, WhereClause::same(origin))
+            };
+            let where_clauses = lowers.map(same).collect();
             Instantiated::Ready {
                 so_far: instance,
                 where_clauses,
+            }
+        }
+        InstanceKind::Lambda {
+            lifted: ref mut held,
+            ..
+        } => {
+            // A lambda takes what the vertices of its body hold open.
+            *held = signatures
+                .filter_map(|(_, signature)| match signature {
+                    Signature::Open(open) => Some(*open),
+                    Signature::Value(_) | Signature::Candidates(_) => None,
+                })
+                .collect();
+            Instantiated::Ready {
+                so_far: instance,
+                where_clauses: Vec::new(),
             }
         }
     }
@@ -840,7 +793,7 @@ where
 /// upstream `Signature::Value(src)` directly onto `me` without unifying `src`
 /// and `me` (blocking upper-bound back-propagation into `src`).
 fn instantiate_detach<'g, S, R>(
-    mut instance: Instance,
+    instance: Instance,
     me: ClassId,
     signatures: S,
     read: &mut R,
@@ -850,8 +803,6 @@ where
     S: Iterator<Item = (ClassId, &'g Signature)>,
     R: Read<'g, Acvus>,
 {
-    instance.kind = InstanceKind::Detach;
-
     let Some(src) = signatures
         .filter_map(|(_, sig)| match sig {
             Signature::Value(class) => Some(*class),
@@ -908,7 +859,6 @@ where
 fn instantiate_apply<'g, R>(
     mut instance: Instance,
     me: ClassId,
-    spec_id: ApplySpecId,
     sig_ids: Box<[SigId]>,
     holes: &[ClassId],
     read: &mut R,
@@ -918,32 +868,22 @@ fn instantiate_apply<'g, R>(
 where
     R: Read<'g, Acvus>,
 {
-    if !matches!(instance.kind, InstanceKind::Apply { .. }) {
-        let spec = context.apply_spec(spec_id);
-        let main = ApplyTask::new(None, sig_ids.clone(), spec.args.clone(), spec.ret);
-        instance.kind = InstanceKind::Apply {
-            main,
-            requirements: Vec::new(),
-            discharged_keys: Vec::new(),
-        };
-    }
-
     let InstanceKind::Apply {
         ref mut main,
         ref mut requirements,
         ref mut discharged_keys,
+        scope,
     } = instance.kind
     else {
-        unreachable!("initialized above");
+        unreachable!("what is instantiated as an application is written as one");
     };
 
-    // Keep candidate signature set updated if additional `flow` edges merged in.
+    // Until a candidate is taken, the candidates are those below now.
     if main.chosen.is_none() && main.sigs != sig_ids {
         main.sigs = sig_ids;
     }
 
     let mut where_clauses: Vec<(Same, WhereClause)> = Vec::new();
-    let scope = context.apply_spec(spec_id).scope;
     let mut holes = Holes::new(holes, &mut instance.taken, scope);
     let mut spawned: Vec<ActiveReq> = Vec::new();
 

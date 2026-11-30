@@ -1,11 +1,13 @@
-//! Per-instance solving state for `Adapt`, `Detach`, and `Apply` (shared
-//! uniformly between main applications and instantiated `where` requirements).
+//! What a vertex is of what is below it: the rule the program wrote it as,
+//! and how far that has been brought. The tasks are shared between a vertex
+//! and the `where` requirements an application takes on.
 
 use acvus_utils::QualifiedRef;
 
 use super::casting::CastStepMatch;
 use super::{
-    AdaptCursor, AdaptPolicy, AppliedId, CandidateId, OpenId, SigId, Step, TypeBinding, TypeDomain,
+    AdaptCursor, AdaptPolicy, AppliedId, CandidateId, OpenId, ScopeId, SigId, Step, TypeBinding,
+    TypeDomain,
 };
 use crate::{ClassId, Read};
 
@@ -195,43 +197,98 @@ impl ActiveReq {
     }
 }
 
-/// State carried across `instantiate` calls for one graph class: the tasks
-/// of the class, and nothing that is derived from them.
-#[derive(Debug, Clone, Default)]
+/// What a vertex is of what is below it. Whoever builds the graph makes it,
+/// as the rule the vertex is written as: there is none that is of no rule.
+/// It is carried across `instantiate` calls with how far the rule has been
+/// brought, and with nothing that is derived from that.
+#[derive(Debug, Clone)]
 pub struct Instance {
     pub(crate) kind: InstanceKind,
     /// The domain of each id the tasks have taken for themselves, handed over
     /// or not, in the order they are asked for.
     pub(crate) taken: Vec<TypeDomain>,
-    /// What the vertices below hold open, as their signatures name it: a
-    /// lambda takes it from what is written in its body.
-    pub(crate) lifted: Vec<OpenId>,
 }
 
-#[derive(Debug, Clone, Default)]
+/// The rule a vertex is written as.
+#[derive(Debug, Clone)]
 pub(crate) enum InstanceKind {
-    #[default]
-    Uninit,
-    Adapt(AdaptTask),
+    /// A value enters a place. `scope` is the scope it is written in: an id
+    /// it asks for is of that scope.
+    Adapt { task: AdaptTask, scope: ScopeId },
+    /// `as _`: what is below is copied.
     Detach,
+    /// What is below is applied to arguments. `scope` is as of `Adapt`.
     Apply {
         main: ApplyTask,
         requirements: Vec<ActiveReq>,
         discharged_keys: Vec<(Option<QualifiedRef>, Vec<ClassId>)>,
+        scope: ScopeId,
     },
+    /// Values are put below: each is one type with the vertex.
+    Place,
+    /// A lambda whose body is the scope `body`. `lifted` is what the
+    /// vertices below hold open, as their signatures name it.
+    Lambda { body: ScopeId, lifted: Vec<OpenId> },
 }
 
 impl Instance {
+    fn of(kind: InstanceKind) -> Self {
+        Self {
+            kind,
+            taken: Vec::new(),
+        }
+    }
+
+    /// `src` enters `dst` by `policy`, written in `scope`.
+    pub fn adapt(scope: ScopeId, src: ClassId, dst: ClassId, policy: AdaptPolicy) -> Self {
+        let task = AdaptTask::new(src, dst, policy);
+        Self::of(InstanceKind::Adapt { task, scope })
+    }
+
+    /// `as _` of what is put below the vertex.
+    pub fn detach() -> Self {
+        Self::of(InstanceKind::Detach)
+    }
+
+    /// What is put below the vertex is applied to `args` and returns `ret`,
+    /// written in `scope`.
+    pub fn apply<A>(scope: ScopeId, args: A, ret: ClassId) -> Self
+    where
+        A: IntoIterator<Item = (ClassId, AdaptPolicy)>,
+    {
+        let main = ApplyTask::new(None, Box::new([]), args.into_iter().collect(), ret);
+        Self::of(InstanceKind::Apply {
+            main,
+            requirements: Vec::new(),
+            discharged_keys: Vec::new(),
+            scope,
+        })
+    }
+
+    /// The values put below the vertex are one type with it.
+    pub fn place() -> Self {
+        Self::of(InstanceKind::Place)
+    }
+
+    /// A lambda whose body is `body`: it generalizes what is of `body`.
+    pub fn lambda(body: ScopeId) -> Self {
+        let lifted = Vec::new();
+        Self::of(InstanceKind::Lambda { body, lifted })
+    }
+
     /// The tasks of this instance: the one its vertex is, and the
     /// requirements it has taken on.
     fn tasks(&self) -> (Option<&AdaptTask>, Option<&ApplyTask>, &[ActiveReq]) {
         match &self.kind {
-            InstanceKind::Uninit | InstanceKind::Detach => (None, None, &[]),
-            InstanceKind::Adapt(task) => (Some(task), None, &[]),
+            InstanceKind::Detach | InstanceKind::Place | InstanceKind::Lambda { .. } => {
+                (None, None, &[])
+            }
+            InstanceKind::Adapt { task, scope: _ } => (Some(task), None, &[]),
             InstanceKind::Apply {
                 main,
                 requirements,
                 discharged_keys: _,
+                scope: _,
             } => (None, Some(main), requirements),
         }
     }
