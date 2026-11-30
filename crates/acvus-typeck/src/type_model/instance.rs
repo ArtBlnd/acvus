@@ -4,7 +4,9 @@
 use acvus_utils::QualifiedRef;
 
 use super::casting::CastStepMatch;
-use super::{AdaptCursor, AdaptPolicy, AppliedId, CandidateId, SigId, Step, TypeBinding};
+use super::{
+    AdaptCursor, AdaptPolicy, AppliedId, CandidateId, SigId, Step, TypeBinding, TypeDomain,
+};
 use crate::ClassId;
 
 /// A constraint a task holds open: one it has not decided. A lambda's
@@ -187,6 +189,9 @@ impl ActiveReq {
 #[derive(Debug, Clone, Default)]
 pub struct Instance {
     pub(crate) kind: InstanceKind,
+    /// The domain of each id the tasks have taken for themselves, handed over
+    /// or not, in the order they are asked for.
+    pub(crate) taken: Vec<TypeDomain>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -198,7 +203,6 @@ pub(crate) enum InstanceKind {
     Apply {
         main: ApplyTask,
         requirements: Vec<ActiveReq>,
-        next_hole: usize,
         discharged_keys: Vec<(Option<QualifiedRef>, Vec<ClassId>)>,
     },
 }
@@ -213,7 +217,6 @@ impl Instance {
             InstanceKind::Apply {
                 main,
                 requirements,
-                next_hole: _,
                 discharged_keys: _,
             } => (None, Some(main), requirements),
         }

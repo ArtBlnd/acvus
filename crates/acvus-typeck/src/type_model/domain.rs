@@ -157,6 +157,19 @@ pub enum EffectiveKind {
     Brand,
 }
 
+impl EffectiveKind {
+    /// The domain a class made anew is made with, to take the heads a class
+    /// of this kind takes.
+    pub fn domain(self) -> TypeDomain {
+        match self {
+            EffectiveKind::Any => TypeDomain::Any,
+            EffectiveKind::Integer(range) => TypeDomain::Integer(range),
+            EffectiveKind::Float => TypeDomain::Float,
+            EffectiveKind::Brand => TypeDomain::Brand,
+        }
+    }
+}
+
 impl Default for EffectiveDomain {
     fn default() -> Self {
         Self {

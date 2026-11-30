@@ -586,6 +586,16 @@ where
         }
     }
 
+    // A use has a class of its own for each class that is generalized, made
+    // with what that class may be.
+    let type_params: Box<[TypeDomain]> = generalized
+        .iter()
+        .map(|class| {
+            let effective = inspect_class_domains(read, *class, context).effective;
+            effective.map_or(TypeDomain::Any, |effective| effective.kind.domain())
+        })
+        .collect();
+
     let (ret_class, param_classes) = fn_parts
         .split_last()
         .expect("Exact::Fn always has at least a return part");
@@ -629,7 +639,7 @@ where
     Candidate {
         id: CandidateId(u32::try_from(fn_class.index()).expect("class id fits in u32")),
         name: None,
-        type_params: generalized.len(),
+        type_params,
         params,
         ret,
         where_clauses,
@@ -729,11 +739,7 @@ where
                 unreachable!("initialized above");
             };
             let origin = WhereOrigin::Adapt { vertex: me };
-            // The one task of the vertex takes its ids after those handed
-            // over: it takes them once, and is handed them before it is asked
-            // again.
-            let mut taken = holes.len();
-            let mut holes = Holes::new(holes, &mut taken, scope);
+            let mut holes = Holes::new(holes, &mut instance.taken, scope);
             let mut where_clauses = Vec::new();
             let step = step_adapt_task(
                 task,
@@ -878,7 +884,6 @@ where
         instance.kind = InstanceKind::Apply {
             main,
             requirements: Vec::new(),
-            next_hole: 0,
             discharged_keys: Vec::new(),
         };
     }
@@ -886,7 +891,6 @@ where
     let InstanceKind::Apply {
         ref mut main,
         ref mut requirements,
-        ref mut next_hole,
         ref mut discharged_keys,
     } = instance.kind
     else {
@@ -899,7 +903,8 @@ where
     }
 
     let mut where_clauses: Vec<(Same, WhereClause)> = Vec::new();
-    let mut holes = Holes::new(holes, next_hole, context.apply_spec(spec_id).scope);
+    let scope = context.apply_spec(spec_id).scope;
+    let mut holes = Holes::new(holes, &mut instance.taken, scope);
     let mut spawned: Vec<ActiveReq> = Vec::new();
 
     // Step 1: Main application task.
@@ -1222,7 +1227,7 @@ where
             SelectOutcome::Error(err) => return TaskStep::Failed(err),
             SelectOutcome::Chosen(choice) => {
                 let cand = &context.candidates(choice.sig)[choice.index_in_sig];
-                let type_param_holes = holes.take(cand.type_params);
+                let type_param_holes = holes.take_each(cand.type_params.iter().copied());
 
                 let mut aux_len = cand.ret.count_inner_head_nodes();
                 for (_, cast_steps, bindings) in &choice.arg_matches {
@@ -1343,16 +1348,16 @@ where
 struct Holes<'a> {
     /// The ids handed over so far, in the order they were asked for.
     handed: &'a [ClassId],
-    /// How many ids the tasks of the instance have taken for themselves,
-    /// handed over or not.
-    taken: &'a mut usize,
+    /// The domain of each id the tasks of the instance have taken for
+    /// themselves, handed over or not, in the order they are asked for.
+    taken: &'a mut Vec<TypeDomain>,
     /// What is asked for with this answer.
     asked: Vec<Domain>,
     scope: ScopeId,
 }
 
 impl<'a> Holes<'a> {
-    fn new(handed: &'a [ClassId], taken: &'a mut usize, scope: ScopeId) -> Self {
+    fn new(handed: &'a [ClassId], taken: &'a mut Vec<TypeDomain>, scope: ScopeId) -> Self {
         Self {
             handed,
             taken,
@@ -1361,11 +1366,23 @@ impl<'a> Holes<'a> {
         }
     }
 
-    /// Takes the next `len` ids for one task.
+    /// Takes the next `len` ids for one task, each to be any type.
     fn take(&mut self, len: usize) -> HoleSlice {
-        let start = *self.taken;
-        *self.taken += len;
-        HoleSlice { start, len }
+        self.take_each(std::iter::repeat_n(TypeDomain::Any, len))
+    }
+
+    /// Takes the next ids for one task, one for each of `domains`, each to
+    /// be made with its domain.
+    fn take_each<I>(&mut self, domains: I) -> HoleSlice
+    where
+        I: IntoIterator<Item = TypeDomain>,
+    {
+        let start = self.taken.len();
+        self.taken.extend(domains);
+        HoleSlice {
+            start,
+            len: self.taken.len() - start,
+        }
     }
 
     /// Whether every id before `end` has been handed over. Those that have
@@ -1374,10 +1391,16 @@ impl<'a> Holes<'a> {
         if self.handed.len() >= end {
             return true;
         }
+        debug_assert!(
+            end <= self.taken.len(),
+            "an id is taken before it is asked for"
+        );
         let already = self.handed.len() + self.asked.len();
         if end > already {
-            let hole = Domain::hole(self.scope);
-            self.asked.extend(std::iter::repeat_n(hole, end - already));
+            let scope = self.scope;
+            let wanted = self.taken[already..end].iter();
+            self.asked
+                .extend(wanted.map(|domain| Domain::of(*domain, scope)));
         }
         false
     }

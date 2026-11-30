@@ -9,8 +9,8 @@ use std::mem::size_of;
 use acvus_typeck::type_model::{
     Acvus, AdaptPolicy, ApplySpec, Candidate, CandidateId, CastDecl, CastingTable, Coercion,
     Context, Domain, Exact, Indexed, IntRange, MismatchReason, Mutability, Quotient, Resolved,
-    Scalar, ScopeId, SelectionFailure, Signature, Step, Template, TypeError, TypeGraph, TypeHead,
-    WhereOrigin, WhereRequirement,
+    Scalar, ScopeId, SelectionFailure, Signature, Step, Template, TypeDomain, TypeError, TypeGraph,
+    TypeHead, WhereOrigin, WhereRequirement,
 };
 use acvus_typeck::{ClassId, Node, Solver};
 use acvus_utils::{Interner, QualifiedRef};
@@ -313,7 +313,7 @@ fn nested_references_peel_incrementally_one_layer_at_a_time_until_target_head() 
         vec![Candidate {
             id: CandidateId(1),
             name: Some(QualifiedRef::root(interner.intern("take_vec"))),
-            type_params: 1,
+            type_params: vec![TypeDomain::Any; 1].into(),
             params: Box::new([Template::head(
                 TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
                 [Template::head(
@@ -394,7 +394,7 @@ fn autoref_and_coercion_select_mut_or_shared_reference_for_receiver_adjustment()
         vec![Candidate {
             id: CandidateId(10),
             name: Some(QualifiedRef::root(interner.intern("push"))),
-            type_params: 1,
+            type_params: vec![TypeDomain::Any; 1].into(),
             params: Box::new([
                 Template::head(
                     TypeHead::Indexed(Indexed::Ref(Mutability::Mut)),
@@ -416,7 +416,7 @@ fn autoref_and_coercion_select_mut_or_shared_reference_for_receiver_adjustment()
         vec![Candidate {
             id: CandidateId(11),
             name: Some(QualifiedRef::root(interner.intern("len"))),
-            type_params: 1,
+            type_params: vec![TypeDomain::Any; 1].into(),
             params: Box::new([Template::head(
                 TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
                 [Template::head(
@@ -577,7 +577,7 @@ fn declared_casting_bridges_vec_to_slice_with_deref_coercion_and_chaining() {
         vec![Candidate {
             id: CandidateId(20),
             name: Some(QualifiedRef::root(interner.intern("first"))),
-            type_params: 1,
+            type_params: vec![TypeDomain::Any; 1].into(),
             params: Box::new([Template::head(
                 TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
                 [Template::head(
@@ -738,7 +738,7 @@ fn as_underscore_detaches_literal_so_it_falls_back_to_i32_instead_of_taking_u8_u
         vec![Candidate {
             id: CandidateId(30),
             name: Some(QualifiedRef::root(interner.intern("f"))),
-            type_params: 0,
+            type_params: vec![TypeDomain::Any; 0].into(),
             params: Box::new([Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::U8)))]),
             ret: Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::Unit))),
             where_clauses: Box::new([]),
@@ -828,7 +828,7 @@ fn as_underscore_enables_casting_after_upstream_variable_settles() {
         vec![Candidate {
             id: CandidateId(70),
             name: Some(QualifiedRef::root(interner.intern("h"))),
-            type_params: 0,
+            type_params: vec![TypeDomain::Any; 0].into(),
             params: Box::new([Template::head(
                 TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
                 [Template::head(
@@ -846,7 +846,7 @@ fn as_underscore_enables_casting_after_upstream_variable_settles() {
         vec![Candidate {
             id: CandidateId(71),
             name: Some(QualifiedRef::root(interner.intern("g"))),
-            type_params: 0,
+            type_params: vec![TypeDomain::Any; 0].into(),
             params: Box::new([Template::head(
                 TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
                 [Template::head(
@@ -939,7 +939,7 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
             Candidate {
                 id: CandidateId(40),
                 name: Some(QualifiedRef::root(interner.intern("inspect_slice"))),
-                type_params: 1,
+                type_params: vec![TypeDomain::Any; 1].into(),
                 params: Box::new([Template::head(
                     TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
                     [Template::head(
@@ -953,7 +953,7 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
             Candidate {
                 id: CandidateId(41),
                 name: Some(QualifiedRef::root(interner.intern("inspect_vec"))),
-                type_params: 1,
+                type_params: vec![TypeDomain::Any; 1].into(),
                 params: Box::new([Template::head(
                     TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
                     [Template::head(
@@ -989,7 +989,7 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
             Candidate {
                 id: CandidateId(50),
                 name: Some(QualifiedRef::root(interner.intern("add_u8"))),
-                type_params: 0,
+                type_params: vec![TypeDomain::Any; 0].into(),
                 params: Box::new([
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::U8))),
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::U8))),
@@ -1000,7 +1000,7 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
             Candidate {
                 id: CandidateId(51),
                 name: Some(QualifiedRef::root(interner.intern("add_i32"))),
-                type_params: 0,
+                type_params: vec![TypeDomain::Any; 0].into(),
                 params: Box::new([
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::I32))),
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::I32))),
@@ -1079,7 +1079,7 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
             Candidate {
                 id: CandidateId(60),
                 name: Some(QualifiedRef::root(interner.intern("add_u8"))),
-                type_params: 0,
+                type_params: vec![TypeDomain::Any; 0].into(),
                 params: Box::new([
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::U8))),
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::U8))),
@@ -1090,7 +1090,7 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
             Candidate {
                 id: CandidateId(61),
                 name: Some(QualifiedRef::root(interner.intern("add_i32"))),
-                type_params: 0,
+                type_params: vec![TypeDomain::Any; 0].into(),
                 params: Box::new([
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::I32))),
                     Template::leaf(TypeHead::Exact(Exact::Scalar(Scalar::I32))),
@@ -1371,7 +1371,7 @@ fn array_reference_coerces_to_slice_reference_and_propagates_element_type() {
         vec![Candidate {
             id: CandidateId(80),
             name: Some(QualifiedRef::root(interner.intern("fill"))),
-            type_params: 0,
+            type_params: vec![TypeDomain::Any; 0].into(),
             params: Box::new([Template::head(
                 TypeHead::Indexed(Indexed::Ref(Mutability::Mut)),
                 [Template::head(
@@ -1534,7 +1534,7 @@ fn thousand_overloaded_casted_applications_solve_linearly() {
         candidates.push(Candidate {
             id: CandidateId(100 + idx as u32),
             name: None,
-            type_params: 0,
+            type_params: vec![TypeDomain::Any; 0].into(),
             params: Box::new([Template::leaf(TypeHead::Exact(Exact::Scalar(s)))]),
             ret: Template::leaf(TypeHead::Exact(Exact::Scalar(s))),
             where_clauses: Box::new([]),
@@ -1543,7 +1543,7 @@ fn thousand_overloaded_casted_applications_solve_linearly() {
     candidates.push(Candidate {
         id: CandidateId(200),
         name: None,
-        type_params: 1,
+        type_params: vec![TypeDomain::Any; 1].into(),
         params: Box::new([Template::head(
             TypeHead::Indexed(Indexed::Ref(Mutability::Shared)),
             [Template::head(
@@ -2072,4 +2072,51 @@ fn what_a_lambda_writes_outside_its_body_is_one_class_for_every_use() {
     assert!(is_conflict.contains(&true), "{is_conflict:?}");
     assert!(!matches!(g.resolve(last), Resolved::Undecided));
     assert!(matches!(g.resolve(x), Resolved::Undecided));
+}
+
+/// `fn eq<T>(T, T) -> bool`, `let f = |x| eq(x, 1); f(2u8); f("a");`.
+///
+/// `x` is one class with the literal, and the lambda generalizes it. What
+/// each use has of its own in its place is an integer literal still: so a
+/// `u8` is taken, and a `str` is refused where it is given.
+#[test]
+fn what_a_use_has_of_its_own_keeps_the_domain_of_what_the_lambda_generalized() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let eq = g.declared([Candidate::new(
+        CandidateId(700),
+        1,
+        [Template::param(0), Template::param(0)],
+        Template::scalar(Scalar::Bool),
+    )]);
+
+    let body = graph_scope(&mut g, 1, Some(root));
+    let x = g.parameter(body);
+    let one = g.integer_literal(body, 1);
+    let (_, same) = g.apply(
+        body,
+        eq,
+        [(x, AdaptPolicy::EXACT), (one, AdaptPolicy::EXACT)],
+    );
+    let f = g.lambda(body, [x], same);
+
+    let two = g.scalar(Scalar::U8);
+    let a = g.scalar(Scalar::Str);
+    let (of_u8, _) = g.apply(root, f, [(two, AdaptPolicy::EXACT)]);
+    g.apply(root, f, [(a, AdaptPolicy::EXACT)]);
+
+    g.solve();
+
+    assert!(matches!(g.resolve(of_u8), Resolved::Applied { .. }));
+    assert!(matches!(
+        g.resolve(two),
+        Resolved::Type {
+            head: TypeHead::Exact(Exact::Scalar(Scalar::U8)),
+            ..
+        }
+    ));
+    assert!(matches!(
+        g.resolve(a),
+        Resolved::Error(record) if matches!(record.kind, TypeError::DomainViolation { .. })
+    ));
 }

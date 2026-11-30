@@ -3,7 +3,7 @@
 
 use acvus_utils::QualifiedRef;
 
-use super::{AdaptPolicy, Exact, Indexed, Mutability, Scalar, SigId, TypeHead};
+use super::{AdaptPolicy, Exact, Indexed, Mutability, Scalar, SigId, TypeDomain, TypeHead};
 use crate::ClassId;
 
 /// An opaque identifier assigned by the caller to a candidate signature,
@@ -193,14 +193,18 @@ impl WhereRequirement {
 pub struct Candidate {
     pub id: CandidateId,
     pub name: Option<QualifiedRef>,
-    pub type_params: usize,
+    /// The type parameters, each with the heads it may take. A use has a
+    /// class of its own for each, made with that domain: a parameter that
+    /// stands for an integer literal is one in every use.
+    pub type_params: Box<[TypeDomain]>,
     pub params: Box<[Template]>,
     pub ret: Template,
     pub where_clauses: Box<[WhereRequirement]>,
 }
 
 impl Candidate {
-    /// Creates a candidate signature with no name and no `where` clauses.
+    /// Creates a candidate signature of `type_params` type parameters that
+    /// may each take any head, with no name and no `where` clauses.
     pub fn new<I>(id: CandidateId, type_params: usize, params: I, ret: Template) -> Self
     where
         I: IntoIterator<Item = Template>,
@@ -208,7 +212,7 @@ impl Candidate {
         Self {
             id,
             name: None,
-            type_params,
+            type_params: vec![TypeDomain::Any; type_params].into(),
             params: params.into_iter().collect(),
             ret,
             where_clauses: Box::new([]),
