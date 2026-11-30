@@ -1197,48 +1197,24 @@ fn generalize_is_given_the_instances_of_its_class_as_they_were_handed_back() {
     );
 }
 
-/// What is below a class that is made of two is what was below either. So an
-/// instance that is settled is asked again, as it was handed back, when its
-/// class is made one with a class that has classes below it: it is given
-/// those, too.
+/// Making two classes one is for `decide`: it asks nothing of an instance
+/// that is settled, whatever is below either. Each signature below the one
+/// class was given to an instance of it already.
 #[test]
-fn a_settled_instance_is_asked_again_when_its_class_is_made_one_with_one_that_has_classes_below() {
+fn a_settled_instance_is_not_asked_again_when_its_class_is_made_one_with_another() {
     let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
     let [one, two] = [1, 2].map(|value| solver.value(value, Vec::new()));
     let [first, second] = [10, 20].map(|instance| solver.domain_with((), instance));
     solver.flow(one, first);
     solver.flow(two, second);
     solver.solve(&mut gave);
-    let asked_apart = [(first.id(), 10), (second.id(), 20)];
-    assert_eq!(as_set(&gave.asked_as), as_set(&asked_apart));
+    let asked_apart: std::collections::HashSet<(ClassId, u32)> =
+        gave.asked_as.iter().copied().collect();
+    let each_once = [(first.id(), 10), (second.id(), 20)];
+    assert_eq!(asked_apart, each_once.into_iter().collect());
 
     solver.same(first.id(), second.id());
     solver.solve(&mut gave);
 
-    // Each was given one signature, and is given two.
-    let class = solver.find(first.id());
-    let asked_as_one = [(class, 11), (class, 21)];
-    assert_eq!(as_set(&gave.asked_as[2..]), as_set(&asked_as_one));
-}
-
-/// A class that is made one with a class that has nothing below it has below
-/// it what it had: its instance, which is settled, is not asked again.
-#[test]
-fn a_settled_instance_is_not_asked_again_when_its_class_is_made_one_with_one_that_has_nothing_below()
- {
-    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
-    let one = solver.value(1, Vec::new());
-    let upper = solver.domain_with((), 10);
-    solver.flow(one, upper);
-    solver.solve(&mut gave);
-
-    let other = solver.domain(());
-    solver.same(upper.id(), other);
-    solver.solve(&mut gave);
-
-    assert_eq!(gave.asked_as, [(upper.id(), 10)]);
-}
-
-fn as_set(asked: &[(ClassId, u32)]) -> std::collections::HashSet<(ClassId, u32)> {
-    asked.iter().copied().collect()
+    assert_eq!(gave.asked_as.len(), 2);
 }

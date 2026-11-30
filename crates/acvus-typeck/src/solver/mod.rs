@@ -25,7 +25,7 @@
 //! | | graph, nodes | members | requests | unsigned below | agenda |
 //! |---|---|---|---|---|---|
 //! | `add`: an id is added | the id | a class of that id | a class with none, or with the instance the id was made with | a class with none | a class; the instance, to be asked |
-//! | `union`: two classes are made one | one class, with the bounds of both | the ids of both | what both had; the settled instances of either are being made again where the other had classes below | the counts above the two, and of the one class | what was kept of either |
+//! | `union`: two classes are made one | one class, with the bounds of both | the ids of both | what both had | the counts above the two, and of the one class | what was kept of either |
 //! | `flow`: a class is put below another | the bound | | the settled instances of the upper are being made again | one more below the upper | |
 //! | `take`, `take_alone`: a quotient is taken | the id that is the quotient | that id alone | | | |
 //! | `sign`: a signature is made | | | the request is made, and its class has the signature; the settled instances of each class above are being made again | the counts above, if it is the first | |
@@ -64,7 +64,7 @@ mod unsigned_below;
 
 use agenda::Agenda;
 use members::Members;
-use requests::{HadBelow, Kind, RequestId, Requests};
+use requests::{Kind, RequestId, Requests};
 use unsigned_below::UnsignedBelow;
 
 use crate::graph::{ClassId, Graph, Merged};
@@ -137,10 +137,11 @@ impl Upper {
 ///   each class below has its signature, which is at once where nothing is
 ///   below; what it says holds of a set of classes makes them one class,
 ///   which is decided with it. An instance that is ready is settled, and is
-///   asked again, as it was handed back, when what is below its class is
-///   not what it was given: a class is put below, a class below has a
-///   signature it had not, or the class is made one with a class that has
-///   classes below it.
+///   asked again, as it was handed back, when a class is put below its
+///   class or a class below has a signature it had not. Making its class
+///   one with another asks nothing of it: each signature below the one
+///   class was given to an instance of it, and what the instances said is
+///   in the quotients, which `decide` is given.
 /// - **Generalizing.** A class that is below a class has its signature made
 ///   by [`TypeModel::generalize`], once, after its instances have answered.
 ///
@@ -196,7 +197,7 @@ impl Upper {
 /// one, and each where clause. A signature is made once for each request
 /// for one, which only [`Solver::flow`] begins; an instance is begun only
 /// with its id, and one that is settled is asked again only when a class is
-/// put below, a signature is made, or two classes are made one. So solving
+/// put below or a signature is made. So solving
 /// ends where each instance, over all the times it is asked, asks for
 /// finitely many ids and says finitely many where clauses: see
 /// [`TypeModel`].
@@ -361,9 +362,7 @@ where
     /// the readers of both, each of which is one for an answer that read
     /// the class. Where one of the two has a signature that classes above
     /// the other have not been given, it costs those classes too: each is
-    /// to instantiate it, as when a signature is made. And where one of the
-    /// two had classes below it, it costs the settled instances of the
-    /// other: what is below their class is not what they were given.
+    /// to instantiate it, as when a signature is made.
     fn union(&mut self, a: ClassId, b: ClassId) -> bool {
         let Self {
             graph,
@@ -374,18 +373,13 @@ where
             agenda,
         } = self;
         let merged = graph.union(a, b, |graph, merged| {
-            let had_below = HadBelow {
-                into: !graph.below(merged.into).is_empty(),
-                from: !graph.below(merged.from).is_empty(),
-            };
-            let is_signed = |class| requests.has_signature(class);
-            (unsigned_below.merge(graph, merged, is_signed), had_below)
+            unsigned_below.merge(graph, merged, |class| requests.has_signature(class))
         });
-        let Some((merged, (signed_for, had_below))) = merged else {
+        let Some((merged, signed_for)) = merged else {
             return false;
         };
         members.merge(merged);
-        let reopened = requests.merge(merged, had_below);
+        requests.merge(merged);
         let readers = agenda.merge(merged);
 
         let Merged { into, .. } = merged;
@@ -395,7 +389,7 @@ where
         }
         // A request of the two that waits for its class to change is among
         // them: its own class is one it read.
-        for request in readers.into_iter().chain(reopened) {
+        for request in readers {
             self.wake(request);
         }
         for upper in signed_for {
@@ -557,8 +551,8 @@ where
     /// The instances of the class that are settled had said all there was
     /// of what was below: they are being made again, each as it was. One
     /// is settled from when it answers, before what it answered is applied:
-    /// so what comes below the class by its own answer has it asked again,
-    /// too.
+    /// so a signature that comes below the class by its own answer has it
+    /// asked again, too.
     ///
     /// And where every class below has its signature now, whatever the
     /// class is asked for comes up: its instances, to be given what is

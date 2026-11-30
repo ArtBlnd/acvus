@@ -27,13 +27,6 @@ pub(super) enum Kind {
     Signature,
 }
 
-/// Which of two classes that are made one had a class below it.
-#[derive(Clone, Copy)]
-pub(super) struct HadBelow {
-    pub(super) into: bool,
-    pub(super) from: bool,
-}
-
 /// Something that is being made, as it is handed to the type system and
 /// handed back.
 pub(super) enum Making<I, S> {
@@ -354,22 +347,12 @@ impl<I, S> Requests<I, S> {
         }
     }
 
-    /// `from` is merged into `into`: the one class has what both had. The
-    /// instances of either that are settled are being made again where the
-    /// other had classes below it, as `had_below` says: those are below
-    /// their class now. Returns them.
+    /// `from` is merged into `into`: the one class has what both had. An
+    /// instance that is settled stays so: each signature below the one class
+    /// was below one of the two, and an instance of that one was given it.
     ///
-    /// It costs the less that the two had, of each of the four, and the
-    /// instances that are being made again.
-    pub(super) fn merge(&mut self, merged: Merged, had_below: HadBelow) -> Vec<RequestId> {
-        let Merged { into, from } = merged;
-        let mut reopened = Vec::new();
-        if had_below.from {
-            reopened.extend(self.reopen(into));
-        }
-        if had_below.into {
-            reopened.extend(self.reopen(from));
-        }
+    /// It costs the less that the two had, of each of the four.
+    pub(super) fn merge(&mut self, merged: Merged) {
         let (kept, mut moved) = self.classes.merge(merged);
         // The larger of each two is the one that is added to.
         for kind in [Kind::Instance, Kind::Signature] {
@@ -387,7 +370,6 @@ impl<I, S> Requests<I, S> {
             mem::swap(&mut kept.signatures, &mut moved.signatures);
         }
         kept.signatures.extend(moved.signatures);
-        reopened
     }
 
     /// Whether what each class has is what the states of the requests say:
@@ -561,11 +543,7 @@ mod tests {
             // Of two classes with no bounds, the one named first is kept.
             let (into, from) = if is_first_kept { (a, b) } else { (b, a) };
             let (merged, ()) = graph.union(into, from, |_, _| ()).expect("two classes");
-            let neither = HadBelow {
-                into: false,
-                from: false,
-            };
-            assert!(requests.merge(merged, neither).is_empty());
+            requests.merge(merged);
 
             let instances = HashSet::from([of_a, of_b[0]]);
             assert_eq!(pending(&requests, into, Kind::Instance), instances);
@@ -579,41 +557,28 @@ mod tests {
         }
     }
 
-    /// What is below a class that is made of two is what was below either:
-    /// an instance that is settled is being made again where the other of
-    /// the two had classes below it, and is left as it is where it had not.
+    /// Making two classes one asks nothing of an instance that is settled:
+    /// it stays settled, as it was handed back, with the one class.
     #[test]
-    fn a_settled_instance_is_being_made_again_where_the_other_class_had_classes_below() {
-        let cases = [(true, true), (true, false), (false, true), (false, false)];
-        for (into_had_below, from_had_below) in cases {
-            let (mut graph, mut requests, [into, from]) = classes();
-            let [of_into, of_from] = [into, from].map(|class| {
-                let instance = requests.begin_instance(class, 0);
-                requests.take(instance);
-                requests.instance_settled(instance, class, as_it_is(4));
-                instance
-            });
+    fn an_instance_that_is_settled_stays_so_when_its_class_is_made_one_with_another() {
+        let (mut graph, mut requests, [into, from]) = classes();
+        let settled = [into, from].map(|class| {
+            let instance = requests.begin_instance(class, 0);
+            requests.take(instance);
+            requests.instance_settled(instance, class, as_it_is(4));
+            instance
+        });
 
-            let (merged, ()) = graph.union(into, from, |_, _| ()).expect("two classes");
-            let had_below = HadBelow {
-                into: into_had_below,
-                from: from_had_below,
-            };
-            let reopened: HashSet<RequestId> =
-                requests.merge(merged, had_below).into_iter().collect();
+        let (merged, ()) = graph.union(into, from, |_, _| ()).expect("two classes");
+        requests.merge(merged);
 
-            let expected = [(of_into, from_had_below), (of_from, into_had_below)];
-            let expected = expected.into_iter().filter(|(_, is_reopened)| *is_reopened);
-            let expected: HashSet<RequestId> = expected.map(|(instance, _)| instance).collect();
-            assert_eq!(reopened, expected);
-            assert_eq!(pending(&requests, into, Kind::Instance), expected);
-            for instance in [of_into, of_from] {
-                let so_far = requests.so_far(instance);
-                assert_eq!(so_far, expected.contains(&instance).then_some(&4));
-            }
-            assert_eq!(requests.instances_of(into).count(), 2);
-            assert!(requests.is_coherent(&[into], |id| graph.find(id)));
-        }
+        assert!(!requests.is_instantiating(into));
+        assert_eq!(
+            settled.map(|instance| requests.pending(instance)),
+            [None; 2]
+        );
+        assert_eq!(requests.instances_of(into).collect::<Vec<_>>(), [&4, &4]);
+        assert!(requests.is_coherent(&[into], |id| graph.find(id)));
     }
 
     #[test]

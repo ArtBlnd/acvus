@@ -141,8 +141,9 @@ where
     /// was last asked, has changed, once more in [`Stage::Fixpoint`], and
     /// once more in [`Stage::AtLastFixpoint`], until it is ready. One that
     /// is ready has said all there is of what is below its class now: it is
-    /// asked again, as it was handed back, when a class comes below or a
-    /// class below has a signature it was not given.
+    /// asked again, as it was handed back, when a class is put below its
+    /// class or a class below has a signature the class was not given.
+    /// Its class being made one with another is not such a change.
     fn instantiate<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
