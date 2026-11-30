@@ -116,19 +116,37 @@ pub enum TypeDomain {
     Integer(IntRange),
     /// Unsuffixed floating-point literal (`f32` or `f64`).
     Float,
-    /// Generalizable parameter whose pending constraints are lifted into
-    /// `where` clauses during generalization.
-    Parameter,
-    /// Brand position restricted to brands visible in `scope`.
-    Brand(ScopeId),
+    /// Brand position: restricted to the brands visible in the scope the
+    /// class is of.
+    Brand,
 }
 
-/// The intersected type-domain state of one equivalence class, accumulated
+/// A type class as it is made: which heads it may take, and where it is
+/// written.
+///
+/// The scope is given by whoever builds the graph, for every class. A class
+/// an instance asks for is of the scope of the vertex that asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeSlot {
+    pub domain: TypeDomain,
+    /// The lexical scope the class is written in.
+    pub scope: ScopeId,
+    /// Whether it is a parameter of the lambda whose body `scope` is. The
+    /// constraints on a parameter are left open, and become `where`
+    /// requirements of the lambda.
+    pub is_parameter: bool,
+}
+
+/// What the type slots of one equivalence class come to together, accumulated
 /// without heap allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectiveDomain {
     pub kind: EffectiveKind,
-    pub is_parameter: bool,
+    /// The innermost scope every slot of the class is written in: none while
+    /// no slot has been taken in.
+    scope: Option<ScopeId>,
+    /// The outermost scope a slot of the class is a parameter of.
+    parameter: Option<ScopeId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,28 +154,62 @@ pub enum EffectiveKind {
     Any,
     Integer(IntRange),
     Float,
-    Brand(ScopeId),
+    Brand,
 }
 
 impl Default for EffectiveDomain {
     fn default() -> Self {
         Self {
             kind: EffectiveKind::Any,
-            is_parameter: false,
+            scope: None,
+            parameter: None,
         }
     }
 }
 
 impl EffectiveDomain {
-    /// Incorporates one [`TypeDomain`] into `self`, returning `None` if the
-    /// intersection becomes empty.
-    pub fn intersect_with(mut self, domain: TypeDomain, context: &Context) -> Option<Self> {
+    /// Takes in that a vertex of the class is written in `scope`: the class
+    /// is of the innermost scope all of its vertices are written in.
+    pub fn place(mut self, scope: ScopeId, context: &Context) -> Self {
+        self.scope = Some(match self.scope {
+            None => scope,
+            Some(prev) => context.scope_lca(prev, scope),
+        });
+        self
+    }
+
+    /// The innermost scope every vertex of the class is written in.
+    pub fn scope(self) -> Option<ScopeId> {
+        self.scope
+    }
+
+    /// Whether the class is a parameter: a slot of it is a parameter of the
+    /// very scope the class is of. A parameter that is made one with a class
+    /// written further out is of that scope, and is a parameter no more.
+    pub fn is_parameter(self) -> bool {
+        self.parameter.is_some() && self.parameter == self.scope
+    }
+
+    /// Incorporates one [`TypeSlot`] into `self`, returning `None` if the
+    /// intersection of the domains becomes empty.
+    pub fn intersect_with(self, slot: TypeSlot, context: &Context) -> Option<Self> {
+        let mut this = self.place(slot.scope, context);
+        if slot.is_parameter {
+            // The outermost: of two that are not within one another, neither
+            // is the scope of the class, whichever is kept.
+            let is_outer = this
+                .parameter
+                .is_none_or(|prev| context.scope_contains(slot.scope, prev));
+            if is_outer {
+                this.parameter = Some(slot.scope);
+            }
+        }
+        this.intersect_domain(slot.domain)
+    }
+
+    fn intersect_domain(mut self, domain: TypeDomain) -> Option<Self> {
         match domain {
             TypeDomain::Any => Some(self),
-            TypeDomain::Parameter => {
-                self.is_parameter = true;
-                Some(self)
-            }
             TypeDomain::Integer(range) => {
                 if range.is_empty() {
                     return None;
@@ -171,23 +223,20 @@ impl EffectiveDomain {
                         }
                         EffectiveKind::Integer(both)
                     }
-                    EffectiveKind::Float | EffectiveKind::Brand(_) => return None,
+                    EffectiveKind::Float | EffectiveKind::Brand => return None,
                 };
                 Some(self)
             }
             TypeDomain::Float => {
                 self.kind = match self.kind {
                     EffectiveKind::Any | EffectiveKind::Float => EffectiveKind::Float,
-                    EffectiveKind::Integer(_) | EffectiveKind::Brand(_) => return None,
+                    EffectiveKind::Integer(_) | EffectiveKind::Brand => return None,
                 };
                 Some(self)
             }
-            TypeDomain::Brand(scope) => {
+            TypeDomain::Brand => {
                 self.kind = match self.kind {
-                    EffectiveKind::Any => EffectiveKind::Brand(scope),
-                    EffectiveKind::Brand(prev) => {
-                        EffectiveKind::Brand(context.scope_lca(prev, scope))
-                    }
+                    EffectiveKind::Any | EffectiveKind::Brand => EffectiveKind::Brand,
                     EffectiveKind::Integer(_) | EffectiveKind::Float => return None,
                 };
                 Some(self)
@@ -208,8 +257,8 @@ impl EffectiveDomain {
             EffectiveKind::Float => {
                 matches!(head, TypeHead::Exact(Exact::Scalar(s)) if s.is_float())
             }
-            EffectiveKind::Brand(scope) => match head {
-                TypeHead::Exact(Exact::Brand(brand)) => {
+            EffectiveKind::Brand => match (head, self.scope) {
+                (TypeHead::Exact(Exact::Brand(brand)), Some(scope)) => {
                     context.scope_contains(context.brand_scope(brand), scope)
                 }
                 _ => false,
@@ -219,7 +268,7 @@ impl EffectiveDomain {
 
     /// The fixpoint default head for this domain, if any.
     pub fn default_head(self) -> Option<TypeHead> {
-        if self.is_parameter {
+        if self.is_parameter() {
             return None;
         }
         match self.kind {
@@ -227,14 +276,15 @@ impl EffectiveDomain {
                 .default_scalar()
                 .map(|scalar| TypeHead::Exact(Exact::Scalar(scalar))),
             EffectiveKind::Float => Some(TypeHead::Exact(Exact::Scalar(Scalar::F64))),
-            EffectiveKind::Any | EffectiveKind::Brand(_) => None,
+            EffectiveKind::Any | EffectiveKind::Brand => None,
         }
     }
 
     /// Whether this domain requires settling a numeric default before
     /// generalizing to downstream `Detach` (`as _`) vertices.
     pub fn awaits_numeric_default(self) -> bool {
-        !self.is_parameter && matches!(self.kind, EffectiveKind::Integer(_) | EffectiveKind::Float)
+        !self.is_parameter()
+            && matches!(self.kind, EffectiveKind::Integer(_) | EffectiveKind::Float)
     }
 }
 
@@ -244,6 +294,8 @@ impl EffectiveDomain {
 pub struct ApplySpec {
     pub args: Box<[(ClassId, AdaptPolicy)]>,
     pub ret: ClassId,
+    /// The lexical scope the application is written in.
+    pub scope: ScopeId,
 }
 
 /// What a valueless graph vertex represents.
@@ -252,23 +304,26 @@ pub struct ApplySpec {
 /// no dummy policy-driver vertices exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Domain {
-    /// A type equivalence class with an optional domain constraint.
-    Type(TypeDomain),
+    /// A type class: its domain, and the scope it is written in.
+    Type(TypeSlot),
     /// A declared signature or overload set stored in [`super::Context`].
     /// Generalizes immediately to [`super::Signature::Candidates`].
     Declared(SigId),
     /// A boundary adaptation vertex from `src` to `dst` under `policy`.
     /// Driven by `flow(src, node)` (or `flow(dst, node)` when driven by target).
+    /// `scope` is the lexical scope the boundary is written in.
     Adapt {
         src: ClassId,
         dst: ClassId,
         policy: AdaptPolicy,
+        scope: ScopeId,
     },
     /// A one-way detachment vertex (`as _`). Driven by `flow(src, self)`:
     /// waits until `src` settles (including numeric defaults) and then takes
     /// `src`'s settled type as its own quotient without letting upper bounds
-    /// flow back into `src`.
-    Detach,
+    /// flow back into `src`. It is a type class, of the lexical scope the
+    /// detachment is written in.
+    Detach(ScopeId),
     /// A signature/overload application vertex whose arguments and return
     /// target are stored in [`super::Context`] under [`ApplySpecId`]. Driven by
     /// one or more `flow(sig_node, self)` edges.
@@ -276,29 +331,43 @@ pub enum Domain {
 }
 
 impl Domain {
-    pub const fn hole() -> Self {
-        Self::Type(TypeDomain::Any)
+    /// A type class of `scope` that may take the heads of `domain`.
+    pub const fn of(domain: TypeDomain, scope: ScopeId) -> Self {
+        Self::Type(TypeSlot {
+            domain,
+            scope,
+            is_parameter: false,
+        })
     }
 
-    pub const fn parameter() -> Self {
-        Self::Type(TypeDomain::Parameter)
+    pub const fn hole(scope: ScopeId) -> Self {
+        Self::of(TypeDomain::Any, scope)
     }
 
-    pub const fn integer(range: IntRange) -> Self {
-        Self::Type(TypeDomain::Integer(range))
+    /// A parameter of the lambda whose body `scope` is.
+    pub const fn parameter(scope: ScopeId) -> Self {
+        Self::Type(TypeSlot {
+            domain: TypeDomain::Any,
+            scope,
+            is_parameter: true,
+        })
     }
 
-    pub const fn float() -> Self {
-        Self::Type(TypeDomain::Float)
+    pub const fn integer(range: IntRange, scope: ScopeId) -> Self {
+        Self::of(TypeDomain::Integer(range), scope)
+    }
+
+    pub const fn float(scope: ScopeId) -> Self {
+        Self::of(TypeDomain::Float, scope)
     }
 
     pub const fn brand(scope: ScopeId) -> Self {
-        Self::Type(TypeDomain::Brand(scope))
+        Self::of(TypeDomain::Brand, scope)
     }
 
-    pub const fn as_type_domain(self) -> Option<TypeDomain> {
+    pub const fn as_type_slot(self) -> Option<TypeSlot> {
         match self {
-            Self::Type(domain) => Some(domain),
+            Self::Type(slot) => Some(slot),
             _ => None,
         }
     }

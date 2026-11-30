@@ -5,7 +5,7 @@ use acvus_utils::QualifiedRef;
 
 use super::{
     AdaptPolicy, AdjustmentId, CandidateId, CastId, ErrorId, Grade, Quotient, Step, Template,
-    TypeDomain, TypeHead, WhereClause, WhereOrigin,
+    TypeHead, TypeSlot, WhereClause, WhereOrigin,
 };
 use crate::{ClassId, Stage};
 
@@ -34,7 +34,7 @@ pub struct ClassSnapshot {
     pub class: ClassId,
     pub quotient: Option<Quotient>,
     pub parts: Box<[ClassId]>,
-    pub domains: Box<[TypeDomain]>,
+    pub domains: Box<[TypeSlot]>,
 }
 
 /// One attempted adaptation path (either successful or failed) recorded inside
@@ -63,7 +63,7 @@ pub enum MismatchReason {
     NameSetMismatch { source: TypeHead, target: TypeHead },
     /// Source domain cannot accept the required target head.
     DomainIncompatible {
-        domains: Box<[TypeDomain]>,
+        domains: Box<[TypeSlot]>,
         target: TypeHead,
     },
     /// The same signature type parameter bound to incompatible heads across arguments.
@@ -133,7 +133,7 @@ pub enum TypeError {
     /// upper bound (or mismatched part arity).
     ConstructorConflict {
         types: Box<[TypeEvidence]>,
-        domains: Box<[TypeDomain]>,
+        domains: Box<[TypeSlot]>,
         where_clause: Option<WhereClause>,
     },
 
@@ -141,7 +141,7 @@ pub enum TypeError {
     /// type lies outside the intersected domain (e.g., integer literal unified
     /// with `str`, or existential brand escaping its lexical scope).
     DomainViolation {
-        domains: Box<[TypeDomain]>,
+        domains: Box<[TypeSlot]>,
         found: Option<TypeEvidence>,
         where_clause: Option<WhereClause>,
     },
@@ -149,7 +149,7 @@ pub enum TypeError {
     /// `decide` (at fixpoint): a class with no value has a domain without a
     /// valid default type (e.g., an out-of-`i32`-range literal or unresolved brand).
     Undecided {
-        domains: Box<[TypeDomain]>,
+        domains: Box<[TypeSlot]>,
         where_clause: Option<WhereClause>,
     },
 

@@ -29,7 +29,9 @@ pub use casting::{CastDecl, CastId, CastingTable, CastingTableBuilder};
 pub use context::{
     AdjustmentId, AppliedId, ApplySpecId, BrandId, Context, ErrorId, NameSetId, ScopeId, SigId,
 };
-pub use domain::{ApplySpec, Domain, EffectiveDomain, EffectiveKind, IntRange, TypeDomain};
+pub use domain::{
+    ApplySpec, Domain, EffectiveDomain, EffectiveKind, IntRange, TypeDomain, TypeSlot,
+};
 pub use exact::{Exact, Scalar};
 pub use head::{JoinError, TypeHead};
 pub use indexed::{Indexed, Mutability};
@@ -127,7 +129,7 @@ where
     let mut type_entries: Vec<(TypeHead, &[ClassId], Option<WhereOrigin>)> = Vec::new();
     let mut decisions: Vec<(Quotient, &[ClassId])> = Vec::new();
     let mut effective = Some(EffectiveDomain::default());
-    let mut raw_domains: Vec<TypeDomain> = Vec::new();
+    let mut raw_domains: Vec<TypeSlot> = Vec::new();
     let mut has_task_domain = false;
 
     for Held { node, parts } in nodes {
@@ -137,13 +139,19 @@ where
             Node::Value(q @ (Quotient::Adjustment(_) | Quotient::Applied(_))) => {
                 decisions.push((*q, parts));
             }
-            Node::Domain(Domain::Type(td)) => {
-                effective = effective.and_then(|e| e.intersect_with(*td, context));
-                if *td != TypeDomain::Any {
-                    raw_domains.push(*td);
+            Node::Domain(Domain::Type(slot)) => {
+                effective = effective.and_then(|e| e.intersect_with(*slot, context));
+                if slot.domain != TypeDomain::Any || slot.is_parameter {
+                    raw_domains.push(*slot);
                 }
             }
-            Node::Domain(_) => has_task_domain = true,
+            Node::Domain(Domain::Detach(scope)) => {
+                effective = effective.map(|e| e.place(*scope, context));
+                has_task_domain = true;
+            }
+            Node::Domain(Domain::Declared(_) | Domain::Adapt { .. } | Domain::Apply(_)) => {
+                has_task_domain = true;
+            }
         }
     }
 
@@ -329,10 +337,10 @@ where
                 parts: Vec::new(),
             });
         }
-        if !effective.is_parameter
+        if !effective.is_parameter()
             && matches!(
                 effective.kind,
-                EffectiveKind::Integer(_) | EffectiveKind::Brand(_)
+                EffectiveKind::Integer(_) | EffectiveKind::Brand
             )
         {
             let err = context.record_error(
@@ -374,8 +382,8 @@ where
             Node::Domain(Domain::Declared(sig_id)) => {
                 return SolverStep::Ready(Signature::Candidates(*sig_id));
             }
-            Node::Domain(Domain::Type(td)) => {
-                effective = effective.and_then(|e| e.intersect_with(*td, context));
+            Node::Domain(Domain::Type(slot)) => {
+                effective = effective.and_then(|e| e.intersect_with(*slot, context));
             }
             _ => {}
         }
@@ -387,7 +395,7 @@ where
             if stage == Stage::Infer {
                 return SolverStep::Pending(Signature::Empty);
             }
-            let candidate = generalize_lambda(class, &fn_parts, read);
+            let candidate = generalize_lambda(class, &fn_parts, read, context);
             let sig_id = context.add_candidates([candidate]);
             SolverStep::Ready(Signature::Candidates(sig_id))
         }
@@ -456,7 +464,12 @@ impl LiftedKey {
 /// Lifts a lambda `Exact::Fn` into a [`Candidate`] by collecting reachable
 /// `Parameter`s and following [`Read::waiting`] via BFS to make every
 /// constraint the body holds open a [`WhereRequirement`].
-fn generalize_lambda<'g, R>(fn_class: ClassId, fn_parts: &[ClassId], read: &mut R) -> Candidate
+fn generalize_lambda<'g, R>(
+    fn_class: ClassId,
+    fn_parts: &[ClassId],
+    read: &mut R,
+    context: &Context,
+) -> Candidate
 where
     R: Read<'g, Acvus>,
 {
@@ -465,7 +478,7 @@ where
     let mut queue: VecDeque<ClassId> = VecDeque::new();
 
     for class in reach(read, fn_parts) {
-        if is_parameter(read, class) && !gen_index.contains_key(&class) {
+        if is_parameter(read, class, context) && !gen_index.contains_key(&class) {
             let idx = generalized.len();
             generalized.push(class);
             gen_index.insert(class, idx);
@@ -626,12 +639,17 @@ where
 {
     let me = read.class();
     let role = read.nodes(me).find_map(|held| match held.node {
-        Node::Domain(d @ (Domain::Adapt { .. } | Domain::Detach | Domain::Apply(_))) => Some(*d),
+        Node::Domain(d @ (Domain::Adapt { .. } | Domain::Detach(_) | Domain::Apply(_))) => Some(*d),
         _ => None,
     });
 
     match role {
-        Some(Domain::Adapt { src, dst, policy }) => {
+        Some(Domain::Adapt {
+            src,
+            dst,
+            policy,
+            scope,
+        }) => {
             if !matches!(instance.kind, InstanceKind::Adapt(_)) {
                 instance.kind = InstanceKind::Adapt(AdaptTask::new(src, dst, policy));
             }
@@ -639,26 +657,29 @@ where
                 unreachable!("initialized above");
             };
             let origin = WhereOrigin::Adapt { vertex: me };
-            let mut next_hole = holes.len();
+            // The one task of the vertex takes its ids after those handed
+            // over: it takes them once, and is handed them before it is asked
+            // again.
+            let mut taken = holes.len();
+            let mut holes = Holes::new(holes, &mut taken, scope);
             let mut where_clauses = Vec::new();
-            let mut holes_to_request = Vec::new();
-            match step_adapt_task(
+            let step = step_adapt_task(
                 task,
                 Some(me),
                 origin,
                 None,
-                holes,
-                &mut next_hole,
-                &mut holes_to_request,
+                &mut holes,
                 &mut where_clauses,
                 read,
                 stage,
                 context,
-            ) {
+            );
+            let asked = holes.into_asked();
+            match step {
                 TaskStep::Done => Instantiated::Ready { where_clauses },
                 TaskStep::Waiting => Instantiated::Pending {
                     so_far: instance,
-                    holes: holes_to_request,
+                    holes: asked,
                     where_clauses,
                 },
                 TaskStep::Failed(err) => {
@@ -668,7 +689,7 @@ where
                 }
             }
         }
-        Some(Domain::Detach) => instantiate_detach(instance, me, signatures, read, stage),
+        Some(Domain::Detach(_)) => instantiate_detach(instance, me, signatures, read, stage),
         Some(Domain::Apply(spec_id)) => {
             let sig_ids: Box<[SigId]> = signatures
                 .filter_map(|(_, sig)| match sig {
@@ -806,7 +827,7 @@ where
     }
 
     let mut where_clauses: Vec<(Same, WhereClause)> = Vec::new();
-    let mut holes_to_request: Vec<Domain> = Vec::new();
+    let mut holes = Holes::new(holes, next_hole, context.apply_spec(spec_id).scope);
     let mut spawned: Vec<ActiveReq> = Vec::new();
 
     // Step 1: Main application task.
@@ -820,9 +841,7 @@ where
         true,
         main_origin,
         None,
-        holes,
-        next_hole,
-        &mut holes_to_request,
+        &mut holes,
         &mut where_clauses,
         &mut spawned,
         read,
@@ -830,9 +849,10 @@ where
         context,
     ) {
         TaskStep::Waiting => {
+            let asked = holes.into_asked();
             return Instantiated::Pending {
                 so_far: instance,
-                holes: holes_to_request,
+                holes: asked,
                 where_clauses,
             };
         }
@@ -885,9 +905,7 @@ where
                     false,
                     req_origin,
                     Some(req_origin),
-                    holes,
-                    next_hole,
-                    &mut holes_to_request,
+                    &mut holes,
                     &mut where_clauses,
                     &mut spawned,
                     read,
@@ -934,9 +952,7 @@ where
                     None,
                     req_origin,
                     Some(req_origin),
-                    holes,
-                    next_hole,
-                    &mut holes_to_request,
+                    &mut holes,
                     &mut where_clauses,
                     read,
                     stage,
@@ -972,10 +988,11 @@ where
         return Instantiated::Ready { where_clauses };
     }
 
-    if any_waiting || !holes_to_request.is_empty() {
+    let asked = holes.into_asked();
+    if any_waiting || !asked.is_empty() {
         return Instantiated::Pending {
             so_far: instance,
-            holes: holes_to_request,
+            holes: asked,
             where_clauses,
         };
     }
@@ -1005,9 +1022,7 @@ fn step_adapt_task<'g, R>(
     record_on: Option<ClassId>,
     origin: WhereOrigin,
     from_where: Option<WhereOrigin>,
-    holes: &[ClassId],
-    next_hole: &mut usize,
-    holes_to_request: &mut Vec<Domain>,
+    holes: &mut Holes<'_>,
     where_clauses: &mut Vec<(Same, WhereClause)>,
     read: &mut R,
     stage: Stage,
@@ -1067,14 +1082,11 @@ where
         MatchOutcome::Matched(matched) => {
             let needed =
                 count_binding_holes(&matched.bindings) + count_cast_arg_holes(&matched.cast_steps);
-            let slice = *task.holes_alloc.get_or_insert_with(|| {
-                let start = *next_hole;
-                *next_hole += needed;
-                HoleSlice { start, len: needed }
-            });
-            if !ensure_holes(slice.start + slice.len, holes, holes_to_request) {
+            let slice = *task.holes_alloc.get_or_insert_with(|| holes.take(needed));
+            if !holes.are_handed(slice.start + slice.len) {
                 return TaskStep::Waiting;
             }
+            let holes = holes.handed;
             let mut cursor = slice.start;
             let cast_parts = emit_cast_arg_classes(
                 &matched.cast_steps,
@@ -1110,9 +1122,7 @@ fn step_apply_task<'g, R>(
     record_applied: bool,
     origin: WhereOrigin,
     from_where: Option<WhereOrigin>,
-    holes: &[ClassId],
-    next_hole: &mut usize,
-    holes_to_request: &mut Vec<Domain>,
+    holes: &mut Holes<'_>,
     where_clauses: &mut Vec<(Same, WhereClause)>,
     spawned: &mut Vec<ActiveReq>,
     read: &mut R,
@@ -1140,11 +1150,8 @@ where
             SelectOutcome::Error(err) => return TaskStep::Failed(err),
             SelectOutcome::Chosen(choice) => {
                 let cand = &context.candidates(choice.sig)[choice.index_in_sig];
-                let param_start = *next_hole;
-                let param_len = cand.type_params;
-                *next_hole += param_len;
+                let type_param_holes = holes.take(cand.type_params);
 
-                let aux_start = *next_hole;
                 let mut aux_len = cand.ret.count_inner_head_nodes();
                 for (_, cast_steps, bindings) in &choice.arg_matches {
                     aux_len += count_cast_arg_holes(cast_steps) + count_binding_holes(bindings);
@@ -1152,21 +1159,15 @@ where
                 for req in &cand.where_clauses {
                     aux_len += req.count_head_nodes();
                 }
-                *next_hole += aux_len;
+                let aux_holes = holes.take(aux_len);
 
                 task.chosen = Some(ChosenCandidate {
                     sig: choice.sig,
                     index_in_sig: choice.index_in_sig,
                     candidate_id: cand.id,
                     candidate_name: cand.name,
-                    type_param_holes: HoleSlice {
-                        start: param_start,
-                        len: param_len,
-                    },
-                    aux_holes: HoleSlice {
-                        start: aux_start,
-                        len: aux_len,
-                    },
+                    type_param_holes,
+                    aux_holes,
                     arg_matches: choice.arg_matches,
                 });
             }
@@ -1175,9 +1176,10 @@ where
 
     let chosen = task.chosen.as_ref().expect("chosen above");
     let needed_end = chosen.aux_holes.start + chosen.aux_holes.len;
-    if !ensure_holes(needed_end, holes, holes_to_request) {
+    if !holes.are_handed(needed_end) {
         return TaskStep::Waiting;
     }
+    let holes = holes.handed;
 
     let emit_origin = match origin {
         WhereOrigin::Apply { vertex, .. } => WhereOrigin::Apply {
@@ -1261,15 +1263,57 @@ where
     TaskStep::Done
 }
 
-fn ensure_holes(needed_end: usize, holes: &[ClassId], holes_to_request: &mut Vec<Domain>) -> bool {
-    if holes.len() >= needed_end {
-        return true;
+/// The ids an instance asks for: those it has been handed, and those it asks
+/// for with this answer.
+///
+/// Every id a vertex asks for is of the scope the vertex is written in. So
+/// there is one way to ask for one, and it names the scope.
+struct Holes<'a> {
+    /// The ids handed over so far, in the order they were asked for.
+    handed: &'a [ClassId],
+    /// How many ids the tasks of the instance have taken for themselves,
+    /// handed over or not.
+    taken: &'a mut usize,
+    /// What is asked for with this answer.
+    asked: Vec<Domain>,
+    scope: ScopeId,
+}
+
+impl<'a> Holes<'a> {
+    fn new(handed: &'a [ClassId], taken: &'a mut usize, scope: ScopeId) -> Self {
+        Self {
+            handed,
+            taken,
+            asked: Vec::new(),
+            scope,
+        }
     }
-    let already = holes.len() + holes_to_request.len();
-    if needed_end > already {
-        holes_to_request.extend(std::iter::repeat_n(Domain::hole(), needed_end - already));
+
+    /// Takes the next `len` ids for one task.
+    fn take(&mut self, len: usize) -> HoleSlice {
+        let start = *self.taken;
+        *self.taken += len;
+        HoleSlice { start, len }
     }
-    false
+
+    /// Whether every id before `end` has been handed over. Those that have
+    /// not are asked for.
+    fn are_handed(&mut self, end: usize) -> bool {
+        if self.handed.len() >= end {
+            return true;
+        }
+        let already = self.handed.len() + self.asked.len();
+        if end > already {
+            let hole = Domain::hole(self.scope);
+            self.asked.extend(std::iter::repeat_n(hole, end - already));
+        }
+        false
+    }
+
+    /// What is asked for with this answer.
+    fn into_asked(self) -> Vec<Domain> {
+        self.asked
+    }
 }
 
 // ============================================================================
@@ -1344,7 +1388,7 @@ where
         return SelectOutcome::Error(err);
     }
 
-    let has_param_arg = args.iter().any(|(a, _)| is_parameter(read, *a));
+    let has_param_arg = args.iter().any(|(a, _)| is_parameter(read, *a, context));
     if eval.any_waiting {
         if stage == Stage::Infer || has_param_arg {
             return SelectOutcome::Waiting;

@@ -10,7 +10,7 @@ use acvus_utils::Astr;
 use super::casting::{CastSearch, CastStepMatch, find_casting_chains_from_class};
 use super::{
     AdjustmentAttempt, AttemptOutcome, CastId, Context, Domain, EffectiveDomain, ErrorId, Exact,
-    Indexed, MismatchReason, Mutability, Quotient, Template, TypeDomain, TypeHead,
+    Indexed, MismatchReason, Mutability, Quotient, Template, TypeHead, TypeSlot,
 };
 use crate::{ClassId, Node, Read, Stage};
 
@@ -207,10 +207,13 @@ where
     let mut is_detach = false;
     for held in read.nodes(id) {
         match held.node {
-            Node::Domain(Domain::Type(td)) => {
-                effective = effective.and_then(|eff| eff.intersect_with(*td, context));
+            Node::Domain(Domain::Type(slot)) => {
+                effective = effective.and_then(|eff| eff.intersect_with(*slot, context));
             }
-            Node::Domain(Domain::Detach) => is_detach = true,
+            Node::Domain(Domain::Detach(scope)) => {
+                is_detach = true;
+                effective = effective.map(|eff| eff.place(*scope, context));
+            }
             _ => {}
         }
     }
@@ -220,25 +223,27 @@ where
     }
 }
 
-/// Diagnostic-only helper collecting all [`TypeDomain`]s attached to `id`.
-pub(crate) fn collect_type_domains<'g, R>(read: &mut R, id: ClassId) -> Vec<TypeDomain>
+/// Diagnostic-only helper collecting every [`TypeSlot`] of the class of `id`.
+pub(crate) fn collect_type_domains<'g, R>(read: &mut R, id: ClassId) -> Vec<TypeSlot>
 where
     R: Read<'g, super::Acvus>,
 {
     read.nodes(id)
         .filter_map(|held| match held.node {
-            Node::Domain(domain) => domain.as_type_domain(),
+            Node::Domain(domain) => domain.as_type_slot(),
             Node::Value(_) => None,
         })
         .collect()
 }
 
-pub(crate) fn is_parameter<'g, R>(read: &mut R, id: ClassId) -> bool
+/// Whether the class of `id` is a parameter: see
+/// [`EffectiveDomain::is_parameter`].
+pub(crate) fn is_parameter<'g, R>(read: &mut R, id: ClassId, context: &Context) -> bool
 where
     R: Read<'g, super::Acvus>,
 {
-    read.nodes(id)
-        .any(|held| matches!(held.node, Node::Domain(Domain::Type(TypeDomain::Parameter))))
+    let info = inspect_class_domains(read, id, context);
+    info.effective.is_some_and(EffectiveDomain::is_parameter)
 }
 
 /// Whether another constructor can coerce into `target` (derived directly from
@@ -559,7 +564,7 @@ where
         return MatchOutcome::Waiting;
     }
 
-    let is_param = info.effective.is_some_and(|dom| dom.is_parameter);
+    let is_param = info.effective.is_some_and(EffectiveDomain::is_parameter);
     let target_head_opt = match target {
         Template::Head(head, _) => Some(*head),
         Template::Param(_) | Template::Class(_) => None,
@@ -616,7 +621,7 @@ where
     // targets so lambda `generalize` can lift the constraint into `where`.
     let target_is_captured_non_param = matches!(
         target,
-        Template::Class(dst) if !is_parameter(read, *dst)
+        Template::Class(dst) if !is_parameter(read, *dst, context)
     );
     if is_param && (target_head_opt.is_some() || target_is_captured_non_param) {
         return MatchOutcome::Waiting;
@@ -900,7 +905,7 @@ where
             ChildStep::Ok
         }
         Template::Class(dst) => {
-            if is_parameter(read, src) && !is_parameter(read, *dst) {
+            if is_parameter(read, src, context) && !is_parameter(read, *dst, context) {
                 return ChildStep::Waiting;
             }
             bindings.push(TypeBinding::Same(src, *dst));
@@ -909,7 +914,7 @@ where
         Template::Head(target_head, target_parts) => match read.quotient(src) {
             None => {
                 let info = inspect_class_domains(read, src, context);
-                let is_param = info.effective.is_some_and(|eff| eff.is_parameter);
+                let is_param = info.effective.is_some_and(EffectiveDomain::is_parameter);
                 if info.is_detach
                     || is_param
                     || (outer_may_transform && has_coercion_from_other_head(*target_head))
@@ -1203,7 +1208,7 @@ where
             return MatchOutcome::Failed;
         }
         None => {
-            if stage == Stage::Infer || is_parameter(read, src) {
+            if stage == Stage::Infer || is_parameter(read, src, context) {
                 return MatchOutcome::Waiting;
             }
             if let Some(log) = attempts {

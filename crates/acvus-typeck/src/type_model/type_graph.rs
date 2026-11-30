@@ -96,31 +96,32 @@ impl TypeGraph {
     }
 
     // -- Domain vertices -----------------------------------------------------
+    //
+    // Every vertex is made with the lexical scope it is written in.
 
     /// Unconstrained type hole.
-    pub fn hole(&mut self) -> ClassId {
-        self.solver.domain(Domain::hole())
+    pub fn hole(&mut self, scope: ScopeId) -> ClassId {
+        self.solver.domain(Domain::hole(scope))
     }
 
-    /// Generalizable parameter (e.g., a lambda parameter).
-    pub fn parameter(&mut self) -> ClassId {
-        self.solver.domain(Domain::parameter())
+    /// A parameter of the lambda whose body `scope` is.
+    pub fn parameter(&mut self, scope: ScopeId) -> ClassId {
+        self.solver.domain(Domain::parameter(scope))
     }
 
     /// Unsuffixed integer literal constrained to representable integer scalars.
-    pub fn integer_literal(&mut self, value: i128) -> ClassId {
-        self.solver
-            .domain(Domain::integer(IntRange::for_signed(value)))
+    pub fn integer_literal(&mut self, scope: ScopeId, value: i128) -> ClassId {
+        self.integer_range(scope, IntRange::for_signed(value))
     }
 
     /// Unsuffixed integer literal with an explicit [`IntRange`].
-    pub fn integer_range(&mut self, range: IntRange) -> ClassId {
-        self.solver.domain(Domain::integer(range))
+    pub fn integer_range(&mut self, scope: ScopeId, range: IntRange) -> ClassId {
+        self.solver.domain(Domain::integer(range, scope))
     }
 
     /// Unsuffixed floating-point literal (`f32` or `f64`, defaulting to `f64`).
-    pub fn float_literal(&mut self) -> ClassId {
-        self.solver.domain(Domain::float())
+    pub fn float_literal(&mut self, scope: ScopeId) -> ClassId {
+        self.solver.domain(Domain::float(scope))
     }
 
     /// Brand position visible in `scope`.
@@ -288,8 +289,19 @@ impl TypeGraph {
     /// Source-driven boundary adaptation (`flow(src, node)`): use when `src`
     /// settles first (e.g., `?` error wrapping, `x.f` deref, value-driven
     /// coercions/castings).
-    pub fn adapt(&mut self, src: ClassId, dst: ClassId, policy: AdaptPolicy) -> ClassId {
-        let node = self.solver.domain(Domain::Adapt { src, dst, policy });
+    pub fn adapt(
+        &mut self,
+        scope: ScopeId,
+        src: ClassId,
+        dst: ClassId,
+        policy: AdaptPolicy,
+    ) -> ClassId {
+        let node = self.solver.domain(Domain::Adapt {
+            src,
+            dst,
+            policy,
+            scope,
+        });
         self.solver.flow(src, node);
         node
     }
@@ -297,34 +309,51 @@ impl TypeGraph {
     /// Target-driven boundary adaptation (`flow(dst, node)`): use when `dst`
     /// carries an expected type (e.g., `let y: u8 = 0;`) so `src` receives
     /// upper-bound inference without waiting for `src`'s numeric default.
-    pub fn adapt_to(&mut self, src: ClassId, dst: ClassId, policy: AdaptPolicy) -> ClassId {
-        let node = self.solver.domain(Domain::Adapt { src, dst, policy });
+    pub fn adapt_to(
+        &mut self,
+        scope: ScopeId,
+        src: ClassId,
+        dst: ClassId,
+        policy: AdaptPolicy,
+    ) -> ClassId {
+        let node = self.solver.domain(Domain::Adapt {
+            src,
+            dst,
+            policy,
+            scope,
+        });
         self.solver.flow(dst, node);
         node
     }
 
     /// Single-node one-way detachment (`as _`): settles `src` (including
     /// numeric defaults) before forwarding its type to the returned class.
-    pub fn detach(&mut self, src: ClassId) -> ClassId {
-        let node = self.solver.domain(Domain::Detach);
+    pub fn detach(&mut self, scope: ScopeId, src: ClassId) -> ClassId {
+        let node = self.solver.domain(Domain::Detach(scope));
         self.solver.flow(src, node);
         node
     }
 
     /// Applies a signature/overload node `sig_node` to `args`, returning
-    /// `(apply_vertex, result_class)`.
-    pub fn apply<I>(&mut self, sig_node: ClassId, args: I) -> (ClassId, ClassId)
+    /// `(apply_vertex, result_class)`. Both are of `scope`.
+    pub fn apply<I>(&mut self, scope: ScopeId, sig_node: ClassId, args: I) -> (ClassId, ClassId)
     where
         I: IntoIterator<Item = (ClassId, AdaptPolicy)>,
     {
-        let ret = self.hole();
-        let node = self.apply_into([sig_node], args, ret);
+        let ret = self.hole(scope);
+        let node = self.apply_into(scope, [sig_node], args, ret);
         (node, ret)
     }
 
     /// Applies one or more signature nodes (`sig_nodes`, all placed below the
     /// returned vertex) to `args`, binding the result to `ret`.
-    pub fn apply_into<S, A>(&mut self, sig_nodes: S, args: A, ret: ClassId) -> ClassId
+    pub fn apply_into<S, A>(
+        &mut self,
+        scope: ScopeId,
+        sig_nodes: S,
+        args: A,
+        ret: ClassId,
+    ) -> ClassId
     where
         S: IntoIterator<Item = ClassId>,
         A: IntoIterator<Item = (ClassId, AdaptPolicy)>,
@@ -332,6 +361,7 @@ impl TypeGraph {
         let spec_id = self.context.add_apply_spec(ApplySpec {
             args: args.into_iter().collect(),
             ret,
+            scope,
         });
         let node = self.solver.domain(Domain::Apply(spec_id));
         for sig in sig_nodes {
