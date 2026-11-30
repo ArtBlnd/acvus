@@ -224,7 +224,7 @@ pub(crate) enum InstanceKind {
         discharged_keys: Vec<(Option<QualifiedRef>, Vec<ClassId>)>,
         scope: ScopeId,
     },
-    /// Values are put below: each is one type with the vertex.
+    /// Values are put below: the vertex is their join.
     Place,
     /// A lambda whose body is the scope `body`. `lifted` is what the
     /// vertices below hold open, as their signatures name it.
@@ -265,7 +265,7 @@ impl Instance {
         })
     }
 
-    /// The values put below the vertex are one type with it.
+    /// The vertex is the join of the values put below it.
     pub fn place() -> Self {
         Self::of(InstanceKind::Place)
     }

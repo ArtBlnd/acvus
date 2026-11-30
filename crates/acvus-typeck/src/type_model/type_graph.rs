@@ -348,7 +348,7 @@ impl TypeGraph {
 
     /// Puts `lower` below `upper`: see [`Solver::flow`]. A vertex that is
     /// written as no rule is a place from the first class put below it:
-    /// what is below is one type with it.
+    /// it is the join of what is below.
     pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
         if !self.instantiated.contains(&upper) {
             self.instance(upper, Instance::place());
@@ -375,7 +375,8 @@ impl TypeGraph {
     }
 
     /// `src` enters `dst` by `policy`: the vertex of that, whose quotient is
-    /// the adjustment. `src` is below it.
+    /// the adjustment. Both are below it: where `dst` is a place that values
+    /// are put below, it is asked once the place has said what it is.
     pub fn adapt(
         &mut self,
         scope: ScopeId,
@@ -387,6 +388,7 @@ impl TypeGraph {
         let node = self.solver.domain(Domain::Decision);
         self.instance(node, Instance::adapt(scope, src, dst, policy));
         self.solver.flow(src, node);
+        self.solver.flow(dst, node);
         self.task(scope, node)
     }
 

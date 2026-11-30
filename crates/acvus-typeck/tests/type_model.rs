@@ -77,6 +77,7 @@ fn adapt(
     let node = solver.domain(Domain::Decision);
     solver.instance(node, Instance::adapt(scope, src, dst, policy));
     solver.flow(src, node);
+    solver.flow(dst, node);
     node
 }
 
@@ -203,13 +204,17 @@ fn object_and_enum_joins_align_parts_by_name_and_absorb_bottom() {
     );
     let never = ty(&mut solver, TypeHead::Bottom, &[]);
 
-    solver.same(obj1, obj2);
-    solver.same(obj1, never);
+    // The three flow into one place: it is their join.
+    let joined = hole(&mut solver, root);
+    solver.instance(joined, Instance::place());
+    for value in [obj1, obj2, never] {
+        solver.flow(value, joined);
+    }
     solver.solve(&mut ctx);
 
     let abc = ctx.name_set([a, b, c]);
     assert_eq!(
-        quotient_type(&mut solver, obj1),
+        quotient_type(&mut solver, joined),
         Some(TypeHead::Indexed(Indexed::Object(abc)))
     );
     assert_eq!(
@@ -1200,19 +1205,25 @@ fn error_wrapping_maps_nominal_types_into_error_variants_and_anonymous_types_int
     let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
+    // Each `?` wraps into a class of its own, and those flow into the one
+    // place of the error: it is their join.
     let dst_named = hole(&mut solver, root);
+    solver.instance(dst_named, Instance::place());
+    let [wrapped_io, wrapped_parse] = [(); 2].map(|()| hole(&mut solver, root));
+    solver.flow(wrapped_io, dst_named);
+    solver.flow(wrapped_parse, dst_named);
     let e_io = ty(&mut solver, TypeHead::Exact(Exact::Struct(io_err)), &[]);
     let e_parse = ty(
         &mut solver,
         TypeHead::Indexed(Indexed::Enum(parse_err, ctx.name_set([]))),
         &[],
     );
-    let wrap_io = adapt(&mut solver, root, e_io, dst_named, AdaptPolicy::ERROR_WRAP);
+    let wrap_io = adapt(&mut solver, root, e_io, wrapped_io, AdaptPolicy::ERROR_WRAP);
     let wrap_parse = adapt(
         &mut solver,
         root,
         e_parse,
-        dst_named,
+        wrapped_parse,
         AdaptPolicy::ERROR_WRAP,
     );
 
@@ -1630,14 +1641,16 @@ fn type_graph_handles_target_driven_adapt_unsorted_objects_and_applied_type_arg_
     let target_u8 = g.scalar(Scalar::U8);
     let adapt_node = g.adapt(root, lit, target_u8, AdaptPolicy::CAST);
 
-    // 2. Unsorted object fields: `{ b: u16, a: u8 }` unified with `{ c: str, a: hole }`.
+    // 2. Unsorted object fields: `{ b: u16, a: u8 }` joined with `{ c: str, a: hole }`.
     let u8_ty = g.scalar(Scalar::U8);
     let u16_ty = g.scalar(Scalar::U16);
     let str_ty = g.scalar(Scalar::Str);
     let a_hole = g.hole(root);
     let obj1 = g.object([(b, u16_ty), (a, u8_ty)]);
     let obj2 = g.object([(c, str_ty), (a, a_hole)]);
-    g.same(obj1, obj2);
+    let joined = g.hole(root);
+    g.flow(obj1, joined);
+    g.flow(obj2, joined);
 
     // 3. Lowerer `Resolved::Applied` splits candidate `type_args` from `cast_type_args`.
     let first = g.declared([Candidate::new(
@@ -1667,7 +1680,7 @@ fn type_graph_handles_target_driven_adapt_unsorted_objects_and_applied_type_arg_
         Resolved::Adjustment { steps: &[], .. }
     ));
 
-    let a_part = g.named_part(obj1, a).expect("field `a` exists");
+    let a_part = g.named_part(joined, a).expect("field `a` exists");
     assert_eq!(g.find(a_part), g.find(u8_ty));
     assert_eq!(g.find(a_hole), g.find(u8_ty));
 
@@ -2025,7 +2038,7 @@ fn what_a_use_has_of_its_own_keeps_the_domain_of_what_the_lambda_generalized() {
 /// below a vertex of which nothing else is asked flows into it, and the two
 /// are one type. Any vertex may have a class put below it.
 #[test]
-fn a_value_put_below_a_plain_vertex_is_one_type_with_it() {
+fn a_place_is_the_join_of_the_values_put_below_it_and_each_keeps_its_class() {
     let mut g = TypeGraph::default();
     let root = graph_scope(&mut g, 0, None);
     let value = g.scalar(Scalar::U8);
@@ -2036,8 +2049,8 @@ fn a_value_put_below_a_plain_vertex_is_one_type_with_it() {
     g.flow(other, place);
     g.solve();
 
-    assert_eq!(g.find(place), g.find(value));
-    assert_eq!(g.find(place), g.find(other));
+    assert_ne!(g.find(place), g.find(value));
+    assert_ne!(g.find(place), g.find(other));
     assert!(matches!(
         g.resolve(place),
         Resolved::Type {
@@ -2191,4 +2204,69 @@ fn a_literal_that_enters_a_place_with_a_typed_value_is_that_type() {
 
     assert!(is_u8(&mut g, place));
     assert!(is_u8(&mut g, one));
+}
+
+/// `if c { &mut x } else { &y }`, for `x: u8`: the place is a `&` to the one
+/// thing both refer to, the `&mut` enters it as a `&`, and the value that is
+/// a `&mut` is a `&mut` still. In whichever order the two are written.
+#[test]
+fn a_unique_and_a_shared_reference_enter_one_place_as_shared_in_either_order() {
+    for mut_first in [true, false] {
+        let mut g = TypeGraph::default();
+        let root = graph_scope(&mut g, 0, None);
+        let (x, y) = (g.scalar(Scalar::U8), g.hole(root));
+        let unique = g.reference(Mutability::Mut, x);
+        let shared = g.reference(Mutability::Shared, y);
+        let place = g.hole(root);
+        let order = if mut_first {
+            [unique, shared]
+        } else {
+            [shared, unique]
+        };
+        let entries = order.map(|value| {
+            g.flow(value, place);
+            g.adapt(root, value, place, AdaptPolicy::COERCE)
+        });
+        g.solve();
+
+        let [of_unique, of_shared] = if mut_first {
+            entries
+        } else {
+            [entries[1], entries[0]]
+        };
+        let shared_ref = TypeHead::Indexed(Indexed::Ref(Mutability::Shared));
+        let unique_ref = TypeHead::Indexed(Indexed::Ref(Mutability::Mut));
+        assert!(matches!(g.resolve(place), Resolved::Type { head, .. } if head == shared_ref));
+        assert!(matches!(g.resolve(unique), Resolved::Type { head, .. } if head == unique_ref));
+        assert!(matches!(
+            g.resolve(of_unique),
+            Resolved::Adjustment {
+                steps: [Step::Coercion(Coercion::MutToShared)],
+                ..
+            }
+        ));
+        assert!(matches!(
+            g.resolve(of_shared),
+            Resolved::Adjustment { steps: [], .. }
+        ));
+        assert!(is_u8(&mut g, y));
+    }
+}
+
+/// A place is a `u8`, of the value put below it. A `str` is put below it
+/// later: the place is not another type, it fails to be one.
+#[test]
+fn a_place_that_has_its_type_fails_when_another_type_is_put_below_it() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let (value, other) = (g.scalar(Scalar::U8), g.scalar(Scalar::Str));
+    let place = g.hole(root);
+    g.flow(value, place);
+    g.solve();
+    assert!(is_u8(&mut g, place));
+
+    g.flow(other, place);
+    g.solve();
+    assert!(matches!(g.resolve(place), Resolved::Error(_)));
+    assert!(is_u8(&mut g, value));
 }

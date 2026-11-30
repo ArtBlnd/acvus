@@ -257,7 +257,9 @@ where
         });
     };
 
-    // 4. Join type inputs (fast path when single entry).
+    // 4. The type inputs are one type when they are one head: a quotient is
+    // never another value later. What flows into a place is joined by the
+    // instance of the place, which says the one head.
     if !type_entries.is_empty() {
         let joined = if type_entries.len() == 1 {
             let (head, parts, _) = type_entries[0];
@@ -277,7 +279,12 @@ where
         } else {
             let pairs: Vec<(TypeHead, &[ClassId])> =
                 type_entries.iter().map(|(h, p, _)| (*h, *p)).collect();
-            TypeHead::join_with_parts(&pairs, context)
+            if pairs.windows(2).all(|pair| pair[0].0 == pair[1].0) {
+                // Of one head, joining only lines the parts up.
+                TypeHead::join_with_parts(&pairs, context)
+            } else {
+                Err(JoinError::DifferentConstructors)
+            }
         };
 
         return match joined {
@@ -631,8 +638,16 @@ where
 {
     let me = read.class();
     let signatures: Vec<(ClassId, &'g Signature)> = signatures.collect();
+    // What a value enters is below its adaptation for the order alone: where
+    // it is a place, the place has said what it is. It is not waited for.
+    let entered = match &instance.kind {
+        InstanceKind::Adapt { task, .. } => Some(read.find(task.dst)),
+        _ => None,
+    };
     let is_one_settling = signatures.iter().any(|(_, signature)| match signature {
-        Signature::Value(lower) => is_settling(read, *lower, stage),
+        Signature::Value(lower) => {
+            Some(read.find(*lower)) != entered && is_settling(read, *lower, stage)
+        }
         Signature::Candidates(_) | Signature::Open(_) => false,
     });
     if is_one_settling {
@@ -691,19 +706,48 @@ where
             instantiate_apply(instance, me, sig_ids, holes, read, stage, context)
         }
         InstanceKind::Place => {
-            let lowers = signatures.filter_map(|(_, signature)| match signature {
-                Signature::Value(lower) => Some(*lower),
-                Signature::Candidates(_) | Signature::Open(_) => None,
-            });
             let origin = WhereOrigin::Adapt { vertex: me };
-            let same = |lower| {
-                let same = Same {
-                    first: me,
-                    rest: vec![lower],
+            let mut where_clauses = Vec::new();
+            let mut heads: Vec<(TypeHead, &'g [ClassId])> = Vec::new();
+            for (_, signature) in signatures {
+                let Signature::Value(lower) = signature else {
+                    continue;
                 };
-                (same, WhereClause::same(origin))
-            };
-            let where_clauses = lowers.map(same).collect();
+                match read.quotient(*lower) {
+                    Some((Quotient::Type(head), parts)) => heads.push((*head, parts)),
+                    Some((Quotient::Error(err), _)) => {
+                        where_clauses.push((me.into(), WhereClause::fail(origin, *err)));
+                    }
+                    // What has no value by the fixpoint is one type with
+                    // the place.
+                    Some((Quotient::Adjustment(_) | Quotient::Applied(_), _)) | None => {
+                        let same = Same {
+                            first: me,
+                            rest: vec![*lower],
+                        };
+                        where_clauses.push((same, WhereClause::same(origin)));
+                    }
+                }
+            }
+            // The place is the join of the values below it, all at once: each
+            // keeps its own head.
+            match TypeHead::join_with_parts(&heads, context) {
+                Ok(_) if heads.is_empty() => {}
+                Ok((head, parts)) => {
+                    let firsts = parts.iter().map(|same| same.first).collect();
+                    where_clauses.push((me.into(), WhereClause::head(origin, head, firsts)));
+                    let lined_up = parts.into_iter().filter(|same| !same.rest.is_empty());
+                    where_clauses.extend(lined_up.map(|same| (same, WhereClause::same(origin))));
+                }
+                // No head is above them all: the place is said to be each,
+                // and fails to be one type, with all of them recorded.
+                Err(_) => {
+                    let each = heads.iter().map(|(head, parts)| {
+                        (me.into(), WhereClause::head(origin, *head, parts.to_vec()))
+                    });
+                    where_clauses.extend(each);
+                }
+            }
             Instantiated::Ready {
                 so_far: instance,
                 where_clauses,
