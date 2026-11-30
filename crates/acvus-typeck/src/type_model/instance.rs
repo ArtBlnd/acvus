@@ -7,39 +7,32 @@ use super::casting::CastStepMatch;
 use super::{AdaptCursor, AdaptPolicy, AppliedId, CandidateId, SigId, Step, TypeBinding};
 use crate::ClassId;
 
-/// A pending constraint exposed via [`crate::Read::waiting`] so lambda
-/// `generalize` can lift unresolved body constraints into `where` clauses.
+/// A constraint a task holds open: one it has not decided. A lambda's
+/// `generalize` finds those of its body through [`crate::Read::waiting`] and
+/// makes each a `where` requirement of the lambda.
 ///
-/// Stores `Copy` [`SigId`] references rather than cloning candidate trees.
-#[derive(Debug, Clone)]
-pub(crate) enum PendingConstraint {
+/// It borrows from the task that holds it, and there is no other record of
+/// what is open: see [`Instance::open_constraints`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OpenConstraint<'a> {
     Apply {
-        vertex: ClassId,
-        sigs: Box<[SigId]>,
-        args: Box<[(ClassId, AdaptPolicy)]>,
+        label: Option<QualifiedRef>,
+        sigs: &'a [SigId],
+        args: &'a [(ClassId, AdaptPolicy)],
         ret: ClassId,
     },
     Adapt {
-        vertex: ClassId,
         src: ClassId,
         dst: ClassId,
         policy: AdaptPolicy,
     },
 }
 
-impl PendingConstraint {
-    pub(crate) fn vertex(&self) -> ClassId {
-        match self {
-            PendingConstraint::Apply { vertex, .. } | PendingConstraint::Adapt { vertex, .. } => {
-                *vertex
-            }
-        }
-    }
-
+impl OpenConstraint<'_> {
     pub(crate) fn output_class(&self) -> ClassId {
         match self {
-            PendingConstraint::Apply { ret, .. } => *ret,
-            PendingConstraint::Adapt { dst, .. } => *dst,
+            OpenConstraint::Apply { ret, .. } => *ret,
+            OpenConstraint::Adapt { dst, .. } => *dst,
         }
     }
 }
@@ -97,6 +90,26 @@ impl ApplyTask {
             pending_applied: None,
         }
     }
+
+    /// Whether no candidate is taken yet.
+    pub(crate) fn is_open(&self) -> bool {
+        self.chosen.is_none() && !self.emitted
+    }
+
+    /// Whether a candidate is taken and what follows from it is not said
+    /// yet: the task asked for ids, and is asked again at once.
+    pub(crate) fn is_emitting(&self) -> bool {
+        self.chosen.is_some() && !self.emitted
+    }
+
+    fn open(&self) -> Option<OpenConstraint<'_>> {
+        self.is_open().then_some(OpenConstraint::Apply {
+            label: self.label,
+            sigs: &self.sigs,
+            args: &self.args,
+            ret: self.ret,
+        })
+    }
 }
 
 /// Unified state machine for both a top-level `Adapt` vertex and an
@@ -122,6 +135,25 @@ impl AdaptTask {
             done: false,
         }
     }
+
+    /// Whether no way from `src` to `dst` is taken yet.
+    pub(crate) fn is_open(&self) -> bool {
+        !self.done && self.holes_alloc.is_none()
+    }
+
+    /// Whether a way is taken and what follows from it is not said yet: the
+    /// task asked for ids, and is asked again at once.
+    pub(crate) fn is_emitting(&self) -> bool {
+        !self.done && self.holes_alloc.is_some()
+    }
+
+    fn open(&self) -> Option<OpenConstraint<'_>> {
+        self.is_open().then_some(OpenConstraint::Adapt {
+            src: self.src,
+            dst: self.dst,
+            policy: self.policy,
+        })
+    }
 }
 
 /// An instantiated `where` requirement being discharged inside an `Apply`.
@@ -131,11 +163,27 @@ pub(crate) enum ActiveReq {
     Adapt(AdaptTask),
 }
 
-/// State carried across `instantiate` calls for one graph class.
+impl ActiveReq {
+    fn open(&self) -> Option<OpenConstraint<'_>> {
+        match self {
+            ActiveReq::Apply(task) => task.open(),
+            ActiveReq::Adapt(task) => task.open(),
+        }
+    }
+
+    fn is_emitting(&self) -> bool {
+        match self {
+            ActiveReq::Apply(task) => task.is_emitting(),
+            ActiveReq::Adapt(task) => task.is_emitting(),
+        }
+    }
+}
+
+/// State carried across `instantiate` calls for one graph class: the tasks
+/// of the class, and nothing that is derived from them.
 #[derive(Debug, Clone, Default)]
 pub struct Instance {
     pub(crate) kind: InstanceKind,
-    pub(crate) pending: Option<PendingConstraint>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -153,7 +201,39 @@ pub(crate) enum InstanceKind {
 }
 
 impl Instance {
-    pub(crate) fn pending_constraint(&self) -> Option<&PendingConstraint> {
-        self.pending.as_ref()
+    /// The tasks of this instance: the one its vertex is, and the
+    /// requirements it has taken on.
+    fn tasks(&self) -> (Option<&AdaptTask>, Option<&ApplyTask>, &[ActiveReq]) {
+        match &self.kind {
+            InstanceKind::Uninit | InstanceKind::Detach => (None, None, &[]),
+            InstanceKind::Adapt(task) => (Some(task), None, &[]),
+            InstanceKind::Apply {
+                main,
+                requirements,
+                next_hole: _,
+                discharged_keys: _,
+            } => (None, Some(main), requirements),
+        }
+    }
+
+    /// Every constraint this instance holds open: that of its own vertex,
+    /// and each requirement it has taken on. They are read off the tasks, so
+    /// a task that is open is among them whatever the instance last answered.
+    pub(crate) fn open_constraints(&self) -> impl Iterator<Item = OpenConstraint<'_>> {
+        let (adapt, apply, requirements) = self.tasks();
+        let own = adapt
+            .and_then(AdaptTask::open)
+            .or(apply.and_then(ApplyTask::open));
+        own.into_iter()
+            .chain(requirements.iter().filter_map(ActiveReq::open))
+    }
+
+    /// Whether a task of this instance has asked for ids it has not been
+    /// handed yet.
+    pub(crate) fn is_emitting(&self) -> bool {
+        let (adapt, apply, requirements) = self.tasks();
+        adapt.is_some_and(AdaptTask::is_emitting)
+            || apply.is_some_and(ApplyTask::is_emitting)
+            || requirements.iter().any(ActiveReq::is_emitting)
     }
 }

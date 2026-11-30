@@ -22,6 +22,8 @@ mod where_clause;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use acvus_utils::QualifiedRef;
+
 pub use adapt::{AdaptCursor, AdaptPolicy, Coercion, Grade, MatchOutcome, Step, TypeBinding};
 pub use casting::{CastDecl, CastId, CastingTable, CastingTableBuilder};
 pub use context::{
@@ -47,7 +49,7 @@ use adapt::{
 };
 use casting::CastStepMatch;
 use instance::{
-    ActiveReq, AdaptTask, ApplyTask, ChosenCandidate, HoleSlice, InstanceKind, PendingConstraint,
+    ActiveReq, AdaptTask, ApplyTask, ChosenCandidate, HoleSlice, InstanceKind, OpenConstraint,
 };
 
 use crate::{
@@ -405,9 +407,55 @@ where
     }
 }
 
+/// What an open constraint is of, by the names of its classes. Two that are
+/// of the same are one requirement.
+#[derive(PartialEq, Eq, Hash)]
+enum LiftedKey {
+    Apply {
+        label: Option<QualifiedRef>,
+        sigs: Box<[SigId]>,
+        args: Box<[(ClassId, AdaptPolicy)]>,
+        ret: ClassId,
+    },
+    Adapt {
+        src: ClassId,
+        dst: ClassId,
+        policy: AdaptPolicy,
+    },
+}
+
+impl LiftedKey {
+    fn of<'g, R>(constraint: &OpenConstraint<'_>, read: &mut R) -> Self
+    where
+        R: Read<'g, Acvus>,
+    {
+        match *constraint {
+            OpenConstraint::Apply {
+                label,
+                sigs,
+                args,
+                ret,
+            } => LiftedKey::Apply {
+                label,
+                sigs: sigs.into(),
+                args: args
+                    .iter()
+                    .map(|(arg, policy)| (read.find(*arg), *policy))
+                    .collect(),
+                ret: read.find(ret),
+            },
+            OpenConstraint::Adapt { src, dst, policy } => LiftedKey::Adapt {
+                src: read.find(src),
+                dst: read.find(dst),
+                policy,
+            },
+        }
+    }
+}
+
 /// Lifts a lambda `Exact::Fn` into a [`Candidate`] by collecting reachable
-/// `Parameter`s and following [`Read::waiting`] via BFS to extract pending
-/// body constraints as [`WhereRequirement`]s.
+/// `Parameter`s and following [`Read::waiting`] via BFS to make every
+/// constraint the body holds open a [`WhereRequirement`].
 fn generalize_lambda<'g, R>(fn_class: ClassId, fn_parts: &[ClassId], read: &mut R) -> Candidate
 where
     R: Read<'g, Acvus>,
@@ -425,27 +473,31 @@ where
         }
     }
 
-    let mut seen_vertices: HashSet<ClassId> = HashSet::new();
-    let mut lifted: Vec<PendingConstraint> = Vec::new();
+    let mut seen: HashSet<LiftedKey> = HashSet::new();
+    let mut lifted: Vec<OpenConstraint<'g>> = Vec::new();
 
     while let Some(class) = queue.pop_front() {
-        let constraints: Vec<PendingConstraint> = read
-            .waiting(class)
-            .filter_map(|inst| inst.pending_constraint().cloned())
-            .collect();
-        for constraint in constraints {
-            let vertex = read.find(constraint.vertex());
-            if !seen_vertices.insert(vertex) {
-                continue;
+        let waiting: Vec<&'g Instance> = read.waiting(class).collect();
+        for instance in waiting {
+            // A signature is asked for when nothing is left to be asked again,
+            // and a task that asked for ids is asked again at once.
+            debug_assert!(
+                !instance.is_emitting(),
+                "a task that waits for the ids it asked for is found while generalizing"
+            );
+            for constraint in instance.open_constraints() {
+                if !seen.insert(LiftedKey::of(&constraint, read)) {
+                    continue;
+                }
+                let out = read.find(constraint.output_class());
+                if read.quotient(out).is_none() && !gen_index.contains_key(&out) {
+                    let idx = generalized.len();
+                    generalized.push(out);
+                    gen_index.insert(out, idx);
+                    queue.push_back(out);
+                }
+                lifted.push(constraint);
             }
-            let out = read.find(constraint.output_class());
-            if read.quotient(out).is_none() && !gen_index.contains_key(&out) {
-                let idx = generalized.len();
-                generalized.push(out);
-                gen_index.insert(out, idx);
-                queue.push_back(out);
-            }
-            lifted.push(constraint);
         }
     }
 
@@ -462,11 +514,14 @@ where
     let where_clauses: Box<[WhereRequirement]> = lifted
         .into_iter()
         .map(|constraint| match constraint {
-            PendingConstraint::Apply {
-                sigs, args, ret, ..
+            OpenConstraint::Apply {
+                label,
+                sigs,
+                args,
+                ret,
             } => WhereRequirement::Apply {
-                label: None,
-                candidates: sigs,
+                label,
+                candidates: sigs.into(),
                 args: args
                     .iter()
                     .map(|(arg, policy)| {
@@ -478,9 +533,7 @@ where
                     .collect(),
                 ret: class_to_template(ret, &gen_index, read, &mut HashSet::new()),
             },
-            PendingConstraint::Adapt {
-                src, dst, policy, ..
-            } => WhereRequirement::Adapt {
+            OpenConstraint::Adapt { src, dst, policy } => WhereRequirement::Adapt {
                 src: class_to_template(src, &gen_index, read, &mut HashSet::new()),
                 dst: class_to_template(dst, &gen_index, read, &mut HashSet::new()),
                 policy,
@@ -602,25 +655,13 @@ where
                 stage,
                 context,
             ) {
-                TaskStep::Done => {
-                    instance.pending = None;
-                    Instantiated::Ready { where_clauses }
-                }
-                TaskStep::Waiting => {
-                    instance.pending = Some(PendingConstraint::Adapt {
-                        vertex: me,
-                        src,
-                        dst,
-                        policy,
-                    });
-                    Instantiated::Pending {
-                        so_far: instance,
-                        holes: holes_to_request,
-                        where_clauses,
-                    }
-                }
+                TaskStep::Done => Instantiated::Ready { where_clauses },
+                TaskStep::Waiting => Instantiated::Pending {
+                    so_far: instance,
+                    holes: holes_to_request,
+                    where_clauses,
+                },
                 TaskStep::Failed(err) => {
-                    instance.pending = None;
                     where_clauses.push((me.into(), WhereClause::fail(origin, err)));
                     where_clauses.push((dst.into(), WhereClause::fail(origin, err)));
                     Instantiated::Ready { where_clauses }
@@ -656,7 +697,6 @@ where
                     }
                 }
             }
-            instance.pending = None;
             Instantiated::Ready { where_clauses }
         }
     }
@@ -677,7 +717,6 @@ where
     R: Read<'g, Acvus>,
 {
     instance.kind = InstanceKind::Detach;
-    instance.pending = None;
 
     let Some(src) = signatures
         .filter_map(|(_, sig)| match sig {
@@ -791,16 +830,6 @@ where
         context,
     ) {
         TaskStep::Waiting => {
-            instance.pending = if main.chosen.is_none() {
-                Some(PendingConstraint::Apply {
-                    vertex: me,
-                    sigs: main.sigs.clone(),
-                    args: main.args.clone(),
-                    ret: main.ret,
-                })
-            } else {
-                None
-            };
             return Instantiated::Pending {
                 so_far: instance,
                 holes: holes_to_request,
@@ -810,7 +839,6 @@ where
         TaskStep::Failed(err) => {
             where_clauses.push((me.into(), WhereClause::fail(main_origin, err)));
             where_clauses.push((main.ret.into(), WhereClause::fail(main_origin, err)));
-            instance.pending = None;
             return Instantiated::Ready { where_clauses };
         }
         TaskStep::Done => {}
@@ -941,12 +969,10 @@ where
     if let Some(err) = req_failure {
         where_clauses.push((me.into(), WhereClause::fail(apply_origin, err)));
         where_clauses.push((main.ret.into(), WhereClause::fail(apply_origin, err)));
-        instance.pending = None;
         return Instantiated::Ready { where_clauses };
     }
 
     if any_waiting || !holes_to_request.is_empty() {
-        instance.pending = None;
         return Instantiated::Pending {
             so_far: instance,
             holes: holes_to_request,
@@ -960,7 +986,6 @@ where
             WhereClause::applied(apply_origin, applied_id, applied_parts),
         ));
     }
-    instance.pending = None;
     Instantiated::Ready { where_clauses }
 }
 

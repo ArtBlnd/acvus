@@ -10,7 +10,7 @@ use acvus_typeck::type_model::{
     Acvus, AdaptPolicy, ApplySpec, Candidate, CandidateId, CastDecl, CastingTable, Coercion,
     Context, Domain, Exact, Indexed, IntRange, MismatchReason, Mutability, Quotient, Resolved,
     Scalar, SelectionFailure, Signature, Step, Template, TypeError, TypeGraph, TypeHead,
-    WhereOrigin,
+    WhereOrigin, WhereRequirement,
 };
 use acvus_typeck::{ClassId, Node, Solver};
 use acvus_utils::{Interner, QualifiedRef};
@@ -1641,4 +1641,88 @@ fn type_graph_handles_target_driven_adapt_unsorted_objects_and_applied_type_arg_
     assert_eq!(g.find(cand_arg), g.find(u16_ty));
     assert_eq!(g.find(cast_arg), g.find(u16_ty));
     assert_eq!(g.find(first_ret), g.find(u16_ty));
+}
+
+// ============================================================================
+// 9. What a lambda leaves open is required of each use of it
+// ============================================================================
+
+/// `add(u8, u8) -> u8` and `add(i32, i32) -> i32`, registered without a
+/// vertex: what a `where` clause names.
+fn add_of_u8_and_i32(g: &mut TypeGraph, first_id: u32) -> acvus_typeck::type_model::SigId {
+    let of = |id: u32, scalar: Scalar| {
+        Candidate::new(
+            CandidateId(id),
+            0,
+            [Template::scalar(scalar), Template::scalar(scalar)],
+            Template::scalar(scalar),
+        )
+    };
+    g.register_candidates([of(first_id, Scalar::U8), of(first_id + 1, Scalar::I32)])
+}
+
+/// `fn double<T>(t: T) -> T where add(T, T) -> T`, `let f = |x| double(x);`,
+/// `f(1u8); f("a");`.
+///
+/// `double` is taken at once, whatever `x` is. What it requires is required
+/// of `x`, a parameter of `f`: so it is left open in the body, is a
+/// requirement of `f`, and each use of `f` is held to it.
+#[test]
+fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_lambda() {
+    let mut g = TypeGraph::default();
+    let add = add_of_u8_and_i32(&mut g, 500);
+    let requires_add = WhereRequirement::Apply {
+        label: None,
+        candidates: Box::new([add]),
+        args: Box::new([
+            (Template::param(0), AdaptPolicy::CAST),
+            (Template::param(0), AdaptPolicy::CAST),
+        ]),
+        ret: Template::param(0),
+    };
+    let double = g.declared([Candidate::new(
+        CandidateId(510),
+        1,
+        [Template::param(0)],
+        Template::param(0),
+    )
+    .with_where([requires_add])]);
+
+    let x = g.parameter();
+    let (_, doubled) = g.apply(double, [(x, AdaptPolicy::CAST)]);
+    let f = g.fn_type([x], doubled);
+    g.flow(double, f);
+
+    let one = g.scalar(Scalar::U8);
+    let a = g.scalar(Scalar::Str);
+    let (of_u8, ret_u8) = g.apply(f, [(one, AdaptPolicy::CAST)]);
+    let (of_str, ret_str) = g.apply(f, [(a, AdaptPolicy::CAST)]);
+
+    g.solve();
+
+    assert!(matches!(g.resolve(of_u8), Resolved::Applied { .. }));
+    assert!(matches!(
+        g.resolve(ret_u8),
+        Resolved::Type {
+            head: TypeHead::Exact(Exact::Scalar(Scalar::U8)),
+            ..
+        }
+    ));
+
+    let cause = match g.resolve(of_str) {
+        Resolved::Error(record) => match &record.kind {
+            TypeError::WhereUnsatisfied { cause, .. } => *cause,
+            other => panic!("expected WhereUnsatisfied, got {other:?}"),
+        },
+        other => panic!("`f(\"a\")` is refused, got {other:?}"),
+    };
+    assert!(matches!(
+        &g.context().error(cause).kind,
+        TypeError::CandidateFailed {
+            reason: SelectionFailure::NoMatchingCandidate,
+            ..
+        }
+    ));
+    assert!(matches!(g.resolve(ret_str), Resolved::Error(_)));
+    assert!(matches!(g.resolve(x), Resolved::Undecided));
 }
