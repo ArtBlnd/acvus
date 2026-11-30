@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use super::agenda::Agenda;
 use super::members::Members;
-use super::requests::{Kind, Making, RequestId, Requests};
+use super::requests::{Kind, Making, RequestId};
 use super::{Solver, value};
 use crate::graph::{ClassId, Graph, Reader};
 use crate::model::{Decided, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
@@ -107,24 +107,17 @@ where
     ///   signature. A request of it waits as a reader of the class, and is
     ///   put on the agenda when the last class below has its signature, or
     ///   when the class is made one with another.
-    /// - A class is asked for its signature after its instances have
-    ///   answered. While inferring, that is when none is still being made:
-    ///   until then the request rests, and is put on the agenda when the
-    ///   last is made. At a fixpoint it is when the instances that rest
-    ///   were asked and none had anything to say, which is when signatures
-    ///   are asked for there. A signature is asked for once, and is made
-    ///   then: none is left for a fixpoint that is the last.
+    /// - A class is asked for its signature once its instances are made. A
+    ///   signature waits for that as a reader of the class too, and is put
+    ///   on the agenda when the last of them is made.
     pub(super) fn turn(&mut self, request: RequestId, stage: Stage) -> Option<Turn> {
         let pending = self.requests.pending(request);
         let kind = pending.expect("what comes up to be asked is pending");
         let class = self.graph.find(self.requests.class(request));
-        if !self.unsigned_below.is_none(class) {
+        let is_instantiating = self.requests.is_instantiating(class);
+        let waits_for_instances = kind == Kind::Signature && is_instantiating;
+        if !self.unsigned_below.is_none(class) || waits_for_instances {
             self.agenda.read(request, class);
-            return None;
-        }
-        let follows = kind == Kind::Signature && stage == Stage::Infer;
-        if follows && self.requests.is_instantiating(class) {
-            self.agenda.rest_signature(request);
             return None;
         }
         Some(Turn {
@@ -195,8 +188,6 @@ where
             graph: reader,
             nodes: nodes.as_slice(),
             members: &*members,
-            requests: made,
-            agenda: &*agenda,
             reads: &mut reads,
         };
         match M::instantiate(so_far, signatures, &holes, &mut view, stage, context) {
@@ -228,9 +219,10 @@ where
     }
 
     /// Asks the type system for the signature whose turn it is, and returns
-    /// it: it is to be made.
+    /// it: it is to be made. It is given the instances of the class, which
+    /// are all made, each as it was handed back.
     pub(super) fn ask_signature(&mut self, turn: Turn, context: &mut M::Context) -> M::Signature {
-        let Turn { request, stage, .. } = turn;
+        let Turn { request, .. } = turn;
         let Self {
             graph,
             nodes,
@@ -252,11 +244,9 @@ where
             graph: graph.read(),
             nodes: nodes.as_slice(),
             members: &*members,
-            requests: &*requests,
-            agenda: &*agenda,
             reads: &mut reads,
         };
-        M::generalize(&mut view, stage, context)
+        M::generalize(requests.instances(class), &mut view, context)
     }
 
     /// Applies what the instance `request` is for answered: the ids it
@@ -317,8 +307,8 @@ fn wait(
         agenda.read(request, graph.find(read));
     }
     match stage {
-        Stage::Infer => agenda.rest_instance(request, Stage::Fixpoint),
-        Stage::Fixpoint => agenda.rest_instance(request, Stage::AtLastFixpoint),
+        Stage::Infer => agenda.rest(request, Stage::Fixpoint),
+        Stage::Fixpoint => agenda.rest(request, Stage::AtLastFixpoint),
         Stage::AtLastFixpoint => {}
     }
 }
@@ -332,8 +322,6 @@ where
     graph: Reader<'g>,
     nodes: &'g [Node<M>],
     members: &'g Members,
-    requests: &'g Requests<M::Instance, M::Signature>,
-    agenda: &'g Agenda,
     /// The classes read so far, each by its name.
     reads: &'v mut HashSet<ClassId>,
 }
@@ -367,13 +355,5 @@ where
             node: &nodes[id.index()],
             parts: still.parts(id),
         })
-    }
-
-    /// It goes through the readers of the class, which are all pending.
-    fn waiting(&mut self, id: ClassId) -> impl Iterator<Item = &'g M::Instance> + use<'v, 'g, M> {
-        let class = self.find(id);
-        let requests = self.requests;
-        let readers = self.agenda.readers(class).iter();
-        readers.filter_map(move |request| requests.so_far(*request))
     }
 }

@@ -1107,14 +1107,14 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
     let body = child_scope(&mut ctx, 1, root);
     let x = param(&mut solver, body);
     let y = param(&mut solver, body);
-    let (_, z) = apply(
+    let (first, z) = apply(
         &mut ctx,
         &mut solver,
         body,
         plus,
         &[(x, AdaptPolicy::CAST), (y, AdaptPolicy::CAST)],
     );
-    let (_, out) = apply(
+    let (second, out) = apply(
         &mut ctx,
         &mut solver,
         body,
@@ -1125,6 +1125,10 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
     ctx.declare_lambda(body, lambda);
     solver.instance(lambda, Instance::default());
     solver.flow(plus, lambda);
+    // What the body calls is below the lambda: its signature takes what
+    // those hold open.
+    solver.flow(first, lambda);
+    solver.flow(second, lambda);
 
     let [a1, a2] = [
         scalar(&mut solver, Scalar::U8),

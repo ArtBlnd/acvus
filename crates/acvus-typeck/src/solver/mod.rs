@@ -99,7 +99,7 @@ use crate::model::{Node, Same, TypeModel};
 ///   not what it was, it is asked again, with the instance as it was handed
 ///   back.
 /// - **Generalizing.** A class that is below a class has its signature made
-///   by [`TypeModel::generalize`], once, after its instances have answered.
+///   by [`TypeModel::generalize`], once, when its instances are made.
 ///
 /// A quotient goes one way: a class has none, then a value, and, if a value
 /// that is not that value is made one with it, whatever `decide` says of the
@@ -109,8 +109,8 @@ use crate::model::{Node, Same, TypeModel};
 ///
 /// The bounds give the order, which is one for whatever a class is asked
 /// for and whenever it is asked: a class is asked for nothing while a class
-/// below it has no signature, and for its signature only after its
-/// instances have answered. See [`TypeModel`].
+/// below it has no signature, and for its signature only once its instances
+/// are made. See [`TypeModel`].
 ///
 /// Classes that are to be decided and requests that are to be asked are on
 /// an agenda, and classes are taken first: a request is asked about
@@ -247,7 +247,6 @@ where
             self.infer(context);
             let changed = self.merge_cycles()
                 || self.ask_instances_at_fixpoint(context)
-                || self.ask_signatures_at_fixpoint(context)
                 || self.decide_at_fixpoint(context)
                 || self.ask_at_last_fixpoint(context);
             if !changed {

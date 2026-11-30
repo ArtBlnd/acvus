@@ -25,14 +25,13 @@ mod type_error;
 mod type_graph;
 mod where_clause;
 
-use std::collections::{HashMap, HashSet, VecDeque};
-
-use acvus_utils::QualifiedRef;
+use std::collections::{HashMap, HashSet};
 
 pub use adapt::{AdaptCursor, AdaptPolicy, Coercion, Grade, MatchOutcome, Step, TypeBinding};
 pub use casting::{CastDecl, CastId, CastingTable, CastingTableBuilder};
 pub use context::{
-    AdjustmentId, AppliedId, ApplySpecId, BrandId, Context, ErrorId, NameSetId, ScopeId, SigId,
+    AdjustmentId, AppliedId, ApplySpecId, BrandId, Context, ErrorId, NameSetId, OpenId, ScopeId,
+    SigId,
 };
 pub use domain::{
     ApplySpec, Domain, EffectiveDomain, EffectiveKind, IntRange, TypeDomain, TypeSlot,
@@ -101,16 +100,17 @@ impl TypeModel for Acvus {
         instantiate_class(so_far, signatures, holes, read, stage, context)
     }
 
-    fn generalize<'g, R>(
+    fn generalize<'g, I, R>(
+        instances: I,
         read: &mut R,
-        _stage: Stage,
         context: &mut Self::Context,
     ) -> Self::Signature
     where
+        I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
         Self: 'g,
     {
-        generalize_class(read, context)
+        generalize_class(instances, read, context)
     }
 }
 
@@ -366,11 +366,23 @@ where
 // 2. generalize
 // ============================================================================
 
-fn generalize_class<'g, R>(read: &mut R, context: &mut Context) -> Signature
+/// The signature of the class that is asked about.
+///
+/// A declared vertex is its candidates. A function type is generalized: it
+/// takes what the vertices below it hold open, which its instances were
+/// handed. Any other class is itself, or, where an instance of it is made
+/// with a constraint still open, what that holds open: for the lambda above.
+fn generalize_class<'g, I, R>(instances: I, read: &mut R, context: &mut Context) -> Signature
 where
+    I: Iterator<Item = &'g Instance>,
     R: Read<'g, Acvus>,
 {
     let class = read.class();
+    let (mut open, mut lifted) = (Vec::new(), Vec::new());
+    for instance in instances {
+        open.extend(instance.open_constraints());
+        lifted.extend(instance.lifted.iter().copied());
+    }
     let declared = read.nodes(class).find_map(|held| match held.node {
         Node::Domain(Domain::Declared(sig_id)) => Some(*sig_id),
         _ => None,
@@ -381,56 +393,13 @@ where
     match read.quotient(class) {
         Some((Quotient::Type(TypeHead::Exact(Exact::Fn(_))), fn_parts)) => {
             let fn_parts: Vec<ClassId> = fn_parts.to_vec();
-            let candidate = generalize_lambda(class, &fn_parts, read, context);
+            let held = lifted.iter().flat_map(|id| context.open(*id));
+            let held: Vec<OpenConstraint> = held.cloned().collect();
+            let candidate = generalize_lambda(class, &fn_parts, held, read, context);
             Signature::Candidates(context.add_candidates([candidate]))
         }
-        _ => Signature::Value(class),
-    }
-}
-
-/// What an open constraint is of, by the names of its classes. Two that are
-/// of the same are one requirement.
-#[derive(PartialEq, Eq, Hash)]
-enum LiftedKey {
-    Apply {
-        label: Option<QualifiedRef>,
-        sigs: Box<[SigId]>,
-        args: Box<[(ClassId, AdaptPolicy)]>,
-        ret: ClassId,
-    },
-    Adapt {
-        src: ClassId,
-        dst: ClassId,
-        policy: AdaptPolicy,
-    },
-}
-
-impl LiftedKey {
-    fn of<'g, R>(constraint: &OpenConstraint<'_>, read: &mut R) -> Self
-    where
-        R: Read<'g, Acvus>,
-    {
-        match *constraint {
-            OpenConstraint::Apply {
-                label,
-                sigs,
-                args,
-                ret,
-            } => LiftedKey::Apply {
-                label,
-                sigs: sigs.into(),
-                args: args
-                    .iter()
-                    .map(|(arg, policy)| (read.find(*arg), *policy))
-                    .collect(),
-                ret: read.find(ret),
-            },
-            OpenConstraint::Adapt { src, dst, policy } => LiftedKey::Adapt {
-                src: read.find(src),
-                dst: read.find(dst),
-                policy,
-            },
-        }
+        _ if open.is_empty() => Signature::Value(class),
+        _ => Signature::Open(context.add_open(open)),
     }
 }
 
@@ -495,14 +464,15 @@ where
 /// Makes a [`Candidate`] of the function type `fn_class`.
 ///
 /// A lambda generalizes what is its body's own ([`is_own`]) among what its
-/// type reaches and what the constraints it takes on are about: the
-/// constraints that are held open on a class it generalizes, each a
-/// [`WhereRequirement`]. Everything else a requirement is about is captured,
-/// and is the one class for every use. A function type that is the lambda of
-/// no body generalizes nothing.
+/// type reaches and what the constraints it takes on are about: those of
+/// `held`, which the vertices below it hold open, that are about a class it
+/// generalizes, each a [`WhereRequirement`]. Everything else a requirement
+/// is about is captured, and is the one class for every use. A function type
+/// that is the lambda of no body generalizes nothing.
 fn generalize_lambda<'g, R>(
     fn_class: ClassId,
     fn_parts: &[ClassId],
+    held: Vec<OpenConstraint>,
     read: &mut R,
     context: &Context,
 ) -> Candidate
@@ -512,13 +482,12 @@ where
     let body = body_scope_of(fn_class, fn_parts, read, context);
     let mut generalized: Vec<ClassId> = Vec::new();
     let mut gen_index: HashMap<ClassId, usize> = HashMap::new();
-    let mut queue: VecDeque<ClassId> = VecDeque::new();
 
     // Takes what is the body's own among what `roots` reach.
-    let mut take = |roots: &[ClassId],
-                    read: &mut R,
-                    generalized: &mut Vec<ClassId>,
-                    queue: &mut VecDeque<ClassId>| {
+    let take = |roots: &[ClassId],
+                read: &mut R,
+                generalized: &mut Vec<ClassId>,
+                gen_index: &mut HashMap<ClassId, usize>| {
         let Some(body) = body else {
             return;
         };
@@ -526,32 +495,41 @@ where
             if !gen_index.contains_key(&class) && is_own(read, class, body, context) {
                 gen_index.insert(class, generalized.len());
                 generalized.push(class);
-                queue.push_back(class);
             }
         }
     };
-    take(fn_parts, read, &mut generalized, &mut queue);
+    take(fn_parts, read, &mut generalized, &mut gen_index);
 
-    let mut seen: HashSet<LiftedKey> = HashSet::new();
-    let mut lifted: Vec<OpenConstraint<'g>> = Vec::new();
-
-    while let Some(class) = queue.pop_front() {
-        let waiting: Vec<&'g Instance> = read.waiting(class).collect();
-        for instance in waiting {
-            // A signature is asked for when nothing is left to be asked again,
-            // and a task that asked for ids is asked again at once.
-            debug_assert!(
-                !instance.is_emitting(),
-                "a task that waits for the ids it asked for is found while generalizing"
-            );
-            for constraint in instance.open_constraints() {
-                if !seen.insert(LiftedKey::of(&constraint, read)) {
-                    continue;
-                }
-                take(&constraint.classes(), read, &mut generalized, &mut queue);
-                lifted.push(constraint);
+    // A constraint that is about a class that is generalized is taken on,
+    // and what it is about is generalized in turn, until none is left that
+    // is. Two that are of the same classes are one.
+    let mut seen: HashSet<OpenConstraint> = HashSet::new();
+    let mut held: Vec<OpenConstraint> = held
+        .into_iter()
+        .map(|constraint| constraint.found(read))
+        .filter(|constraint| seen.insert(constraint.clone()))
+        .collect();
+    let mut lifted: Vec<OpenConstraint> = Vec::new();
+    loop {
+        let mut next = None;
+        for (at, constraint) in held.iter().enumerate() {
+            let about = reach(read, &constraint.classes());
+            if about.iter().any(|class| gen_index.contains_key(class)) {
+                next = Some(at);
+                break;
             }
         }
+        let Some(at) = next else {
+            break;
+        };
+        let constraint = held.swap_remove(at);
+        take(
+            &constraint.classes(),
+            read,
+            &mut generalized,
+            &mut gen_index,
+        );
+        lifted.push(constraint);
     }
 
     // A use has a class of its own for each class that is generalized, made
@@ -584,7 +562,7 @@ where
                 ret,
             } => WhereRequirement::Apply {
                 label,
-                candidates: sigs.into(),
+                candidates: sigs,
                 args: args
                     .iter()
                     .map(|(arg, policy)| {
@@ -691,7 +669,7 @@ where
     let signatures: Vec<(ClassId, &'g Signature)> = signatures.collect();
     let is_one_settling = signatures.iter().any(|(_, signature)| match signature {
         Signature::Value(lower) => is_settling(read, *lower, stage, context),
-        Signature::Candidates(_) => false,
+        Signature::Candidates(_) | Signature::Open(_) => false,
     });
     if is_one_settling {
         return Instantiated::Pending {
@@ -700,6 +678,13 @@ where
             where_clauses: Vec::new(),
         };
     }
+    let lifted = signatures
+        .iter()
+        .filter_map(|(_, signature)| match signature {
+            Signature::Open(open) => Some(*open),
+            Signature::Value(_) | Signature::Candidates(_) => None,
+        });
+    let lifted: Vec<OpenId> = lifted.collect();
     let signatures = signatures.into_iter();
     let role = read.nodes(me).find_map(|held| match held.node {
         Node::Domain(d @ (Domain::Adapt { .. } | Domain::Detach(_) | Domain::Apply(_))) => Some(*d),
@@ -739,11 +724,7 @@ where
                     so_far: instance,
                     where_clauses,
                 },
-                TaskStep::Waiting => Instantiated::Pending {
-                    so_far: instance,
-                    holes: asked,
-                    where_clauses,
-                },
+                TaskStep::Waiting => waiting(instance, asked, where_clauses, read, stage, context),
                 TaskStep::Failed(err) => {
                     where_clauses.push((me.into(), WhereClause::fail(origin, err)));
                     where_clauses.push((dst.into(), WhereClause::fail(origin, err)));
@@ -759,7 +740,7 @@ where
             let sig_ids: Box<[SigId]> = signatures
                 .filter_map(|(_, sig)| match sig {
                     Signature::Candidates(id) => Some(*id),
-                    Signature::Value(_) => None,
+                    Signature::Value(_) | Signature::Open(_) => None,
                 })
                 .collect();
             instantiate_apply(instance, me, spec_id, sig_ids, holes, read, stage, context)
@@ -770,7 +751,10 @@ where
                 read.quotient(me),
                 Some((Quotient::Type(TypeHead::Exact(Exact::Fn(_))), _))
             );
-            if !is_fn {
+            if is_fn {
+                // A lambda takes what the vertices of its body hold open.
+                instance.lifted = lifted;
+            } else {
                 for (_, sig) in signatures {
                     if let Signature::Value(lower) = sig {
                         where_clauses.push((
@@ -787,6 +771,49 @@ where
                 so_far: instance,
                 where_clauses,
             }
+        }
+    }
+}
+
+/// What a vertex whose task waits answers.
+///
+/// A constraint that is about a parameter is not decided in the body the
+/// parameter is of: it is a requirement of the lambda. So once inferring is
+/// at a fixpoint, an instance that holds such a constraint open is made with
+/// it open: the signature of its vertex names it, and the lambda above takes
+/// it. Any other instance that waits is not ready.
+fn waiting<'g, R>(
+    instance: Instance,
+    asked: Vec<Domain>,
+    where_clauses: Vec<(Same, WhereClause)>,
+    read: &mut R,
+    stage: Stage,
+    context: &Context,
+) -> Instantiated<Acvus>
+where
+    R: Read<'g, Acvus>,
+{
+    let is_of_parameter = |constraint: OpenConstraint, read: &mut R| {
+        let about = reach(read, &constraint.classes());
+        about
+            .iter()
+            .any(|class| is_parameter(read, *class, context))
+    };
+    let is_open_on_parameter = stage != Stage::Infer
+        && asked.is_empty()
+        && instance
+            .open_constraints()
+            .any(|constraint| is_of_parameter(constraint, read));
+    if is_open_on_parameter {
+        Instantiated::Ready {
+            so_far: instance,
+            where_clauses,
+        }
+    } else {
+        Instantiated::Pending {
+            so_far: instance,
+            holes: asked,
+            where_clauses,
         }
     }
 }
@@ -940,11 +967,7 @@ where
     ) {
         TaskStep::Waiting => {
             let asked = holes.into_asked();
-            return Instantiated::Pending {
-                so_far: instance,
-                holes: asked,
-                where_clauses,
-            };
+            return waiting(instance, asked, where_clauses, read, stage, context);
         }
         TaskStep::Failed(err) => {
             where_clauses.push((me.into(), WhereClause::fail(main_origin, err)));
@@ -1086,11 +1109,7 @@ where
 
     let asked = holes.into_asked();
     if any_waiting || !asked.is_empty() {
-        return Instantiated::Pending {
-            so_far: instance,
-            holes: asked,
-            where_clauses,
-        };
+        return waiting(instance, asked, where_clauses, read, stage, context);
     }
 
     if let Some((applied_id, applied_parts)) = main.pending_applied.take() {

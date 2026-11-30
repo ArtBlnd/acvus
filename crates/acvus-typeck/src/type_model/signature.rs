@@ -3,7 +3,7 @@
 
 use acvus_utils::QualifiedRef;
 
-use super::{AdaptPolicy, Exact, Indexed, Mutability, Scalar, SigId, TypeDomain, TypeHead};
+use super::{AdaptPolicy, Exact, Indexed, Mutability, OpenId, Scalar, SigId, TypeDomain, TypeHead};
 use crate::ClassId;
 
 /// An opaque identifier assigned by the caller to a candidate signature,
@@ -243,4 +243,7 @@ pub enum Signature {
     Value(ClassId),
     /// A candidate signature set stored in [`super::Context`].
     Candidates(SigId),
+    /// A vertex whose instance is made with constraints still open: they are
+    /// stored in [`super::Context`], and are for the lambda above to take.
+    Open(OpenId),
 }

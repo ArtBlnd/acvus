@@ -5,13 +5,16 @@ use std::collections::HashMap;
 
 use acvus_utils::{Astr, LocalFactory, LocalVec};
 
-use super::{Applied, ApplySpec, Candidate, CastingTable, ErrorRecord, Step, TypeError};
+use super::{
+    Applied, ApplySpec, Candidate, CastingTable, ErrorRecord, OpenConstraint, Step, TypeError,
+};
 use crate::{ClassId, Stage};
 
 acvus_utils::declare_unordered_local_id!(pub NameSetId);
 acvus_utils::declare_unordered_local_id!(pub BrandId);
 acvus_utils::declare_unordered_local_id!(pub SigId);
 acvus_utils::declare_unordered_local_id!(pub ApplySpecId);
+acvus_utils::declare_unordered_local_id!(pub OpenId);
 acvus_utils::declare_unordered_local_id!(pub AdjustmentId);
 acvus_utils::declare_unordered_local_id!(pub AppliedId);
 acvus_utils::declare_unordered_local_id!(pub ErrorId);
@@ -50,6 +53,9 @@ pub struct Context {
     brands: LocalVec<BrandId, ScopeId>,
     signatures: LocalVec<SigId, Box<[Candidate]>>,
     apply_specs: LocalVec<ApplySpecId, ApplySpec>,
+    /// What each vertex whose instance was made with constraints open holds
+    /// open.
+    open: LocalVec<OpenId, Box<[OpenConstraint]>>,
     adjustments: LocalVec<AdjustmentId, Box<[Step]>>,
     adjustment_ids: HashMap<Box<[Step]>, AdjustmentId>,
     applied: LocalVec<AppliedId, Applied>,
@@ -78,6 +84,7 @@ impl Context {
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             apply_specs: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
+            open: LocalFactory::new().build_vec(|| unreachable!("the factory has allocated no id")),
             adjustments: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             adjustment_ids: HashMap::new(),
@@ -274,6 +281,19 @@ impl Context {
     /// The application specification for `id`.
     pub fn apply_spec(&self, id: ApplySpecId) -> &ApplySpec {
         &self.apply_specs[id]
+    }
+
+    /// Stores what a vertex holds open, for its signature to name.
+    pub fn add_open<I>(&mut self, constraints: I) -> OpenId
+    where
+        I: IntoIterator<Item = OpenConstraint>,
+    {
+        self.open.push(constraints.into_iter().collect())
+    }
+
+    /// What the vertex whose signature names `id` holds open.
+    pub fn open(&self, id: OpenId) -> &[OpenConstraint] {
+        &self.open[id]
     }
 
     // -- Adjustments, applications, and errors -------------------------------

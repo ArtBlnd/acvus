@@ -63,7 +63,7 @@ where
     /// in this round, too.
     pub(super) fn ask_instances_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let mut answers = Vec::new();
-        for request in self.agenda.take_resting_instances(Stage::Fixpoint) {
+        for request in self.agenda.take_resting(Stage::Fixpoint) {
             if let Some(turn) = self.turn(request, Stage::Fixpoint) {
                 answers.push((request, self.ask_instance(turn, context)));
             }
@@ -74,29 +74,6 @@ where
             self.apply_instance(request, answer, context);
         }
         changed
-    }
-
-    /// Asks for the signatures that rest and whose turn it is, all about
-    /// the graph as it is, and makes them; says whether one was made.
-    ///
-    /// This is done when the instances that rest had nothing to say. So the
-    /// class of each signature that is asked for has what is below it, and
-    /// its instances were given that and have answered what they can: see
-    /// [`Solver::turn`]. A signature that is made here has classes above
-    /// instantiate it, and none of those has a signature asked for in this
-    /// round: until now a class below each had none.
-    pub(super) fn ask_signatures_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let mut signatures = Vec::new();
-        for request in self.agenda.take_resting_signatures() {
-            if let Some(turn) = self.turn(request, Stage::Fixpoint) {
-                signatures.push((request, self.ask_signature(turn, context)));
-            }
-        }
-        let made = !signatures.is_empty();
-        for (request, signature) in signatures {
-            self.sign(request, signature);
-        }
-        made
     }
 
     /// Asks about the classes that have no value and have changed since
@@ -131,7 +108,7 @@ where
     pub(super) fn ask_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let stage = Stage::AtLastFixpoint;
         let mut answers = Vec::new();
-        for request in self.agenda.take_resting_instances(stage) {
+        for request in self.agenda.take_resting(stage) {
             if let Some(turn) = self.turn(request, stage) {
                 answers.push((request, self.ask_instance(turn, context)));
             }

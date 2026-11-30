@@ -281,12 +281,14 @@ impl<I, S> Requests<I, S> {
         &self.classes.of(class).signatures
     }
 
-    /// What the instance `request` is for has come to, if it is pending.
-    pub(super) fn so_far(&self, request: RequestId) -> Option<&I> {
-        match &self.all[request.0].state {
-            State::Pending(Making::Instance { so_far, .. }) => Some(so_far),
-            _ => None,
-        }
+    /// The instances of `class`, a name, that are made, each as it was
+    /// handed back.
+    pub(super) fn instances(&self, class: ClassId) -> impl Iterator<Item = &I> + '_ {
+        let made = self.classes.of(class).instances.iter();
+        made.filter_map(|instance| match instance {
+            Making::Instance { so_far, .. } => Some(so_far),
+            Making::Signature => None,
+        })
     }
 
     /// `from` is merged into `into`: the one class has what both had. It
@@ -373,6 +375,14 @@ mod tests {
         Making::Signature
     }
 
+    /// What the instance `request` is for has come to, if it is pending.
+    fn so_far(requests: &Requests<u8, u8>, request: RequestId) -> Option<&u8> {
+        match &requests.all[request.0].state {
+            State::Pending(Making::Instance { so_far, .. }) => Some(so_far),
+            _ => None,
+        }
+    }
+
     /// The requests of `class` that are pending and for `kind`.
     fn pending(requests: &Requests<u8, u8>, class: ClassId, kind: Kind) -> HashSet<RequestId> {
         requests.pending_of(class, kind).collect()
@@ -431,7 +441,7 @@ mod tests {
     fn what_a_request_has_come_to_is_handed_over_and_back() {
         let (_, mut requests, [class, hole]) = classes();
         let instance = requests.begin(class, instance(0));
-        assert_eq!(requests.so_far(instance), Some(&0));
+        assert_eq!(so_far(&requests, instance), Some(&0));
 
         let Making::Instance { holes, .. } = requests.take(instance) else {
             panic!("it began as an instance");
@@ -439,7 +449,7 @@ mod tests {
         requests.hand_back(instance, Making::Instance { so_far: 3, holes });
         requests.add_hole(instance, hole);
 
-        assert_eq!(requests.so_far(instance), Some(&3));
+        assert_eq!(so_far(&requests, instance), Some(&3));
         let Making::Instance { so_far, holes } = requests.take(instance) else {
             panic!("it is still an instance");
         };
@@ -457,7 +467,7 @@ mod tests {
 
         assert_eq!(requests.pending(instance), None);
         assert!(pending(&requests, class, Kind::Instance).is_empty());
-        assert_eq!(requests.so_far(instance), None);
+        assert_eq!(so_far(&requests, instance), None);
         assert!(requests.is_instantiating(class));
         assert!(requests.is_coherent(&[class], |id| graph.find(id)));
     }
@@ -506,7 +516,7 @@ mod tests {
     fn a_class_has_its_instances_that_are_made_as_they_were_handed_back() {
         let (mut graph, mut requests, [class, other]) = classes();
         let first = requests.begin(class, instance(1));
-        assert_eq!(requests.so_far(first), Some(&1));
+        assert_eq!(so_far(&requests, first), Some(&1));
         assert!(requests.take_instances(class).is_empty());
 
         requests.take(first);
@@ -520,7 +530,7 @@ mod tests {
             .ok()
             .expect("the one that was made");
         let second = requests.begin(merged.into, made);
-        assert_eq!(requests.so_far(second), Some(&5));
+        assert_eq!(so_far(&requests, second), Some(&5));
         assert_eq!(requests.pending(first), None);
         assert!(requests.take_instances(merged.into).is_empty());
         assert!(requests.is_coherent(&[merged.into], |id| graph.find(id)));

@@ -22,8 +22,10 @@ use crate::model::Stage;
 ///
 /// - on the queue, to come up to be asked;
 /// - resting until the next fixpoint;
-/// - resting until a fixpoint that is the last, which only an instance
-///   does: a signature is asked for once.
+/// - resting until a fixpoint that is the last.
+///
+/// Only an instance rests: it was asked, and was not ready. A signature is
+/// asked for once, and until then waits as a reader of its class.
 ///
 /// It is put on the queue from wherever it is, and made to rest only from
 /// none. So it is never in two. One that is in none is put on the queue by
@@ -31,7 +33,8 @@ use crate::model::Stage;
 ///
 /// **The readers** of a class are the requests that come up again when it
 /// changes: those that read it when they were last asked and were not
-/// ready, and those of it that wait for what is below it. They are taken
+/// ready, and those of it that wait for what is below it or, a signature,
+/// for its instances to be made. They are taken
 /// when the class changes, to be put on the queue; and a request is a
 /// reader of no class from when it is taken to be asked, so the readers of
 /// a class are all pending, and none of them is one for what it read
@@ -60,11 +63,12 @@ pub(super) struct Agenda {
     /// it was last taken to be asked: each of its classes is among them,
     /// by an id that was its name then.
     reader_of: Vec<Vec<ClassId>>,
-    resting_instances: HashSet<RequestId>,
-    resting_signatures: HashSet<RequestId>,
+    /// The instances that were asked while inferring, were not ready, and
+    /// rest until the next fixpoint.
+    resting: HashSet<RequestId>,
     /// The instances that were asked at a fixpoint, were not ready, and rest
     /// until one that is the last.
-    last_instances: HashSet<RequestId>,
+    resting_until_last: HashSet<RequestId>,
 }
 
 /// What is kept of one class.
@@ -242,26 +246,16 @@ impl Agenda {
             return;
         }
         self.to_ask.push_back(request);
-        for resting in self.resting() {
-            resting.remove(&request);
-        }
-    }
-
-    /// The three sets a request rests in.
-    fn resting(&mut self) -> [&mut HashSet<RequestId>; 3] {
-        [
-            &mut self.resting_instances,
-            &mut self.resting_signatures,
-            &mut self.last_instances,
-        ]
+        self.resting.remove(&request);
+        self.resting_until_last.remove(&request);
     }
 
     /// The set an instance rests in until `until`, a fixpoint.
-    fn resting_instances_until(&mut self, until: Stage) -> &mut HashSet<RequestId> {
+    fn resting_until(&mut self, until: Stage) -> &mut HashSet<RequestId> {
         match until {
-            Stage::Infer => unreachable!("a request rests until a fixpoint"),
-            Stage::Fixpoint => &mut self.resting_instances,
-            Stage::AtLastFixpoint => &mut self.last_instances,
+            Stage::Infer => unreachable!("an instance rests until a fixpoint"),
+            Stage::Fixpoint => &mut self.resting,
+            Stage::AtLastFixpoint => &mut self.resting_until_last,
         }
     }
 
@@ -275,36 +269,22 @@ impl Agenda {
 
     /// `request`, which is for an instance and is in no place, rests until
     /// `until`, a fixpoint.
-    pub(super) fn rest_instance(&mut self, request: RequestId, until: Stage) {
+    pub(super) fn rest(&mut self, request: RequestId, until: Stage) {
         debug_assert!(self.is_in_no_place(request), "{request:?} is in a place");
-        self.resting_instances_until(until).insert(request);
-    }
-
-    /// `request`, which is for a signature and is in no place, rests until
-    /// the next fixpoint.
-    pub(super) fn rest_signature(&mut self, request: RequestId) {
-        debug_assert!(self.is_in_no_place(request), "{request:?} is in a place");
-        self.resting_signatures.insert(request);
+        self.resting_until(until).insert(request);
     }
 
     /// The instances that rest until `stage`, a fixpoint. They are in no
     /// place.
-    pub(super) fn take_resting_instances(&mut self, stage: Stage) -> HashSet<RequestId> {
-        mem::take(self.resting_instances_until(stage))
-    }
-
-    /// The signatures that rest until the next fixpoint. They are in no
-    /// place.
-    pub(super) fn take_resting_signatures(&mut self) -> HashSet<RequestId> {
-        mem::take(&mut self.resting_signatures)
+    pub(super) fn take_resting(&mut self, stage: Stage) -> HashSet<RequestId> {
+        mem::take(self.resting_until(stage))
     }
 
     /// Whether `request` is neither on the queue nor resting.
     pub(super) fn is_in_no_place(&self, request: RequestId) -> bool {
         !self.is_to_be_asked[request.index()]
-            && !self.resting_instances.contains(&request)
-            && !self.resting_signatures.contains(&request)
-            && !self.last_instances.contains(&request)
+            && !self.resting.contains(&request)
+            && !self.resting_until_last.contains(&request)
     }
 
     /// Whether what is said of the queues is so, and a request is in one
@@ -341,11 +321,7 @@ impl Agenda {
                 .iter()
                 .all(|request| self.is_to_be_asked[request.index()]);
 
-        let resting = [
-            &self.resting_instances,
-            &self.resting_signatures,
-            &self.last_instances,
-        ];
+        let resting = [&self.resting, &self.resting_until_last];
         let is_off_queue = |request: &RequestId| !self.is_to_be_asked[request.index()];
         let rests_once =
             |request: &RequestId| resting.iter().filter(|set| set.contains(request)).count() == 1;
@@ -406,14 +382,14 @@ mod tests {
         let (mut graph, mut agenda, classes, [a, b, c]) = agenda::<1, 3>();
         assert_eq!(asked(&mut agenda), [a, b, c]);
 
-        agenda.rest_instance(a, Stage::Fixpoint);
+        agenda.rest(a, Stage::Fixpoint);
         assert!(agenda.is_in_no_place(b) && !agenda.is_in_no_place(a));
         for request in [b, a, a, c, b] {
             agenda.ask(request);
         }
 
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
-        assert!(agenda.take_resting_instances(Stage::Fixpoint).is_empty());
+        assert!(agenda.take_resting(Stage::Fixpoint).is_empty());
         assert!(
             ![a, b, c]
                 .into_iter()
@@ -424,21 +400,20 @@ mod tests {
     }
 
     #[test]
-    fn what_rests_is_taken_by_what_it_is_for() {
+    fn what_rests_is_taken_at_the_fixpoint_it_rests_until() {
         let (mut graph, mut agenda, classes, [a, b, c]) = agenda::<1, 3>();
         asked(&mut agenda);
 
-        agenda.rest_instance(a, Stage::Fixpoint);
-        agenda.rest_signature(b);
-        agenda.rest_instance(c, Stage::AtLastFixpoint);
+        agenda.rest(a, Stage::Fixpoint);
+        agenda.rest(b, Stage::Fixpoint);
+        agenda.rest(c, Stage::AtLastFixpoint);
 
         assert!(agenda.is_coherent(&classes, |id| graph.find(id)));
         let fixpoint = Stage::Fixpoint;
-        assert_eq!(agenda.take_resting_signatures(), HashSet::from([b]));
-        assert_eq!(agenda.take_resting_instances(fixpoint), HashSet::from([a]));
-        assert!(agenda.take_resting_instances(fixpoint).is_empty());
+        assert_eq!(agenda.take_resting(fixpoint), HashSet::from([a, b]));
+        assert!(agenda.take_resting(fixpoint).is_empty());
         let last = Stage::AtLastFixpoint;
-        assert_eq!(agenda.take_resting_instances(last), HashSet::from([c]));
+        assert_eq!(agenda.take_resting(last), HashSet::from([c]));
         assert!(
             [a, b, c]
                 .into_iter()

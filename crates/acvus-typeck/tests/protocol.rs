@@ -101,8 +101,9 @@ impl TypeModel for Probe {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, _: Stage, asked: &mut Asked) -> u32
+    fn generalize<'g, I, R>(_: I, read: &mut R, asked: &mut Asked) -> u32
     where
+        I: Iterator<Item = &'g <Probe as TypeModel>::Instance>,
         R: Read<'g, Probe>,
     {
         asked.generalized += 1;
@@ -294,8 +295,9 @@ impl TypeModel for Joining {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Joined) -> u32
+    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Joined) -> u32
     where
+        I: Iterator<Item = &'g <Joining as TypeModel>::Instance>,
         R: Read<'g, Joining>,
     {
         quotient_as_signature(read)
@@ -408,8 +410,9 @@ impl TypeModel for Reading {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Reads) -> u32
+    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Reads) -> u32
     where
+        I: Iterator<Item = &'g <Reading as TypeModel>::Instance>,
         R: Read<'g, Reading>,
     {
         quotient_as_signature(read)
@@ -504,8 +507,9 @@ impl TypeModel for Crossing {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Crossed) -> u32
+    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Crossed) -> u32
     where
+        I: Iterator<Item = &'g <Crossing as TypeModel>::Instance>,
         R: Read<'g, Crossing>,
     {
         quotient_as_signature(read)
@@ -607,12 +611,14 @@ fn a_class_that_has_its_signature_is_not_made_one_with_what_is_below_and_above_i
 }
 
 /// A type system that keeps what it was asked, in order. An instance is
-/// ready when it is asked for, except of the classes in `never`. The
-/// instance of one class may say that two other classes are one class.
+/// ready when it is asked for, except of the classes in `late`, whose is
+/// ready only at a fixpoint, and of those in `never`. The instance of one
+/// class may say that two other classes are one class.
 struct Sequenced;
 
 #[derive(Default)]
 struct Sequence {
+    late: Vec<ClassId>,
     never: Vec<ClassId>,
     /// An id of the class whose instance says the two are one class, and
     /// the two.
@@ -623,7 +629,7 @@ struct Sequence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asking {
     /// For the signature of this class.
-    Generalize(ClassId, Stage),
+    Generalize(ClassId),
     /// For the instance of this class, with this many signatures.
     Instantiate(ClassId, Stage, usize),
 }
@@ -668,11 +674,9 @@ impl TypeModel for Sequenced {
             Same::of(same.into_iter().filter(|_| is_asked_of))
         });
         let where_clauses = same.into_iter().map(|same| (same, 0)).collect();
-        if sequence
-            .never
-            .iter()
-            .any(|never| read.find(*never) == class)
-        {
+        let mut is_among = |classes: &[ClassId]| classes.iter().any(|of| read.find(*of) == class);
+        let is_late = is_among(&sequence.late) && stage == Stage::Infer;
+        if is_late || is_among(&sequence.never) {
             return Instantiated::Pending {
                 so_far: (),
                 holes: Vec::new(),
@@ -685,27 +689,26 @@ impl TypeModel for Sequenced {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, stage: Stage, sequence: &mut Sequence)
+    fn generalize<'g, I, R>(_: I, read: &mut R, sequence: &mut Sequence)
     where
+        I: Iterator<Item = &'g ()>,
         R: Read<'g, Sequenced>,
     {
-        sequence.asked.push(Asking::Generalize(read.class(), stage));
+        sequence.asked.push(Asking::Generalize(read.class()));
     }
 }
 
 /// A function is above what its body uses and what it captures: `plus`,
-/// whose instance is never ready, so that its signature is made only at the
-/// fixpoint, and `capture`, whose signature is made at once. Its own
-/// instance is never ready, and `user` is above it.
+/// whose instance is ready only at a fixpoint, and `capture`, which has no
+/// instance. Its own instance is ready only at a fixpoint, and `user` is
+/// above it.
 ///
-/// It is asked for nothing until both below have their signatures. Its
-/// instance is then given both, and its signature is asked for once, at the
-/// fixpoint, after its instance was asked there; what it says then is made,
-/// and `user` is instantiated from it. Its instance, which is still not
-/// ready, is asked once more at the last fixpoint.
+/// It is asked for nothing until both below have their signatures, and
+/// `plus` has none until its instance is made. Its instance is then given
+/// both, and its signature is asked for once, after its instance is made;
+/// `user` is instantiated from that.
 #[test]
-fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_instance_has_answered()
-{
+fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_instances_are_made() {
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let [plus, capture] = [1, 2].map(|value| solver.value(value, Vec::new()));
     let [function, user] = [(); 2].map(|()| solver.domain(()));
@@ -715,14 +718,14 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
     solver.flow(plus, function);
     solver.flow(capture, function);
     solver.flow(function, user);
-    sequence.never = vec![plus, function];
+    sequence.late = vec![plus, function];
 
     solver.solve(&mut sequence);
 
     use Asking::{Generalize, Instantiate};
-    use Stage::{AtLastFixpoint, Fixpoint, Infer};
+    use Stage::{Fixpoint, Infer};
     let of_function = |asking: &&Asking| match asking {
-        Generalize(class, _) | Instantiate(class, ..) => *class == function,
+        Generalize(class) | Instantiate(class, ..) => *class == function,
     };
     let asked_of_function: Vec<Asking> =
         sequence.asked.iter().filter(of_function).copied().collect();
@@ -731,29 +734,28 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
         [
             Instantiate(function, Infer, 2),
             Instantiate(function, Fixpoint, 2),
-            Generalize(function, Fixpoint),
-            Instantiate(function, AtLastFixpoint, 2),
+            Generalize(function),
         ]
     );
     let at = |asking: Asking| sequence.asked.iter().position(|asked| *asked == asking);
-    let plus_signed = at(Generalize(plus, Fixpoint)).expect("it is made there");
-    let capture_signed = at(Generalize(capture, Infer)).expect("it is made at once");
+    let plus_made = at(Instantiate(plus, Fixpoint, 0)).expect("it is ready there");
+    let plus_signed = at(Generalize(plus)).expect("its instance is made");
+    let capture_signed = at(Generalize(capture)).expect("it has no instance");
     let instantiated = at(Instantiate(function, Infer, 2)).expect("it is asked for");
-    let generalized = at(Generalize(function, Fixpoint)).expect("it is asked for");
+    let generalized = at(Generalize(function)).expect("its instance is made");
     let used = at(Instantiate(user, Infer, 1)).expect("it is asked for");
+    assert!(plus_made < plus_signed);
     assert!(plus_signed < instantiated && capture_signed < instantiated);
     assert!(generalized < used);
 }
 
-/// The signature of `a` rests: `a` has what is below it, and its instance
-/// is not ready. Then the instance of `joiner` says `a` and `b` are one
-/// class, and `b` is above `late`, whose instance is never ready, so that
-/// it has no signature until the fixpoint. So at that fixpoint the one class waits for what is below it,
-/// and its signature, which rests, is not asked for there: it is asked for
-/// at the next, after its instance was given both signatures.
+/// The instance of `a` is made, and its signature is to be asked for. Then
+/// the instance of `joiner` says `a` and `b` are one class, and `b` is above
+/// `late`, which has no signature until its instance is made, at the
+/// fixpoint. So the one class waits for what is below it, and its signature
+/// is not asked for until its instances were given both signatures.
 #[test]
-fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits_for_what_is_below()
-{
+fn a_signature_is_not_asked_for_while_its_class_waits_for_what_is_below() {
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let early = solver.value(1, Vec::new());
     let [late, a, b, user, joiner] = [(); 5].map(|()| solver.domain(()));
@@ -766,7 +768,7 @@ fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits
     solver.flow(a, user);
     solver.flow(late, b);
     solver.flow(early, joiner);
-    sequence.never = vec![late, a, b];
+    sequence.late = vec![late];
     sequence.join = Some((joiner, [a, b]));
 
     solver.solve(&mut sequence);
@@ -777,14 +779,43 @@ fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits
     let asked = &sequence.asked;
     let generalized: Vec<&Asking> = asked
         .iter()
-        .filter(|asking| matches!(asking, Generalize(of, _) if *of == a || *of == b))
+        .filter(|asking| matches!(asking, Generalize(of) if *of == a || *of == b))
         .collect();
-    assert_eq!(generalized, [&Generalize(class, Stage::Fixpoint)]);
+    assert_eq!(generalized, [&Generalize(class)]);
     let at = |asking: Asking| asked.iter().position(|asked| *asked == asking);
     let given_both = at(Instantiate(class, Stage::Infer, 2)).expect("it is asked for");
-    let generalized = at(Generalize(class, Stage::Fixpoint)).expect("it is asked for");
-    assert!(at(Generalize(late, Stage::Fixpoint)).expect("it is made there") < given_both);
+    let generalized = at(Generalize(class)).expect("it is asked for");
+    assert!(at(Generalize(late)).expect("its instance is made") < given_both);
     assert!(given_both < generalized);
+}
+
+/// A class of which an instance is never ready has no signature, at any
+/// fixpoint: so what is above it is not instantiated.
+#[test]
+fn a_class_whose_instance_is_never_ready_has_no_signature() {
+    let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
+    let lower = solver.value(1, Vec::new());
+    let [middle, upper] = [(); 2].map(|()| solver.domain(()));
+    solver.instance(middle, ());
+    solver.instance(upper, ());
+    solver.flow(lower, middle);
+    solver.flow(middle, upper);
+    sequence.never = vec![middle];
+
+    solver.solve(&mut sequence);
+
+    use Asking::{Generalize, Instantiate};
+    use Stage::{AtLastFixpoint, Fixpoint, Infer};
+    let asked: Vec<Asking> = sequence
+        .asked
+        .iter()
+        .copied()
+        .filter(|asking| *asking != Generalize(lower))
+        .collect();
+    assert_eq!(
+        asked,
+        [Infer, Fixpoint, AtLastFixpoint].map(|stage| Instantiate(middle, stage, 1))
+    );
 }
 
 /// A type system in which one instance answers at the fixpoint and another
@@ -863,8 +894,9 @@ impl TypeModel for Last {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Lasts) -> u32
+    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Lasts) -> u32
     where
+        I: Iterator<Item = &'g <Last as TypeModel>::Instance>,
         R: Read<'g, Last>,
     {
         quotient_as_signature(read)
@@ -993,8 +1025,9 @@ impl TypeModel for Paired {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Pairs) -> u32
+    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Pairs) -> u32
     where
+        I: Iterator<Item = &'g <Paired as TypeModel>::Instance>,
         R: Read<'g, Paired>,
     {
         quotient_as_signature(read)
@@ -1033,7 +1066,8 @@ fn classes_without_a_value_are_all_asked_about_the_one_graph_at_a_fixpoint() {
 
 /// A type system in which an instance is a number: it is ready whenever it
 /// is asked, and hands back itself and as many more as it was given
-/// signatures. It keeps what each instance was when it was asked.
+/// signatures. It keeps what each instance was when it was asked, and what
+/// `generalize` was given.
 struct Given;
 
 #[derive(Default)]
@@ -1041,6 +1075,9 @@ struct Gave {
     /// The class, what its instance was and how many signatures it was
     /// given, each time `instantiate` was asked.
     asked: Vec<(ClassId, u32, u32)>,
+    /// The class and the instances it was given, each time `generalize` was
+    /// asked.
+    generalized: Vec<(ClassId, Vec<u32>)>,
 }
 
 impl TypeModel for Given {
@@ -1078,10 +1115,13 @@ impl TypeModel for Given {
         }
     }
 
-    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Gave) -> u32
+    fn generalize<'g, I, R>(instances: I, read: &mut R, gave: &mut Gave) -> u32
     where
+        I: Iterator<Item = &'g u32>,
         R: Read<'g, Given>,
     {
+        let given = (read.class(), instances.copied().collect());
+        gave.generalized.push(given);
         quotient_as_signature(read)
     }
 }
@@ -1132,4 +1172,21 @@ fn a_class_that_was_given_no_instance_is_not_instantiated() {
     solver.solve(&mut gave);
 
     assert_eq!(gave.asked, []);
+}
+
+/// The signature of a class is made of what its instances came to:
+/// `generalize` is given them, each as it was handed back.
+#[test]
+fn generalize_is_given_the_instances_of_its_class_as_they_were_handed_back() {
+    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
+    let lower = solver.value(1, Vec::new());
+    let [middle, upper] = [(); 2].map(|()| solver.domain(()));
+    solver.instance(middle, 7);
+    solver.instance(upper, 0);
+    solver.flow(lower, middle);
+    solver.flow(middle, upper);
+
+    solver.solve(&mut gave);
+
+    assert_eq!(gave.generalized, [(lower, vec![]), (middle, vec![8])]);
 }

@@ -28,19 +28,17 @@ use crate::graph::ClassId;
 ///
 /// The bounds give it. A class is asked for nothing while a class below it
 /// has no signature. Once each has, it is instantiated; and it is asked for
-/// its signature after its instances have answered: when they are made, or,
-/// where one is not ready, in [`Stage::Fixpoint`], after those that rest
-/// were asked there and none had anything to say. What `generalize` then
+/// its signature once its instances are made, and not before: a class of
+/// which an instance is not ready has no signature. What `generalize` then
 /// says is the signature, for good.
 ///
 /// An instance that is not ready goes through the three stages in turn: it
 /// is asked while inferring whenever what it read has changed, once at each
 /// fixpoint of that, and once more at a fixpoint that is the last. See
-/// [`Stage`]. A signature is asked for once: when that is, is the order's
-/// to say, and its instances'.
+/// [`Stage`]. A signature is asked for once.
 ///
 /// So a signature is made of its class, of what is below the class, and of
-/// what the instances of the class said. Whoever builds the graph puts
+/// what the instances of the class came to. Whoever builds the graph puts
 /// below a class whatever its signature depends on: what the body of a
 /// function uses, and what it captures, are below the class of the
 /// function.
@@ -160,19 +158,20 @@ where
 
     /// The signature of a class.
     ///
-    /// It is asked once, when every class below the class has its signature
-    /// and the instances of the class have answered: see [`TypeModel`]. That
-    /// is in [`Stage::Infer`] where each instance is made, and in
-    /// [`Stage::Fixpoint`] where one is not ready. So a signature that is to
-    /// wait for something waits by an instance of its class not being ready:
-    /// this has no way to say that it is not, and nothing to be handed that
-    /// only an earlier asking knew. What it says is the signature, for good.
-    fn generalize<'g, R>(
+    /// `instances` are those of the class, each as it was handed back: all
+    /// of them are made. It is asked once, when every class below the class
+    /// has its signature and each instance of the class is made: see
+    /// [`TypeModel`]. So a signature that is to wait for something waits by
+    /// an instance of its class not being ready: this has no way to say that
+    /// it is not, and nothing to be handed that only an earlier asking knew.
+    /// What it says is the signature, for good.
+    fn generalize<'g, I, R>(
+        instances: I,
         read: &mut R,
-        stage: Stage,
         context: &mut Self::Context,
     ) -> Self::Signature
     where
+        I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
         Self: 'g;
 }
@@ -186,15 +185,14 @@ pub enum Stage {
     /// [`Stage::Infer`] has anything more to answer, and no two classes that
     /// have no signature are below one another. What is answered now is a
     /// rule of the type system that adds to the graph: a literal takes its
-    /// default, a signature is made of a class whose instance is not ready.
+    /// default.
     ///
-    /// It is not the last word. Instances are asked first; signatures only
-    /// once those answer nothing; and classes without a value only once
-    /// those do too. Each of the three is asked about one graph, before any
-    /// answer of it is applied; but an instance is asked while signatures
-    /// and classes are still to be, and what one answers may be what
-    /// another was waiting for. So nothing is to be given up here for want
-    /// of what is not known yet.
+    /// It is not the last word. Instances are asked first, and classes
+    /// without a value only once those answer nothing. Each of the two is
+    /// asked about one graph, before any answer of it is applied; but an
+    /// instance is asked while classes are still to be, and what one answers
+    /// may be what another was waiting for. So nothing is to be given up
+    /// here for want of what is not known yet.
     Fixpoint,
     /// The graph is a fixpoint, and it is the last: everything that is asked
     /// in [`Stage::Fixpoint`] was asked about it and had nothing to answer.
@@ -323,11 +321,4 @@ where
     /// What [`TypeModel::decide`] would be given of the class of `id`: its
     /// quotient, if it has one, and what has come into it since.
     fn nodes(&mut self, id: ClassId) -> impl Iterator<Item = Held<'g, M>> + use<'g, Self, M>;
-
-    /// The instances that are not ready and come up again when the class
-    /// of `id` changes, as far as each has been made: those that read it
-    /// when they were last asked, as those of the class itself did, and
-    /// those of the class that wait for a signature below it. They are what
-    /// is still asked of the class.
-    fn waiting(&mut self, id: ClassId) -> impl Iterator<Item = &'g M::Instance> + use<'g, Self, M>;
 }

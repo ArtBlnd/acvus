@@ -283,7 +283,8 @@ impl TypeModel for Toy {
 
         // A bound holds of a type or it does not. Of a class that has no
         // value, a bound that holds of one type alone says which it is; of a
-        // parameter of the function this is written in, it is still asked.
+        // parameter of the function this is written in, it is not this use's
+        // to say: it is kept, and is asked of each use of the function.
         instance
             .bounds
             .retain(|(bound, class)| match quotient(read, *class) {
@@ -305,7 +306,9 @@ impl TypeModel for Toy {
                 },
             });
 
-        if waits || !instance.bounds.is_empty() {
+        let mut still_asked = instance.bounds.iter();
+        let is_one_still_asked = still_asked.any(|(_, class)| !is_parameter(read, *class));
+        if waits || is_one_still_asked {
             Instantiated::Pending {
                 so_far: instance,
                 holes: Vec::new(),
@@ -320,15 +323,18 @@ impl TypeModel for Toy {
     }
 
     /// A function is generalized over the parameters its type reaches, with
-    /// the bounds they are declared with and the bounds that uses in its
-    /// body still ask of them. Those are asked while its instance is not
-    /// ready, which is when it is asked for at the fixpoint. Anything else is
+    /// the bounds they are declared with and the bounds that the uses in its
+    /// body keep of them: those are with its instances. Anything else is
     /// only itself.
-    fn generalize<'g, R>(read: &mut R, stage: Stage, (): &mut ()) -> Signature
+    fn generalize<'g, I, R>(instances: I, read: &mut R, (): &mut ()) -> Signature
     where
+        I: Iterator<Item = &'g Instance>,
         R: Read<'g, Toy>,
     {
         let class = read.class();
+        let kept: Vec<(Bound, ClassId)> = instances
+            .flat_map(|instance| instance.bounds.iter().copied())
+            .collect();
         let Some((Ty::Fn, function)) = quotient(read, class) else {
             let bounds = Vec::new();
             return Signature { class, bounds };
@@ -343,15 +349,9 @@ impl TypeModel for Toy {
                 continue;
             };
             bounds.extend(declared.map(|bound| (bound, reached)));
-            if stage == Stage::Fixpoint {
-                let asked: Vec<(Bound, ClassId)> = read
-                    .waiting(reached)
-                    .flat_map(|instance| instance.bounds.iter().copied())
-                    .collect();
-                for (bound, of) in asked {
-                    if read.find(of) == reached {
-                        bounds.push((bound, reached));
-                    }
+            for (bound, of) in &kept {
+                if read.find(*of) == reached {
+                    bounds.push((*bound, reached));
                 }
             }
         }
