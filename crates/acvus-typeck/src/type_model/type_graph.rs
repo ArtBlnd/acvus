@@ -5,6 +5,8 @@
 //! every method maps to the minimal underlying primitives while maintaining
 //! canonical name-set part ordering and structured lowerer views.
 
+use std::collections::HashMap;
+
 use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
@@ -50,18 +52,27 @@ pub enum Resolved<'a> {
 
 /// Ergonomic Acvus type-checking session pairing [`Solver<Acvus>`] with its
 /// [`Context`].
+///
+/// It keeps, of the scopes, what it needs to put below a lambda what the
+/// lambda's signature waits for: which scopes are directly within each, and
+/// which vertices that are asked for something are written in each.
 #[derive(Default)]
 pub struct TypeGraph {
     solver: Solver<Acvus>,
     context: Context,
+    /// For each scope, the scopes declared directly within it.
+    scopes_within: HashMap<ScopeId, Vec<ScopeId>>,
+    /// For each scope, the application, adaptation and detachment vertices
+    /// written in it.
+    tasks_in: HashMap<ScopeId, Vec<ClassId>>,
 }
 
 impl TypeGraph {
     /// Creates a new graph with an immutable [`CastingTable`].
     pub fn with_castings(castings: CastingTable) -> Self {
         Self {
-            solver: Solver::default(),
             context: Context::with_castings(castings),
+            ..Self::default()
         }
     }
 
@@ -87,6 +98,15 @@ impl TypeGraph {
     /// `parent`: see [`Context::declare_scope`].
     pub fn declare_scope(&mut self, scope: ScopeId, parent: Option<ScopeId>) {
         self.context.declare_scope(scope, parent);
+        if let Some(parent) = parent {
+            self.scopes_within.entry(parent).or_default().push(scope);
+        }
+    }
+
+    /// `vertex`, which is asked for something, is written in `scope`.
+    fn task(&mut self, scope: ScopeId, vertex: ClassId) -> ClassId {
+        self.tasks_in.entry(scope).or_default().push(vertex);
+        vertex
     }
 
     /// `scope`, which a vertex is about to be written in.
@@ -197,6 +217,35 @@ impl TypeGraph {
         let arity = parts.len();
         parts.push(ret);
         self.type_head(TypeHead::Exact(Exact::Fn(arity)), parts)
+    }
+
+    /// A lambda whose body is `body`: its type is a function type, and what
+    /// is of `body` is what it generalizes.
+    ///
+    /// It is made once its body is written. Every application, adaptation
+    /// and detachment written in the body, or in a scope within it, is put
+    /// below it: a lambda's signature takes what those hold open, so it is
+    /// asked for after they have answered. A call of the lambda from within
+    /// its own body is not one of them: it is not an application, but the
+    /// lambda's own parameters and result.
+    ///
+    /// It costs the scopes within `body` and the vertices put below.
+    pub fn lambda<I>(&mut self, body: ScopeId, params: I, ret: ClassId) -> ClassId
+    where
+        I: IntoIterator<Item = ClassId>,
+    {
+        let body = self.declared_scope(body);
+        let vertex = self.fn_type(params, ret);
+        self.context.declare_lambda(body, vertex);
+
+        let mut scopes = vec![body];
+        while let Some(scope) = scopes.pop() {
+            for task in self.tasks_in.get(&scope).into_iter().flatten() {
+                self.solver.flow(*task, vertex);
+            }
+            scopes.extend(self.scopes_within.get(&scope).into_iter().flatten());
+        }
+        vertex
     }
 
     pub fn struct_ty<I>(&mut self, name: QualifiedRef, type_args: I) -> ClassId
@@ -318,7 +367,7 @@ impl TypeGraph {
             scope,
         });
         self.solver.flow(src, node);
-        node
+        self.task(scope, node)
     }
 
     /// Target-driven boundary adaptation (`flow(dst, node)`): use when `dst`
@@ -339,7 +388,7 @@ impl TypeGraph {
             scope,
         });
         self.solver.flow(dst, node);
-        node
+        self.task(scope, node)
     }
 
     /// Single-node one-way detachment (`as _`): settles `src` (including
@@ -349,7 +398,7 @@ impl TypeGraph {
             .solver
             .domain(Domain::Detach(self.declared_scope(scope)));
         self.solver.flow(src, node);
-        node
+        self.task(scope, node)
     }
 
     /// Applies a signature/overload node `sig_node` to `args`, returning
@@ -386,7 +435,7 @@ impl TypeGraph {
         for sig in sig_nodes {
             self.solver.flow(sig, node);
         }
-        node
+        self.task(scope, node)
     }
 
     // -- Solving & lowerer queries -------------------------------------------

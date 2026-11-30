@@ -40,6 +40,14 @@ fn root_scope(ctx: &mut Context) -> ScopeId {
     root
 }
 
+/// Declares the scope named `id` of a graph: directly within `parent`, or the
+/// outermost.
+fn graph_scope(g: &mut TypeGraph, id: u32, parent: Option<ScopeId>) -> ScopeId {
+    let scope = ScopeId(id);
+    g.declare_scope(scope, parent);
+    scope
+}
+
 /// Declares the scope named `id`, directly within `parent`.
 fn child_scope(ctx: &mut Context, id: u32, parent: ScopeId) -> ScopeId {
     let scope = ScopeId(id);
@@ -1111,6 +1119,7 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
         &[(z, AdaptPolicy::CAST), (y, AdaptPolicy::CAST)],
     );
     let lambda = ty(&mut solver, TypeHead::Exact(Exact::Fn(2)), &[x, y, out]);
+    ctx.declare_lambda(body, lambda);
     solver.flow(plus, lambda);
 
     let [a1, a2] = [
@@ -1208,6 +1217,7 @@ fn lambda_with_captured_variable_shares_capture_across_uses() {
     let _write = adapt(&mut solver, body, some_x, last, AdaptPolicy::COERCE);
     let unit = scalar(&mut solver, Scalar::Unit);
     let rem = ty(&mut solver, TypeHead::Exact(Exact::Fn(1)), &[x, unit]);
+    ctx.declare_lambda(body, rem);
 
     let one_u8 = scalar(&mut solver, Scalar::U8);
     let (use1, _) = apply(
@@ -1584,7 +1594,7 @@ fn thousand_overloaded_casted_applications_solve_linearly() {
 fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
     let interner = Interner::new();
     let mut g = TypeGraph::default();
-    let root = root_scope(g.context_mut());
+    let root = graph_scope(&mut g, 0, None);
 
     // Scenario 1:
     //   let x = 0;
@@ -1608,14 +1618,14 @@ fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
     ]);
 
     let x1 = g.integer_literal(root, 0);
-    let body1 = child_scope(g.context_mut(), 1, root);
+    let body1 = graph_scope(&mut g, 1, Some(root));
     let y1 = g.parameter(body1);
     let (_, sum1) = g.apply(
         body1,
         plus,
         [(x1, AdaptPolicy::CAST), (y1, AdaptPolicy::CAST)],
     );
-    let f1 = g.fn_type([y1], sum1);
+    let f1 = g.lambda(body1, [y1], sum1);
     g.flow(plus, f1);
 
     let arg_u8 = g.scalar(Scalar::U8);
@@ -1627,12 +1637,12 @@ fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
     //   f(0);
     let x2_inner = g.hole(root);
     let x2 = g.option(x2_inner);
-    let body2 = child_scope(g.context_mut(), 2, root);
+    let body2 = graph_scope(&mut g, 2, Some(root));
     let y2 = g.parameter(body2);
     let some_y2 = g.option(y2);
     let _write2 = g.adapt(body2, some_y2, x2, AdaptPolicy::COERCE);
     let unit2 = g.scalar(Scalar::Unit);
-    let f2 = g.fn_type([y2], unit2);
+    let f2 = g.lambda(body2, [y2], unit2);
 
     let lit0 = g.integer_literal(root, 0);
     let (call2, ret2) = g.apply(root, f2, [(lit0, AdaptPolicy::CAST)]);
@@ -1701,7 +1711,7 @@ fn type_graph_handles_target_driven_adapt_unsorted_objects_and_applied_type_arg_
     });
 
     let mut g = TypeGraph::with_castings(table.build());
-    let root = root_scope(g.context_mut());
+    let root = graph_scope(&mut g, 0, None);
 
     // 1. Target-driven `adapt_to`: `let x = 0; let y: u8 = x;` -> `x == u8`.
     let lit = g.integer_literal(root, 0);
@@ -1804,7 +1814,7 @@ fn add_of_u8_and_i32(g: &mut TypeGraph, first_id: u32) -> acvus_typeck::type_mod
 #[test]
 fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_lambda() {
     let mut g = TypeGraph::default();
-    let root = root_scope(g.context_mut());
+    let root = graph_scope(&mut g, 0, None);
     let add = add_of_u8_and_i32(&mut g, 500);
     let requires_add = WhereRequirement::Apply {
         label: None,
@@ -1823,10 +1833,10 @@ fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_
     )
     .with_where([requires_add])]);
 
-    let body = child_scope(g.context_mut(), 1, root);
+    let body = graph_scope(&mut g, 1, Some(root));
     let x = g.parameter(body);
     let (_, doubled) = g.apply(body, double, [(x, AdaptPolicy::CAST)]);
-    let f = g.fn_type([x], doubled);
+    let f = g.lambda(body, [x], doubled);
     g.flow(double, f);
 
     let one = g.scalar(Scalar::U8);
@@ -1876,13 +1886,13 @@ fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_
 #[test]
 fn a_parameter_that_is_one_with_a_class_written_outside_its_lambda_is_not_generalized() {
     let mut g = TypeGraph::default();
-    let root = root_scope(g.context_mut());
+    let root = graph_scope(&mut g, 0, None);
     let last = g.hole(root);
-    let body = child_scope(g.context_mut(), 1, root);
+    let body = graph_scope(&mut g, 1, Some(root));
     let x = g.parameter(body);
     g.same(x, last);
     let unit = g.scalar(Scalar::Unit);
-    let f = g.fn_type([x], unit);
+    let f = g.lambda(body, [x], unit);
 
     let one = g.scalar(Scalar::U8);
     let a = g.scalar(Scalar::Str);
@@ -1927,7 +1937,139 @@ fn a_brand_place_that_is_one_with_a_class_written_further_out_takes_the_brands_v
 #[should_panic(expected = "which was not declared")]
 fn a_vertex_is_not_written_in_a_scope_that_was_not_declared() {
     let mut g = TypeGraph::default();
-    root_scope(g.context_mut());
+    graph_scope(&mut g, 0, None);
 
     g.hole(ScopeId(9));
+}
+
+// ============================================================================
+// 11. A lambda generalizes what is of its body, and nothing else
+// ============================================================================
+
+/// `add(u8, u8) -> u8` and `add(i32, i32) -> i32`, as a vertex.
+fn add_node(ctx: &mut Context, solver: &mut Solver<Acvus>, first_id: u32) -> ClassId {
+    let of = |id: u32, scalar: Scalar| {
+        Candidate::new(
+            CandidateId(id),
+            0,
+            [Template::scalar(scalar), Template::scalar(scalar)],
+            Template::scalar(scalar),
+        )
+    };
+    declared(
+        ctx,
+        solver,
+        vec![of(first_id, Scalar::U8), of(first_id + 1, Scalar::I32)],
+    )
+}
+
+/// `let inc = |x| x + 1; inc(1u8); inc(1i32);`.
+///
+/// The literal is written in the body, so it is the lambda's own: each use
+/// has one of its own, as it has an `x` of its own.
+#[test]
+fn a_literal_in_the_body_of_a_lambda_is_each_use_s_own() {
+    for u8_first in [true, false] {
+        let mut ctx = Context::default();
+        let root = root_scope(&mut ctx);
+        let mut solver = Solver::<Acvus>::default();
+        let add = add_node(&mut ctx, &mut solver, 600);
+
+        let body = child_scope(&mut ctx, 1, root);
+        let x = param(&mut solver, body);
+        let one = int_lit(&mut solver, body, 1);
+        let (in_body, sum) = apply(
+            &mut ctx,
+            &mut solver,
+            body,
+            add,
+            &[(x, AdaptPolicy::CAST), (one, AdaptPolicy::CAST)],
+        );
+        let inc = ty(&mut solver, TypeHead::Exact(Exact::Fn(1)), &[x, sum]);
+        ctx.declare_lambda(body, inc);
+        solver.flow(in_body, inc);
+
+        let of_u8 = scalar(&mut solver, Scalar::U8);
+        let of_i32 = scalar(&mut solver, Scalar::I32);
+        let (first, second) = if u8_first {
+            (of_u8, of_i32)
+        } else {
+            (of_i32, of_u8)
+        };
+        let (use_first, ret_first) = apply(
+            &mut ctx,
+            &mut solver,
+            root,
+            inc,
+            &[(first, AdaptPolicy::CAST)],
+        );
+        let (use_second, ret_second) = apply(
+            &mut ctx,
+            &mut solver,
+            root,
+            inc,
+            &[(second, AdaptPolicy::CAST)],
+        );
+
+        solver.solve(&mut ctx);
+
+        for (used, ret, given) in [
+            (use_first, ret_first, first),
+            (use_second, ret_second, second),
+        ] {
+            assert!(matches!(
+                solver.quotient(used),
+                Some((Quotient::Applied(_), _))
+            ));
+            assert_eq!(
+                quotient_type(&mut solver, ret),
+                quotient_type(&mut solver, given)
+            );
+        }
+        assert_eq!(
+            quotient_type(&mut solver, of_u8),
+            Some(TypeHead::Exact(Exact::Scalar(Scalar::U8)))
+        );
+        assert_eq!(
+            quotient_type(&mut solver, of_i32),
+            Some(TypeHead::Exact(Exact::Scalar(Scalar::I32)))
+        );
+    }
+}
+
+/// `let mut last; let rem = |x| last = x; rem(1u8); rem("a");`.
+///
+/// `last` is written outside the lambda, so it is captured, whatever is
+/// known of it: there is one `last` for every use, and the two uses meet in
+/// it. A `u8` and a `str` are no one type, so the program is refused.
+///
+/// Where the refusal is put is not this rule's: it is in `last`, or in the
+/// argument of the use that came to `last` second.
+#[test]
+fn what_a_lambda_writes_outside_its_body_is_one_class_for_every_use() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let last = g.hole(root);
+    let body = graph_scope(&mut g, 1, Some(root));
+    let x = g.parameter(body);
+    g.adapt(body, x, last, AdaptPolicy::COERCE);
+    let unit = g.scalar(Scalar::Unit);
+    let rem = g.lambda(body, [x], unit);
+
+    let one = g.scalar(Scalar::U8);
+    let a = g.scalar(Scalar::Str);
+    g.apply(root, rem, [(one, AdaptPolicy::CAST)]);
+    g.apply(root, rem, [(a, AdaptPolicy::CAST)]);
+
+    g.solve();
+
+    let is_conflict = [last, one, a].map(|class| {
+        matches!(
+            g.resolve(class),
+            Resolved::Error(record) if matches!(record.kind, TypeError::ConstructorConflict { .. })
+        )
+    });
+    assert!(is_conflict.contains(&true), "{is_conflict:?}");
+    assert!(!matches!(g.resolve(last), Resolved::Undecided));
+    assert!(matches!(g.resolve(x), Resolved::Undecided));
 }

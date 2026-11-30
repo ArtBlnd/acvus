@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use acvus_utils::{Astr, LocalFactory, LocalVec};
 
 use super::{Applied, ApplySpec, Candidate, CastingTable, ErrorRecord, Step, TypeError};
-use crate::Stage;
+use crate::{ClassId, Stage};
 
 acvus_utils::declare_unordered_local_id!(pub NameSetId);
 acvus_utils::declare_unordered_local_id!(pub BrandId);
@@ -45,6 +45,8 @@ pub struct Context {
     name_set_ids: HashMap<Box<[Astr]>, NameSetId>,
     /// Each scope that was declared, with the scope it is directly within.
     scopes: HashMap<ScopeId, ScopeEntry>,
+    /// For each scope that is the body of a lambda, the vertex of the lambda.
+    lambdas: HashMap<ScopeId, ClassId>,
     brands: LocalVec<BrandId, ScopeId>,
     signatures: LocalVec<SigId, Box<[Candidate]>>,
     apply_specs: LocalVec<ApplySpecId, ApplySpec>,
@@ -69,6 +71,7 @@ impl Context {
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             name_set_ids: HashMap::new(),
             scopes: HashMap::new(),
+            lambdas: HashMap::new(),
             brands: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             signatures: LocalFactory::new()
@@ -163,6 +166,30 @@ impl Context {
         };
         let declared = self.scopes.insert(scope, ScopeEntry { parent, depth });
         assert!(declared.is_none(), "{scope:?} is declared twice");
+    }
+
+    /// Tells that `scope` is the body of the lambda whose vertex is `lambda`.
+    ///
+    /// Which scope is whose body is the program's to say: a lambda generalizes
+    /// what is of its body, and a function type that is the body of no scope
+    /// generalizes nothing.
+    ///
+    /// # Panics
+    /// `scope` is not declared, or is the body of a lambda already.
+    pub fn declare_lambda(&mut self, scope: ScopeId, lambda: ClassId) {
+        self.scope_entry(scope);
+        let declared = self.lambdas.insert(scope, lambda);
+        assert!(declared.is_none(), "{scope:?} is the body of two lambdas");
+    }
+
+    /// The vertex of the lambda whose body `scope` is, if it is one.
+    pub fn lambda_of(&self, scope: ScopeId) -> Option<ClassId> {
+        self.lambdas.get(&scope).copied()
+    }
+
+    /// The scope `scope` is directly within, if it is not the outermost.
+    pub fn scope_outside(&self, scope: ScopeId) -> Option<ScopeId> {
+        self.scope_entry(scope).parent
     }
 
     /// Whether `scope` was declared.
@@ -384,5 +411,20 @@ mod tests {
         context.declare_scope(ScopeId(0), None);
 
         context.declare_scope(ScopeId(1), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "is the body of two lambdas")]
+    fn a_scope_is_the_body_of_one_lambda() {
+        let mut solver = crate::Solver::<crate::type_model::Acvus>::default();
+        let scope = ScopeId(0);
+        let [first, second] =
+            [(); 2].map(|()| solver.domain(crate::type_model::Domain::hole(scope)));
+        let mut context = Context::default();
+        context.declare_scope(scope, None);
+        context.declare_lambda(scope, first);
+        assert_eq!(context.lambda_of(scope), Some(first));
+
+        context.declare_lambda(scope, second);
     }
 }

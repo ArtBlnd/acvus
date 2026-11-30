@@ -466,9 +466,72 @@ impl LiftedKey {
     }
 }
 
-/// Lifts a lambda `Exact::Fn` into a [`Candidate`] by collecting reachable
-/// `Parameter`s and following [`Read::waiting`] via BFS to make every
-/// constraint the body holds open a [`WhereRequirement`].
+/// The scope that is the body of the lambda `fn_class`, a name, if it is the
+/// lambda of one.
+///
+/// It is found from the classes the lambda's type reaches that have no
+/// quotient: one that is of the body is written in the body, or in a scope
+/// within it. So it costs those classes, their vertices, and the scopes each
+/// is within. A lambda whose type reaches nothing of its body has nothing of
+/// it to generalize, and is not found.
+fn body_scope_of<'g, R>(
+    fn_class: ClassId,
+    fn_parts: &[ClassId],
+    read: &mut R,
+    context: &Context,
+) -> Option<ScopeId>
+where
+    R: Read<'g, Acvus>,
+{
+    for class in reach(read, fn_parts) {
+        let written_in: Vec<ScopeId> = read
+            .nodes(class)
+            .filter_map(|held| match held.node {
+                Node::Domain(Domain::Type(slot)) => Some(slot.scope),
+                Node::Domain(Domain::Detach(scope)) => Some(*scope),
+                _ => None,
+            })
+            .collect();
+        for written in written_in {
+            let mut scope = Some(written);
+            while let Some(at) = scope {
+                if context
+                    .lambda_of(at)
+                    .is_some_and(|lambda| read.find(lambda) == fn_class)
+                {
+                    return Some(at);
+                }
+                scope = context.scope_outside(at);
+            }
+        }
+    }
+    None
+}
+
+/// Whether the class of `id` is `body`'s own: it has no quotient, and is of
+/// `body` or of a scope within it. What is written outside the body, or is
+/// one class with something that is, is not.
+fn is_own<'g, R>(read: &mut R, id: ClassId, body: ScopeId, context: &Context) -> bool
+where
+    R: Read<'g, Acvus>,
+{
+    if read.quotient(id).is_some() {
+        return false;
+    }
+    let scope = inspect_class_domains(read, id, context)
+        .effective
+        .and_then(EffectiveDomain::scope);
+    scope.is_some_and(|scope| context.scope_contains(body, scope))
+}
+
+/// Makes a [`Candidate`] of the function type `fn_class`.
+///
+/// A lambda generalizes what is its body's own ([`is_own`]) among what its
+/// type reaches and what the constraints it takes on are about: the
+/// constraints that are held open on a class it generalizes, each a
+/// [`WhereRequirement`]. Everything else a requirement is about is captured,
+/// and is the one class for every use. A function type that is the lambda of
+/// no body generalizes nothing.
 fn generalize_lambda<'g, R>(
     fn_class: ClassId,
     fn_parts: &[ClassId],
@@ -478,18 +541,28 @@ fn generalize_lambda<'g, R>(
 where
     R: Read<'g, Acvus>,
 {
+    let body = body_scope_of(fn_class, fn_parts, read, context);
     let mut generalized: Vec<ClassId> = Vec::new();
     let mut gen_index: HashMap<ClassId, usize> = HashMap::new();
     let mut queue: VecDeque<ClassId> = VecDeque::new();
 
-    for class in reach(read, fn_parts) {
-        if is_parameter(read, class, context) && !gen_index.contains_key(&class) {
-            let idx = generalized.len();
-            generalized.push(class);
-            gen_index.insert(class, idx);
-            queue.push_back(class);
+    // Takes what is the body's own among what `roots` reach.
+    let mut take = |roots: &[ClassId],
+                    read: &mut R,
+                    generalized: &mut Vec<ClassId>,
+                    queue: &mut VecDeque<ClassId>| {
+        let Some(body) = body else {
+            return;
+        };
+        for class in reach(read, roots) {
+            if !gen_index.contains_key(&class) && is_own(read, class, body, context) {
+                gen_index.insert(class, generalized.len());
+                generalized.push(class);
+                queue.push_back(class);
+            }
         }
-    }
+    };
+    take(fn_parts, read, &mut generalized, &mut queue);
 
     let mut seen: HashSet<LiftedKey> = HashSet::new();
     let mut lifted: Vec<OpenConstraint<'g>> = Vec::new();
@@ -507,13 +580,7 @@ where
                 if !seen.insert(LiftedKey::of(&constraint, read)) {
                     continue;
                 }
-                let out = read.find(constraint.output_class());
-                if read.quotient(out).is_none() && !gen_index.contains_key(&out) {
-                    let idx = generalized.len();
-                    generalized.push(out);
-                    gen_index.insert(out, idx);
-                    queue.push_back(out);
-                }
+                take(&constraint.classes(), read, &mut generalized, &mut queue);
                 lifted.push(constraint);
             }
         }

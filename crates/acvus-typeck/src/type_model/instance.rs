@@ -29,10 +29,13 @@ pub(crate) enum OpenConstraint<'a> {
 }
 
 impl OpenConstraint<'_> {
-    pub(crate) fn output_class(&self) -> ClassId {
-        match self {
-            OpenConstraint::Apply { ret, .. } => *ret,
-            OpenConstraint::Adapt { dst, .. } => *dst,
+    /// Every class the constraint is about.
+    pub(crate) fn classes(&self) -> Vec<ClassId> {
+        match *self {
+            OpenConstraint::Apply { args, ret, .. } => {
+                args.iter().map(|(arg, _)| *arg).chain([ret]).collect()
+            }
+            OpenConstraint::Adapt { src, dst, .. } => vec![src, dst],
         }
     }
 }
