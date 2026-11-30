@@ -1190,3 +1190,128 @@ fn generalize_is_given_the_instances_of_its_class_as_they_were_handed_back() {
 
     assert_eq!(gave.generalized, [(lower, vec![]), (middle, vec![8])]);
 }
+
+/// Two classes that both await generalization and are merged before either
+/// generalizes are generalized once, not twice, and every upper class receives
+/// that single signature.
+#[test]
+fn two_classes_awaiting_generalization_merged_together_are_generalized_once() {
+    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
+    let [a, b, u1, u2] = [(); 4].map(|()| solver.domain(()));
+    solver.instance(a, 1);
+    solver.instance(b, 2);
+    solver.instance(u1, 0);
+    solver.instance(u2, 0);
+    solver.flow(a, u1);
+    solver.flow(b, u2);
+    solver.same(a, b);
+
+    solver.solve(&mut gave);
+
+    let merged = solver.find(a);
+    assert_eq!(gave.generalized.len(), 1);
+    assert_eq!(gave.generalized[0].0, merged);
+    for upper in [u1, u2] {
+        let sig_counts: Vec<u32> = gave
+            .asked
+            .iter()
+            .filter(|(class, _, _)| *class == upper)
+            .map(|(_, _, count)| *count)
+            .collect();
+        assert_eq!(sig_counts, [1]);
+    }
+}
+
+/// A type system in which every valueless class defaults to `10` at
+/// `Stage::AtLastFixpoint`, while one instance emits a where clause `42` on a
+/// target class at `Stage::AtLastFixpoint`.
+struct LastConflict;
+
+#[derive(Default)]
+struct LastConflictState {
+    target: Option<ClassId>,
+}
+
+impl TypeModel for LastConflict {
+    type Domain = ();
+    type Quotient = u32;
+    type Signature = u32;
+    type Instance = ();
+    type WhereClause = u32;
+    type Context = LastConflictState;
+
+    fn decide<'g, N>(
+        nodes: N,
+        said: Option<u32>,
+        stage: Stage,
+        _: &mut LastConflictState,
+    ) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, LastConflict>>,
+    {
+        if let Some(decided) = sum(nodes, said) {
+            return Some(decided);
+        }
+        (stage == Stage::AtLastFixpoint).then_some(Decided {
+            quotient: 10,
+            parts: Vec::new(),
+        })
+    }
+
+    fn instantiate<'g, S, R>(
+        (): (),
+        _: S,
+        _: &[ClassId],
+        _: &mut R,
+        stage: Stage,
+        state: &mut LastConflictState,
+    ) -> Instantiated<LastConflict>
+    where
+        S: Iterator<Item = (ClassId, &'g u32)>,
+        R: Read<'g, LastConflict>,
+    {
+        if stage == Stage::AtLastFixpoint {
+            let where_clauses = state
+                .target
+                .into_iter()
+                .map(|target| (target.into(), 42))
+                .collect();
+            return Instantiated::Ready {
+                so_far: (),
+                where_clauses,
+            };
+        }
+        Instantiated::Pending {
+            so_far: (),
+            holes: Vec::new(),
+            where_clauses: Vec::new(),
+        }
+    }
+
+    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut LastConflictState) -> u32
+    where
+        I: Iterator<Item = &'g ()>,
+        R: Read<'g, LastConflict>,
+    {
+        quotient_as_signature(read)
+    }
+}
+
+/// At `Stage::AtLastFixpoint`, if an instance's where clause decides a
+/// singleton valueless class before snapshot decisions are applied, the
+/// stale valueless default must not overwrite that quotient.
+#[test]
+fn an_instance_where_clause_at_the_last_fixpoint_is_not_overwritten_by_a_valueless_default() {
+    let (mut solver, mut state) = (
+        Solver::<LastConflict>::default(),
+        LastConflictState::default(),
+    );
+    let [driver, target, untouched] = [(); 3].map(|()| solver.domain(()));
+    solver.instance(driver, ());
+    state.target = Some(target);
+
+    solver.solve(&mut state);
+
+    assert_eq!(quotient_of(&mut solver, target), Some(42));
+    assert_eq!(quotient_of(&mut solver, untouched), Some(10));
+}
