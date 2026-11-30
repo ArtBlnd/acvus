@@ -167,15 +167,17 @@ impl TypeModel for Toy {
     /// A class that classes are below is one of two things.
     ///
     /// **A call.** The class below is a function, and the class is how it is
-    /// called: a function of the arguments, returning the result. The use
-    /// has a copy of its own of everything the function's type reaches, so
-    /// two uses share nothing. What it returns is the copy of what the
-    /// function returns; each argument is handed to the copy of its
-    /// parameter; and each bound is to hold of the copy of its parameter.
+    /// called: a function of what it is given at each place, returning the
+    /// result. The use has a copy of its own of everything the function's
+    /// type reaches, so two uses share nothing. What it returns is the copy
+    /// of what the function returns; what it is given at each place is
+    /// handed to the copy of the parameter there; and each bound is to hold
+    /// of the copy of its parameter.
     ///
-    /// **A flow.** The classes below are values that flow into the class.
-    /// They are one type with it, except that a `&mut` and a `&` flow
-    /// together into a `&` to the one thing both refer to.
+    /// **A flow.** The classes below are values that flow into the class:
+    /// an argument, into what a call is given at its place. They are one
+    /// type with it, except that a `&mut` and a `&` flow together into a
+    /// `&` to the one thing both refer to.
     fn instantiate<'g, S, R>(
         mut instance: Instance,
         signatures: S,
@@ -583,10 +585,22 @@ pub fn function(solver: &mut Solver<Toy>, parameters: &[ClassId], returned: Clas
     solver.value(Ty::Fn, parts)
 }
 
-/// A call of `function` with `arguments`: what it returns.
+/// A call of `function` with `arguments`, as a program is lowered: what it
+/// returns.
+///
+/// The call is the function type `function` is used at: a function of what
+/// it is given at each place, a class of its own, returning the result.
+/// `function` is below it, and each argument is below what the call is given
+/// at its place: it flows into it.
 pub fn call(solver: &mut Solver<Toy>, function: ClassId, arguments: &[ClassId]) -> ClassId {
+    let mut given = Vec::with_capacity(arguments.len());
+    for argument in arguments {
+        let at_place = hole(solver);
+        solver.flow(*argument, at_place);
+        given.push(at_place);
+    }
     let result = hole(solver);
-    let called_as = self::function(solver, arguments, result);
+    let called_as = self::function(solver, &given, result);
     solver.flow(function, called_as);
     result
 }
