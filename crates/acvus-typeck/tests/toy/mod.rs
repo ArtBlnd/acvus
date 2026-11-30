@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use acvus_typeck::{
-    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, Step, TypeModel,
+    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,9 +68,8 @@ pub enum Domain {
 /// What a class is instantiated from: the class, and what is required of
 /// the parameters its type reaches, where it is a function. A use has its
 /// own of everything a function's type reaches.
-#[derive(Default)]
 pub struct Signature {
-    class: Option<ClassId>,
+    class: ClassId,
     bounds: Vec<(Bound, ClassId)>,
 }
 
@@ -195,9 +194,7 @@ impl TypeModel for Toy {
         let mut waits = false;
         let mut flows = Vec::new();
         for (_, signature) in signatures {
-            let below = signature
-                .class
-                .expect("a signature that is made is of a class");
+            let below = signature.class;
             let Some((Ty::Fn, function)) = quotient(read, below) else {
                 flows.push(below);
                 continue;
@@ -324,27 +321,18 @@ impl TypeModel for Toy {
 
     /// A function is generalized over the parameters its type reaches, with
     /// the bounds they are declared with and the bounds that uses in its
-    /// body still ask of them. That is known at the fixpoint, when nothing
-    /// more will be asked. Anything else is only itself, as soon as it is a
-    /// value or a parameter, and at the fixpoint whatever it is.
-    fn generalize<'g, R>(_: Signature, read: &mut R, stage: Stage, (): &mut ()) -> Step<Signature>
+    /// body still ask of them. Those are asked while its instance is not
+    /// ready, which is when it is asked for at the fixpoint. Anything else is
+    /// only itself.
+    fn generalize<'g, R>(read: &mut R, stage: Stage, (): &mut ()) -> Signature
     where
         R: Read<'g, Toy>,
     {
         let class = read.class();
-        let only_itself = Signature {
-            class: Some(class),
-            ..Signature::default()
+        let Some((Ty::Fn, function)) = quotient(read, class) else {
+            let bounds = Vec::new();
+            return Signature { class, bounds };
         };
-        let function = match quotient(read, class) {
-            Some((Ty::Fn, function)) => function,
-            Some(_) => return Step::Ready(only_itself),
-            None if is_parameter(read, class) || stage == Stage::Fixpoint => {
-                return Step::Ready(only_itself);
-            }
-            None => return Step::Pending(Signature::default()),
-        };
-        let mut is_generic = false;
         let mut bounds = Vec::new();
         for reached in reach(read, function) {
             let declared = read.nodes(reached).find_map(|held| match held.node {
@@ -354,7 +342,6 @@ impl TypeModel for Toy {
             let Some(declared) = declared else {
                 continue;
             };
-            is_generic = true;
             bounds.extend(declared.map(|bound| (bound, reached)));
             if stage == Stage::Fixpoint {
                 let asked: Vec<(Bound, ClassId)> = read
@@ -368,16 +355,7 @@ impl TypeModel for Toy {
                 }
             }
         }
-        if !is_generic {
-            return Step::Ready(only_itself);
-        }
-        if stage == Stage::Infer {
-            return Step::Pending(Signature::default());
-        }
-        Step::Ready(Signature {
-            class: Some(class),
-            bounds,
-        })
+        Signature { class, bounds }
     }
 }
 

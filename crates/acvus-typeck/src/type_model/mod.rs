@@ -59,9 +59,7 @@ use instance::{
     ActiveReq, AdaptTask, ApplyTask, ChosenCandidate, HoleSlice, InstanceKind, OpenConstraint,
 };
 
-use crate::{
-    ClassId, Decided, Held, Instantiated, Node, Read, Same, Stage, Step as SolverStep, TypeModel,
-};
+use crate::{ClassId, Decided, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
 
 /// The Acvus [`TypeModel`] implementation.
 pub struct Acvus;
@@ -104,16 +102,15 @@ impl TypeModel for Acvus {
     }
 
     fn generalize<'g, R>(
-        so_far: Self::Signature,
         read: &mut R,
-        stage: Stage,
+        _stage: Stage,
         context: &mut Self::Context,
-    ) -> SolverStep<Self::Signature>
+    ) -> Self::Signature
     where
         R: Read<'g, Self>,
         Self: 'g,
     {
-        generalize_class(so_far, read, stage, context)
+        generalize_class(read, context)
     }
 }
 
@@ -369,54 +366,25 @@ where
 // 2. generalize
 // ============================================================================
 
-fn generalize_class<'g, R>(
-    _so_far: Signature,
-    read: &mut R,
-    stage: Stage,
-    context: &mut Context,
-) -> SolverStep<Signature>
+fn generalize_class<'g, R>(read: &mut R, context: &mut Context) -> Signature
 where
     R: Read<'g, Acvus>,
 {
     let class = read.class();
-
-    // Declared signature/overload sets generalize immediately in `Stage::Infer`.
-    let mut effective = Some(EffectiveDomain::default());
-    for held in read.nodes(class) {
-        match held.node {
-            Node::Domain(Domain::Declared(sig_id)) => {
-                return SolverStep::Ready(Signature::Candidates(*sig_id));
-            }
-            Node::Domain(Domain::Type(slot)) => {
-                effective = effective.and_then(|e| e.intersect_with(*slot, context));
-            }
-            _ => {}
-        }
+    let declared = read.nodes(class).find_map(|held| match held.node {
+        Node::Domain(Domain::Declared(sig_id)) => Some(*sig_id),
+        _ => None,
+    });
+    if let Some(sig_id) = declared {
+        return Signature::Candidates(sig_id);
     }
-
     match read.quotient(class) {
         Some((Quotient::Type(TypeHead::Exact(Exact::Fn(_))), fn_parts)) => {
             let fn_parts: Vec<ClassId> = fn_parts.to_vec();
-            if stage == Stage::Infer {
-                return SolverStep::Pending(Signature::Empty);
-            }
             let candidate = generalize_lambda(class, &fn_parts, read, context);
-            let sig_id = context.add_candidates([candidate]);
-            SolverStep::Ready(Signature::Candidates(sig_id))
+            Signature::Candidates(context.add_candidates([candidate]))
         }
-        Some(_) => SolverStep::Ready(Signature::Value(class)),
-        None => {
-            // Numeric literals settle their fixpoint default (`i32`/`f64`) in
-            // `decide_at_fixpoint` before generalizing to downstream `Detach` (`as _`).
-            if effective.is_some_and(EffectiveDomain::awaits_numeric_default) {
-                return SolverStep::Pending(Signature::Empty);
-            }
-            if stage == Stage::Fixpoint {
-                SolverStep::Ready(Signature::Value(class))
-            } else {
-                SolverStep::Pending(Signature::Empty)
-            }
-        }
+        _ => Signature::Value(class),
     }
 }
 
@@ -720,6 +688,19 @@ where
     R: Read<'g, Acvus>,
 {
     let me = read.class();
+    let signatures: Vec<(ClassId, &'g Signature)> = signatures.collect();
+    let is_one_settling = signatures.iter().any(|(_, signature)| match signature {
+        Signature::Value(lower) => is_settling(read, *lower, stage, context),
+        Signature::Candidates(_) => false,
+    });
+    if is_one_settling {
+        return Instantiated::Pending {
+            so_far: instance,
+            holes: Vec::new(),
+            where_clauses: Vec::new(),
+        };
+    }
+    let signatures = signatures.into_iter();
     let role = read.nodes(me).find_map(|held| match held.node {
         Node::Domain(d @ (Domain::Adapt { .. } | Domain::Detach(_) | Domain::Apply(_))) => Some(*d),
         _ => None,
@@ -778,7 +759,7 @@ where
             let sig_ids: Box<[SigId]> = signatures
                 .filter_map(|(_, sig)| match sig {
                     Signature::Candidates(id) => Some(*id),
-                    Signature::Empty | Signature::Value(_) => None,
+                    Signature::Value(_) => None,
                 })
                 .collect();
             instantiate_apply(instance, me, spec_id, sig_ids, holes, read, stage, context)
@@ -808,6 +789,24 @@ where
             }
         }
     }
+}
+
+/// Whether the class of `id`, which is below a vertex as a value, is still to
+/// settle, so that what is asked of the vertex waits for it: it has no
+/// quotient, and may yet be decided while inferring, or is to take a numeric
+/// default at a fixpoint.
+///
+/// The signature of a class is made as soon as it is asked for, whatever the
+/// class is by then. So it is what is above that waits for the class.
+fn is_settling<'g, R>(read: &mut R, id: ClassId, stage: Stage, context: &Context) -> bool
+where
+    R: Read<'g, Acvus>,
+{
+    if read.quotient(id).is_some() {
+        return false;
+    }
+    let effective = inspect_class_domains(read, id, context).effective;
+    stage == Stage::Infer || effective.is_some_and(EffectiveDomain::awaits_numeric_default)
 }
 
 /// Single-node `as _` detachment: copies the settled head and parts of the

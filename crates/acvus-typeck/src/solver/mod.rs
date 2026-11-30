@@ -114,17 +114,19 @@ use crate::model::{Node, Same, TypeModel};
 ///
 /// Classes that are to be decided and requests that are to be asked are on
 /// an agenda, and classes are taken first: a request is asked about
-/// quotients that are taken. A request that is not ready is put on the
+/// quotients that are taken. An instance that is not ready is put on the
 /// agenda again when a class it read when it was last asked, or its own
-/// class, is made one with another or has its quotient taken.
+/// class, is made one with another or has its quotient taken. A signature
+/// is asked for once, and is made then.
 ///
 /// When the agenda is empty, classes that have no signature and are below
 /// one another are made one class: being below is an order, and each waits
 /// for the next. When there are none, the graph is a fixpoint of inferring,
-/// and what rests is asked in [`Stage::Fixpoint`](crate::Stage::Fixpoint): see there. When that
-/// changes nothing either, the fixpoint is the last, and what is still not
-/// made is asked once more, in [`Stage::AtLastFixpoint`](crate::Stage::AtLastFixpoint). Solving ends when
-/// that changes nothing.
+/// and what rests is asked in [`Stage::Fixpoint`](crate::Stage::Fixpoint):
+/// see there. When that changes nothing either, the fixpoint is the last,
+/// and each instance that is still not ready is asked once more, in
+/// [`Stage::AtLastFixpoint`](crate::Stage::AtLastFixpoint). Solving ends
+/// when that changes nothing.
 ///
 /// # What it costs
 ///
@@ -146,8 +148,9 @@ use crate::model::{Node, Same, TypeModel};
 ///
 /// # What ends it
 ///
-/// A request is asked again only after a change: two classes are made one,
-/// a quotient is taken, a signature is made, or ids are added for it. Two
+/// An instance is asked again only after a change: two classes are made
+/// one, a quotient is taken, a signature is made, or ids are added for it. A
+/// signature is asked for once. Two
 /// classes are made one fewer times than there are ids. A class is decided
 /// at most once for each id that is added, each time two classes are made
 /// one, and each where clause. A signature is made once for each request
@@ -362,7 +365,7 @@ where
 
         self.agenda.rebound(upper);
         if !is_signed && !self.requests.is_generalizing(lower) {
-            self.begin(lower, Making::Signature(M::Signature::default()));
+            self.begin(lower, Making::Signature);
         }
         self.instantiate(upper);
     }
@@ -508,7 +511,7 @@ where
 
     /// Begins a request of `class`, a name, which is pending as `beginning`,
     /// and puts it on the agenda.
-    fn begin(&mut self, class: ClassId, beginning: Making<M::Instance, M::Signature>) {
+    fn begin(&mut self, class: ClassId, beginning: Making<M::Instance>) {
         let request = self.requests.begin(class, beginning);
         self.agenda.begin(request);
     }

@@ -1,9 +1,8 @@
 //! What is done when the agenda is empty: classes that are below one
-//! another are made one, what rests is asked at the fixpoint, and what that
-//! leaves is asked at a fixpoint that is the last.
+//! another are made one, what rests is asked at the fixpoint, and the
+//! instances that leaves not ready are asked at a fixpoint that is the last.
 
 use super::Solver;
-use super::requests::Kind;
 use crate::graph::ClassId;
 use crate::model::{Decided, Stage, TypeModel};
 
@@ -64,7 +63,7 @@ where
     /// in this round, too.
     pub(super) fn ask_instances_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let mut answers = Vec::new();
-        for request in self.agenda.take_resting(Kind::Instance, Stage::Fixpoint) {
+        for request in self.agenda.take_resting_instances(Stage::Fixpoint) {
             if let Some(turn) = self.turn(request, Stage::Fixpoint) {
                 answers.push((request, self.ask_instance(turn, context)));
             }
@@ -78,8 +77,7 @@ where
     }
 
     /// Asks for the signatures that rest and whose turn it is, all about
-    /// the graph as it is, and makes those that are ready; says whether one
-    /// was made.
+    /// the graph as it is, and makes them; says whether one was made.
     ///
     /// This is done when the instances that rest had nothing to say. So the
     /// class of each signature that is asked for has what is below it, and
@@ -88,15 +86,14 @@ where
     /// instantiate it, and none of those has a signature asked for in this
     /// round: until now a class below each had none.
     pub(super) fn ask_signatures_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let mut ready = Vec::new();
-        for request in self.agenda.take_resting(Kind::Signature, Stage::Fixpoint) {
+        let mut signatures = Vec::new();
+        for request in self.agenda.take_resting_signatures() {
             if let Some(turn) = self.turn(request, Stage::Fixpoint) {
-                let asked = self.ask_signature(turn, context);
-                ready.extend(asked.map(|signature| (request, signature)));
+                signatures.push((request, self.ask_signature(turn, context)));
             }
         }
-        let made = !ready.is_empty();
-        for (request, signature) in ready {
+        let made = !signatures.is_empty();
+        for (request, signature) in signatures {
             self.sign(request, signature);
         }
         made
@@ -123,9 +120,10 @@ where
         decided
     }
 
-    /// Asks whatever is still not made, and about every class that still has
-    /// no value, at a fixpoint that is the last: all about the graph as it
-    /// is, before any answer is applied. Says whether that changed anything.
+    /// Asks every instance that is still not ready, and about every class
+    /// that still has no value, at a fixpoint that is the last: all about
+    /// the graph as it is, before any answer is applied. Says whether that
+    /// changed anything.
     ///
     /// It is done when everything that is asked at the fixpoint had nothing
     /// to answer. What does not answer now is not asked again until the
@@ -133,16 +131,9 @@ where
     pub(super) fn ask_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let stage = Stage::AtLastFixpoint;
         let mut answers = Vec::new();
-        for request in self.agenda.take_resting(Kind::Instance, stage) {
+        for request in self.agenda.take_resting_instances(stage) {
             if let Some(turn) = self.turn(request, stage) {
                 answers.push((request, self.ask_instance(turn, context)));
-            }
-        }
-        let mut ready = Vec::new();
-        for request in self.agenda.take_resting(Kind::Signature, stage) {
-            if let Some(turn) = self.turn(request, stage) {
-                let asked = self.ask_signature(turn, context);
-                ready.extend(asked.map(|signature| (request, signature)));
             }
         }
         let mut said = Vec::new();
@@ -151,13 +142,10 @@ where
             said.extend(decided.map(|decided| Said::of(self, class, decided)));
         }
 
-        let mut changed = !ready.is_empty() || !said.is_empty();
+        let mut changed = !said.is_empty();
         for (request, answer) in answers {
             changed |= answer.says_something();
             self.apply_instance(request, answer, context);
-        }
-        for (request, signature) in ready {
-            self.sign(request, signature);
         }
         for said in said {
             self.take_said(said);

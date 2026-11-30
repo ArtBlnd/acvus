@@ -237,11 +237,8 @@ impl Candidate {
 ///
 /// Compact and `Copy`: candidate payloads live in append-only storage on
 /// [`super::Context`] under [`SigId`], avoiding deep clones across polls.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Signature {
-    /// Placeholder before generalization completes.
-    #[default]
-    Empty,
     /// A settled value/type class (drives `Detach` / `Adapt` / value flow).
     Value(ClassId),
     /// A candidate signature set stored in [`super::Context`].

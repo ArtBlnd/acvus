@@ -2,13 +2,14 @@
 //! back, and how often.
 
 use acvus_typeck::{
-    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, Step, TypeModel,
+    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
 };
 
 /// A type system that says nothing of types, and keeps what it was asked.
 ///
 /// A value is a number, and a class is the sum of the numbers that come
-/// into it. The signature of a class is its quotient. An instance asks for
+/// into it. The signature of a class is its quotient, or nothing where it
+/// has none when it is asked for. An instance asks for
 /// an id of its own the first two times it is asked; after that it says the
 /// class and those ids are one class, which is the sum of the signatures
 /// below, unless that sum is nothing, when it waits.
@@ -100,15 +101,12 @@ impl TypeModel for Probe {
         }
     }
 
-    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, asked: &mut Asked) -> Step<u32>
+    fn generalize<'g, R>(read: &mut R, _: Stage, asked: &mut Asked) -> u32
     where
         R: Read<'g, Probe>,
     {
         asked.generalized += 1;
-        match read.quotient(read.class()) {
-            Some((quotient, _)) => Step::Ready(*quotient),
-            None => Step::Pending(0),
-        }
+        quotient_as_signature(read)
     }
 }
 
@@ -296,14 +294,11 @@ impl TypeModel for Joining {
         }
     }
 
-    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Joined) -> Step<u32>
+    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Joined) -> u32
     where
         R: Read<'g, Joining>,
     {
-        match read.quotient(read.class()) {
-            Some((quotient, _)) => Step::Ready(*quotient),
-            None => Step::Pending(0),
-        }
+        quotient_as_signature(read)
     }
 }
 
@@ -349,17 +344,15 @@ where
     Some(Decided { quotient, parts })
 }
 
-/// The quotient of the class that is asked about, as its signature, once it
-/// has one.
-fn quotient_as_signature<'g, M, R>(read: &mut R) -> Step<u32>
+/// The quotient of the class that is asked about, as its signature: nothing
+/// where it has none.
+fn quotient_as_signature<'g, M, R>(read: &mut R) -> u32
 where
     M: TypeModel<Quotient = u32> + 'g,
     R: Read<'g, M>,
 {
-    match read.quotient(read.class()) {
-        Some((quotient, _)) => Step::Ready(*quotient),
-        None => Step::Pending(0),
-    }
+    read.quotient(read.class())
+        .map_or(0, |(quotient, _)| *quotient)
 }
 
 /// A type system in which an instance is never ready, and reads some
@@ -415,7 +408,7 @@ impl TypeModel for Reading {
         }
     }
 
-    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Reads) -> Step<u32>
+    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Reads) -> u32
     where
         R: Read<'g, Reading>,
     {
@@ -511,7 +504,7 @@ impl TypeModel for Crossing {
         }
     }
 
-    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Crossed) -> Step<u32>
+    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Crossed) -> u32
     where
         R: Read<'g, Crossing>,
     {
@@ -550,10 +543,10 @@ where
     solver.quotient(id).map(|(quotient, _)| *quotient)
 }
 
-/// `a` and `b` are below one another, and neither has a quotient, so the
-/// signature of neither is ready: the instance of each waits for the
-/// signature of the other, and nothing that is asked ends that. They are
-/// made one class, which is then instantiated from what is below it.
+/// `a` and `b` are below one another, so neither is asked for its signature:
+/// each waits for the signature of the other, and nothing that is asked
+/// ends that. They are made one class, which is then instantiated from what
+/// is below it.
 #[test]
 fn classes_below_one_another_are_made_one_class_when_each_waits_for_the_other() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
@@ -613,16 +606,13 @@ fn a_class_that_has_its_signature_is_not_made_one_with_what_is_below_and_above_i
     assert_eq!(quotient(&mut solver, a), Some(15));
 }
 
-/// A type system that keeps what it was asked, in order. A signature is
-/// ready when it is asked for, except of the classes in `late`, of which it
-/// is ready at the fixpoint; and an instance is ready when it is asked for,
-/// except of the classes in `never`. The instance of one class may say that
-/// two other classes are one class.
+/// A type system that keeps what it was asked, in order. An instance is
+/// ready when it is asked for, except of the classes in `never`. The
+/// instance of one class may say that two other classes are one class.
 struct Sequenced;
 
 #[derive(Default)]
 struct Sequence {
-    late: Vec<ClassId>,
     never: Vec<ClassId>,
     /// An id of the class whose instance says the two are one class, and
     /// the two.
@@ -695,24 +685,18 @@ impl TypeModel for Sequenced {
         }
     }
 
-    fn generalize<'g, R>((): (), read: &mut R, stage: Stage, sequence: &mut Sequence) -> Step<()>
+    fn generalize<'g, R>(read: &mut R, stage: Stage, sequence: &mut Sequence)
     where
         R: Read<'g, Sequenced>,
     {
-        let class = read.class();
-        sequence.asked.push(Asking::Generalize(class, stage));
-        let is_late = sequence.late.iter().any(|late| read.find(*late) == class);
-        if is_late && stage == Stage::Infer {
-            return Step::Pending(());
-        }
-        Step::Ready(())
+        sequence.asked.push(Asking::Generalize(read.class(), stage));
     }
 }
 
 /// A function is above what its body uses and what it captures: `plus`,
-/// whose signature is ready only at the fixpoint, and `capture`, whose
-/// signature is ready at once. Its instance is never ready, and `user` is
-/// above it.
+/// whose instance is never ready, so that its signature is made only at the
+/// fixpoint, and `capture`, whose signature is made at once. Its own
+/// instance is never ready, and `user` is above it.
 ///
 /// It is asked for nothing until both below have their signatures. Its
 /// instance is then given both, and its signature is asked for once, at the
@@ -725,13 +709,13 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let [plus, capture] = [1, 2].map(|value| solver.value(value, Vec::new()));
     let [function, user] = [(); 2].map(|()| solver.domain(()));
+    solver.instance(plus, ());
     solver.instance(function, ());
     solver.instance(user, ());
     solver.flow(plus, function);
     solver.flow(capture, function);
     solver.flow(function, user);
-    sequence.late = vec![plus];
-    sequence.never = vec![function];
+    sequence.never = vec![plus, function];
 
     solver.solve(&mut sequence);
 
@@ -752,8 +736,8 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
         ]
     );
     let at = |asking: Asking| sequence.asked.iter().position(|asked| *asked == asking);
-    let plus_signed = at(Generalize(plus, Fixpoint)).expect("it is ready there");
-    let capture_signed = at(Generalize(capture, Infer)).expect("it is ready at once");
+    let plus_signed = at(Generalize(plus, Fixpoint)).expect("it is made there");
+    let capture_signed = at(Generalize(capture, Infer)).expect("it is made at once");
     let instantiated = at(Instantiate(function, Infer, 2)).expect("it is asked for");
     let generalized = at(Generalize(function, Fixpoint)).expect("it is asked for");
     let used = at(Instantiate(user, Infer, 1)).expect("it is asked for");
@@ -763,8 +747,8 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
 
 /// The signature of `a` rests: `a` has what is below it, and its instance
 /// is not ready. Then the instance of `joiner` says `a` and `b` are one
-/// class, and `b` is above `late`, which has no signature until the
-/// fixpoint. So at that fixpoint the one class waits for what is below it,
+/// class, and `b` is above `late`, whose instance is never ready, so that
+/// it has no signature until the fixpoint. So at that fixpoint the one class waits for what is below it,
 /// and its signature, which rests, is not asked for there: it is asked for
 /// at the next, after its instance was given both signatures.
 #[test]
@@ -773,6 +757,7 @@ fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let early = solver.value(1, Vec::new());
     let [late, a, b, user, joiner] = [(); 5].map(|()| solver.domain(()));
+    solver.instance(late, ());
     solver.instance(a, ());
     solver.instance(b, ());
     solver.instance(user, ());
@@ -781,8 +766,7 @@ fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits
     solver.flow(a, user);
     solver.flow(late, b);
     solver.flow(early, joiner);
-    sequence.late = vec![late];
-    sequence.never = vec![a, b];
+    sequence.never = vec![late, a, b];
     sequence.join = Some((joiner, [a, b]));
 
     solver.solve(&mut sequence);
@@ -799,7 +783,7 @@ fn a_signature_that_rests_is_not_asked_for_at_the_fixpoint_while_its_class_waits
     let at = |asking: Asking| asked.iter().position(|asked| *asked == asking);
     let given_both = at(Instantiate(class, Stage::Infer, 2)).expect("it is asked for");
     let generalized = at(Generalize(class, Stage::Fixpoint)).expect("it is asked for");
-    assert!(at(Generalize(late, Stage::Fixpoint)).expect("it is ready there") < given_both);
+    assert!(at(Generalize(late, Stage::Fixpoint)).expect("it is made there") < given_both);
     assert!(given_both < generalized);
 }
 
@@ -879,7 +863,7 @@ impl TypeModel for Last {
         }
     }
 
-    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Lasts) -> Step<u32>
+    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Lasts) -> u32
     where
         R: Read<'g, Last>,
     {
@@ -1009,7 +993,7 @@ impl TypeModel for Paired {
         }
     }
 
-    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Pairs) -> Step<u32>
+    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Pairs) -> u32
     where
         R: Read<'g, Paired>,
     {
@@ -1094,7 +1078,7 @@ impl TypeModel for Given {
         }
     }
 
-    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Gave) -> Step<u32>
+    fn generalize<'g, R>(read: &mut R, _: Stage, _: &mut Gave) -> u32
     where
         R: Read<'g, Given>,
     {

@@ -1218,10 +1218,14 @@ fn lambda_with_captured_variable_shares_capture_across_uses() {
     let body = child_scope(&mut ctx, 1, root);
     let x = param(&mut solver, body);
     let some_x = ty(&mut solver, TypeHead::Exact(Exact::Option), &[x]);
-    let _write = adapt(&mut solver, body, some_x, last, AdaptPolicy::COERCE);
+    let write = adapt(&mut solver, body, some_x, last, AdaptPolicy::COERCE);
     let unit = scalar(&mut solver, Scalar::Unit);
     let rem = ty(&mut solver, TypeHead::Exact(Exact::Fn(1)), &[x, unit]);
     ctx.declare_lambda(body, rem);
+    // What the body writes is below the lambda: its signature takes what
+    // that holds open.
+    solver.instance(rem, Instance::default());
+    solver.flow(write, rem);
 
     let one_u8 = scalar(&mut solver, Scalar::U8);
     let (use1, _) = apply(

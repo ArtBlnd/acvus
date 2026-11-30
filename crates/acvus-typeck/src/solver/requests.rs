@@ -27,19 +27,18 @@ pub(super) enum Kind {
     Signature,
 }
 
-/// An instance or a signature, as far as it has been made: what is handed to
-/// the type system and handed back.
-pub(super) enum Making<I, S> {
-    /// An instance, as far as it has been made, and the ids that were added
-    /// for it.
+/// What a request is for, with what there is of it before it is made.
+pub(super) enum Making<I> {
+    /// An instance, as it is handed to the type system and handed back: as
+    /// far as it has been made, and the ids that were added for it.
     Instance { so_far: I, holes: Vec<ClassId> },
-    /// A signature, as far as it has been made.
-    Signature(S),
+    /// A signature. It is made whole: there is nothing of it before.
+    Signature,
 }
 
-enum State<I, S> {
-    /// It is to be asked for again.
-    Pending(Making<I, S>),
+enum State<I> {
+    /// It is to be asked for: an instance again, or a signature.
+    Pending(Making<I>),
     /// It was taken to be asked for, and is neither handed back nor made
     /// yet: the type system has it, or what it answered is being applied.
     Asked(Kind),
@@ -47,22 +46,22 @@ enum State<I, S> {
     Made(Kind),
 }
 
-impl<I, S> State<I, S> {
+impl<I> State<I> {
     /// What it is still being made as, if it is.
     fn making(&self) -> Option<Kind> {
         match self {
             Self::Pending(Making::Instance { .. }) => Some(Kind::Instance),
-            Self::Pending(Making::Signature(_)) => Some(Kind::Signature),
+            Self::Pending(Making::Signature) => Some(Kind::Signature),
             Self::Asked(kind) => Some(*kind),
             Self::Made(_) => None,
         }
     }
 }
 
-struct Request<I, S> {
+struct Request<I> {
     /// An id of the class it is of.
     class: ClassId,
-    state: State<I, S>,
+    state: State<I>,
 }
 
 /// What one class has of requests.
@@ -75,7 +74,7 @@ struct OfClass<I, S> {
     signatures: Vec<S>,
     /// The instances of the class that are made, each as it was handed
     /// back. They are kept until what is below the class changes.
-    instances: Vec<Making<I, S>>,
+    instances: Vec<Making<I>>,
 }
 
 impl<I, S> Default for OfClass<I, S> {
@@ -102,8 +101,9 @@ impl<I, S> OfClass<I, S> {
 /// Every request, and what each class has of them.
 ///
 /// A request is for the instance a class is, or for its signature, as `I`
-/// and `S`. It is still being made until it is made: pending, or asked. What
-/// it has come to is kept with it whatever becomes of its class, and two
+/// and `S`. It is still being made until it is made: pending, or asked. An
+/// instance is kept with its request as far as it has come, whatever becomes
+/// of its class; a signature is asked for once, and is made then. Two
 /// classes that are made one have what both had.
 ///
 /// Of a class, three things are asked: which requests of it are still being
@@ -121,7 +121,7 @@ impl<I, S> OfClass<I, S> {
 /// as since. A request begins, and is made, where its state and what its
 /// class has are changed together: nothing else writes either.
 pub(super) struct Requests<I, S> {
-    all: Vec<Request<I, S>>,
+    all: Vec<Request<I>>,
     classes: PerClass<OfClass<I, S>>,
 }
 
@@ -148,8 +148,8 @@ impl<I, S> Requests<I, S> {
 
     /// Begins a request of `class`, a name, which is pending as `beginning`:
     /// an instance as the class was given it or as it was made, or a
-    /// signature that has come to nothing.
-    pub(super) fn begin(&mut self, class: ClassId, beginning: Making<I, S>) -> RequestId {
+    /// signature.
+    pub(super) fn begin(&mut self, class: ClassId, beginning: Making<I>) -> RequestId {
         let request = RequestId(self.all.len());
         let state = State::Pending(beginning);
         let kind = state.making().expect("a request does not begin made");
@@ -163,18 +163,18 @@ impl<I, S> Requests<I, S> {
         self.all[request.0].class
     }
 
-    /// What `request` is to be asked for again, if it is pending.
+    /// What `request` is to be asked for, if it is pending.
     pub(super) fn pending(&self, request: RequestId) -> Option<Kind> {
         match &self.all[request.0].state {
             State::Pending(Making::Instance { .. }) => Some(Kind::Instance),
-            State::Pending(Making::Signature(_)) => Some(Kind::Signature),
+            State::Pending(Making::Signature) => Some(Kind::Signature),
             State::Asked(_) | State::Made(_) => None,
         }
     }
 
-    /// Takes what `request`, which is pending, has come to, to be asked
-    /// for. It is asked until it is handed back or made.
-    pub(super) fn take(&mut self, request: RequestId) -> Making<I, S> {
+    /// Takes what there is of `request`, which is pending, to be asked for.
+    /// It is asked until it is made, or, an instance, handed back.
+    pub(super) fn take(&mut self, request: RequestId) -> Making<I> {
         let state = &mut self.all[request.0].state;
         let kind = state.making().expect("what is made is not asked for");
         let State::Pending(making) = mem::replace(state, State::Asked(kind)) else {
@@ -183,12 +183,15 @@ impl<I, S> Requests<I, S> {
         making
     }
 
-    /// `request`, which is asked, is not made, and is pending with what it
-    /// has come to.
-    pub(super) fn hand_back(&mut self, request: RequestId, making: Making<I, S>) {
+    /// The instance `request`, which is asked, is for is not made, and is
+    /// pending as `instance`, which it handed back.
+    pub(super) fn hand_back(&mut self, request: RequestId, instance: Making<I>) {
         let state = &mut self.all[request.0].state;
-        debug_assert!(matches!(state, State::Asked(_)), "it was taken");
-        *state = State::Pending(making);
+        debug_assert!(
+            matches!(state, State::Asked(Kind::Instance)),
+            "it was taken"
+        );
+        *state = State::Pending(instance);
     }
 
     /// `id` was added for the instance `request`, which is pending, is for.
@@ -208,7 +211,7 @@ impl<I, S> Requests<I, S> {
         &mut self,
         request: RequestId,
         class: ClassId,
-        instance: Making<I, S>,
+        instance: Making<I>,
     ) {
         self.made(request, class, Kind::Instance);
         self.classes.of_mut(class).instances.push(instance);
@@ -216,7 +219,7 @@ impl<I, S> Requests<I, S> {
 
     /// Takes the instances `class`, a name, has, which are made: what is
     /// below the class has changed, and a request is to begin as each.
-    pub(super) fn take_instances(&mut self, class: ClassId) -> Vec<Making<I, S>> {
+    pub(super) fn take_instances(&mut self, class: ClassId) -> Vec<Making<I>> {
         mem::take(&mut self.classes.of_mut(class).instances)
     }
 
@@ -325,7 +328,7 @@ impl<I, S> Requests<I, S> {
                     being_made += 1;
                     of.instantiating.contains(&RequestId(index))
                 }
-                State::Pending(Making::Signature(_)) | State::Asked(Kind::Signature) => {
+                State::Pending(Making::Signature) | State::Asked(Kind::Signature) => {
                     being_made += 1;
                     of.generalizing.contains(&RequestId(index))
                 }
@@ -360,14 +363,14 @@ mod tests {
     }
 
     /// An instance that is `so_far`, with no id added for it.
-    fn instance(so_far: u8) -> Making<u8, u8> {
+    fn instance(so_far: u8) -> Making<u8> {
         let holes = Vec::new();
         Making::Instance { so_far, holes }
     }
 
-    /// A signature that has come to nothing.
-    fn signature() -> Making<u8, u8> {
-        Making::Signature(0)
+    /// A signature, of which there is nothing before it is made.
+    fn signature() -> Making<u8> {
+        Making::Signature
     }
 
     /// The requests of `class` that are pending and for `kind`.

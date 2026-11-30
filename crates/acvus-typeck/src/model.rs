@@ -31,11 +31,13 @@ use crate::graph::ClassId;
 /// its signature after its instances have answered: when they are made, or,
 /// where one is not ready, in [`Stage::Fixpoint`], after those that rest
 /// were asked there and none had anything to say. What `generalize` then
-/// says is ready is the signature, for good.
+/// says is the signature, for good.
 ///
-/// What is not ready goes through the three stages in turn: it is asked
-/// while inferring whenever what it read has changed, once at each fixpoint
-/// of that, and once more at a fixpoint that is the last. See [`Stage`].
+/// An instance that is not ready goes through the three stages in turn: it
+/// is asked while inferring whenever what it read has changed, once at each
+/// fixpoint of that, and once more at a fixpoint that is the last. See
+/// [`Stage`]. A signature is asked for once: when that is, is the order's
+/// to say, and its instances'.
 ///
 /// So a signature is made of its class, of what is below the class, and of
 /// what the instances of the class said. Whoever builds the graph puts
@@ -85,11 +87,11 @@ where
     type Quotient;
 
     /// What the classes above a class are instantiated from. It is made
-    /// once: [`TypeModel::generalize`] is given it as far as it has been
-    /// made, beginning with its default, and hands it back until it is
-    /// ready. From then on it is never changed and never made one with
-    /// anything: it is only given to [`TypeModel::instantiate`].
-    type Signature: Default;
+    /// once, whole, by [`TypeModel::generalize`]: the solver makes none, and
+    /// there is nothing of one before it is made. From then on it is never
+    /// changed and never made one with anything: it is only given to
+    /// [`TypeModel::instantiate`].
+    type Signature;
 
     /// What a class is of the signatures below it. Whoever builds the graph
     /// gives it to the class: the solver makes none.
@@ -156,20 +158,20 @@ where
         R: Read<'g, Self>,
         Self: 'g;
 
-    /// Brings the signature of a class further.
+    /// The signature of a class.
     ///
-    /// It is asked once every class below the class has its signature and
-    /// the instances of the class have answered: see [`TypeModel`]. Until it
-    /// is ready it is asked again whenever the class, or a class it read
-    /// when it was last asked, has changed, in [`Stage::Fixpoint`], and in
-    /// [`Stage::AtLastFixpoint`].
-    /// What it says is ready is made at once, and it is not asked again.
+    /// It is asked once, when every class below the class has its signature
+    /// and the instances of the class have answered: see [`TypeModel`]. That
+    /// is in [`Stage::Infer`] where each instance is made, and in
+    /// [`Stage::Fixpoint`] where one is not ready. So a signature that is to
+    /// wait for something waits by an instance of its class not being ready:
+    /// this has no way to say that it is not, and nothing to be handed that
+    /// only an earlier asking knew. What it says is the signature, for good.
     fn generalize<'g, R>(
-        so_far: Self::Signature,
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
-    ) -> Step<Self::Signature>
+    ) -> Self::Signature
     where
         R: Read<'g, Self>,
         Self: 'g;
@@ -197,10 +199,11 @@ pub enum Stage {
     /// The graph is a fixpoint, and it is the last: everything that is asked
     /// in [`Stage::Fixpoint`] was asked about it and had nothing to answer.
     ///
-    /// Whatever is still not made, and every class that still has no value,
-    /// is asked once more, all about this one graph, before any answer is
-    /// applied. What is not answered now is not asked again unless the graph
-    /// changes: so this is where what cannot be told is settled, or refused.
+    /// Every instance that is still not ready, and every class that still
+    /// has no value, is asked once more, all about this one graph, before
+    /// any answer is applied. What is not answered now is not asked again
+    /// unless the graph changes: so this is where what cannot be told is
+    /// settled, or refused.
     /// A type system is told this by the solver because it cannot tell it
     /// itself: whether anything is left that may still change the graph is
     /// known to the solver alone.
@@ -266,16 +269,6 @@ pub struct Decided<Q> {
     pub parts: Vec<Same>,
 }
 
-/// What making a signature has come to: as [`std::task::Poll`] is, except
-/// that what is being made is handed over and back.
-pub enum Step<T> {
-    /// It is made, and the function is not asked again.
-    Ready(T),
-    /// It is not made yet. The function is asked again with what it hands
-    /// back.
-    Pending(T),
-}
-
 /// What instantiating a class has come to.
 ///
 /// Either way it hands the instance back as `so_far`, which is what the
@@ -307,10 +300,11 @@ where
 /// A graph, to be read for one answer.
 ///
 /// Whatever is read is recorded, and what was read is what the answer
-/// depends on, with the class that is asked about: the function is asked
-/// again when one of those classes has changed. What it read for an answer
-/// before that one is forgotten. Nothing here changes the graph, and there
-/// is no other way to it, so that holds for whatever implements this.
+/// depends on, with the class that is asked about: an instance that is not
+/// ready is asked again when one of those classes has changed. What it read
+/// for an answer before that one is forgotten. Nothing here changes the
+/// graph, and there is no other way to it, so that holds for whatever
+/// implements this.
 pub trait Read<'g, M>
 where
     M: TypeModel + 'g,

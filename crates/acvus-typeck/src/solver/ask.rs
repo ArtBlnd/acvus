@@ -7,7 +7,7 @@ use super::members::Members;
 use super::requests::{Kind, Making, RequestId, Requests};
 use super::{Solver, value};
 use crate::graph::{ClassId, Graph, Reader};
-use crate::model::{Decided, Held, Instantiated, Node, Read, Same, Stage, Step, TypeModel};
+use crate::model::{Decided, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
 
 /// What an instance answered.
 pub(super) struct Answer<M>
@@ -112,8 +112,8 @@ where
     ///   until then the request rests, and is put on the agenda when the
     ///   last is made. At a fixpoint it is when the instances that rest
     ///   were asked and none had anything to say, which is when signatures
-    ///   are asked for there; at one that is the last, everything is asked
-    ///   about the one graph.
+    ///   are asked for there. A signature is asked for once, and is made
+    ///   then: none is left for a fixpoint that is the last.
     pub(super) fn turn(&mut self, request: RequestId, stage: Stage) -> Option<Turn> {
         let pending = self.requests.pending(request);
         let kind = pending.expect("what comes up to be asked is pending");
@@ -124,7 +124,7 @@ where
         }
         let follows = kind == Kind::Signature && stage == Stage::Infer;
         if follows && self.requests.is_instantiating(class) {
-            self.agenda.rest(request, Kind::Signature, Stage::Fixpoint);
+            self.agenda.rest_signature(request);
             return None;
         }
         Some(Turn {
@@ -146,9 +146,8 @@ where
                 self.apply_instance(request, answer, context);
             }
             Kind::Signature => {
-                if let Some(signature) = self.ask_signature(turn, context) {
-                    self.sign(request, signature);
-                }
+                let signature = self.ask_signature(turn, context);
+                self.sign(request, signature);
             }
         }
     }
@@ -218,7 +217,7 @@ where
                 where_clauses,
             } => {
                 requests.hand_back(request, Making::Instance { so_far, holes });
-                wait(graph, agenda, request, Kind::Instance, reads, stage);
+                wait(graph, agenda, request, reads, stage);
                 Answer {
                     is_ready: false,
                     holes: wanted,
@@ -228,14 +227,9 @@ where
         }
     }
 
-    /// Hands the signature whose turn it is to the type system, and returns
-    /// it if it is ready: it is to be made. One that is not ready is handed
-    /// back and waits, at once.
-    pub(super) fn ask_signature(
-        &mut self,
-        turn: Turn,
-        context: &mut M::Context,
-    ) -> Option<M::Signature> {
+    /// Asks the type system for the signature whose turn it is, and returns
+    /// it: it is to be made.
+    pub(super) fn ask_signature(&mut self, turn: Turn, context: &mut M::Context) -> M::Signature {
         let Turn { request, stage, .. } = turn;
         let Self {
             graph,
@@ -246,13 +240,13 @@ where
             agenda,
         } = self;
         let class = graph.find(requests.class(request));
-        let Making::Signature(so_far) = requests.take(request) else {
+        let Making::Signature = requests.take(request) else {
             unreachable!("a signature is asked for as one");
         };
         agenda.forget_reads(request, |id| graph.find(id));
 
-        // The class it is of is one it read.
-        let mut reads = HashSet::from([class]);
+        // What it reads is not kept: it is not asked again.
+        let mut reads = HashSet::new();
         let mut view = View {
             class,
             graph: graph.read(),
@@ -262,14 +256,7 @@ where
             agenda: &*agenda,
             reads: &mut reads,
         };
-        match M::generalize(so_far, &mut view, stage, context) {
-            Step::Ready(signature) => Some(signature),
-            Step::Pending(so_far) => {
-                requests.hand_back(request, Making::Signature(so_far));
-                wait(graph, agenda, request, Kind::Signature, reads, stage);
-                None
-            }
-        }
+        M::generalize(&mut view, stage, context)
     }
 
     /// Applies what the instance `request` is for answered: the ids it
@@ -314,7 +301,7 @@ where
     }
 }
 
-/// `request`, which is for `kind`, was asked in `stage`, was not ready, and
+/// The instance `request` is for was asked in `stage`, was not ready, and
 /// was handed back: it is asked again when one of the classes it read
 /// changes. One that was asked while inferring rests until the next
 /// fixpoint; one that was asked at a fixpoint rests until one that is the
@@ -323,7 +310,6 @@ fn wait(
     graph: &mut Graph,
     agenda: &mut Agenda,
     request: RequestId,
-    kind: Kind,
     reads: HashSet<ClassId>,
     stage: Stage,
 ) {
@@ -331,8 +317,8 @@ fn wait(
         agenda.read(request, graph.find(read));
     }
     match stage {
-        Stage::Infer => agenda.rest(request, kind, Stage::Fixpoint),
-        Stage::Fixpoint => agenda.rest(request, kind, Stage::AtLastFixpoint),
+        Stage::Infer => agenda.rest_instance(request, Stage::Fixpoint),
+        Stage::Fixpoint => agenda.rest_instance(request, Stage::AtLastFixpoint),
         Stage::AtLastFixpoint => {}
     }
 }
