@@ -83,12 +83,22 @@ impl TypeGraph {
 
     // -- Scopes & brands -----------------------------------------------------
 
-    pub fn root_scope(&self) -> ScopeId {
-        self.context.root_scope()
+    /// Tells that `scope` is a scope of the program, directly within
+    /// `parent`: see [`Context::declare_scope`].
+    pub fn declare_scope(&mut self, scope: ScopeId, parent: Option<ScopeId>) {
+        self.context.declare_scope(scope, parent);
     }
 
-    pub fn child_scope(&mut self, parent: ScopeId) -> ScopeId {
-        self.context.child_scope(parent)
+    /// `scope`, which a vertex is about to be written in.
+    ///
+    /// # Panics
+    /// `scope` was not declared.
+    fn declared_scope(&self, scope: ScopeId) -> ScopeId {
+        assert!(
+            self.context.is_scope(scope),
+            "a vertex is written in {scope:?}, which was not declared"
+        );
+        scope
     }
 
     pub fn fresh_brand(&mut self, scope: ScopeId) -> BrandId {
@@ -101,12 +111,13 @@ impl TypeGraph {
 
     /// Unconstrained type hole.
     pub fn hole(&mut self, scope: ScopeId) -> ClassId {
-        self.solver.domain(Domain::hole(scope))
+        self.solver.domain(Domain::hole(self.declared_scope(scope)))
     }
 
     /// A parameter of the lambda whose body `scope` is.
     pub fn parameter(&mut self, scope: ScopeId) -> ClassId {
-        self.solver.domain(Domain::parameter(scope))
+        self.solver
+            .domain(Domain::parameter(self.declared_scope(scope)))
     }
 
     /// Unsuffixed integer literal constrained to representable integer scalars.
@@ -116,17 +127,20 @@ impl TypeGraph {
 
     /// Unsuffixed integer literal with an explicit [`IntRange`].
     pub fn integer_range(&mut self, scope: ScopeId, range: IntRange) -> ClassId {
-        self.solver.domain(Domain::integer(range, scope))
+        self.solver
+            .domain(Domain::integer(range, self.declared_scope(scope)))
     }
 
     /// Unsuffixed floating-point literal (`f32` or `f64`, defaulting to `f64`).
     pub fn float_literal(&mut self, scope: ScopeId) -> ClassId {
-        self.solver.domain(Domain::float(scope))
+        self.solver
+            .domain(Domain::float(self.declared_scope(scope)))
     }
 
     /// Brand position visible in `scope`.
     pub fn brand_slot(&mut self, scope: ScopeId) -> ClassId {
-        self.solver.domain(Domain::brand(scope))
+        self.solver
+            .domain(Domain::brand(self.declared_scope(scope)))
     }
 
     // -- Concrete type constructors ------------------------------------------
@@ -296,6 +310,7 @@ impl TypeGraph {
         dst: ClassId,
         policy: AdaptPolicy,
     ) -> ClassId {
+        let scope = self.declared_scope(scope);
         let node = self.solver.domain(Domain::Adapt {
             src,
             dst,
@@ -316,6 +331,7 @@ impl TypeGraph {
         dst: ClassId,
         policy: AdaptPolicy,
     ) -> ClassId {
+        let scope = self.declared_scope(scope);
         let node = self.solver.domain(Domain::Adapt {
             src,
             dst,
@@ -329,7 +345,9 @@ impl TypeGraph {
     /// Single-node one-way detachment (`as _`): settles `src` (including
     /// numeric defaults) before forwarding its type to the returned class.
     pub fn detach(&mut self, scope: ScopeId, src: ClassId) -> ClassId {
-        let node = self.solver.domain(Domain::Detach(scope));
+        let node = self
+            .solver
+            .domain(Domain::Detach(self.declared_scope(scope)));
         self.solver.flow(src, node);
         node
     }
@@ -358,6 +376,7 @@ impl TypeGraph {
         S: IntoIterator<Item = ClassId>,
         A: IntoIterator<Item = (ClassId, AdaptPolicy)>,
     {
+        let scope = self.declared_scope(scope);
         let spec_id = self.context.add_apply_spec(ApplySpec {
             args: args.into_iter().collect(),
             ret,

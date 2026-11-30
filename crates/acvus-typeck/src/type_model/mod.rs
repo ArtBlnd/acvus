@@ -5,6 +5,11 @@
 //! vertices, declared signature sets, boundary adaptations (`Adapt`), one-way
 //! detachments (`Detach`, for `as _`), and signature/overload applications
 //! (`Apply`).
+//!
+//! A lexical scope is the program's too. Whoever builds the graph names each
+//! scope ([`ScopeId`]), says which it is directly within, and gives every
+//! vertex the scope it is written in. The model makes no scope, and asks only
+//! which is within which.
 
 mod adapt;
 mod casting;

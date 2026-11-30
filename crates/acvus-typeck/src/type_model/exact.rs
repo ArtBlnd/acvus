@@ -136,7 +136,8 @@ mod tests {
         let interner = Interner::new();
         let [a, b] = ["A", "B"].map(|name| QualifiedRef::root(interner.intern(name)));
         let mut context = crate::type_model::Context::default();
-        let root = context.root_scope();
+        let root = crate::type_model::ScopeId(0);
+        context.declare_scope(root, None);
         let [brand_a, brand_b] = [context.fresh_brand(root), context.fresh_brand(root)];
         let constructors = [
             Exact::Scalar(Scalar::U8),

@@ -9,13 +9,25 @@ use super::{Applied, ApplySpec, Candidate, CastingTable, ErrorRecord, Step, Type
 use crate::Stage;
 
 acvus_utils::declare_unordered_local_id!(pub NameSetId);
-acvus_utils::declare_unordered_local_id!(pub ScopeId);
 acvus_utils::declare_unordered_local_id!(pub BrandId);
 acvus_utils::declare_unordered_local_id!(pub SigId);
 acvus_utils::declare_unordered_local_id!(pub ApplySpecId);
 acvus_utils::declare_unordered_local_id!(pub AdjustmentId);
 acvus_utils::declare_unordered_local_id!(pub AppliedId);
 acvus_utils::declare_unordered_local_id!(pub ErrorId);
+
+/// A lexical scope of the program, named by whoever builds the graph.
+///
+/// The scopes are the program's, not the type model's: the model makes none
+/// and keeps no meaning of one. It is told which scope each is directly
+/// within ([`Context::declare_scope`]), and asks two things of them: whether
+/// one is within another, and which is the innermost that two are within.
+///
+/// That is the level of level-based generalization, on a tree: a class is of
+/// the innermost scope all of its vertices are written in, and what a lambda
+/// generalizes is what is of its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScopeId(pub u32);
 
 #[derive(Debug, Clone, Copy)]
 struct ScopeEntry {
@@ -31,8 +43,8 @@ pub struct Context {
     castings: CastingTable,
     name_sets: LocalVec<NameSetId, Box<[Astr]>>,
     name_set_ids: HashMap<Box<[Astr]>, NameSetId>,
-    scopes: LocalVec<ScopeId, ScopeEntry>,
-    root_scope: ScopeId,
+    /// Each scope that was declared, with the scope it is directly within.
+    scopes: HashMap<ScopeId, ScopeEntry>,
     brands: LocalVec<BrandId, ScopeId>,
     signatures: LocalVec<SigId, Box<[Candidate]>>,
     apply_specs: LocalVec<ApplySpecId, ApplySpec>,
@@ -51,19 +63,12 @@ impl Default for Context {
 impl Context {
     /// Creates a new context with an immutable [`CastingTable`].
     pub fn with_castings(castings: CastingTable) -> Self {
-        let mut scopes: LocalVec<ScopeId, ScopeEntry> =
-            LocalFactory::new().build_vec(|| unreachable!("the factory has allocated no id"));
-        let root_scope = scopes.push(ScopeEntry {
-            parent: None,
-            depth: 0,
-        });
         Self {
             castings,
             name_sets: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             name_set_ids: HashMap::new(),
-            scopes,
-            root_scope,
+            scopes: HashMap::new(),
             brands: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             signatures: LocalFactory::new()
@@ -138,44 +143,78 @@ impl Context {
 
     // -- Lexical scopes and brands -------------------------------------------
 
-    pub fn root_scope(&self) -> ScopeId {
-        self.root_scope
+    /// Tells that `scope` is a scope of the program: directly within
+    /// `parent`, or the outermost one when it is within none. A scope is
+    /// declared before a vertex is written in it.
+    ///
+    /// # Panics
+    /// `scope` is declared already; `parent` is not declared; or there is an
+    /// outermost scope already, so two scopes would be within no common one.
+    pub fn declare_scope(&mut self, scope: ScopeId, parent: Option<ScopeId>) {
+        let depth = match parent {
+            Some(parent) => self.scope_entry(parent).depth + 1,
+            None => {
+                assert!(
+                    self.scopes.is_empty(),
+                    "{scope:?} is declared within no scope, and is not the first"
+                );
+                0
+            }
+        };
+        let declared = self.scopes.insert(scope, ScopeEntry { parent, depth });
+        assert!(declared.is_none(), "{scope:?} is declared twice");
     }
 
-    pub fn child_scope(&mut self, parent: ScopeId) -> ScopeId {
-        let depth = self.scopes[parent].depth + 1;
-        self.scopes.push(ScopeEntry {
-            parent: Some(parent),
-            depth,
-        })
+    /// Whether `scope` was declared.
+    pub fn is_scope(&self, scope: ScopeId) -> bool {
+        self.scopes.contains_key(&scope)
     }
 
+    fn scope_entry(&self, scope: ScopeId) -> ScopeEntry {
+        let Some(entry) = self.scopes.get(&scope) else {
+            panic!("{scope:?} is used and was not declared");
+        };
+        *entry
+    }
+
+    /// The scope `scope` is directly within, which a scope that is not the
+    /// outermost has.
+    fn outer_of(&self, scope: ScopeId) -> ScopeId {
+        self.scope_entry(scope)
+            .parent
+            .expect("a scope that is deeper than another is within a scope")
+    }
+
+    /// The innermost scope both `a` and `b` are within.
     pub fn scope_lca(&self, mut a: ScopeId, mut b: ScopeId) -> ScopeId {
-        while self.scopes[a].depth > self.scopes[b].depth {
-            a = self.scopes[a].parent.expect("depth > 0 implies parent");
+        while self.scope_entry(a).depth > self.scope_entry(b).depth {
+            a = self.outer_of(a);
         }
-        while self.scopes[b].depth > self.scopes[a].depth {
-            b = self.scopes[b].parent.expect("depth > 0 implies parent");
+        while self.scope_entry(b).depth > self.scope_entry(a).depth {
+            b = self.outer_of(b);
         }
         while a != b {
-            a = self.scopes[a].parent.expect("shared root");
-            b = self.scopes[b].parent.expect("shared root");
+            a = self.outer_of(a);
+            b = self.outer_of(b);
         }
         a
     }
 
+    /// Whether `inner` is `outer` or within it.
     pub fn scope_contains(&self, outer: ScopeId, mut inner: ScopeId) -> bool {
-        let target_depth = self.scopes[outer].depth;
-        if self.scopes[inner].depth < target_depth {
+        let target_depth = self.scope_entry(outer).depth;
+        if self.scope_entry(inner).depth < target_depth {
             return false;
         }
-        while self.scopes[inner].depth > target_depth {
-            inner = self.scopes[inner].parent.expect("depth > target_depth");
+        while self.scope_entry(inner).depth > target_depth {
+            inner = self.outer_of(inner);
         }
         inner == outer
     }
 
     pub fn fresh_brand(&mut self, scope: ScopeId) -> BrandId {
+        // A brand is of a scope that is declared.
+        self.scope_entry(scope);
         self.brands.push(scope)
     }
 
@@ -304,10 +343,11 @@ mod tests {
     #[test]
     fn scope_lca_and_containment_follow_the_scope_tree() {
         let mut context = Context::default();
-        let root = context.root_scope();
-        let left = context.child_scope(root);
-        let right = context.child_scope(root);
-        let deep = context.child_scope(left);
+        let [root, left, right, deep] = [0, 1, 2, 3].map(ScopeId);
+        context.declare_scope(root, None);
+        context.declare_scope(left, Some(root));
+        context.declare_scope(right, Some(root));
+        context.declare_scope(deep, Some(left));
 
         assert_eq!(context.scope_lca(deep, right), root);
         assert_eq!(context.scope_lca(deep, left), left);
@@ -315,5 +355,34 @@ mod tests {
         assert!(context.scope_contains(left, deep));
         assert!(!context.scope_contains(deep, left));
         assert!(!context.scope_contains(right, deep));
+        assert!(context.is_scope(deep) && !context.is_scope(ScopeId(4)));
+    }
+
+    #[test]
+    #[should_panic(expected = "is used and was not declared")]
+    fn a_scope_that_was_not_declared_is_not_asked_about() {
+        let mut context = Context::default();
+        context.declare_scope(ScopeId(0), None);
+
+        context.scope_lca(ScopeId(0), ScopeId(7));
+    }
+
+    #[test]
+    #[should_panic(expected = "is declared twice")]
+    fn a_scope_is_declared_once() {
+        let mut context = Context::default();
+        context.declare_scope(ScopeId(0), None);
+        context.declare_scope(ScopeId(1), Some(ScopeId(0)));
+
+        context.declare_scope(ScopeId(1), Some(ScopeId(0)));
+    }
+
+    #[test]
+    #[should_panic(expected = "is declared within no scope, and is not the first")]
+    fn there_is_one_outermost_scope() {
+        let mut context = Context::default();
+        context.declare_scope(ScopeId(0), None);
+
+        context.declare_scope(ScopeId(1), None);
     }
 }

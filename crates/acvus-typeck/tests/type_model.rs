@@ -29,7 +29,23 @@ fn ref_of(solver: &mut Solver<Acvus>, m: Mutability, inner: ClassId) -> ClassId 
     ty(solver, TypeHead::Indexed(Indexed::Ref(m)), &[inner])
 }
 
-// Every vertex is made with the lexical scope it is written in.
+// Every vertex is made with the lexical scope it is written in. The scopes
+// are the program's: whoever builds the graph names them and says which is
+// within which.
+
+/// Declares the outermost scope of a program.
+fn root_scope(ctx: &mut Context) -> ScopeId {
+    let root = ScopeId(0);
+    ctx.declare_scope(root, None);
+    root
+}
+
+/// Declares the scope named `id`, directly within `parent`.
+fn child_scope(ctx: &mut Context, id: u32, parent: ScopeId) -> ScopeId {
+    let scope = ScopeId(id);
+    ctx.declare_scope(scope, Some(parent));
+    scope
+}
 
 fn hole(solver: &mut Solver<Acvus>, scope: ScopeId) -> ClassId {
     solver.domain(Domain::hole(scope))
@@ -165,7 +181,7 @@ fn object_and_enum_joins_align_parts_by_name_and_absorb_bottom() {
     let interner = Interner::new();
     let [a, b, c] = ["a", "b", "c"].map(|n| interner.intern(n));
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let ab = ctx.name_set([a, b]);
@@ -206,8 +222,8 @@ fn object_and_enum_joins_align_parts_by_name_and_absorb_bottom() {
 #[test]
 fn brand_visibility_allows_outer_brand_inside_and_rejects_escaping_inner_brand() {
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
-    let inner = ctx.child_scope(root);
+    let root = root_scope(&mut ctx);
+    let inner = child_scope(&mut ctx, 1, root);
     let outer_brand = ctx.fresh_brand(root);
     let inner_brand = ctx.fresh_brand(inner);
 
@@ -280,7 +296,7 @@ fn nested_references_peel_incrementally_one_layer_at_a_time_until_target_head() 
     let interner = Interner::new();
     let vec_name = QualifiedRef::root(interner.intern("Vec"));
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let take_vec = declared(
@@ -361,7 +377,7 @@ fn autoref_and_coercion_select_mut_or_shared_reference_for_receiver_adjustment()
     let interner = Interner::new();
     let vec_name = QualifiedRef::root(interner.intern("Vec"));
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let push = declared(
@@ -475,7 +491,7 @@ fn autoref_and_coercion_select_mut_or_shared_reference_for_receiver_adjustment()
 #[test]
 fn cyclic_reference_deref_terminates_with_error_without_looping() {
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let x = hole(&mut solver, root);
@@ -544,7 +560,7 @@ fn declared_casting_bridges_vec_to_slice_with_deref_coercion_and_chaining() {
     });
 
     let mut ctx = Context::with_castings(table.build());
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let first = declared(
@@ -676,7 +692,7 @@ fn ambiguous_casting_paths_are_rejected_with_full_attempt_evidence() {
     });
 
     let mut ctx = Context::with_castings(table.build());
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let src = ty(&mut solver, TypeHead::Exact(Exact::Struct(a_name)), &[]);
@@ -705,7 +721,7 @@ fn ambiguous_casting_paths_are_rejected_with_full_attempt_evidence() {
 fn as_underscore_detaches_literal_so_it_falls_back_to_i32_instead_of_taking_u8_upper_bound() {
     let interner = Interner::new();
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let f = declared(
@@ -795,7 +811,7 @@ fn as_underscore_enables_casting_after_upstream_variable_settles() {
     });
 
     let mut ctx = Context::with_castings(table.build());
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let h = declared(
@@ -905,7 +921,7 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
     });
 
     let mut ctx = Context::with_castings(table.build());
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let inspect = declared(
@@ -1045,7 +1061,7 @@ fn overload_selection_prefers_higher_grade_and_breaks_literal_ties_with_i32() {
 fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chain() {
     let interner = Interner::new();
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let plus = declared(
@@ -1077,7 +1093,7 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
         ],
     );
 
-    let body = ctx.child_scope(root);
+    let body = child_scope(&mut ctx, 1, root);
     let x = param(&mut solver, body);
     let y = param(&mut solver, body);
     let (_, z) = apply(
@@ -1181,12 +1197,12 @@ fn lambda_generalizes_body_constraints_into_where_clauses_with_causal_error_chai
 #[test]
 fn lambda_with_captured_variable_shares_capture_across_uses() {
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let last_inner = hole(&mut solver, root);
     let last = ty(&mut solver, TypeHead::Exact(Exact::Option), &[last_inner]);
-    let body = ctx.child_scope(root);
+    let body = child_scope(&mut ctx, 1, root);
     let x = param(&mut solver, body);
     let some_x = ty(&mut solver, TypeHead::Exact(Exact::Option), &[x]);
     let _write = adapt(&mut solver, body, some_x, last, AdaptPolicy::COERCE);
@@ -1247,7 +1263,7 @@ fn error_wrapping_maps_nominal_types_into_error_variants_and_anonymous_types_int
     let io_err = QualifiedRef::root(interner.intern("IoErr"));
     let parse_err = QualifiedRef::root(interner.intern("ParseErr"));
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let dst_named = hole(&mut solver, root);
@@ -1336,7 +1352,7 @@ fn error_wrapping_maps_nominal_types_into_error_variants_and_anonymous_types_int
 fn array_reference_coerces_to_slice_reference_and_propagates_element_type() {
     let interner = Interner::new();
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let fill = declared(
@@ -1390,7 +1406,7 @@ fn object_narrowing_enum_widening_and_literal_domain_errors_are_recorded_precise
     let [a, b, x, y] = ["a", "b", "X", "Y"].map(|n| interner.intern(n));
     let color = QualifiedRef::root(interner.intern("Color"));
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     let ab = ctx.name_set([a, b]);
@@ -1488,7 +1504,7 @@ fn thousand_overloaded_casted_applications_solve_linearly() {
     });
 
     let mut ctx = Context::with_castings(table.build());
-    let root = ctx.root_scope();
+    let root = root_scope(&mut ctx);
     let mut solver = Solver::<Acvus>::default();
 
     // 10 overloads (9 scalars + generic `&[T] -> T`).
@@ -1568,7 +1584,7 @@ fn thousand_overloaded_casted_applications_solve_linearly() {
 fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
     let interner = Interner::new();
     let mut g = TypeGraph::default();
-    let root = g.root_scope();
+    let root = root_scope(g.context_mut());
 
     // Scenario 1:
     //   let x = 0;
@@ -1592,7 +1608,7 @@ fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
     ]);
 
     let x1 = g.integer_literal(root, 0);
-    let body1 = g.child_scope(root);
+    let body1 = child_scope(g.context_mut(), 1, root);
     let y1 = g.parameter(body1);
     let (_, sum1) = g.apply(
         body1,
@@ -1611,7 +1627,7 @@ fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
     //   f(0);
     let x2_inner = g.hole(root);
     let x2 = g.option(x2_inner);
-    let body2 = g.child_scope(root);
+    let body2 = child_scope(g.context_mut(), 2, root);
     let y2 = g.parameter(body2);
     let some_y2 = g.option(y2);
     let _write2 = g.adapt(body2, some_y2, x2, AdaptPolicy::COERCE);
@@ -1685,7 +1701,7 @@ fn type_graph_handles_target_driven_adapt_unsorted_objects_and_applied_type_arg_
     });
 
     let mut g = TypeGraph::with_castings(table.build());
-    let root = g.root_scope();
+    let root = root_scope(g.context_mut());
 
     // 1. Target-driven `adapt_to`: `let x = 0; let y: u8 = x;` -> `x == u8`.
     let lit = g.integer_literal(root, 0);
@@ -1788,7 +1804,7 @@ fn add_of_u8_and_i32(g: &mut TypeGraph, first_id: u32) -> acvus_typeck::type_mod
 #[test]
 fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_lambda() {
     let mut g = TypeGraph::default();
-    let root = g.root_scope();
+    let root = root_scope(g.context_mut());
     let add = add_of_u8_and_i32(&mut g, 500);
     let requires_add = WhereRequirement::Apply {
         label: None,
@@ -1807,7 +1823,7 @@ fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_
     )
     .with_where([requires_add])]);
 
-    let body = g.child_scope(root);
+    let body = child_scope(g.context_mut(), 1, root);
     let x = g.parameter(body);
     let (_, doubled) = g.apply(body, double, [(x, AdaptPolicy::CAST)]);
     let f = g.fn_type([x], doubled);
@@ -1860,9 +1876,9 @@ fn what_a_lambda_calls_requires_of_its_parameter_is_required_of_each_use_of_the_
 #[test]
 fn a_parameter_that_is_one_with_a_class_written_outside_its_lambda_is_not_generalized() {
     let mut g = TypeGraph::default();
-    let root = g.root_scope();
+    let root = root_scope(g.context_mut());
     let last = g.hole(root);
-    let body = g.child_scope(root);
+    let body = child_scope(g.context_mut(), 1, root);
     let x = g.parameter(body);
     g.same(x, last);
     let unit = g.scalar(Scalar::Unit);
@@ -1887,8 +1903,8 @@ fn a_parameter_that_is_one_with_a_class_written_outside_its_lambda_is_not_genera
 #[test]
 fn a_brand_place_that_is_one_with_a_class_written_further_out_takes_the_brands_visible_there() {
     let mut ctx = Context::default();
-    let root = ctx.root_scope();
-    let inner = ctx.child_scope(root);
+    let root = root_scope(&mut ctx);
+    let inner = child_scope(&mut ctx, 1, root);
     let inner_brand = ctx.fresh_brand(inner);
     let mut solver = Solver::<Acvus>::default();
 
@@ -1904,4 +1920,14 @@ fn a_brand_place_that_is_one_with_a_class_written_further_out_takes_the_brands_v
         quotient_error(&mut solver, &ctx, outer_place),
         TypeError::DomainViolation { .. }
     ));
+}
+
+/// A vertex is written in a scope that was declared.
+#[test]
+#[should_panic(expected = "which was not declared")]
+fn a_vertex_is_not_written_in_a_scope_that_was_not_declared() {
+    let mut g = TypeGraph::default();
+    root_scope(g.context_mut());
+
+    g.hole(ScopeId(9));
 }
