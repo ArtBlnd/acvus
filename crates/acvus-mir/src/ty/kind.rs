@@ -1,10 +1,10 @@
 use acvus_utils::{Astr, QualifiedRef};
 
-use super::arg::{IdentityTerm, LenTerm, MarkTerm};
+use super::arg::{IdentityTerm, LenTerm, Mark};
 use super::effect::EffectTerm;
-use super::flow::FlowTerm;
+use super::flow::Flows;
 use super::num::IntTy;
-use super::{CallsVarId, HoldsVarId, Phase, TyId};
+use super::{Phase, TyId};
 
 /// One shape of a type. Its parts are ids of the same table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -43,11 +43,9 @@ pub enum TyKind<V: Phase> {
         params: Box<[TyId<V>]>,
         ret: TyId<V>,
         effect: EffectTerm<V>,
-        flows: FlowTerm<V>,
-        calls: V::CallsTerm,
-        holds: V::HoldsTerm,
-        /// Which function values it may be (types §2).
-        values: V::ValuesTerm,
+        flows: Flows,
+        calls: Calls,
+        holds: Holds,
     },
     /// An extern-defined type (extern-fn §8).
     UserDefined {
@@ -60,12 +58,12 @@ pub enum TyKind<V: Phase> {
         effect: Option<EffectTerm<V>>,
         /// The one identity it carries, where it declares one (types §3).
         identity: Option<IdentityTerm<V>>,
-        /// `#` (types §8): a member of the type, not its constructor, known
-        /// once nothing can meet in it (§6). Marked below unmarked, it joins
-        /// as an effect does: a value an extern fn gives marked starts so,
-        /// each use taking it unmarked raises it, and a `#` parameter fixes
-        /// it. Only a whole concrete extern-defined type is ever marked.
-        marked: MarkTerm<V>,
+        /// `#` (types §8): a member of the type, not its constructor.
+        /// Marked below unmarked, it joins as an effect does: a value an
+        /// extern fn gives marked starts so, each use taking it unmarked
+        /// raises it, and a `#` parameter fixes it. Only a whole concrete
+        /// extern-defined type is ever marked.
+        marked: Mark,
     },
     /// A module's struct: known by its name, each argument the type of one
     /// of its fields, in the order the struct declares them. Its fields are
@@ -105,15 +103,6 @@ impl Holds {
     }
 }
 
-/// A function type's `holds` while solving: known, or a variable that
-/// every copy of the type shares and that joins where two function types
-/// join (types §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HoldsTerm {
-    Known(Holds),
-    Var(HoldsVarId),
-}
-
 /// Whether a function value may be called more than once (functions §3).
 /// Two meet at `Once` where either is (types §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,13 +118,6 @@ impl Calls {
             (Calls::Once, _) | (_, Calls::Once) => Calls::Once,
         }
     }
-}
-
-/// A function type's `calls` while solving, as `HoldsTerm`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallsTerm {
-    Known(Calls),
-    Var(CallsVarId),
 }
 
 /// Whether a reference may write through to its storage (ownership §5).
@@ -183,14 +165,13 @@ impl<V: Phase> TyKind<V> {
                 name: *name,
                 variants: variants.iter().map(|(tag, payload)| (*tag, payload.map(|payload| map(payload)))).collect(),
             },
-            TyKind::Fn { params, ret, effect, flows, calls, holds, values } => TyKind::Fn {
+            TyKind::Fn { params, ret, effect, flows, calls, holds } => TyKind::Fn {
                 params: params.iter().map(|param| map(*param)).collect(),
                 ret: map(*ret),
                 effect: effect.clone(),
                 flows: flows.clone(),
                 calls: *calls,
                 holds: *holds,
-                values: values.clone(),
             },
             TyKind::UserDefined { id, type_args, effect, identity, marked } => TyKind::UserDefined {
                 id: *id,

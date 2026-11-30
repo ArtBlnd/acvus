@@ -4,8 +4,8 @@ use super::*;
 use crate::decl::{
     Core, Declarations, DeclaredFacts, Ends, GenericFunction, ImplKind, ImplOf, LoopMarkers, RawDeclarations, Scheme,
 };
-use crate::ty::{Mark, MarkTerm};
-use crate::ty::{Calls, Effect, EffectTerm, FlowTerm, Holds, IntTy, Mutability, TyKind, Types};
+use crate::ty::Mark;
+use crate::ty::{Calls, Effect, EffectTerm, Holds, IntTy, Mutability, TyKind, Types};
 
 struct Fixture {
     interner: Interner,
@@ -54,10 +54,9 @@ impl Fixture {
             params: params.into(),
             ret,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         })
     }
 
@@ -208,7 +207,7 @@ fn well_formed_facts_of_every_kind_verify() {
         type_args: Box::new([]),
         effect: None,
         identity: None,
-        marked: MarkTerm::Known(Mark::Unmarked),
+        marked: Mark::Unmarked,
     });
     f.raw.user_types.push(crate::decl::UserTypeDecl {
         id: QualifiedRef::root(f.interner.intern("Map")),
@@ -664,10 +663,9 @@ fn a_result_given_through_a_function_not_declared_pure_is_refused() {
         params: Box::new([shared_string]),
         ret: index,
         effect: EffectTerm::Known(Effect::opaque()),
-        flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+        flows: crate::decl::declared_fn_flows(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     });
     let len = f.push("len", scheme);
     let gives = Access::Gives { place: whole(0), through: Some(len) };

@@ -20,14 +20,6 @@ impl Mark {
     }
 }
 
-/// A mark as a term: known, or, while solving, its variable, a member of
-/// its type known once nothing can meet in it (types §6, §8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MarkTerm<V: Phase> {
-    Known(Mark),
-    Var(V::MarkVar),
-}
-
 // An identity is made where a call gives it, in whichever unit's store,
 // and a store imports another's terms: its id is unique across them all
 // (types §3), so it is allocated globally, never per store.

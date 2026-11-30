@@ -293,7 +293,7 @@ mod tests {
     use acvus_utils::{Interner, QualifiedRef};
 
     use super::inhabited;
-    use crate::ty::{Concrete, IntTy, LenTerm, Mark, MarkTerm, Mutability, Ty, TyKind, Types};
+    use crate::ty::{Concrete, IntTy, LenTerm, Mark, Mutability, Ty, TyKind, Types};
 
     struct Fixture {
         names: Interner,
@@ -417,7 +417,7 @@ mod tests {
             type_args: Box::new([never]),
             effect: None,
             identity: None,
-            marked: MarkTerm::Known(Mark::Unmarked),
+            marked: Mark::Unmarked,
         });
         assert!(fx.holds_a_value(vec));
     }

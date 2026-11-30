@@ -16,7 +16,7 @@ use crate::ir::{BinOp, Callee, ForSource, PathSeg, RefTarget, UnaryOp, ValueId};
 use crate::passes::domain::{JoinSemiLattice, ValueDomain, Widen};
 use crate::ty::structural::VariantKey;
 use crate::ty::{
-    Alignment, Calls, CastTy, Contexts, Effect, EffectTerm, Flow, FlowEnd, FlowTerm, Flows, Holds, IntTy, LenTerm, Mutability,
+    Alignment, Calls, CastTy, Contexts, Effect, EffectTerm, Flow, FlowEnd, Flows, Holds, IntTy, LenTerm, Mutability,
     Reissue, SplitCost, Ty, TyKind, Types,
 };
 
@@ -43,10 +43,9 @@ fn fixture() -> Fixture {
         params: Box::new([]),
         ret: int,
         effect: EffectTerm::Known(effect),
-        flows: FlowTerm::Known(Flows::none()),
+        flows: Flows::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     });
     Fixture {
         module: Module::new(types),
@@ -1699,10 +1698,9 @@ fn loan_fixture() -> LoanFixture {
             params: params.into(),
             ret,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(flows),
+            flows,
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         })
     };
     let through = Flows::of([Flow { to: FlowEnd::Result, from: FlowEnd::Param(0), alignment: Alignment::Aligned }]);
@@ -2356,10 +2354,9 @@ fn pure_call(f: &mut Fixture) -> Op {
         params: Box::new([]),
         ret: int,
         effect: EffectTerm::Known(Effect::pure()),
-        flows: FlowTerm::Known(Flows::none()),
+        flows: Flows::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     });
     Op::FunctionCall { callee: Callee::Direct(QualifiedRef::root(f.interner.intern("f"))), callee_ty, args: Vec::new() }
 }

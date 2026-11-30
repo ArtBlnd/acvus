@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use acvus_utils::QualifiedRef;
 
-use super::{Concrete, Phase, Poly};
-
 /// One end of a flow: a value the call reads or writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FlowEnd {
@@ -159,60 +157,6 @@ impl Flows {
                     alignment: flow.alignment.clone(),
                 })
                 .collect(),
-        }
-    }
-}
-
-/// A function type's flows during inference: known, or a variable the
-/// solver joins where two function types join (types §2).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum FlowTerm<V: Phase> {
-    Known(Flows),
-    Var(V::FlowVar),
-}
-
-impl<V: Phase> From<Flows> for FlowTerm<V> {
-    fn from(flows: Flows) -> Self {
-        FlowTerm::Known(flows)
-    }
-}
-
-impl<V: Phase> FlowTerm<V> {
-    pub fn map<W: Phase>(
-        &self,
-        on_flow: &mut impl FnMut(V::FlowVar) -> FlowTerm<W>,
-    ) -> FlowTerm<W> {
-        match self {
-            FlowTerm::Known(flows) => FlowTerm::Known(flows.clone()),
-            FlowTerm::Var(v) => on_flow(*v),
-        }
-    }
-
-    pub fn try_map<W: Phase, E>(
-        &self,
-        on_flow: &mut impl FnMut(V::FlowVar) -> Result<FlowTerm<W>, E>,
-    ) -> Result<FlowTerm<W>, E> {
-        match self {
-            FlowTerm::Known(flows) => Ok(FlowTerm::Known(flows.clone())),
-            FlowTerm::Var(v) => on_flow(*v),
-        }
-    }
-}
-
-impl FlowTerm<Concrete> {
-    pub fn get(&self) -> &Flows {
-        match self {
-            FlowTerm::Known(flows) => flows,
-            FlowTerm::Var(v) => match *v {},
-        }
-    }
-}
-
-impl FlowTerm<Poly> {
-    pub fn get(&self) -> &Flows {
-        match self {
-            FlowTerm::Known(flows) => flows,
-            FlowTerm::Var(v) => match *v {},
         }
     }
 }

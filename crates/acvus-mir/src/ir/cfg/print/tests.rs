@@ -12,8 +12,8 @@ use crate::passes::analysis::{
     Analysis, AnalysisManager, InitAnnotations, Initialization, LiveAnnotations, Liveness, LoanAnnotations, Loans,
 };
 use crate::ty::{
-    Alignment, Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Flow, FlowEnd, FlowTerm, Flows, Holds, IdentityId,
-    IdentityTerm, IntTy, Mark, MarkTerm, Mutability, Reissue, SplitCost, Ty, TyKind, Types,
+    Alignment, Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Flow, FlowEnd, Flows, Holds, IdentityId,
+    IdentityTerm, IntTy, Mark, Mutability, Reissue, SplitCost, Ty, TyKind, Types,
 };
 
 struct Fixture {
@@ -40,10 +40,9 @@ fn fixture() -> Fixture {
         params: Box::new([]),
         ret: int,
         effect: EffectTerm::Known(Effect::opaque()),
-        flows: FlowTerm::Known(Flows::none()),
+        flows: Flows::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     });
     Fixture { module: Module::new(types), names, int, bool, object, mut_int, effectful }
 }
@@ -416,10 +415,9 @@ fn a_type_prints_what_differs_from_its_defaults_in_a_bracket() {
             params: params.into(),
             ret,
             effect: EffectTerm::Known(effect),
-            flows: FlowTerm::Known(flows),
+            flows,
             calls,
             holds,
-            values: (),
         })
     };
     let defaults = function(&[int], int, Effect::opaque(), Flows::Every, Calls::Many, Holds::Nothing);
@@ -438,7 +436,7 @@ fn a_type_prints_what_differs_from_its_defaults_in_a_bracket() {
             type_args: Box::new([int]),
             effect,
             identity,
-            marked: MarkTerm::Known(mark),
+            marked: mark,
         })
     };
     let plain_vec = vec(&mut types, None, None, Mark::Unmarked);
@@ -486,10 +484,9 @@ fn an_extern_call_prints_its_impl_where_its_function_has_impls() {
             params: params.into(),
             ret,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         })
     };
     let eq_ty = pure(&mut f.module.types, &[int, int], bool);

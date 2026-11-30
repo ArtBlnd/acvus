@@ -15,7 +15,7 @@ use super::{
 use super::declared::{self, Atom, Subject};
 use super::segments::{Segment, segments};
 use crate::ty::{
-    Declared, EffectTerm, FlowEnd, Holds, LenTerm, LifetimesOf, Mark, MarkTerm, Mutability,
+    Declared, EffectTerm, FlowEnd, Holds, LenTerm, LifetimesOf, Mark, Mutability,
     Poly, TyId, TyKind, Types,
 };
 
@@ -824,7 +824,7 @@ fn refuse_type_variables_in_value_types(
 }
 
 fn is_marked(types: &Types<Poly>, ty: TyId<Poly>) -> bool {
-    matches!(types.kind(ty), TyKind::UserDefined { marked: MarkTerm::Known(Mark::Marked), .. })
+    matches!(types.kind(ty), TyKind::UserDefined { marked: Mark::Marked, .. })
 }
 
 /// Whether `ty` is a marked type or a reference lending one.
@@ -1481,7 +1481,7 @@ mod tests {
         CallFlows, DeclaredFacts, EndLabels, GenericFunction, ImplKind, ImplOf, LoopMarkers, Outlives, TyVarBound, call_flows,
         declared_fn_flows,
     };
-    use crate::ty::{Calls, Concrete, Effect, EffectTerm, FlowTerm, IntTy, LenTerm, Ty};
+    use crate::ty::{Calls, Concrete, Effect, EffectTerm, IntTy, LenTerm, Ty};
 
     struct Fixture {
         interner: Interner,
@@ -1539,7 +1539,7 @@ mod tests {
                 type_args: Box::new([]),
                 effect: None,
                 identity: None,
-                marked: MarkTerm::Known(Mark::Unmarked),
+                marked: Mark::Unmarked,
             })
         }
 
@@ -1548,10 +1548,9 @@ mod tests {
                 params: params.into(),
                 ret,
                 effect: EffectTerm::Known(Effect::pure()),
-                flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+                flows: crate::decl::declared_fn_flows(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
-                values: (),
             })
         }
 
@@ -1841,7 +1840,7 @@ mod tests {
 
     /// `#A`, the declared extern type `id` of no parameter, marked.
     fn marked(fixture: &mut Fixture, id: QualifiedRef) -> TyId<Poly> {
-        let marked = MarkTerm::Known(Mark::Marked);
+        let marked = Mark::Marked;
         fixture.ty(TyKind::UserDefined { id, type_args: Box::new([]), effect: None, identity: None, marked })
     }
 
@@ -1857,7 +1856,7 @@ mod tests {
     }
 
     fn one_parameter(fixture: &mut Fixture, id: QualifiedRef, arg: TyId<Poly>, mark: Mark) -> TyId<Poly> {
-        let marked = MarkTerm::Known(mark);
+        let marked = mark;
         fixture.ty(TyKind::UserDefined { id, type_args: Box::new([arg]), effect: None, identity: None, marked })
     }
 
@@ -2113,7 +2112,7 @@ mod tests {
         let int = fixture.ty(TyKind::Int(IntTy::I64));
         let string = fixture.ty(TyKind::String);
         let mut box_of = |argument| {
-            let unmarked = MarkTerm::Known(Mark::Unmarked);
+            let unmarked = Mark::Unmarked;
             fixture.ty(TyKind::UserDefined { id: boxed, type_args: Box::new([argument]), effect: None, identity: None, marked: unmarked })
         };
         let (from, to) = (box_of(int), box_of(string));
@@ -2392,7 +2391,7 @@ mod tests {
             type_args: Box::new([]),
             effect: None,
             identity: None,
-            marked: MarkTerm::Known(Mark::Unmarked),
+            marked: Mark::Unmarked,
         });
         assert_eq!(
             call_flows(&decls, own(iter), &types, &[s], result),
@@ -2723,7 +2722,7 @@ mod tests {
             type_args: Box::new([]),
             effect: None,
             identity: None,
-            marked: MarkTerm::Known(Mark::Unmarked),
+            marked: Mark::Unmarked,
         })
     }
 
@@ -3280,10 +3279,9 @@ mod tests {
             params: Box::new([]),
             ret: int,
             effect: EffectTerm::Var(var),
-            flows: FlowTerm::Known(declared_fn_flows()),
+            flows: declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         })
     }
 

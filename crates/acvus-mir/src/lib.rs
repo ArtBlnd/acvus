@@ -6,4 +6,3 @@ pub mod lower {
 }
 pub mod passes;
 pub mod ty;
-pub mod typeck;

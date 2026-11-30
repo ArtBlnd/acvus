@@ -22,11 +22,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use indexmap::IndexSet;
 use rustc_hash::FxBuildHasher;
 
-pub use arg::{IdentityId, IdentityTerm, LenTerm, Mark, MarkTerm};
+pub use arg::{IdentityId, IdentityTerm, LenTerm, Mark};
 pub use effect::{Contexts, Cost, Effect, EffectTerm, Reissue, SplitCost};
-pub use flow::{Alignment, Declared, Flow, FlowEnd, FlowTerm, Flows, Source};
+pub use flow::{Alignment, Declared, Flow, FlowEnd, Flows, Source};
 pub use facts::{LifetimesOf, PositionKind, Resolve, copies, copies_alone, copies_in, for_each_position, inhabited, lent_types, position_kinds, positions};
-pub use kind::{Calls, CallsTerm, Holds, HoldsTerm, Mutability, TyKind};
+pub use kind::{Calls, Holds, Mutability, TyKind};
 pub use num::{CastTy, IntTy, WordTy};
 
 /// Which variables a type of a phase may hold.
@@ -35,19 +35,6 @@ pub trait Phase: 'static + Copy + fmt::Debug + Eq + Hash {
     type EffectVar: fmt::Debug + Copy + Eq + Hash;
     type LenVar: fmt::Debug + Copy + Eq + Hash;
     type IdentityVar: fmt::Debug + Copy + Eq + Hash;
-    /// An extern-defined type's mark not known yet; only solving has one.
-    type MarkVar: fmt::Debug + Copy + Eq + Hash;
-    type FlowVar: fmt::Debug + Copy + Eq + Hash;
-    /// What a function type's `holds` is in this phase: a fixed `Holds`,
-    /// or, while solving, a term that copies of one type share.
-    type HoldsTerm: fmt::Debug + Copy + Eq + Hash;
-    /// What a function type's `calls` is in this phase, as `HoldsTerm`.
-    type CallsTerm: fmt::Debug + Copy + Eq + Hash;
-    /// Which function values a function type may be (types §2): while
-    /// solving, a variable every copy of the type shares, grown where the
-    /// type is transparent; nothing once solved, since no later reader
-    /// asks it.
-    type ValuesTerm: fmt::Debug + Copy + Eq + Hash;
 }
 
 /// Every variable is `Infallible`: a concrete type holds none.
@@ -59,11 +46,6 @@ impl Phase for Concrete {
     type EffectVar = Infallible;
     type LenVar = Infallible;
     type IdentityVar = Infallible;
-    type MarkVar = Infallible;
-    type FlowVar = Infallible;
-    type HoldsTerm = Holds;
-    type CallsTerm = Calls;
-    type ValuesTerm = ();
 }
 
 /// A declaration's signature: its variables are positional placeholders.
@@ -75,74 +57,6 @@ impl Phase for Poly {
     type EffectVar = u32;
     type LenVar = u32;
     type IdentityVar = u32;
-    type MarkVar = Infallible;
-    type FlowVar = Infallible;
-    type HoldsTerm = Holds;
-    type CallsTerm = Calls;
-    type ValuesTerm = ();
-}
-
-/// A type under solving: its variables are the solver's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Infer;
-
-impl Phase for Infer {
-    type TyVar = TyVarId;
-    type EffectVar = EffectVarId;
-    type LenVar = LenVarId;
-    type IdentityVar = IdentityVarId;
-    type MarkVar = MarkVarId;
-    type FlowVar = FlowVarId;
-    type HoldsTerm = HoldsTerm;
-    type CallsTerm = CallsTerm;
-    type ValuesTerm = ValuesVarId;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TyVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EffectVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LenVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IdentityVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MarkVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FlowVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HoldsVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CallsVarId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ValuesVarId(pub u32);
-
-/// One function value a function type may be (types §2): a lambda, by its
-/// site. A declaration is never one: it is only called (extern-fn §1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum FnValue {
-    Lambda(acvus_ast::AstId),
-}
-
-/// What a `ValuesVarId` holds: the function values the type may be, or
-/// `Any` for a function type a declaration or the host wrote, whose values
-/// are not the program's to name; a value entering it is coerced and its
-/// own are forgotten (types §1, §3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FnValues {
-    Any,
-    Of(std::collections::BTreeSet<FnValue>),
-}
-
-impl FnValues {
-    /// The function values either side may be (types §2): `Any` where
-    /// either is.
-    pub fn join(&self, other: &FnValues) -> FnValues {
-        match (self, other) {
-            (FnValues::Any, _) | (_, FnValues::Any) => FnValues::Any,
-            (FnValues::Of(a), FnValues::Of(b)) => FnValues::Of(a.union(b).copied().collect()),
-        }
-    }
 }
 
 static NEXT_TABLE: AtomicU32 = AtomicU32::new(1);

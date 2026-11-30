@@ -469,9 +469,9 @@ mod tests {
     use crate::ir::cfg::edit::{Asked, CannotDischarge, CannotMove, Discharge, Editor, Motion, NoFacts, Remove, Value};
     use crate::ir::cfg::{Inst, Module, Terminator};
     use crate::ir::{BinOp, Callee, RefTarget};
-    use crate::ty::{Mark, MarkTerm};
+    use crate::ty::Mark;
     use crate::ty::{
-        Calls, Contexts, Cost, Effect, EffectTerm, FlowTerm, Flows, Holds, IntTy, Mutability, Reissue, SplitCost,
+        Calls, Contexts, Cost, Effect, EffectTerm, Flows, Holds, IntTy, Mutability, Reissue, SplitCost,
         TyKind,
     };
 
@@ -499,10 +499,9 @@ mod tests {
                 params: Box::new([]),
                 ret: int,
                 effect: EffectTerm::Known(effect),
-                flows: FlowTerm::Known(Flows::none()),
+                flows: Flows::none(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
-                values: (),
             })
         };
         let opaque_effect = |commutes: bool, split: SplitCost| {
@@ -1129,7 +1128,7 @@ mod tests {
             type_args: Box::new([]),
             effect: None,
             identity: None,
-            marked: MarkTerm::Known(Mark::Unmarked),
+            marked: Mark::Unmarked,
         });
         let mut_map = types.intern(TyKind::Ref(Mutability::Mut, map_ty));
         let slice = types.intern(TyKind::Slice(int));
@@ -1140,10 +1139,9 @@ mod tests {
                 params: params.into(),
                 ret,
                 effect: EffectTerm::Known(Effect::pure()),
-                flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+                flows: crate::decl::declared_fn_flows(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
-                values: (),
             });
             let access = touches.map(|touches| Access::Touches(touches.into())).into_iter().collect();
             let facts = DeclaredFacts { access, ..DeclaredFacts::default() };
@@ -1217,7 +1215,7 @@ mod tests {
             type_args: Box::new([]),
             effect: None,
             identity: None,
-            marked: MarkTerm::Known(Mark::Unmarked),
+            marked: Mark::Unmarked,
         });
         let mut_map = types.intern(TyKind::Ref(Mutability::Mut, map_ty));
         let slice = types.intern(TyKind::Slice(int));
@@ -1228,10 +1226,9 @@ mod tests {
                 params: params.into(),
                 ret,
                 effect: EffectTerm::Known(Effect::pure()),
-                flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+                flows: crate::decl::declared_fn_flows(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
-                values: (),
             })
         };
         let put_ty = callee_ty(&[mut_map, int, int], unit);

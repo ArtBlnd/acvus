@@ -69,7 +69,7 @@ mod tests {
     use crate::ir::cfg::{BlockId, Inst, Terminator};
     use crate::ir::{Callee, ForSource, IndexMode, RefTarget, ValueId};
     use crate::ty::{
-        Calls, Concrete, Effect, EffectTerm, FlowTerm, Holds, IntTy, LenTerm, Mutability, Poly, Ty, TyKind,
+        Calls, Concrete, Effect, EffectTerm, Holds, IntTy, LenTerm, Mutability, Poly, Ty, TyKind,
         Types,
     };
 
@@ -104,10 +104,9 @@ mod tests {
             params: Box::new([poly_index]),
             ret: poly_ref,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         let relations = vec![Relation {
             left: Term::Atom(Atom::Len(Subject::Result)),
@@ -166,10 +165,9 @@ mod tests {
             params: Box::new([index]),
             ret: slice_ref,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         let array = types.intern(TyKind::Array(int, LenTerm::Known(4)));
         let array_ref = types.intern(TyKind::Ref(Mutability::Shared, array));

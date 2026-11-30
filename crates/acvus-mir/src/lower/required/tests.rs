@@ -8,7 +8,7 @@ use super::*;
 use crate::decl::{ContextDecl, Core, Declarations, LoopMarkers, RawDeclarations};
 use crate::ir::cfg::edit::{DefDominatesUses, Invariant, OrderChainWhole, TypesAgree};
 use crate::ir::cfg::{Builder, OrderUse};
-use crate::ty::{Effect, EffectTerm, FlowTerm, Flows, Holds, IntTy};
+use crate::ty::{Effect, EffectTerm, Flows, Holds, IntTy};
 
 struct Fixture {
     module: Module,
@@ -55,10 +55,9 @@ fn fixture() -> Fixture {
             params: params.into(),
             ret: int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(Flows::none()),
+            flows: Flows::none(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         })
     };
     let takes_string = function(&[string]);
@@ -69,10 +68,9 @@ fn fixture() -> Fixture {
         params: Box::new([mut_int, mut_int]),
         ret: int,
         effect: EffectTerm::Known(Effect::pure()),
-        flows: FlowTerm::Known(Flows::none()),
+        flows: Flows::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     });
     let interner = Interner::new();
     let callee = QualifiedRef::root(interner.intern("f"));
@@ -924,10 +922,9 @@ fn two_strings(interner: &Interner, t: Tys, builder: &mut Builder<'_>) -> (Ty, T
         params: Box::new([t.string_ref]),
         ret: t.int,
         effect: EffectTerm::Known(Effect::pure()),
-        flows: FlowTerm::Known(Flows::none()),
+        flows: Flows::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     });
     (record, reads_string, a, b)
 }

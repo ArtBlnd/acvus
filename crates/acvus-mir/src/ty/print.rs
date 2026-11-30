@@ -18,8 +18,8 @@ use acvus_utils::{Interner, QualifiedRef};
 
 use crate::ir::{known_effect, known_len};
 use crate::ty::{
-    Alignment, Calls, Concrete, Effect, FlowEnd, FlowTerm, Flows, Holds, IdentityTerm, Reissue,
-    Mark, MarkTerm, SplitCost, Ty, TyKind, Types,
+    Alignment, Calls, Concrete, Effect, FlowEnd, Flows, Holds, IdentityTerm, Reissue,
+    Mark, SplitCost, Ty, TyKind, Types,
 };
 
 /// `ty` written in the language's notation.
@@ -104,7 +104,7 @@ fn write_ty(types: &Types<Concrete>, names: &Interner, ty: Ty, out: &mut String)
             }
             out.push('}');
         }
-        TyKind::Fn { params, ret, effect, flows, calls, holds, values: () } => {
+        TyKind::Fn { params, ret, effect, flows, calls, holds } => {
             out.push_str("fn(");
             write_list(types, names, params, out);
             out.push_str(") -> ");
@@ -123,9 +123,8 @@ fn write_ty(types: &Types<Concrete>, names: &Interner, ty: Ty, out: &mut String)
         }
         TyKind::UserDefined { id, type_args, effect, identity, marked } => {
             match marked {
-                MarkTerm::Known(Mark::Marked) => out.push('#'),
-                MarkTerm::Known(Mark::Unmarked) => {}
-                MarkTerm::Var(var) => match *var {},
+                Mark::Marked => out.push('#'),
+                Mark::Unmarked => {}
             }
             out.push_str(&qualified(names, *id));
             if !type_args.is_empty() {
@@ -248,8 +247,8 @@ pub fn effect(names: &Interner, effect: &Effect) -> String {
 
 /// `flows=[p0->ret, ..]` where the flows are listed, nothing for every flow
 /// (types §5).
-fn flows_term(flows: &FlowTerm<Concrete>) -> Option<String> {
-    let Flows::Listed(listed) = flows.get() else {
+fn flows_term(flows: &Flows) -> Option<String> {
+    let Flows::Listed(listed) = flows else {
         return None;
     };
     let listed: Vec<String> = listed

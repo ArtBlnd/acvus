@@ -628,7 +628,7 @@ mod tests {
     use crate::decl::{Core, DeclaredFacts, GenericFunction, ImplKind, ImplOf, LoopMarkers, RawDeclarations, Scheme};
     use crate::ir::BinOp;
     use crate::passes::domain::{Bound, JoinSemiLattice};
-    use crate::ty::{Calls, Effect, EffectTerm, FlowTerm, Holds, IntTy, Poly, Ty, TyId, TyKind};
+    use crate::ty::{Calls, Effect, EffectTerm, Holds, IntTy, Poly, Ty, TyId, TyKind};
 
     struct Fixture {
         module: Module,
@@ -894,10 +894,9 @@ mod tests {
             params: Box::new([poly_int]),
             ret: poly_int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         let relations = vec![
             Relation { left: Term::Const(0), comparison: Comparison::Le, right: Term::Atom(Atom::Result) },
@@ -929,10 +928,9 @@ mod tests {
             params: Box::new([int]),
             ret: int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         let mut module = Module::new(types);
         let mut builder = module.build_body(false, int);
@@ -968,10 +966,9 @@ mod tests {
             params: Box::new([poly_int]),
             ret: poly_int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         let plus_one = Term::Add(Box::new(Term::Atom(Atom::Arg(0))), Box::new(Term::Const(1)));
         let relations = vec![Relation { left: Term::Atom(Atom::Result), comparison: Comparison::Eq, right: plus_one }];
@@ -1001,10 +998,9 @@ mod tests {
             params: Box::new([int]),
             ret: int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(crate::decl::declared_fn_flows()),
+            flows: crate::decl::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         let mut module = Module::new(types);
         let mut builder = module.build_body(false, int);

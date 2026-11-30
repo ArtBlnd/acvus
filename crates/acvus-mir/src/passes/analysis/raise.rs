@@ -466,7 +466,7 @@ mod tests {
     use crate::ir::{BinOp, ForSource, IndexMode};
     use crate::passes::optimize::tests::{Fixture, add, int_const, ret};
     use crate::passes::optimize::{BodyTransform, Sccp};
-    use crate::ty::{Calls, Effect, EffectTerm, FlowTerm, Flows, Holds, IntTy, Mutability, Poly, TyId};
+    use crate::ty::{Calls, Effect, EffectTerm, Flows, Holds, IntTy, Mutability, Poly, TyId};
 
     /// `apply(f: fn(i64) -> i64) -> i64`, whose own code is declared
     /// `Total`: the one extern these tests call.
@@ -485,10 +485,9 @@ mod tests {
                 params: params.into(),
                 ret: int,
                 effect: EffectTerm::Known(Effect::pure()),
-                flows: FlowTerm::Known(declared_fn_flows()),
+                flows: declared_fn_flows(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
-                values: (),
             })
         };
         let callback = poly_fn(&mut types, &[int]);
@@ -523,10 +522,9 @@ mod tests {
             params: Box::new([callback]),
             ret: f.int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: FlowTerm::Known(Flows::none()),
+            flows: Flows::none(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         Apply { decls, id, callee_ty }
     }

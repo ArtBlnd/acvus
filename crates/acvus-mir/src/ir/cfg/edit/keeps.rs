@@ -10,7 +10,7 @@ use crate::ir::cfg::body::InstId;
 use crate::ir::cfg::{BlockId, Body, Head, Inst, Op, OrderUse, Site, Terminator};
 use crate::ir::{BinOp, Callee, IndexMode, Intrinsic, PathSeg, RefTarget, SwitchKey, UnaryOp, ValueId, known_len, tested_ty};
 use crate::ty::structural::{self, PartKey};
-use crate::ty::{CastTy, Concrete, IntTy, Mark, MarkTerm, Mutability, Ty, TyKind, Types, inhabited};
+use crate::ty::{CastTy, Concrete, IntTy, Mark, Mutability, Ty, TyKind, Types, inhabited};
 
 /// A breach of an invariant: a compiler defect, never a refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,13 +185,13 @@ impl TypeCheck<'_> {
         let (from_kind, to_kind) = (self.kind(from), self.kind(to));
         let raised = match (from_kind, to_kind) {
             (TyKind::UserDefined { marked: before, .. }, TyKind::UserDefined { marked: after, .. }) => {
-                before == after || (*before == MarkTerm::Known(Mark::Marked) && *after == MarkTerm::Known(Mark::Unmarked))
+                before == after || (*before == Mark::Marked && *after == Mark::Unmarked)
             }
             _ => true,
         };
         let shell = |kind: &TyKind<Concrete>| match kind.with_children(&mut |_| from) {
             TyKind::UserDefined { id, type_args, effect, identity, .. } => {
-                TyKind::UserDefined { id, type_args, effect, identity, marked: MarkTerm::Known(Mark::Unmarked) }
+                TyKind::UserDefined { id, type_args, effect, identity, marked: Mark::Unmarked }
             }
             other => other,
         };

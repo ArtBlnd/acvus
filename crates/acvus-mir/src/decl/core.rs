@@ -11,7 +11,7 @@ use acvus_utils::{Astr, Interner, QualifiedRef};
 
 use super::{GenericFunction, TyVarBound};
 use crate::ty::structural::{Structure, VariantKey};
-use crate::ty::{Calls, CastTy, EffectTerm, FlowTerm, Holds, IntTy, Mutability, Phase, Poly, TyId, TyKind, Types};
+use crate::ty::{Calls, CastTy, EffectTerm, Holds, IntTy, Mutability, Phase, Poly, TyId, TyKind, Types};
 
 /// The names of `core`'s generic functions: the lang items (operators §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,10 +269,9 @@ impl Table<'_> {
             params: params.into(),
             ret,
             effect: EffectTerm::Var(0),
-            flows: FlowTerm::Known(super::declared_fn_flows()),
+            flows: super::declared_fn_flows(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         });
         GenericFunction {
             ty,

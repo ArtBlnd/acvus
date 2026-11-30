@@ -1781,7 +1781,7 @@ impl Forward<'_> {
                 Some(flows) => (self.declared_result(&flows, *ret, passed), self.declared_writes(&flows, self.access(callee), passed)),
                 None => self.flowed(&Flows::Every, callee, *ret, passed, &captured, callee_value.is_some()),
             },
-            Callee::Direct(_) | Callee::Indirect(_) => self.flowed(flows.get(), callee, *ret, passed, &captured, callee_value.is_some()),
+            Callee::Direct(_) | Callee::Indirect(_) => self.flowed(flows, callee, *ret, passed, &captured, callee_value.is_some()),
         };
         let result = self.taken_by_result(result, *ret, site, record);
         for (to, region) in writes {
@@ -1805,7 +1805,6 @@ impl Forward<'_> {
         let TyKind::Fn { params, ret, flows, .. } = self.types.kind(function_ty) else {
             panic!("`ArrayMap`'s `f` is a function value")
         };
-        let flows = flows.get();
         let elements: Vec<Vec<LoanSet>> =
             arrays.iter().zip(params.iter()).enumerate().map(|(operand, (array, param))| self.element(state, *array, operand, *param, site, record)).collect();
         let passed: Vec<Vec<LoanSet>> =

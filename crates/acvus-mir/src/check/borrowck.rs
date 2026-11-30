@@ -85,7 +85,7 @@ fn hold_claimed_flows(module: &Module, body_id: BodyId, am: &mut AnalysisManager
     let TyKind::Fn { params, flows, .. } = module.types().kind(signature) else {
         panic!("a claimed signature is a function type")
     };
-    let (flows, arity) = (flows.get(), params.len());
+    let arity = params.len();
     let loans = am.get::<Loans>(module, body_id);
     let reachable = am.get::<Dominators>(module, body_id);
     let body = module.body(body_id);

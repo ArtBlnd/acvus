@@ -15,9 +15,9 @@ use crate::ir::cfg::{Aspect, Builder, Inst, OrderUse, Terminator};
 use crate::ir::{BinOp, Callee, RefTarget, UnaryOp};
 use crate::ir::{ForSource, SwitchKey};
 use crate::ty::structural::VariantKey;
-use crate::ty::{Mark, MarkTerm};
+use crate::ty::Mark;
 use crate::ty::{
-    Calls, Concrete, Contexts, Cost, Effect as CallEffect, EffectTerm, FlowTerm, Flows, Holds, IntTy, Mutability,
+    Calls, Concrete, Contexts, Cost, Effect as CallEffect, EffectTerm, Flows, Holds, IntTy, Mutability,
     Reissue, TyKind, Types,
 };
 
@@ -60,10 +60,9 @@ fn fixture() -> Fixture {
             params: Box::new([]),
             ret: int,
             effect: EffectTerm::Known(effect),
-            flows: FlowTerm::Known(Flows::none()),
+            flows: Flows::none(),
             calls: Calls::Many,
             holds: Holds::Nothing,
-            values: (),
         })
     };
     let split = SplitCost::WithCost(Cost::stated(1));
@@ -84,7 +83,7 @@ fn fixture() -> Fixture {
         type_args: Box::new([]),
         effect: None,
         identity: None,
-        marked: MarkTerm::Known(Mark::Unmarked),
+        marked: Mark::Unmarked,
     });
     Fixture {
         module: Module::new(types),
@@ -2033,10 +2032,9 @@ fn swap_refuses_a_call_that_reads_the_others_result() {
         params: Box::new([int]),
         ret: int,
         effect: EffectTerm::Known(CallEffect::opaque()),
-        flows: FlowTerm::Known(Flows::none()),
+        flows: Flows::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     });
     let first = f.call(f.opaque);
     let callee = Callee::Direct(QualifiedRef::root(f.name("k")));
@@ -2190,10 +2188,9 @@ fn closure_ty(f: &mut Fixture, params: &[Ty], effect: CallEffect) -> Ty {
         params: params.into(),
         ret: int,
         effect: EffectTerm::Known(effect),
-        flows: FlowTerm::Known(Flows::none()),
+        flows: Flows::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
-        values: (),
     })
 }
 

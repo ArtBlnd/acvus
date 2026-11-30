@@ -15,7 +15,7 @@ use crate::ir::{BinOp, Callee, RefTarget, ValueId};
 use crate::passes::analysis::AnalysisManager;
 use crate::passes::optimize::{BodyTransform, ModuleTransform};
 use crate::ty::{
-    Calls, Concrete, Contexts, Cost, Effect, EffectTerm, FlowTerm, Flows, Holds, IntTy, Mutability, Reissue, SplitCost, Ty,
+    Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Flows, Holds, IntTy, Mutability, Reissue, SplitCost, Ty,
     TyKind, Types,
 };
 
@@ -67,10 +67,9 @@ impl Fixture {
                 params: params.into(),
                 ret: int,
                 effect: EffectTerm::Known(effect),
-                flows: FlowTerm::Known(Flows::none()),
+                flows: Flows::none(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
-                values: (),
             })
         };
         let pure_effect = Effect::new(Reissue::Pure, false, Contexts::new(), Contexts::new(), SplitCost::Unavailable, false);

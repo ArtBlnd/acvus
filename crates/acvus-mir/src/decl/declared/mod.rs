@@ -277,7 +277,7 @@ fn fits(types: &mut Types<Poly>, general: TyId<Poly>, params: &[TyId<Poly>], ret
     let TyKind::Fn { effect, flows, calls, holds, .. } = types.kind(general).clone() else {
         return false;
     };
-    let specific = types.intern(TyKind::Fn { params: params.into(), ret, effect, flows, calls, holds, values: () });
+    let specific = types.intern(TyKind::Fn { params: params.into(), ret, effect, flows, calls, holds });
     is_impl_of(types, general, specific)
 }
 
@@ -289,6 +289,6 @@ fn fits_part(types: &mut Types<Poly>, general: TyId<Poly>, general_part: TyId<Po
     let TyKind::Fn { effect, flows, calls, holds, .. } = types.kind(general).clone() else {
         return false;
     };
-    let general = types.intern(TyKind::Fn { params: Box::new([]), ret: general_part, effect, flows, calls, holds, values: () });
+    let general = types.intern(TyKind::Fn { params: Box::new([]), ret: general_part, effect, flows, calls, holds });
     fits(types, general, &[], part)
 }

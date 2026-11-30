@@ -197,7 +197,7 @@ mod tests {
     use acvus_utils::{Interner, QualifiedRef};
 
     use super::{PartKey, Structure, VariantKey, element, structure};
-    use crate::ty::{Mark, MarkTerm};
+    use crate::ty::Mark;
     use crate::ty::{Concrete, IntTy, LenTerm, Mutability, Ty, TyKind, Types};
 
     fn parts(types: &Types<Concrete>, ty: Ty) -> Vec<Ty> {
@@ -388,7 +388,7 @@ mod tests {
             type_args: Box::new([]),
             effect: None,
             identity: None,
-            marked: MarkTerm::Known(Mark::Unmarked),
+            marked: Mark::Unmarked,
         });
         let reference = types.intern(TyKind::Ref(Mutability::Shared, int));
         let never = types.intern(TyKind::Never);
