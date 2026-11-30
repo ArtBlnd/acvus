@@ -47,8 +47,8 @@ pub use type_graph::{Resolved, TypeGraph};
 pub use where_clause::{WhereClause, WhereClauseKind, WhereOrigin};
 
 use adapt::{
-    collect_type_domains, inspect_class_domains, is_parameter, match_adaptation,
-    match_adaptation_readonly, target_from_class,
+    AtFixpoint, MatchedAdaptation, collect_type_domains, inspect_class_domains, is_parameter,
+    match_adaptation, match_adaptation_readonly, target_from_class,
 };
 use casting::CastStepMatch;
 use instance::{
@@ -638,25 +638,6 @@ where
 {
     let me = read.class();
     let signatures: Vec<(ClassId, &'g Signature)> = signatures.collect();
-    // What a value enters is below its adaptation for the order alone: where
-    // it is a place, the place has said what it is. It is not waited for.
-    let entered = match &instance.kind {
-        InstanceKind::Adapt { task, .. } => Some(read.find(task.dst)),
-        _ => None,
-    };
-    let is_one_settling = signatures.iter().any(|(_, signature)| match signature {
-        Signature::Value(lower) => {
-            Some(read.find(*lower)) != entered && is_settling(read, *lower, stage)
-        }
-        Signature::Candidates(_) | Signature::Open(_) => false,
-    });
-    if is_one_settling {
-        return Instantiated::Pending {
-            so_far: instance,
-            holes: Vec::new(),
-            where_clauses: Vec::new(),
-        };
-    }
     let signatures = signatures.into_iter();
     match instance.kind {
         InstanceKind::Adapt {
@@ -695,7 +676,7 @@ where
                 }
             }
         }
-        InstanceKind::Detach => instantiate_detach(instance, me, signatures, read, context),
+        InstanceKind::Detach => instantiate_detach(instance, me, signatures, read, stage),
         InstanceKind::Apply { .. } => {
             let sig_ids: Box<[SigId]> = signatures
                 .filter_map(|(_, sig)| match sig {
@@ -718,8 +699,16 @@ where
                     Some((Quotient::Error(err), _)) => {
                         where_clauses.push((me.into(), WhereClause::fail(origin, *err)));
                     }
-                    // What has no value by the fixpoint is one type with
-                    // the place.
+                    // While inferring, what has no value may yet have one.
+                    None if stage == Stage::Infer => {
+                        return Instantiated::Pending {
+                            so_far: instance,
+                            holes: Vec::new(),
+                            where_clauses: Vec::new(),
+                        };
+                    }
+                    // What has none by the fixpoint is one type with the
+                    // place.
                     Some((Quotient::Adjustment(_) | Quotient::Applied(_), _)) | None => {
                         let same = Same {
                             first: me,
@@ -815,28 +804,6 @@ where
     }
 }
 
-/// Whether the class of `id`, which is below a vertex as a value, is still to
-/// settle, so that what is asked of the vertex waits for it: it has no
-/// quotient, and may yet be decided while inferring.
-///
-/// The signature of a class is made as soon as it is asked for, whatever the
-/// class is by then. So it is what is above that waits for the class.
-fn is_settling<'g, R>(read: &mut R, id: ClassId, stage: Stage) -> bool
-where
-    R: Read<'g, Acvus>,
-{
-    stage == Stage::Infer && read.quotient(id).is_none()
-}
-
-/// Whether the class of `id`, which has no value, is to take a default.
-fn takes_default<'g, R>(read: &mut R, id: ClassId, context: &Context) -> bool
-where
-    R: Read<'g, Acvus>,
-{
-    let effective = inspect_class_domains(read, id, context).effective;
-    effective.and_then(EffectiveDomain::default_head).is_some()
-}
-
 /// Single-node `as _` detachment: copies the settled head and parts of the
 /// upstream `Signature::Value(src)` directly onto `me` without unifying `src`
 /// and `me` (blocking upper-bound back-propagation into `src`).
@@ -845,7 +812,7 @@ fn instantiate_detach<'g, S, R>(
     me: ClassId,
     signatures: S,
     read: &mut R,
-    context: &Context,
+    stage: Stage,
 ) -> Instantiated<Acvus>
 where
     S: Iterator<Item = (ClassId, &'g Signature)>,
@@ -881,10 +848,10 @@ where
                 where_clauses: vec![(me.into(), WhereClause::head(origin, head, parts))],
             }
         }
-        // Inferring is at a fixpoint: a source that has no value is asked
-        // of nothing while inferring. One that is to take a default takes it
-        // once the instances have nothing more to answer, and is copied then.
-        None if takes_default(read, src, context) => Instantiated::Pending {
+        // A source that has no value may yet have one: a literal takes its
+        // default once the instances have nothing more to answer. At the
+        // last fixpoint there is nothing to copy, and the two are one class.
+        None if stage != Stage::AtLastFixpoint => Instantiated::Pending {
             so_far: instance,
             holes: Vec::new(),
             where_clauses: Vec::new(),
@@ -1119,6 +1086,50 @@ where
 // 4. Unified task steppers (`step_adapt_task`, `step_apply_task`)
 // ============================================================================
 
+/// What an instance does about a head that is absent. The engine answers
+/// that a head is absent, and what holds if it still is at a fixpoint; this
+/// is the one place the stage says what comes of that.
+enum OnAbsent {
+    /// It may yet come.
+    Wait,
+    /// Inferring is at a fixpoint, and a rule says what holds.
+    Take(MatchedAdaptation),
+    /// It is the last fixpoint, and no rule says what holds.
+    Refuse,
+}
+
+fn on_absent<'g, R>(
+    at_fixpoint: Option<AtFixpoint>,
+    stage: Stage,
+    read: &mut R,
+    context: &Context,
+) -> OnAbsent
+where
+    R: Read<'g, Acvus>,
+{
+    if stage == Stage::Infer {
+        return OnAbsent::Wait;
+    }
+    match at_fixpoint {
+        Some(AtFixpoint { class, holds }) if takes_at_fixpoint(read, class, context) => {
+            OnAbsent::Take(holds)
+        }
+        _ if stage == Stage::AtLastFixpoint => OnAbsent::Refuse,
+        _ => OnAbsent::Wait,
+    }
+}
+
+/// Whether a rule of the fixpoint may say what the class of `id`, which has
+/// no head, is. It may not of a parameter, which each use says, nor of a
+/// detachment, which its source says.
+fn takes_at_fixpoint<'g, R>(read: &mut R, id: ClassId, context: &Context) -> bool
+where
+    R: Read<'g, Acvus>,
+{
+    let info = inspect_class_domains(read, id, context);
+    !info.is_detach && !info.effective.is_some_and(EffectiveDomain::is_parameter)
+}
+
 enum TaskStep {
     Done,
     Waiting,
@@ -1148,34 +1159,47 @@ where
         Err(err) => return TaskStep::Failed(err),
     };
 
-    match match_adaptation(
+    let answered = match_adaptation(
         &mut task.cursor,
         &target,
         Some(task.dst),
         task.policy,
         None,
         read,
-        stage,
         context,
         None,
-    ) {
-        MatchOutcome::Waiting => TaskStep::Waiting,
-        MatchOutcome::Error(err) => TaskStep::Failed(err),
-        MatchOutcome::Ambiguous | MatchOutcome::Failed => {
-            // Re-run once with diagnostic collection enabled (cold path only).
-            let mut attempts = Vec::new();
-            let mut diag_cursor = AdaptCursor::new(task.src);
-            let _ = match_adaptation(
-                &mut diag_cursor,
-                &target,
-                Some(task.dst),
-                task.policy,
-                None,
-                read,
-                stage,
-                context,
-                Some(&mut attempts),
-            );
+    );
+    let matched = match answered {
+        MatchOutcome::Matched(matched) => Some(matched),
+        MatchOutcome::Absent(at_fixpoint) => match on_absent(at_fixpoint, stage, read, context) {
+            OnAbsent::Wait => return TaskStep::Waiting,
+            OnAbsent::Take(holds) => Some(holds),
+            OnAbsent::Refuse => None,
+        },
+        MatchOutcome::Error(err) => return TaskStep::Failed(err),
+        MatchOutcome::Ambiguous | MatchOutcome::Failed => None,
+    };
+    let Some(matched) = matched else {
+        // Asked once more, for what was tried (cold path only).
+        let mut attempts = Vec::new();
+        let mut diag_cursor = AdaptCursor::new(task.src);
+        let again = match_adaptation(
+            &mut diag_cursor,
+            &target,
+            Some(task.dst),
+            task.policy,
+            None,
+            read,
+            context,
+            Some(&mut attempts),
+        );
+        if let MatchOutcome::Absent(_) = again {
+            attempts.push(AdjustmentAttempt {
+                steps: Box::new([]),
+                outcome: AttemptOutcome::Rejected(MismatchReason::UndecidedSource),
+            });
+        }
+        {
             let err = context.record_error(
                 stage,
                 TypeError::AdjustmentFailed {
@@ -1186,9 +1210,11 @@ where
                     from_where,
                 },
             );
-            TaskStep::Failed(err)
+            return TaskStep::Failed(err);
         }
-        MatchOutcome::Matched(matched) => {
+    };
+    {
+        {
             let needed =
                 count_binding_holes(&matched.bindings) + count_cast_arg_holes(&matched.cast_steps);
             let slice = *task.holes_alloc.get_or_insert_with(|| holes.take(needed));
@@ -1674,7 +1700,6 @@ where
                         *policy,
                         override_head,
                         read,
-                        stage,
                         context,
                         None,
                     )
@@ -1686,10 +1711,18 @@ where
                         *policy,
                         override_head,
                         read,
-                        stage,
                         context,
                         None,
                     )
+                };
+                let outcome = match outcome {
+                    MatchOutcome::Absent(at_fixpoint) => {
+                        match on_absent(at_fixpoint, stage, read, context) {
+                            OnAbsent::Take(holds) => MatchOutcome::Matched(holds),
+                            OnAbsent::Wait | OnAbsent::Refuse => MatchOutcome::Absent(None),
+                        }
+                    }
+                    answered => answered,
                 };
 
                 match outcome {
@@ -1700,7 +1733,7 @@ where
                             upstream_error: Some(err),
                         };
                     }
-                    MatchOutcome::Waiting => cand_waiting = true,
+                    MatchOutcome::Absent(_) => cand_waiting = true,
                     MatchOutcome::Matched(m) => {
                         grades.push(m.grade);
                         arg_matches.push((m.steps, m.cast_steps, m.bindings));
@@ -1796,12 +1829,11 @@ where
                     *policy,
                     override_head,
                     read,
-                    stage,
                     context,
                     Some(&mut attempts),
                 );
                 let result = match outcome {
-                    MatchOutcome::Waiting => {
+                    MatchOutcome::Absent(_) => {
                         cand_waiting = true;
                         CandidateArgResult::Waiting
                     }

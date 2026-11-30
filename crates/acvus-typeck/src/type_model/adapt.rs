@@ -12,7 +12,7 @@ use super::{
     AdjustmentAttempt, AttemptOutcome, CastId, Context, Domain, EffectiveDomain, ErrorId, Exact,
     Indexed, MismatchReason, Mutability, Quotient, Template, TypeHead, TypeSlot,
 };
-use crate::{ClassId, Node, Read, Stage};
+use crate::{ClassId, Node, Read};
 
 /// A built-in language coercion step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -144,10 +144,21 @@ pub struct MatchedAdaptation {
     pub bindings: Vec<TypeBinding>,
 }
 
+/// What holds of a source that has no head, where it still has none at a
+/// fixpoint: `class` is then what `holds` says it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtFixpoint {
+    pub class: ClassId,
+    pub holds: MatchedAdaptation,
+}
+
 /// Result of attempting to adapt a source class toward a target template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchOutcome {
-    Waiting,
+    /// A class it reads has no head. Whether that is waited for, taken for
+    /// what holds at a fixpoint, or refused, is not the engine's to say: it
+    /// is not told the stage.
+    Absent(Option<AtFixpoint>),
     Matched(MatchedAdaptation),
     Ambiguous,
     Failed,
@@ -320,7 +331,6 @@ pub(crate) fn match_adaptation<'g, R>(
     policy: AdaptPolicy,
     override_source_head: Option<TypeHead>,
     read: &mut R,
-    stage: Stage,
     context: &mut Context,
     attempts: Option<&mut Vec<AdjustmentAttempt>>,
 ) -> MatchOutcome
@@ -328,9 +338,7 @@ where
     R: Read<'g, super::Acvus>,
 {
     if policy.error_wrap {
-        return match_error_wrap(
-            cursor.cur, target, dst_class, read, stage, context, attempts,
-        );
+        return match_error_wrap(cursor.cur, target, dst_class, read, context, attempts);
     }
     match_adaptation_readonly(
         cursor,
@@ -338,7 +346,6 @@ where
         policy,
         override_source_head,
         read,
-        stage,
         context,
         attempts,
     )
@@ -354,7 +361,6 @@ pub(crate) fn match_adaptation_readonly<'g, R>(
     policy: AdaptPolicy,
     override_source_head: Option<TypeHead>,
     read: &mut R,
-    stage: Stage,
     context: &Context,
     mut attempts: Option<&mut Vec<AdjustmentAttempt>>,
 ) -> MatchOutcome
@@ -362,6 +368,20 @@ where
     R: Read<'g, super::Acvus>,
 {
     debug_assert!(!policy.error_wrap, "error_wrap requires &mut Context");
+
+    // A target that is a class is what the class is, where it has a head.
+    let of_class;
+    let target = match target {
+        Template::Class(dst) => match materialize_class(read, *dst, 2) {
+            Ok(Some(of_dst)) => {
+                of_class = of_dst;
+                &of_class
+            }
+            Ok(None) => target,
+            Err(err) => return MatchOutcome::Error(err),
+        },
+        Template::Param(_) | Template::Head(..) => target,
+    };
 
     let mut visited = SmallVisited::new();
 
@@ -391,11 +411,22 @@ where
                 target,
                 policy,
                 read,
-                stage,
                 context,
                 attempts,
             );
         };
+
+        // The target is a class that has no head: nothing says yet how the
+        // source enters it. If it still has none at a fixpoint, it is the
+        // source as it is.
+        if let Template::Class(dst) = target {
+            let holds = identity(cur, cursor.derefs, target);
+            if read.find(*dst) == cur {
+                return MatchOutcome::Matched(holds);
+            }
+            let class = *dst;
+            return MatchOutcome::Absent(Some(AtFixpoint { class, holds }));
+        }
 
         // Never (`!`) coerces to any target without further peeling.
         if src_head == TypeHead::Bottom {
@@ -413,7 +444,7 @@ where
                 target,
                 Template::Head(TypeHead::Bottom, _) | Template::Param(_) | Template::Class(_)
             ) {
-                return finish_identity(cur, cursor.derefs, target);
+                return MatchOutcome::Matched(identity(cur, cursor.derefs, target));
             }
         }
 
@@ -423,7 +454,7 @@ where
             && let [inner] = src_parts.as_slice()
         {
             match should_peel_ref(*inner, target, read) {
-                PeelDecision::Wait => return MatchOutcome::Waiting,
+                PeelDecision::Wait => return MatchOutcome::Absent(None),
                 PeelDecision::Peel => {
                     cursor.cur = *inner;
                     cursor.derefs += 1;
@@ -448,7 +479,7 @@ where
             attempts.as_deref_mut(),
         ) {
             LayerResult::Matched(matched) => return MatchOutcome::Matched(matched),
-            LayerResult::Waiting => return MatchOutcome::Waiting,
+            LayerResult::Waiting => return MatchOutcome::Absent(None),
             LayerResult::Ambiguous => return MatchOutcome::Ambiguous,
             LayerResult::Error(err) => return MatchOutcome::Error(err),
             LayerResult::NoMatch => {}
@@ -489,7 +520,7 @@ where
                 return MatchOutcome::Matched(matched);
             }
             if any_waiting {
-                return MatchOutcome::Waiting;
+                return MatchOutcome::Absent(None);
             }
             if any_ambiguous {
                 return MatchOutcome::Ambiguous;
@@ -542,54 +573,32 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The source `cur` has no head.
+///
+/// What does not depend on the head it comes to is answered: a domain that
+/// rules the target out, and a target that is a parameter of the candidate,
+/// which is a class of the use's own. Anything else is absent, with what
+/// holds if `cur` still has no head at a fixpoint: it is the target as it
+/// is, unless reaching the target may take a conversion that the head
+/// chooses.
 fn match_undecided_source<'g, R>(
     cur: ClassId,
     derefs: usize,
     target: &Template,
     policy: AdaptPolicy,
     read: &mut R,
-    stage: Stage,
     context: &Context,
-    mut attempts: Option<&mut Vec<AdjustmentAttempt>>,
+    attempts: Option<&mut Vec<AdjustmentAttempt>>,
 ) -> MatchOutcome
 where
     R: Read<'g, super::Acvus>,
 {
-    let info = inspect_class_domains(read, cur, context);
-
-    // A `Detach` (`as _`) vertex with no quotient yet must wait for its
-    // upstream value rather than absorbing an upper bound backwards.
-    if info.is_detach {
-        return MatchOutcome::Waiting;
-    }
-
-    let is_param = info.effective.is_some_and(EffectiveDomain::is_parameter);
+    let effective = inspect_class_domains(read, cur, context).effective;
     let target_head_opt = match target {
         Template::Head(head, _) => Some(*head),
         Template::Param(_) | Template::Class(_) => None,
     };
-
-    // Fast rejection when `cur`'s domain already rules out `target_head` and no
-    // `deref`/`autoref`/`casting` can bridge them.
-    if let Some(target_head) = target_head_opt
-        && let Some(eff) = info.effective
-        && !policy.deref
-        && !policy.autoref
-        && !eff.accepts(target_head, context)
-        && !(policy.casting && context.castings().has_casting_to(target_head))
-    {
-        if let Some(log) = attempts.as_deref_mut() {
-            log.push(AdjustmentAttempt {
-                steps: vec![Step::Deref; derefs].into(),
-                outcome: AttemptOutcome::Rejected(MismatchReason::DomainIncompatible {
-                    domains: collect_type_domains(read, cur).into(),
-                    target: target_head,
-                }),
-            });
-        }
-        return MatchOutcome::Failed;
-    }
+    let is_accepted = |head| effective.is_some_and(|eff| eff.accepts(head, context));
 
     let head_sensitive = match target_head_opt {
         Some(target_head) => {
@@ -602,35 +611,9 @@ where
         None => policy.deref && !matches!(target, Template::Param(_)),
     };
 
-    if head_sensitive {
-        if stage == Stage::Infer || is_param {
-            return MatchOutcome::Waiting;
-        }
-        if let Some(target_head) = target_head_opt
-            && info
-                .effective
-                .is_some_and(|eff| eff.accepts(target_head, context))
-            && !target_head.is_ref()
-        {
-            return finish_identity(cur, derefs, target);
-        }
-        return MatchOutcome::Waiting;
-    }
-
-    // Parameters stay pending against concrete heads or non-parameter captured
-    // targets so lambda `generalize` can lift the constraint into `where`.
-    let target_is_captured_non_param = matches!(
-        target,
-        Template::Class(dst) if !is_parameter(read, *dst, context)
-    );
-    if is_param && (target_head_opt.is_some() || target_is_captured_non_param) {
-        return MatchOutcome::Waiting;
-    }
-
     if let Some(target_head) = target_head_opt
-        && !info
-            .effective
-            .is_some_and(|eff| eff.accepts(target_head, context))
+        && !is_accepted(target_head)
+        && !(head_sensitive || policy.deref || policy.autoref)
     {
         if let Some(log) = attempts {
             log.push(AdjustmentAttempt {
@@ -644,22 +627,33 @@ where
         return MatchOutcome::Failed;
     }
 
-    finish_identity(cur, derefs, target)
+    if let Template::Param(_) = target {
+        return MatchOutcome::Matched(identity(cur, derefs, target));
+    }
+    let is_as_it_is = match target_head_opt {
+        Some(target_head) if head_sensitive => is_accepted(target_head) && !target_head.is_ref(),
+        Some(_) | None => !head_sensitive,
+    };
+    MatchOutcome::Absent(is_as_it_is.then(|| AtFixpoint {
+        class: cur,
+        holds: identity(cur, derefs, target),
+    }))
 }
 
-fn finish_identity(cur: ClassId, derefs: usize, target: &Template) -> MatchOutcome {
+/// `cur`, peeled `derefs` times, is `target` as it is.
+fn identity(cur: ClassId, derefs: usize, target: &Template) -> MatchedAdaptation {
     let binding = match target {
         Template::Class(dst) => TypeBinding::Same(cur, *dst),
         Template::Param(_) | Template::Head(_, _) => {
             TypeBinding::Unify(Template::Class(cur), target.clone())
         }
     };
-    MatchOutcome::Matched(MatchedAdaptation {
+    MatchedAdaptation {
         grade: Grade::Identity,
         steps: vec![Step::Deref; derefs],
         cast_steps: Vec::new(),
         bindings: vec![binding],
-    })
+    }
 }
 
 enum LayerResult {
@@ -905,20 +899,13 @@ where
             ChildStep::Ok
         }
         Template::Class(dst) => {
-            if is_parameter(read, src, context) && !is_parameter(read, *dst, context) {
-                return ChildStep::Waiting;
-            }
             bindings.push(TypeBinding::Same(src, *dst));
             ChildStep::Ok
         }
         Template::Head(target_head, target_parts) => match read.quotient(src) {
             None => {
                 let info = inspect_class_domains(read, src, context);
-                let is_param = info.effective.is_some_and(EffectiveDomain::is_parameter);
-                if info.is_detach
-                    || is_param
-                    || (outer_may_transform && has_coercion_from_other_head(*target_head))
-                {
+                if outer_may_transform && has_coercion_from_other_head(*target_head) {
                     return ChildStep::Waiting;
                 }
                 if !info
@@ -1187,7 +1174,6 @@ fn match_error_wrap<'g, R>(
     target: &Template,
     dst_class: Option<ClassId>,
     read: &mut R,
-    stage: Stage,
     context: &mut Context,
     mut attempts: Option<&mut Vec<AdjustmentAttempt>>,
 ) -> MatchOutcome
@@ -1207,18 +1193,7 @@ where
             }
             return MatchOutcome::Failed;
         }
-        None => {
-            if stage == Stage::Infer || is_parameter(read, src, context) {
-                return MatchOutcome::Waiting;
-            }
-            if let Some(log) = attempts {
-                log.push(AdjustmentAttempt {
-                    steps: Box::new([]),
-                    outcome: AttemptOutcome::Rejected(MismatchReason::UndecidedSource),
-                });
-            }
-            return MatchOutcome::Failed;
-        }
+        None => return MatchOutcome::Absent(None),
     };
 
     if head == TypeHead::Bottom {

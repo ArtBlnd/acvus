@@ -1177,15 +1177,16 @@ fn lambda_with_captured_variable_shares_capture_across_uses() {
     let (use2, _) = apply(&mut solver, root, rem, &[(a_str, AdaptPolicy::CAST)]);
     solver.solve(&mut ctx);
 
-    match quotient_error(&mut solver, &ctx, use2) {
-        TypeError::WhereUnsatisfied { cause, .. } => {
-            assert!(matches!(
-                &ctx.error(*cause).kind,
-                TypeError::AdjustmentFailed { .. }
-            ));
+    // `x` is one class with what `last` holds: the body puts it there as it
+    // is, whatever it comes to. So the lambda takes a `u8`, and the use with
+    // a `str` matches no candidate.
+    assert!(matches!(
+        quotient_error(&mut solver, &ctx, use2),
+        TypeError::CandidateFailed {
+            reason: SelectionFailure::NoMatchingCandidate,
+            ..
         }
-        other => panic!("expected WhereUnsatisfied(AdjustmentFailed), got {other:?}"),
-    }
+    ));
     assert_eq!(
         quotient_type(&mut solver, last_inner),
         Some(TypeHead::Exact(Exact::Scalar(Scalar::U8)))
@@ -1613,7 +1614,8 @@ fn type_graph_solves_captured_literal_lambda_and_option_write_lambda() {
         }
     ));
     assert!(matches!(g.resolve(call2), Resolved::Applied { .. }));
-    assert!(matches!(g.resolve(y2), Resolved::Undecided));
+    // `y` is put into `x` as it is: the two are one class.
+    assert_eq!(g.find(y2), g.find(x2_inner));
 }
 
 #[test]
