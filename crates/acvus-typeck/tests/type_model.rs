@@ -1625,10 +1625,10 @@ fn type_graph_handles_target_driven_adapt_unsorted_objects_and_applied_type_arg_
     let mut g = TypeGraph::with_castings(table.build());
     let root = graph_scope(&mut g, 0, None);
 
-    // 1. Target-driven `adapt_to`: `let x = 0; let y: u8 = x;` -> `x == u8`.
+    // 1. `let x = 0; let y: u8 = x;` -> `x == u8`.
     let lit = g.integer_literal(root, 0);
     let target_u8 = g.scalar(Scalar::U8);
-    let adapt_node = g.adapt_to(root, lit, target_u8, AdaptPolicy::CAST);
+    let adapt_node = g.adapt(root, lit, target_u8, AdaptPolicy::CAST);
 
     // 2. Unsorted object fields: `{ b: u16, a: u8 }` unified with `{ c: str, a: hole }`.
     let u8_ty = g.scalar(Scalar::U8);
@@ -2174,4 +2174,21 @@ fn what_a_use_takes_on_is_asked_once_what_the_use_says_is_in_the_graph() {
         assert!(matches!(record.kind, TypeError::WhereUnsatisfied { .. }));
         assert!(matches!(g.resolve(x), Resolved::Undecided));
     }
+}
+
+/// `if c { 0u8 } else { 1 }`: a literal that enters a place with a `u8` is a
+/// `u8`. It takes no default before it is asked what it enters.
+#[test]
+fn a_literal_that_enters_a_place_with_a_typed_value_is_that_type() {
+    let mut g = TypeGraph::default();
+    let root = graph_scope(&mut g, 0, None);
+    let zero = g.scalar(Scalar::U8);
+    let one = g.integer_literal(root, 1);
+    let place = g.hole(root);
+    g.flow(zero, place);
+    g.flow(one, place);
+    g.solve();
+
+    assert!(is_u8(&mut g, place));
+    assert!(is_u8(&mut g, one));
 }

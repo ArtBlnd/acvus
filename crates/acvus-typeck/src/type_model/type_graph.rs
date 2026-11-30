@@ -374,9 +374,8 @@ impl TypeGraph {
         self.context.add_candidates(candidates)
     }
 
-    /// Source-driven boundary adaptation (`flow(src, node)`): use when `src`
-    /// settles first (e.g., `?` error wrapping, `x.f` deref, value-driven
-    /// coercions/castings).
+    /// `src` enters `dst` by `policy`: the vertex of that, whose quotient is
+    /// the adjustment. `src` is below it.
     pub fn adapt(
         &mut self,
         scope: ScopeId,
@@ -391,25 +390,8 @@ impl TypeGraph {
         self.task(scope, node)
     }
 
-    /// Target-driven boundary adaptation (`flow(dst, node)`): use when `dst`
-    /// carries an expected type (e.g., `let y: u8 = 0;`) so `src` receives
-    /// upper-bound inference without waiting for `src`'s numeric default.
-    pub fn adapt_to(
-        &mut self,
-        scope: ScopeId,
-        src: ClassId,
-        dst: ClassId,
-        policy: AdaptPolicy,
-    ) -> ClassId {
-        let scope = self.declared_scope(scope);
-        let node = self.solver.domain(Domain::Decision);
-        self.instance(node, Instance::adapt(scope, src, dst, policy));
-        self.solver.flow(dst, node);
-        self.task(scope, node)
-    }
-
-    /// Single-node one-way detachment (`as _`): settles `src` (including
-    /// numeric defaults) before forwarding its type to the returned class.
+    /// Single-node one-way detachment (`as _`): `src` is copied to the
+    /// returned class once it has its value, a default included.
     pub fn detach(&mut self, scope: ScopeId, src: ClassId) -> ClassId {
         let node = self
             .solver

@@ -632,7 +632,7 @@ where
     let me = read.class();
     let signatures: Vec<(ClassId, &'g Signature)> = signatures.collect();
     let is_one_settling = signatures.iter().any(|(_, signature)| match signature {
-        Signature::Value(lower) => is_settling(read, *lower, stage, context),
+        Signature::Value(lower) => is_settling(read, *lower, stage),
         Signature::Candidates(_) | Signature::Open(_) => false,
     });
     if is_one_settling {
@@ -680,7 +680,7 @@ where
                 }
             }
         }
-        InstanceKind::Detach => instantiate_detach(instance, me, signatures, read, stage),
+        InstanceKind::Detach => instantiate_detach(instance, me, signatures, read, context),
         InstanceKind::Apply { .. } => {
             let sig_ids: Box<[SigId]> = signatures
                 .filter_map(|(_, sig)| match sig {
@@ -773,20 +773,24 @@ where
 
 /// Whether the class of `id`, which is below a vertex as a value, is still to
 /// settle, so that what is asked of the vertex waits for it: it has no
-/// quotient, and may yet be decided while inferring, or is to take a numeric
-/// default at a fixpoint.
+/// quotient, and may yet be decided while inferring.
 ///
 /// The signature of a class is made as soon as it is asked for, whatever the
 /// class is by then. So it is what is above that waits for the class.
-fn is_settling<'g, R>(read: &mut R, id: ClassId, stage: Stage, context: &Context) -> bool
+fn is_settling<'g, R>(read: &mut R, id: ClassId, stage: Stage) -> bool
 where
     R: Read<'g, Acvus>,
 {
-    if read.quotient(id).is_some() {
-        return false;
-    }
+    stage == Stage::Infer && read.quotient(id).is_none()
+}
+
+/// Whether the class of `id`, which has no value, is to take a default.
+fn takes_default<'g, R>(read: &mut R, id: ClassId, context: &Context) -> bool
+where
+    R: Read<'g, Acvus>,
+{
     let effective = inspect_class_domains(read, id, context).effective;
-    stage == Stage::Infer || effective.is_some_and(EffectiveDomain::awaits_numeric_default)
+    effective.and_then(EffectiveDomain::default_head).is_some()
 }
 
 /// Single-node `as _` detachment: copies the settled head and parts of the
@@ -797,7 +801,7 @@ fn instantiate_detach<'g, S, R>(
     me: ClassId,
     signatures: S,
     read: &mut R,
-    stage: Stage,
+    context: &Context,
 ) -> Instantiated<Acvus>
 where
     S: Iterator<Item = (ClassId, &'g Signature)>,
@@ -833,7 +837,10 @@ where
                 where_clauses: vec![(me.into(), WhereClause::head(origin, head, parts))],
             }
         }
-        None if stage == Stage::Infer => Instantiated::Pending {
+        // Inferring is at a fixpoint: a source that has no value is asked
+        // of nothing while inferring. One that is to take a default takes it
+        // once the instances have nothing more to answer, and is copied then.
+        None if takes_default(read, src, context) => Instantiated::Pending {
             so_far: instance,
             holes: Vec::new(),
             where_clauses: Vec::new(),

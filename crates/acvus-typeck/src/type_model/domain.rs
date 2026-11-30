@@ -292,13 +292,6 @@ impl EffectiveDomain {
             EffectiveKind::Any | EffectiveKind::Brand => None,
         }
     }
-
-    /// Whether a class of this domain is to take a numeric default at a
-    /// fixpoint: what is above it as a value waits for that.
-    pub fn awaits_numeric_default(self) -> bool {
-        !self.is_parameter()
-            && matches!(self.kind, EffectiveKind::Integer(_) | EffectiveKind::Float)
-    }
 }
 
 /// What a valueless graph vertex represents.
