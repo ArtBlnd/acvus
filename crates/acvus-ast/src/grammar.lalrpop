@@ -7,9 +7,10 @@ use crate::error::{BlockStatement, ParseError, ParseErrorKind};
 use crate::list::{ListElem, build_list};
 use crate::nesting::{Level, Nested};
 use crate::parser::{
-    BindLine, CallArgs, Declares, ForLine, Recover, binary, block_closed, build_assign, build_call,
-    expr_stmt, fn_declared, holding_one, holding_two, let_bind, literal_of, match_arm, module_of,
-    object_field, paren_or_tuple, pattern_of, qualified_name, receiver, recovered, resumed, stated,
+    BindLine, CallArgs, Declares, FnHead, ForLine, Recover, UseTail, binary, block_closed,
+    build_assign, build_call, expr_stmt, fn_declared, holding_one, holding_two, let_bind,
+    literal_of, match_arm, module_of, object_field, paren_or_tuple, path_of, pattern_of,
+    qualified_name, receiver, recovered, reference, resumed, stated, use_of,
 };
 use crate::literal::{self, IntWidth, SuffixedInt};
 
@@ -56,6 +57,9 @@ extern {
         "impl" => Token::Impl,
         "self" => Token::SelfValue,
         "Self" => Token::SelfType,
+        "where" => Token::Where,
+        "bound" => Token::Bound,
+        "use" => Token::Use,
         "&" => Token::Amp,
         "+" => Token::Plus,
         "-" => Token::Minus,
@@ -105,8 +109,8 @@ extern {
 // One statement grammar for every block: `let` binds, `x = e;` assigns.
 
 pub Script: Script<S> = {
-    <l:@L> <body:Body> <r:@R> =>
-        Script { id: AstId::alloc(), stmts: body.0.root(), tail: body.1.map(|tail| Box::new(tail.root())), span: Span::new(l, r) }
+    <l:@L> <uses:UseDecl*> <body:Body> <r:@R> =>
+        Script { id: AstId::alloc(), uses, stmts: body.0.root(), tail: body.1.map(|tail| Box::new(tail.root())), span: Span::new(l, r) }
 };
 
 // ── Module rule (programs §3) ──────────────────────────────────────────
@@ -116,35 +120,138 @@ pub Script: Script<S> = {
 // level.
 
 pub Module: Module<S> = {
-    <l:@L> <decls:ModuleDecl*> <r:@R> =>? module_of::<S>(errors, decls, Span::new(l, r)),
+    <l:@L> <uses:UseDecl*> <decls:ModuleDecl*> <r:@R> =>? module_of::<S>(errors, uses, decls, Span::new(l, r)),
 };
 
 ModuleDecl: ModuleDecl<S> = {
     <decl:FreeFn> => ModuleDecl::Fn(decl),
-    // struct Name { a, b }
-    <l:@L> "struct" <name:Binder> "{" <fields:CommaSep<Binder>> "}" <r:@R> =>
-        ModuleDecl::Struct(StructDecl { id: AstId::alloc(), name, fields, span: Span::new(l, r) }),
-    // impl Name { fn .. }
-    <l:@L> "impl" <name:Binder> "{" <fns:ImplFn*> "}" <r:@R> =>
-        ModuleDecl::Impl(ImplBlock { id: AstId::alloc(), name, fns, span: Span::new(l, r) }),
+    // struct Name<T> where .. { a: T, b }
+    <l:@L> "struct" <name:Binder> <generics:Generics?> <where_clause:WhereClause?> "{" <fields:CommaSep<Field>> "}" <r:@R> =>
+        ModuleDecl::Struct(StructDecl { id: AstId::alloc(), name, generics, where_clause, fields, span: Span::new(l, r) }),
+    // impl<T> Name<T> where .. { fn .. }
+    <l:@L> "impl" <generics:Generics?> <name:Binder> <args:TypeArgs?> <where_clause:WhereClause?> "{" <fns:ImplFn*> "}" <r:@R> =>
+        ModuleDecl::Impl(ImplBlock { id: AstId::alloc(), generics, name, args: args.unwrap_or_default(), where_clause, fns, span: Span::new(l, r) }),
+    // bound Name<T> { use ..; fn .., Other<T>, }
+    <l:@L> "bound" <name:Binder> <generics:Generics?> "{" <uses:UseDecl*> <requirements:CommaSep<Requirement>> "}" <r:@R> =>
+        ModuleDecl::Bound(BoundDecl { id: AstId::alloc(), name, generics, uses, requirements, span: Span::new(l, r) }),
     <node:Unparsed> => ModuleDecl::Error(node),
 };
 
-// fn name(a, b) { body }
+// fn name<T>(a: A, b) -> R where .. { body }
 FreeFn: FnDecl<S> = {
-    <l:@L> "fn" <name:Binder> "(" <params:CommaSep<Binder>> ")" "{" <body:Body> "}" <r:@R> =>
-        FnDecl { id: AstId::alloc(), name, params, body: body.0.root(), tail: body.1.map(|tail| Box::new(tail.root())), span: Span::new(l, r) },
+    <l:@L> <head:FnHead> "{" <body:Body> "}" <r:@R> =>
+        head.decl(body.0.root(), body.1.map(|tail| Box::new(tail.root())), Span::new(l, r)),
+};
+
+// What a `fn` writes before its body.
+FnHead: FnHead = {
+    "fn" <name:Binder> <generics:Generics?> "(" <params:CommaSep<Param>> ")" <ret:("->" <TypeExpr>)?> <where_clause:WhereClause?> =>
+        FnHead { name, generics, params, ret, where_clause },
 };
 
 ImplFn: ImplFn<S> = {
-    // fn name(&self, a, b) { body }
-    <l:@L> "fn" <name:Binder> "(" <receiver:Receiver> <params:("," <Binder>)*> ","? ")" "{" <body:Body> "}" <r:@R> =>
+    // fn name(&self, a: A, b) -> R where .. { body }
+    <l:@L> "fn" <name:Binder> <generics:Generics?> "(" <receiver:Receiver> <params:("," <Param>)*> ","? ")" <ret:("->" <TypeExpr>)?> <where_clause:WhereClause?> "{" <body:Body> "}" <r:@R> =>
         ImplFn {
             receiver: Some(receiver),
-            decl: FnDecl { id: AstId::alloc(), name, params, body: body.0.root(), tail: body.1.map(|tail| Box::new(tail.root())), span: Span::new(l, r) },
+            decl: FnHead { name, generics, params, ret, where_clause }
+                .decl(body.0.root(), body.1.map(|tail| Box::new(tail.root())), Span::new(l, r)),
         },
     // fn name(a, b) { body }, called as `Name::name(..)`
     <decl:FreeFn> => ImplFn { receiver: None, decl },
+};
+
+// ── Signatures (programs §3) ───────────────────────────────────────────
+
+Param: Param = {
+    <l:@L> <binder:Binder> <ty:(":" <TypeExpr>)?> <r:@R> => Param { binder, ty, span: Span::new(l, r) },
+};
+
+Field: Field = {
+    <l:@L> <binder:Binder> <ty:(":" <TypeExpr>)?> <r:@R> => Field { binder, ty, span: Span::new(l, r) },
+};
+
+Generics: Generics = {
+    <l:@L> "<" <params:CommaSep<Binder>> ">" <r:@R> => Generics { params, span: Span::new(l, r) },
+};
+
+WhereClause: WhereClause = {
+    <l:@L> "where" <requirements:CommaSep<Requirement>> <r:@R> => WhereClause { requirements, span: Span::new(l, r) },
+};
+
+Requirement: Requirement = {
+    // fn core::add(&T, &T) -> T
+    <l:@L> "fn" <name:Path> "(" <params:CommaSep<TypeExpr>> ")" <ret:("->" <TypeExpr>)?> <r:@R> =>
+        Requirement::Fn(FnSig { id: AstId::alloc(), name, params, ret, span: Span::new(l, r) }),
+    // Num<T>
+    <l:@L> <name:Path> <args:TypeArgs?> <r:@R> =>
+        Requirement::Bound(BoundRef { id: AstId::alloc(), name, args: args.unwrap_or_default(), span: Span::new(l, r) }),
+};
+
+// use core::add;  use core::{add, mul};
+UseDecl: UseDecl = {
+    <l:@L> <named:UseNames> ";" <r:@R> => use_of(interner, named, Span::new(l, r)),
+};
+
+// `% use core::add`: a template's line, which no `;` ends.
+pub UseLine: UseDecl = {
+    <l:@L> <named:UseNames> <r:@R> => use_of(interner, named, Span::new(l, r)),
+};
+
+UseNames: (usize, Vec<Astr>, UseTail) = {
+    "use" <pl:@L> <namespace:(<"ident"> "::")*> <tail:UseTail> => (pl, namespace, tail),
+};
+
+UseTail: UseTail = {
+    <name:Binder> => UseTail::One(name),
+    "{" <names:CommaSep<Binder>> "}" => UseTail::Many(names),
+};
+
+// `add`, `core::add`: the last segment is the name.
+Path: Path = {
+    <l:@L> <namespace:(<"ident"> "::")*> <nl:@L> <name:"ident"> <r:@R> =>
+        path_of(interner, namespace, name, Span::new(nl, r), Span::new(l, r)),
+};
+
+TypeExpr: TypeExpr = {
+    <l:@L> "_" <r:@R> => TypeExpr::Placeholder { id: AstId::alloc(), span: Span::new(l, r) },
+    <l:@L> "!" <r:@R> => TypeExpr::Never { id: AstId::alloc(), span: Span::new(l, r) },
+    <l:@L> "Self" <r:@R> => TypeExpr::SelfType { id: AstId::alloc(), span: Span::new(l, r) },
+    <l:@L> <path:Path> <args:TypeArgs?> <r:@R> =>
+        TypeExpr::Named { id: AstId::alloc(), path, args: args.unwrap_or_default(), span: Span::new(l, r) },
+    <l:@L> "&" <target:TypeExpr> <r:@R> => reference(false, target, Span::new(l, r)),
+    <l:@L> "&" "mut" <target:TypeExpr> <r:@R> => reference(true, target, Span::new(l, r)),
+    // `&&` is one token: a reference to a reference.
+    <l:@L> "&&" <target:TypeExpr> <r:@R> =>
+        reference(false, reference(false, target, Span::new(l + 1, r)), Span::new(l, r)),
+    <l:@L> "&&" "mut" <target:TypeExpr> <r:@R> =>
+        reference(false, reference(true, target, Span::new(l + 1, r)), Span::new(l, r)),
+    <l:@L> "(" ")" <r:@R> => TypeExpr::Tuple { id: AstId::alloc(), elements: Vec::new(), span: Span::new(l, r) },
+    "(" <TypeExpr> ")",
+    <l:@L> "(" <first:TypeExpr> "," <rest:CommaSep<TypeExpr>> ")" <r:@R> =>
+        TypeExpr::Tuple { id: AstId::alloc(), elements: std::iter::once(first).chain(rest).collect(), span: Span::new(l, r) },
+    <l:@L> "[" <element:TypeExpr> ";" <ll:@L> <len:"int"> <lr:@R> "]" <r:@R> =>
+        TypeExpr::Array {
+            id: AstId::alloc(),
+            element: Box::new(element),
+            len: u128::try_from(len).expect("an integer literal token is written in digits alone"),
+            len_span: Span::new(ll, lr),
+            span: Span::new(l, r),
+        },
+    <l:@L> "[" <element:TypeExpr> "]" <r:@R> =>
+        TypeExpr::Slice { id: AstId::alloc(), element: Box::new(element), span: Span::new(l, r) },
+    <l:@L> "fn" "(" <params:CommaSep<TypeExpr>> ")" <ret:("->" <TypeExpr>)?> <r:@R> =>
+        TypeExpr::Fn { id: AstId::alloc(), params, ret: ret.map(Box::new), span: Span::new(l, r) },
+};
+
+// `<A, B>`. The lexer reads `>>` as one token, so a list whose last
+// argument has arguments of its own may close both with it: `Vec<Vec<u8>>`.
+TypeArgs: Vec<TypeExpr> = {
+    "<" <args:CommaSep<TypeExpr>> ">" => args,
+    "<" <mut front:(<TypeExpr> ",")*> <il:@L> <inner:Path> "<" <inner_args:CommaSep<TypeExpr>> <g:@L> ">>" => {
+        front.push(TypeExpr::Named { id: AstId::alloc(), path: inner, args: inner_args, span: Span::new(il, g + 1) });
+        front
+    },
 };
 
 Receiver: Receiver = {
@@ -342,21 +449,14 @@ Stmt: Nested<Stmt<S>> = {
         Nested::leaf(Stmt::Break { id: AstId::alloc(), span: Span::new(l, end.unwrap_or(r)) }),
     <l:@L> "continue" <r:@R> <end:StatementEnd> =>
         Nested::leaf(Stmt::Continue { id: AstId::alloc(), span: Span::new(l, end.unwrap_or(r)) }),
-    // fn name(a, b) { body } -- a function of the script (RFC-0100)
-    <l:@L> "fn" <name:Binder> "(" <params:CommaSep<Binder>> ")" "{" <body:Body> "}" <r:@R> <semicolon:StraySemicolon?> =>? {
+    // fn name<T>(a: A, b) -> R where .. { body } -- a function of the script (RFC-0100)
+    <l:@L> <head:FnHead> "{" <body:Body> "}" <r:@R> <semicolon:StraySemicolon?> =>? {
         block_closed::<S>(errors, BlockStatement::Fn, semicolon)?;
         let span = Span::new(l, r);
         let mut level = Level::new();
         let stmts = level.take(body.0);
         let tail = level.opt_boxed(body.1);
-        let stmt = fn_declared::<S>(errors, declares, FnDecl {
-            id: AstId::alloc(),
-            name,
-            params,
-            body: stmts,
-            tail,
-            span,
-        })?;
+        let stmt = fn_declared::<S>(errors, declares, head.decl(stmts, tail, span))?;
         level.node(stmt, span)
     },
     // anyorder { body }
@@ -550,7 +650,16 @@ CastExpr<Lead>: Nested<Expr<S>> = {
         holding_one(e, Span::new(l, r), |expr, span| Expr::Cast {
             id: AstId::alloc(),
             expr,
-            target,
+            target: CastTarget::Named(target),
+            target_span: Span::new(tl, r),
+            span,
+        }),
+    // `e as _` (types §7)
+    <l:@L> <e:CastExpr<Lead>> "as" <tl:@L> "_" <r:@R> =>?
+        holding_one(e, Span::new(l, r), |expr, span| Expr::Cast {
+            id: AstId::alloc(),
+            expr,
+            target: CastTarget::Infer,
             target_span: Span::new(tl, r),
             span,
         }),

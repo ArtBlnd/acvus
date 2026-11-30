@@ -47,6 +47,7 @@ impl Nodes {
             callees: Vec::new(),
         };
         nodes.push(script.id, script.span, None);
+        nodes.uses(&script.uses);
         nodes.stmts(&script.stmts);
         if let Some(tail) = &script.tail {
             nodes.expr(tail);
@@ -64,6 +65,7 @@ impl Nodes {
             callees: Vec::new(),
         };
         nodes.push(template.id, template.span, None);
+        nodes.uses(&template.uses);
         nodes.stmts(&template.body);
         nodes
     }
@@ -91,22 +93,36 @@ impl Nodes {
             callees: Vec::new(),
         };
         nodes.push(module.id, module.span, None);
+        nodes.uses(&module.uses);
         for decl in &module.decls {
             match decl {
                 ModuleDecl::Fn(decl) => nodes.fn_decl(decl, None),
                 ModuleDecl::Struct(decl) => {
                     nodes.push(decl.id, decl.span, None);
                     nodes.binder(&decl.name);
+                    nodes.generics(decl.generics.as_ref());
+                    nodes.where_clause(decl.where_clause.as_ref());
                     for field in &decl.fields {
-                        nodes.binder(field);
+                        nodes.binder(&field.binder);
+                        nodes.type_exprs(field.ty.as_slice());
                     }
                 }
                 ModuleDecl::Impl(block) => {
                     nodes.push(block.id, block.span, None);
+                    nodes.generics(block.generics.as_ref());
                     nodes.binder(&block.name);
+                    nodes.type_exprs(&block.args);
+                    nodes.where_clause(block.where_clause.as_ref());
                     for f in &block.fns {
                         nodes.fn_decl(&f.decl, f.receiver.as_ref());
                     }
+                }
+                ModuleDecl::Bound(decl) => {
+                    nodes.push(decl.id, decl.span, None);
+                    nodes.binder(&decl.name);
+                    nodes.generics(decl.generics.as_ref());
+                    nodes.uses(&decl.uses);
+                    nodes.requirements(&decl.requirements);
                 }
                 ModuleDecl::Error(node) => nodes.error(node),
             }
@@ -120,12 +136,16 @@ impl Nodes {
     {
         self.push(decl.id, decl.span, None);
         self.binder(&decl.name);
+        self.generics(decl.generics.as_ref());
         if let Some(receiver) = receiver {
             self.binder(&receiver.binder);
         }
         for param in &decl.params {
-            self.binder(param);
+            self.binder(&param.binder);
+            self.type_exprs(param.ty.as_slice());
         }
+        self.type_exprs(decl.ret.as_slice());
+        self.where_clause(decl.where_clause.as_ref());
         self.stmts(&decl.body);
         if let Some(tail) = &decl.tail {
             self.expr(tail);
@@ -228,6 +248,82 @@ impl Nodes {
     fn binder(&mut self, binder: &Binder) {
         self.push(binder.id, binder.span, None);
         self.name(binder.id, binder.span);
+    }
+
+    /// A path is a node, and its last segment is where its name is written.
+    fn path(&mut self, path: &Path) {
+        self.push(path.id, path.span, None);
+        self.name(path.id, path.name_span);
+    }
+
+    fn uses(&mut self, uses: &[UseDecl]) {
+        for decl in uses {
+            self.push(decl.id, decl.span, None);
+            for import in &decl.imports {
+                self.path(import);
+            }
+        }
+    }
+
+    fn generics(&mut self, generics: Option<&Generics>) {
+        for param in generics.iter().flat_map(|generics| &generics.params) {
+            self.binder(param);
+        }
+    }
+
+    fn where_clause(&mut self, clause: Option<&WhereClause>) {
+        if let Some(clause) = clause {
+            self.requirements(&clause.requirements);
+        }
+    }
+
+    fn requirements(&mut self, requirements: &[Requirement]) {
+        for requirement in requirements {
+            match requirement {
+                Requirement::Fn(sig) => {
+                    self.push(sig.id, sig.span, None);
+                    self.path(&sig.name);
+                    self.type_exprs(&sig.params);
+                    self.type_exprs(sig.ret.as_slice());
+                }
+                Requirement::Bound(bound) => {
+                    self.push(bound.id, bound.span, None);
+                    self.path(&bound.name);
+                    self.type_exprs(&bound.args);
+                }
+            }
+        }
+    }
+
+    fn type_exprs(&mut self, types: &[TypeExpr]) {
+        for ty in types {
+            self.type_expr(ty);
+        }
+    }
+
+    fn type_expr(&mut self, ty: &TypeExpr) {
+        acvus_utils::grow(|| self.type_expr_level(ty));
+    }
+
+    fn type_expr_level(&mut self, ty: &TypeExpr) {
+        self.push(ty.id(), ty.span(), None);
+        match ty {
+            TypeExpr::Placeholder { .. } | TypeExpr::Never { .. } | TypeExpr::SelfType { .. } => {}
+            TypeExpr::Named { path, args, .. } => {
+                self.path(path);
+                self.type_exprs(args);
+            }
+            TypeExpr::Ref { target: inner, .. }
+            | TypeExpr::Array { element: inner, .. }
+            | TypeExpr::Slice { element: inner, .. } => self.type_expr(inner),
+            TypeExpr::Tuple { elements, .. } => self.type_exprs(elements),
+            TypeExpr::Fn { params, ret, .. } => {
+                self.type_exprs(params);
+                if let Some(ret) = ret {
+                    self.type_expr(ret);
+                }
+            }
+        }
     }
 
     fn stmts<S>(&mut self, stmts: &[Stmt<S>])

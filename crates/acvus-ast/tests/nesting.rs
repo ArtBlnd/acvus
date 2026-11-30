@@ -91,7 +91,11 @@ fn blocks_nest_one_level_each() {
 #[test]
 fn statements_nest_one_level_each() {
     let loops = |levels: usize| {
-        format!("{}{}", "while false { ".repeat(levels - 1), "}".repeat(levels - 1))
+        format!(
+            "{}{}",
+            "while false { ".repeat(levels - 1),
+            "}".repeat(levels - 1)
+        )
     };
     script_ok(&loops(MAX));
     let src = loops(MAX + 1);
@@ -124,7 +128,11 @@ fn patterns_nest_one_level_each_below_their_match() {
 fn a_for_section_nests_one_level_over_its_lines() {
     // The innermost text line is one level of its own, a `Stmt::Text`.
     let fors = |sections: usize| {
-        format!("{}x\n{}", "% for x in $xs\n".repeat(sections), "% end\n".repeat(sections))
+        format!(
+            "{}x\n{}",
+            "% for x in $xs\n".repeat(sections),
+            "% end\n".repeat(sections)
+        )
     };
     template_ok(&fors(MAX - 1));
     template_refused(&fors(MAX));
@@ -133,7 +141,11 @@ fn a_for_section_nests_one_level_over_its_lines() {
 #[test]
 fn an_if_section_nests_two_levels_over_its_lines() {
     let ifs = |sections: usize| {
-        format!("{}x\n{}", "% if $c\n".repeat(sections), "% end\n".repeat(sections))
+        format!(
+            "{}x\n{}",
+            "% if $c\n".repeat(sections),
+            "% end\n".repeat(sections)
+        )
     };
     template_ok(&ifs((MAX - 2) / 2));
     template_refused(&ifs((MAX - 2) / 2 + 1));

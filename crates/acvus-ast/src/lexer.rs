@@ -293,6 +293,9 @@ fn ends_a_value(token: &Token) -> bool {
         | Token::Struct
         | Token::Impl
         | Token::SelfType
+        | Token::Where
+        | Token::Bound
+        | Token::Use
         | Token::FmtStringStart(_)
         | Token::FmtStringMid(_)
         | Token::DoubleColon

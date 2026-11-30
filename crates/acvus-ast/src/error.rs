@@ -72,6 +72,10 @@ pub enum ParseErrorKind {
     /// An `impl` block naming a struct its module does not declare: an
     /// `impl` holds the methods of its own module's struct.
     ImplOfUndeclaredStruct,
+    /// A `use` after the head of its unit or its bound: a unit's and a
+    /// bound's `use`s come before everything else in it, and name what all of
+    /// it sees (programs).
+    UseNotAtHead,
     NestingTooDeep {
         max: u32,
     },
@@ -151,6 +155,11 @@ impl fmt::Display for ParseErrorKind {
                 f,
                 "an `impl` block holds the methods of its module's `struct`, and this \
                  module declares no `struct` of this name"
+            ),
+            ParseErrorKind::UseNotAtHead => write!(
+                f,
+                "a `use` stands at the head of its source or its `bound`, before every \
+                 declaration, statement and line, and names what all of it sees"
             ),
             ParseErrorKind::NestingTooDeep { max } => write!(
                 f,
@@ -372,6 +381,9 @@ pub enum Terminal {
     Impl,
     SelfValue,
     SelfType,
+    Where,
+    Bound,
+    Use,
     Amp,
     Plus,
     Minus,
@@ -470,7 +482,7 @@ const LITERALS: [Terminal; 7] = [
 ];
 
 impl Terminal {
-    pub const ALL: [Terminal; 75] = [
+    pub const ALL: [Terminal; 78] = [
         Terminal::Int,
         Terminal::IntOf,
         Terminal::Char,
@@ -507,6 +519,9 @@ impl Terminal {
         Terminal::Impl,
         Terminal::SelfValue,
         Terminal::SelfType,
+        Terminal::Where,
+        Terminal::Bound,
+        Terminal::Use,
         Terminal::Amp,
         Terminal::Plus,
         Terminal::Minus,
@@ -586,6 +601,9 @@ impl Terminal {
             Token::Impl => Terminal::Impl,
             Token::SelfValue => Terminal::SelfValue,
             Token::SelfType => Terminal::SelfType,
+            Token::Where => Terminal::Where,
+            Token::Bound => Terminal::Bound,
+            Token::Use => Terminal::Use,
             Token::Amp => Terminal::Amp,
             Token::Plus => Terminal::Plus,
             Token::Minus => Terminal::Minus,
@@ -670,6 +688,9 @@ impl Terminal {
             Terminal::Impl => "impl",
             Terminal::SelfValue => "self",
             Terminal::SelfType => "Self",
+            Terminal::Where => "where",
+            Terminal::Bound => "bound",
+            Terminal::Use => "use",
             Terminal::Amp => "&",
             Terminal::Plus => "+",
             Terminal::Minus => "-",
@@ -816,6 +837,9 @@ mod tests {
             Token::Impl,
             Token::SelfValue,
             Token::SelfType,
+            Token::Where,
+            Token::Bound,
+            Token::Use,
             Token::Amp,
             Token::Plus,
             Token::Minus,

@@ -7,7 +7,7 @@ use crate::ast::*;
 use crate::error::{BlockStatement, Expected, Found, ParseError, ParseErrorKind};
 use crate::grammar::{
     ArmLineParser, BindLineParser, ExprParser, ForLineParser, ModuleParser, ScriptParser,
-    TemplateStmtParser,
+    TemplateStmtParser, UseLineParser,
 };
 use crate::lexer::{ExprTokenizer, Line, Piece, TagEnd, scan_template};
 use crate::nesting::{Level, Nested};
@@ -210,6 +210,7 @@ where
 /// their names are written, before or after the struct they meet.
 pub(crate) fn module_of<S>(
     errors: &mut Vec<ParseError>,
+    uses: Vec<UseDecl>,
     decls: Vec<ModuleDecl<S>>,
     span: Span,
 ) -> Result<Module<S>, GrammarError>
@@ -218,7 +219,9 @@ where
 {
     let declared = decls.iter().find_map(|decl| match decl {
         ModuleDecl::Struct(decl) => Some(decl.name.name),
-        ModuleDecl::Fn(_) | ModuleDecl::Impl(_) | ModuleDecl::Error(_) => None,
+        ModuleDecl::Fn(_) | ModuleDecl::Impl(_) | ModuleDecl::Bound(_) | ModuleDecl::Error(_) => {
+            None
+        }
     });
     let mut struct_seen = false;
     let mut checked = Vec::with_capacity(decls.len());
@@ -236,7 +239,10 @@ where
                 block.name.span,
                 block.span,
             )),
-            ModuleDecl::Impl(_) | ModuleDecl::Fn(_) | ModuleDecl::Error(_) => None,
+            ModuleDecl::Impl(_)
+            | ModuleDecl::Fn(_)
+            | ModuleDecl::Bound(_)
+            | ModuleDecl::Error(_) => None,
         };
         let Some((kind, at, covered)) = refusal else {
             checked.push(decl);
@@ -247,6 +253,7 @@ where
     }
     Ok(Module {
         id: AstId::alloc(),
+        uses,
         decls: checked,
         span,
     })
@@ -261,6 +268,104 @@ pub(crate) fn receiver(interner: &Interner, mode: ReceiverMode, at: Span, span: 
             span: at,
         },
         mode,
+        span,
+    }
+}
+
+/// What a `fn` writes before its body: its name and as much of its
+/// signature as it writes.
+pub(crate) struct FnHead {
+    pub(crate) name: Binder,
+    pub(crate) generics: Option<Generics>,
+    pub(crate) params: Vec<Param>,
+    pub(crate) ret: Option<TypeExpr>,
+    pub(crate) where_clause: Option<WhereClause>,
+}
+
+impl FnHead {
+    /// The `fn` this head is the head of, with `body` and `tail`.
+    pub(crate) fn decl<S>(
+        self,
+        body: Vec<Stmt<S>>,
+        tail: Option<Box<Expr<S>>>,
+        span: Span,
+    ) -> FnDecl<S> {
+        let Self {
+            name,
+            generics,
+            params,
+            ret,
+            where_clause,
+        } = self;
+        FnDecl {
+            id: AstId::alloc(),
+            name,
+            generics,
+            params,
+            ret,
+            where_clause,
+            body,
+            tail,
+            span,
+        }
+    }
+}
+
+/// What a `use` names after its namespace: one name, or several in braces.
+pub(crate) enum UseTail {
+    One(Binder),
+    Many(Vec<Binder>),
+}
+
+/// The path of `name` in `namespace`, its name written at `name_span`.
+pub(crate) fn path_of(
+    interner: &Interner,
+    namespace: Vec<Astr>,
+    name: Astr,
+    name_span: Span,
+    span: Span,
+) -> Path {
+    Path {
+        id: AstId::alloc(),
+        name: QualifiedRef::qualified(interner.namespace(&namespace), name),
+        name_span,
+        span,
+    }
+}
+
+/// `use namespace::tail`, its path written from `path_start`. A name in
+/// braces is a path of its own, written where the name is.
+pub(crate) fn use_of(
+    interner: &Interner,
+    (path_start, namespace, tail): (usize, Vec<Astr>, UseTail),
+    span: Span,
+) -> UseDecl {
+    let imports = match tail {
+        UseTail::One(name) => vec![path_of(
+            interner,
+            namespace,
+            name.name,
+            name.span,
+            Span::new(path_start, name.span.end),
+        )],
+        UseTail::Many(names) => names
+            .into_iter()
+            .map(|name| path_of(interner, namespace.clone(), name.name, name.span, name.span))
+            .collect(),
+    };
+    UseDecl {
+        id: AstId::alloc(),
+        imports,
+        span,
+    }
+}
+
+/// `&target` or `&mut target`, written at `span`.
+pub(crate) fn reference(mutable: bool, target: TypeExpr, span: Span) -> TypeExpr {
+    TypeExpr::Ref {
+        id: AstId::alloc(),
+        mutable,
+        target: Box::new(target),
         span,
     }
 }
@@ -341,22 +446,24 @@ fn recover_script(interner: &Interner, source: &str) -> Recovered<Script<ErrorNo
     let mut errors = Vec::new();
     let tokenizer = ExprTokenizer::new(source, 0, interner);
     let whole = Span::new(0, source.len());
-    let tree = match ScriptParser::new().parse(interner, &mut errors, Declares::Functions, tokenizer) {
-        Ok(script) => script,
-        Err(error) => {
-            let Ok(node) = ErrorNode::recovered(
-                &mut errors,
-                Reported::one(convert_lalrpop_error(error)),
-                whole,
-            );
-            Script {
-                id: AstId::alloc(),
-                stmts: vec![Stmt::Error(node)],
-                tail: None,
-                span: whole,
+    let tree =
+        match ScriptParser::new().parse(interner, &mut errors, Declares::Functions, tokenizer) {
+            Ok(script) => script,
+            Err(error) => {
+                let Ok(node) = ErrorNode::recovered(
+                    &mut errors,
+                    Reported::one(convert_lalrpop_error(error)),
+                    whole,
+                );
+                Script {
+                    id: AstId::alloc(),
+                    uses: Vec::new(),
+                    stmts: vec![Stmt::Error(node)],
+                    tail: None,
+                    span: whole,
+                }
             }
-        }
-    };
+        };
     Recovered::new(tree, errors)
 }
 
@@ -384,21 +491,23 @@ fn recover_module(interner: &Interner, source: &str) -> Recovered<Module<ErrorNo
     let mut errors = Vec::new();
     let tokenizer = ExprTokenizer::new(source, 0, interner);
     let whole = Span::new(0, source.len());
-    let tree = match ModuleParser::new().parse(interner, &mut errors, Declares::Functions, tokenizer) {
-        Ok(module) => module,
-        Err(error) => {
-            let Ok(node) = ErrorNode::recovered(
-                &mut errors,
-                Reported::one(convert_lalrpop_error(error)),
-                whole,
-            );
-            Module {
-                id: AstId::alloc(),
-                decls: vec![ModuleDecl::Error(node)],
-                span: whole,
+    let tree =
+        match ModuleParser::new().parse(interner, &mut errors, Declares::Functions, tokenizer) {
+            Ok(module) => module,
+            Err(error) => {
+                let Ok(node) = ErrorNode::recovered(
+                    &mut errors,
+                    Reported::one(convert_lalrpop_error(error)),
+                    whole,
+                );
+                Module {
+                    id: AstId::alloc(),
+                    uses: Vec::new(),
+                    decls: vec![ModuleDecl::Error(node)],
+                    span: whole,
+                }
             }
-        }
-    };
+        };
     Recovered::new(tree, errors)
 }
 
@@ -427,6 +536,7 @@ fn parse_template_level(
                     errors.push(too_deep);
                     Template {
                         id: AstId::alloc(),
+                        uses: Vec::new(),
                         body: vec![Stmt::Error(ErrorNode {
                             id: AstId::alloc(),
                             span,
@@ -510,15 +620,23 @@ enum Head<S> {
     Open(Open<S>),
     Else(ElseArm<S>),
     ElseIf(IfArm<S>),
-    Arm { pattern: Nested<Pattern<S>>, span: Span },
+    Arm {
+        pattern: Nested<Pattern<S>>,
+        span: Span,
+    },
     End(Span),
     Plain(Nested<Stmt<S>>),
+    Use(UseDecl),
     Comment,
 }
 
 struct Builder<'a, 'e, S> {
     interner: &'a Interner,
     errors: &'e mut Vec<ParseError>,
+    /// The `% use` lines read while every line before them was one.
+    uses: Vec<UseDecl>,
+    /// Whether every line read so far is a `% use` line or a comment.
+    at_head: bool,
     open: Vec<Open<S>>,
     body: Nested<Vec<Stmt<S>>>,
 }
@@ -531,6 +649,8 @@ where
         Self {
             interner,
             errors,
+            uses: Vec::new(),
+            at_head: true,
             open: Vec::new(),
             body: Nested::empty(Vec::new()),
         }
@@ -553,6 +673,7 @@ where
     fn line(&mut self, line: &Line) -> Result<(), ParseError> {
         match line {
             Line::Text { pieces, .. } => {
+                self.at_head = false;
                 for piece in pieces {
                     let stmt = self.append_of(piece)?;
                     self.push(stmt)?;
@@ -566,8 +687,12 @@ where
                         Head::Plain(Nested::leaf(Stmt::Error(self.refused(error, *span)?)))
                     }
                 };
+                if !matches!(head, Head::Comment | Head::Use(_)) {
+                    self.at_head = false;
+                }
                 match head {
                     Head::Comment => Ok(()),
+                    Head::Use(decl) => self.use_line(decl, *span),
                     Head::Plain(stmt) => self.push(stmt),
                     Head::Open(open) => {
                         self.open.push(open);
@@ -657,6 +782,24 @@ where
 
         match first {
             Token::Fn => Err(ParseError::new(ParseErrorKind::FnOutsideScript, span)),
+            Token::Use => Ok(Head::Use(
+                Rest {
+                    text: content,
+                    at: span.start,
+                }
+                .parse(
+                    self.interner,
+                    self.errors,
+                    |interner, errors, tokenizer| {
+                        UseLineParser::new().parse::<S, _, _>(
+                            interner,
+                            errors,
+                            Declares::Nothing,
+                            tokenizer,
+                        )
+                    },
+                )?,
+            )),
             Token::Else => self.else_head(&tokens, rest(first_end), span),
             Token::If => Ok(Head::Open(Open::If(IfChain {
                 first: self.if_arm(&tokens, rest(first_end), span)?,
@@ -687,7 +830,12 @@ where
                         self.interner,
                         self.errors,
                         |interner, errors, tokenizer| {
-                            BindLineParser::new().parse(interner, errors, Declares::Nothing, tokenizer)
+                            BindLineParser::new().parse(
+                                interner,
+                                errors,
+                                Declares::Nothing,
+                                tokenizer,
+                            )
                         },
                     )?;
                     Ok(Head::Open(Open::WhileLet {
@@ -732,7 +880,12 @@ where
                     self.interner,
                     self.errors,
                     |interner, errors, tokenizer| {
-                        TemplateStmtParser::new().parse(interner, errors, Declares::Nothing, tokenizer)
+                        TemplateStmtParser::new().parse(
+                            interner,
+                            errors,
+                            Declares::Nothing,
+                            tokenizer,
+                        )
                     },
                 )?,
             )),
@@ -763,7 +916,9 @@ where
             _ => IfHead::Cond(rest.parse(
                 self.interner,
                 self.errors,
-                |interner, errors, tokenizer| ExprParser::new().parse(interner, errors, Declares::Nothing, tokenizer),
+                |interner, errors, tokenizer| {
+                    ExprParser::new().parse(interner, errors, Declares::Nothing, tokenizer)
+                },
             )?),
         };
         Ok(IfArm {
@@ -833,6 +988,18 @@ where
         };
         self.body_mut().push(stmt);
         Ok(())
+    }
+
+    /// A `% use` line, written at `span`: one of the template's `use`s at
+    /// its head, and refused where its `use` is written after it.
+    fn use_line(&mut self, decl: UseDecl, span: Span) -> Result<(), ParseError> {
+        if self.at_head {
+            self.uses.push(decl);
+            return Ok(());
+        }
+        let keyword = Span::new(decl.span.start, decl.span.start + "use".len());
+        let node = self.refused(ParseError::new(ParseErrorKind::UseNotAtHead, keyword), span)?;
+        self.push(Nested::leaf(Stmt::Error(node)))
     }
 
     fn else_if(&mut self, arm: IfArm<S>, span: Span) -> Result<(), ParseError> {
@@ -907,6 +1074,7 @@ where
         }
         Ok(Template {
             id: AstId::alloc(),
+            uses: self.uses,
             body: self.body.root(),
             span,
         })
@@ -1144,6 +1312,14 @@ fn convert_lalrpop_error(error: GrammarError) -> ParseError {
             location,
             expected: _,
         } => ParseError::new(ParseErrorKind::UnexpectedEof, Span::new(location, location)),
+        // `use` stands only at a head, so one met where a declaration or a
+        // statement may stand, which is where `fn` may, has left the head.
+        LalrpopError::UnrecognizedToken {
+            token: (start, Token::Use, end),
+            expected,
+        } if expected.iter().any(|name| name == "\"fn\"") => {
+            ParseError::new(ParseErrorKind::UseNotAtHead, Span::new(start, end))
+        }
         LalrpopError::UnrecognizedToken {
             token: (start, Token::Unreadable(c), end),
             expected: _,
@@ -1467,7 +1643,11 @@ pub(crate) fn build_call<S>(
     };
     let args = match args {
         CallArgs::Positional(args) => Args::Positional(level.all(args)),
-        CallArgs::Named(args) => Args::Named(args.into_iter().map(|(label, arg)| (label, level.take(arg))).collect()),
+        CallArgs::Named(args) => Args::Named(
+            args.into_iter()
+                .map(|(label, arg)| (label, level.take(arg)))
+                .collect(),
+        ),
     };
     level.node(
         Expr::FuncCall {
@@ -1750,13 +1930,19 @@ mod tests {
     fn a_semicolon_after_a_fn_is_refused() {
         let interner = Interner::new();
         let error = first_error(parse_script(&interner, "fn f() { 1 };").expect_err("refused"));
-        assert_eq!(error.kind, ParseErrorKind::SemicolonAfterBlock(BlockStatement::Fn));
+        assert_eq!(
+            error.kind,
+            ParseErrorKind::SemicolonAfterBlock(BlockStatement::Fn)
+        );
     }
 
     #[test]
     fn a_template_refuses_a_fn_on_its_line_and_in_a_tag_s_block() {
         assert_eq!(refusal("% fn f() { 1 }\n"), ParseErrorKind::FnOutsideScript);
-        assert_eq!(refusal("{{ { fn f() { 1 } f() } }}"), ParseErrorKind::FnOutsideScript);
+        assert_eq!(
+            refusal("{{ { fn f() { 1 } f() } }}"),
+            ParseErrorKind::FnOutsideScript
+        );
     }
 
     fn module_refusals(src: &str) -> Recovered<Module<ErrorNode>> {
@@ -1837,7 +2023,12 @@ mod tests {
             receiver.binder.span,
             Span::new(exclusive.start + "&mut ".len(), exclusive.end)
         );
-        let by: Vec<Astr> = shift.decl.params.iter().map(|param| param.name).collect();
+        let by: Vec<Astr> = shift
+            .decl
+            .params
+            .iter()
+            .map(|param| param.binder.name)
+            .collect();
         assert_eq!(by, vec![interner.intern("by")]);
         assert!(matches!(shift.decl.body.as_slice(), [Stmt::Store { .. }]));
         assert!(shift.decl.tail.is_none());
@@ -1926,7 +2117,7 @@ mod tests {
     #[test]
     fn a_module_keyword_is_no_name() {
         let interner = Interner::new();
-        for keyword in ["struct", "impl", "self", "Self"] {
+        for keyword in ["struct", "impl", "self", "Self", "where", "bound", "use"] {
             let src = format!("let {keyword} = 1;");
             let error = first_error(parse_script(&interner, &src).expect_err(&src));
             assert_eq!(
@@ -1934,6 +2125,442 @@ mod tests {
                 format!("expected a name, found `{keyword}`")
             );
         }
+    }
+
+    fn module(interner: &Interner, src: &str) -> Module {
+        parse_module(interner, src).unwrap_or_else(|e| panic!("{src}: {:?}", e.errors))
+    }
+
+    /// The span of the `nth` occurrence of `written`, counting from zero.
+    fn at_nth(src: &str, written: &str, nth: usize) -> Span {
+        let (start, _) = src
+            .match_indices(written)
+            .nth(nth)
+            .expect("written that many times in the source");
+        Span::new(start, start + written.len())
+    }
+
+    fn named(ty: &TypeExpr) -> (&Path, &[TypeExpr]) {
+        let TypeExpr::Named { path, args, .. } = ty else {
+            panic!("{ty:?}");
+        };
+        (path, args)
+    }
+
+    #[test]
+    fn a_struct_and_its_impl_write_type_parameters_requirements_and_types() {
+        let src = "struct B<T>\n\
+                   where\n\
+                   fn core::add(&T, &u32) -> u32,\n\
+                   Num<T>,\n\
+                   {\n\
+                   x: T,\n\
+                   y: u32,\n\
+                   z,\n\
+                   }\n\
+                   impl<U> B<U>\n\
+                   where\n\
+                   fn core::add(&U, &u32) -> u32,\n\
+                   {\n\
+                   fn x(&self, b: U, c) -> _ { core::add(&b, &self.y) }\n\
+                   }";
+        let interner = Interner::new();
+        let parsed = module(&interner, src);
+        let [ModuleDecl::Struct(point), ModuleDecl::Impl(block)] = parsed.decls.as_slice() else {
+            panic!("{:?}", parsed.decls);
+        };
+
+        let generics = point
+            .generics
+            .as_ref()
+            .expect("the struct writes its type parameters");
+        assert_eq!(generics.span, at(src, "<T>"));
+        let where_clause = point
+            .where_clause
+            .as_ref()
+            .expect("the struct writes a where");
+        let [Requirement::Fn(add), Requirement::Bound(num)] = where_clause.requirements.as_slice()
+        else {
+            panic!("{:?}", where_clause.requirements);
+        };
+        let core = interner.namespace(&[interner.intern("core")]);
+        assert_eq!(
+            add.name.name,
+            QualifiedRef::qualified(core, interner.intern("add"))
+        );
+        let core_add = at(src, "core::add");
+        assert_eq!(add.name.span, core_add);
+        assert_eq!(
+            add.name.name_span,
+            Span::new(core_add.start + "core::".len(), core_add.end)
+        );
+        assert_eq!(add.span, at(src, "fn core::add(&T, &u32) -> u32"));
+        let [first, second] = add.params.as_slice() else {
+            panic!("{:?}", add.params);
+        };
+        assert_eq!(first.span(), at(src, "&T"));
+        let TypeExpr::Ref {
+            mutable: false,
+            target,
+            ..
+        } = second
+        else {
+            panic!("{second:?}");
+        };
+        assert_eq!(
+            named(target).0.name,
+            QualifiedRef::root(interner.intern("u32"))
+        );
+        assert_eq!(
+            add.ret.as_ref().map(TypeExpr::span),
+            Some(at_nth(src, "u32", 1))
+        );
+        assert_eq!(num.name.name, QualifiedRef::root(interner.intern("Num")));
+        assert_eq!(num.span, at(src, "Num<T>"));
+        assert_eq!(num.args.len(), 1);
+
+        let fields: Vec<(Span, Option<Span>)> = point
+            .fields
+            .iter()
+            .map(|field| (field.span, field.ty.as_ref().map(TypeExpr::span)))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                (
+                    at(src, "x: T"),
+                    Some(Span::new(at(src, "x: T").end - 1, at(src, "x: T").end))
+                ),
+                (
+                    at(src, "y: u32"),
+                    Some(Span::new(
+                        at(src, "y: u32").start + 3,
+                        at(src, "y: u32").end
+                    ))
+                ),
+                (
+                    Span::new(at(src, "z,").start, at(src, "z,").start + 1),
+                    None
+                ),
+            ]
+        );
+
+        assert_eq!(
+            block.generics.as_ref().map(|generics| generics.span),
+            Some(at(src, "<U>"))
+        );
+        assert_eq!(block.name.span, at_nth(src, "B", 1));
+        let [arg] = block.args.as_slice() else {
+            panic!("{:?}", block.args);
+        };
+        assert_eq!(named(arg).0.name, QualifiedRef::root(interner.intern("U")));
+        assert_eq!(
+            block
+                .where_clause
+                .as_ref()
+                .map(|clause| clause.requirements.len()),
+            Some(1)
+        );
+        let [method] = block.fns.as_slice() else {
+            panic!("{:?}", block.fns);
+        };
+        assert_eq!(
+            method.receiver.as_ref().map(|receiver| receiver.mode),
+            Some(ReceiverMode::Shared)
+        );
+        let params: Vec<(Span, Option<Span>)> = method
+            .decl
+            .params
+            .iter()
+            .map(|param| (param.span, param.ty.as_ref().map(TypeExpr::span)))
+            .collect();
+        let b = at(src, "b: U");
+        let c = at(src, "c)");
+        assert_eq!(
+            params,
+            vec![
+                (b, Some(Span::new(b.end - 1, b.end))),
+                (Span::new(c.start, c.start + 1), None)
+            ]
+        );
+        let Some(TypeExpr::Placeholder { span, .. }) = &method.decl.ret else {
+            panic!("{:?}", method.decl.ret);
+        };
+        assert_eq!(*span, at(src, "_"));
+    }
+
+    #[test]
+    fn one_greater_greater_closes_two_argument_lists() {
+        let src = "fn f(a: Vec<Vec<u8>>, b: A<B<C<u8>>>, c: Map<u8, Vec<u8>>) { }";
+        let interner = Interner::new();
+        let parsed = module(&interner, src);
+        let [ModuleDecl::Fn(decl)] = parsed.decls.as_slice() else {
+            panic!("{:?}", parsed.decls);
+        };
+        let types: Vec<&TypeExpr> = decl
+            .params
+            .iter()
+            .filter_map(|param| param.ty.as_ref())
+            .collect();
+        let [a, b, c] = types.as_slice() else {
+            panic!("{types:?}");
+        };
+
+        assert_eq!(a.span(), at(src, "Vec<Vec<u8>>"));
+        let [inner] = named(a).1 else {
+            panic!("{a:?}");
+        };
+        assert_eq!(inner.span(), at(src, "Vec<u8>"));
+
+        assert_eq!(b.span(), at(src, "A<B<C<u8>>>"));
+        let [middle] = named(b).1 else {
+            panic!("{b:?}");
+        };
+        assert_eq!(middle.span(), at(src, "B<C<u8>>"));
+        let [innermost] = named(middle).1 else {
+            panic!("{middle:?}");
+        };
+        assert_eq!(innermost.span(), at(src, "C<u8>"));
+
+        assert_eq!(c.span(), at(src, "Map<u8, Vec<u8>>"));
+        let [key, value] = named(c).1 else {
+            panic!("{c:?}");
+        };
+        assert_eq!(key.span(), at_nth(src, "u8", 2));
+        assert_eq!(value.span(), at_nth(src, "Vec<u8>", 1));
+    }
+
+    #[test]
+    fn each_type_form_is_a_node_with_its_span() {
+        let src = "fn f(a: &T, b: &mut T, c: &&T, d: (), e: (u8, T), f: (u8), g: [u8; 4], \
+                   h: [u8], i: fn(u8) -> u8, j: !, k: Self, l: _) { }";
+        let interner = Interner::new();
+        let parsed = module(&interner, src);
+        let [ModuleDecl::Fn(decl)] = parsed.decls.as_slice() else {
+            panic!("{:?}", parsed.decls);
+        };
+        let types: Vec<&TypeExpr> = decl
+            .params
+            .iter()
+            .filter_map(|param| param.ty.as_ref())
+            .collect();
+        let [a, b, c, d, e, f, g, h, i, j, k, l] = types.as_slice() else {
+            panic!("{types:?}");
+        };
+
+        assert!(matches!(a, TypeExpr::Ref { mutable: false, .. }));
+        assert_eq!(a.span(), at(src, "&T"));
+        assert!(matches!(b, TypeExpr::Ref { mutable: true, .. }));
+        assert_eq!(b.span(), at(src, "&mut T"));
+        let TypeExpr::Ref {
+            mutable: false,
+            target: shared,
+            ..
+        } = c
+        else {
+            panic!("{c:?}");
+        };
+        assert_eq!(c.span(), at(src, "&&T"));
+        assert!(matches!(
+            shared.as_ref(),
+            TypeExpr::Ref { mutable: false, .. }
+        ));
+        assert_eq!(
+            shared.span(),
+            Span::new(at(src, "&&T").start + 1, at(src, "&&T").end)
+        );
+        assert!(matches!(d, TypeExpr::Tuple { elements, .. } if elements.is_empty()));
+        assert_eq!(d.span(), at(src, "()"));
+        assert!(matches!(e, TypeExpr::Tuple { elements, .. } if elements.len() == 2));
+        assert_eq!(e.span(), at(src, "(u8, T)"));
+        assert_eq!(named(f).0.name, QualifiedRef::root(interner.intern("u8")));
+        let TypeExpr::Array { len, len_span, .. } = g else {
+            panic!("{g:?}");
+        };
+        assert_eq!((*len, *len_span), (4, at(src, "4")));
+        assert_eq!(g.span(), at(src, "[u8; 4]"));
+        assert!(matches!(h, TypeExpr::Slice { .. }));
+        assert_eq!(h.span(), at(src, "[u8]"));
+        let TypeExpr::Fn {
+            params,
+            ret: Some(ret),
+            ..
+        } = i
+        else {
+            panic!("{i:?}");
+        };
+        assert_eq!(params.len(), 1);
+        assert_eq!(
+            ret.span(),
+            Span::new(at(src, "fn(u8) -> u8").end - 2, at(src, "fn(u8) -> u8").end)
+        );
+        assert!(matches!(j, TypeExpr::Never { .. }));
+        assert!(matches!(k, TypeExpr::SelfType { .. }));
+        assert!(matches!(l, TypeExpr::Placeholder { .. }));
+    }
+
+    #[test]
+    fn a_unit_names_what_it_uses_at_its_head() {
+        let src = "use core::add;\nuse core::{mul, neg};\nfn f(x: _) -> _ { add(&x, &x) }";
+        let interner = Interner::new();
+        let parsed = module(&interner, src);
+        let core = interner.namespace(&[interner.intern("core")]);
+        let imports: Vec<(QualifiedRef, Span, Span)> = parsed
+            .uses
+            .iter()
+            .flat_map(|decl| &decl.imports)
+            .map(|path| (path.name, path.name_span, path.span))
+            .collect();
+        let add = at(src, "core::add");
+        assert_eq!(
+            imports,
+            vec![
+                (
+                    QualifiedRef::qualified(core, interner.intern("add")),
+                    Span::new(add.end - "add".len(), add.end),
+                    add
+                ),
+                (
+                    QualifiedRef::qualified(core, interner.intern("mul")),
+                    at(src, "mul"),
+                    at(src, "mul")
+                ),
+                (
+                    QualifiedRef::qualified(core, interner.intern("neg")),
+                    at(src, "neg"),
+                    at(src, "neg")
+                ),
+            ]
+        );
+        assert_eq!(parsed.uses[0].span, at(src, "use core::add;"));
+
+        let script_src = "use core::add;\nadd(&1, &2)";
+        let script = script(script_src);
+        assert_eq!(script.uses.len(), 1);
+        assert!(script.stmts.is_empty() && script.tail.is_some());
+    }
+
+    #[test]
+    fn a_use_after_the_head_is_refused_where_its_use_is_written() {
+        let interner = Interner::new();
+        let refused = |kind: &str, src: &str| -> ParseError {
+            match kind {
+                "module" => first_error(module_refusals(src)),
+                "script" => first_error(parse_script(&interner, src).expect_err(src)),
+                _ => first_error(parse_template(&interner, src).expect_err(src)),
+            }
+        };
+        for (kind, src) in [
+            ("module", "fn f() { }\nuse core::add;"),
+            (
+                "module",
+                "bound B<T> { fn core::add(&T, &T) -> T, use core::add; }",
+            ),
+            ("script", "let x = 1;\nuse core::add;\nx"),
+            ("script", "if true { use core::add; 1 } else { 2 }"),
+            ("script", "fn f() { use core::add; 1 }\nf()"),
+            ("template", "Hello.\n% use text::upper\n"),
+            ("template", "% let x = 1\n% use text::upper\n"),
+        ] {
+            assert_eq!(
+                refused(kind, src),
+                ParseError::new(ParseErrorKind::UseNotAtHead, at(src, "use")),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_template_names_what_it_uses_on_its_head_lines() {
+        let src = "%\n% use text::upper\n% use text::{trim, lower}\nHello, {{ upper($user) }}.\n";
+        let interner = Interner::new();
+        let parsed = parse_template(&interner, src).unwrap_or_else(|e| panic!("{:?}", e.errors));
+        let text = interner.namespace(&[interner.intern("text")]);
+        let imports: Vec<(QualifiedRef, Span)> = parsed
+            .uses
+            .iter()
+            .flat_map(|decl| &decl.imports)
+            .map(|path| (path.name, path.span))
+            .collect();
+        assert_eq!(
+            imports,
+            vec![
+                (
+                    QualifiedRef::qualified(text, interner.intern("upper")),
+                    at(src, "text::upper")
+                ),
+                (
+                    QualifiedRef::qualified(text, interner.intern("trim")),
+                    at(src, "trim")
+                ),
+                (
+                    QualifiedRef::qualified(text, interner.intern("lower")),
+                    at(src, "lower")
+                ),
+            ]
+        );
+        assert_eq!(parsed.uses[0].span, at(src, "use text::upper"));
+        assert!(matches!(parsed.body.first(), Some(Stmt::Text { .. })));
+    }
+
+    #[test]
+    fn a_bound_names_its_requirements_and_what_it_uses() {
+        let src = "bound Ring<T> {\n    use core::neg;\n    Num<T>,\n    fn neg(&T) -> T,\n}";
+        let interner = Interner::new();
+        let parsed = module(&interner, src);
+        let [ModuleDecl::Bound(ring)] = parsed.decls.as_slice() else {
+            panic!("{:?}", parsed.decls);
+        };
+        assert_eq!(ring.name.span, at(src, "Ring"));
+        assert_eq!(
+            ring.generics.as_ref().map(|generics| generics.span),
+            Some(at(src, "<T>"))
+        );
+        assert_eq!(ring.uses.len(), 1);
+        let [Requirement::Bound(num), Requirement::Fn(neg)] = ring.requirements.as_slice() else {
+            panic!("{:?}", ring.requirements);
+        };
+        assert_eq!(num.span, at(src, "Num<T>"));
+        assert_eq!(neg.name.name, QualifiedRef::root(interner.intern("neg")));
+        assert_eq!(neg.span, at(src, "fn neg(&T) -> T"));
+    }
+
+    #[test]
+    fn a_script_fn_writes_its_signature_as_a_module_s_does() {
+        let src = "fn add<T>(a: T, b: T) -> T where fn core::add(&T, &T) -> T { core::add(&a, &b) }\nadd(1, 2)";
+        let parsed = script(src);
+        let [Stmt::FnDecl(decl)] = parsed.stmts.as_slice() else {
+            panic!("{:?}", parsed.stmts);
+        };
+        assert_eq!(
+            decl.generics.as_ref().map(|generics| generics.span),
+            Some(at(src, "<T>"))
+        );
+        assert!(decl.params.iter().all(|param| param.ty.is_some()));
+        assert!(decl.ret.is_some());
+        assert_eq!(
+            decl.where_clause.as_ref().map(|clause| clause.span),
+            Some(at(src, "where fn core::add(&T, &T) -> T"))
+        );
+    }
+
+    #[test]
+    fn as_underscore_leaves_the_change_to_its_position() {
+        let interner = Interner::new();
+        let src = "x as _";
+        let Ok(Expr::Cast {
+            target,
+            target_span,
+            ..
+        }) = parse_expr(&interner, src)
+        else {
+            panic!("{src}");
+        };
+        assert_eq!((target, target_span), (CastTarget::Infer, at(src, "_")));
+        let Ok(Expr::Cast { target, .. }) = parse_expr(&interner, "x as u8") else {
+            panic!("x as u8");
+        };
+        assert_eq!(target, CastTarget::Named(interner.intern("u8")));
     }
 
     /// A line that does not begin with `%` is text, its newline included
@@ -2334,7 +2961,10 @@ mod tests {
             .iter()
             .map(|stmt| match stmt {
                 Stmt::LetBind {
-                    expr: Expr::Lambda { captures_by_move, .. },
+                    expr:
+                        Expr::Lambda {
+                            captures_by_move, ..
+                        },
                     ..
                 } => *captures_by_move,
                 other => panic!("expected a lambda binding, found {other:?}"),
@@ -2563,7 +3193,10 @@ mod tests {
         let Expr::Ident { name, .. } = func.as_ref() else {
             panic!("expected a qualified name as the callee");
         };
-        assert_eq!(name.namespace, interner.namespace(&[interner.intern("i64")]));
+        assert_eq!(
+            name.namespace,
+            interner.namespace(&[interner.intern("i64")])
+        );
         assert_eq!(interner.resolve(name.name), "from_str");
 
         for src in [
@@ -2585,13 +3218,16 @@ mod tests {
         let [a, b, c, f] = ["a", "b", "c", "f"].map(|name| interner.intern(name));
         let a_b = interner.namespace(&[a, b]);
 
-        let Expr::Ident { name, ref_kind, .. } = parse_expr(&interner, "a::b::c").expect("a name") else {
+        let Expr::Ident { name, ref_kind, .. } = parse_expr(&interner, "a::b::c").expect("a name")
+        else {
             panic!("expected `a::b::c` to be a name");
         };
         assert_eq!(name, QualifiedRef::qualified(a_b, c));
         assert_eq!(ref_kind, RefKind::Value);
 
-        let Expr::FuncCall { func, args, .. } = parse_expr(&interner, "a::b::f(x)").expect("a call") else {
+        let Expr::FuncCall { func, args, .. } =
+            parse_expr(&interner, "a::b::f(x)").expect("a call")
+        else {
             panic!("expected `a::b::f(x)` to be a call");
         };
         let Expr::Ident { name, ref_kind, .. } = func.as_ref() else {
@@ -2616,7 +3252,13 @@ mod tests {
         let interner = Interner::new();
         let [e, tag, ns, f] = ["E", "Tag", "ns", "f"].map(|name| interner.intern(name));
 
-        let Expr::Variant { enum_name, tag: written, payload: None, .. } = parse_expr(&interner, "E::Tag").expect("a variant") else {
+        let Expr::Variant {
+            enum_name,
+            tag: written,
+            payload: None,
+            ..
+        } = parse_expr(&interner, "E::Tag").expect("a variant")
+        else {
             panic!("expected `E::Tag` to be a variant");
         };
         assert_eq!((enum_name, written), (Some(e), tag));
@@ -2635,18 +3277,39 @@ mod tests {
     #[test]
     fn a_call_takes_its_arguments_by_name() {
         let interner = Interner::new();
-        let [ns, greet, user, times] = ["ns", "greet", "user", "times"].map(|name| interner.intern(name));
-        let Expr::FuncCall { func, args: Args::Named(args), .. } = parse_expr(&interner, "ns::greet(user: $u, times: 2,)").expect("a call") else {
+        let [ns, greet, user, times] =
+            ["ns", "greet", "user", "times"].map(|name| interner.intern(name));
+        let Expr::FuncCall {
+            func,
+            args: Args::Named(args),
+            ..
+        } = parse_expr(&interner, "ns::greet(user: $u, times: 2,)").expect("a call")
+        else {
             panic!("expected a call by name");
         };
         let Expr::Ident { name, .. } = func.as_ref() else {
             panic!("expected a name as the callee, got {func:?}");
         };
-        assert_eq!(*name, QualifiedRef::qualified(interner.namespace(&[ns]), greet));
+        assert_eq!(
+            *name,
+            QualifiedRef::qualified(interner.namespace(&[ns]), greet)
+        );
         let labels: Vec<Astr> = args.iter().map(|(label, _)| label.name).collect();
         assert_eq!(labels, vec![user, times]);
-        assert!(matches!(args[0].1, Expr::Ident { ref_kind: RefKind::ExternParam, .. }));
-        assert!(matches!(args[1].1, Expr::Literal { value: Literal::Int(2), .. }));
+        assert!(matches!(
+            args[0].1,
+            Expr::Ident {
+                ref_kind: RefKind::ExternParam,
+                ..
+            }
+        ));
+        assert!(matches!(
+            args[1].1,
+            Expr::Literal {
+                value: Literal::Int(2),
+                ..
+            }
+        ));
     }
 
     /// A call's arguments are all by position, and `f()` is a call by
@@ -2654,11 +3317,19 @@ mod tests {
     #[test]
     fn a_call_takes_its_arguments_by_position() {
         let interner = Interner::new();
-        let Expr::FuncCall { args: Args::Positional(args), .. } = parse_expr(&interner, "f(a, 1)").expect("a call") else {
+        let Expr::FuncCall {
+            args: Args::Positional(args),
+            ..
+        } = parse_expr(&interner, "f(a, 1)").expect("a call")
+        else {
             panic!("expected a call by position");
         };
         assert_eq!(args.len(), 2);
-        let Expr::FuncCall { args: Args::Positional(args), .. } = parse_expr(&interner, "f()").expect("a call") else {
+        let Expr::FuncCall {
+            args: Args::Positional(args),
+            ..
+        } = parse_expr(&interner, "f()").expect("a call")
+        else {
             panic!("expected a call by position");
         };
         assert!(args.is_empty());
@@ -2679,18 +3350,32 @@ mod tests {
     #[test]
     fn a_pattern_is_a_variant_of_two_segments_only() {
         let interner = Interner::new();
-        let script = parse_script(&interner, "match v { E::Tag(x) => 1, E::Other => 2, _ => 0 }").expect("a match");
+        let script = parse_script(
+            &interner,
+            "match v { E::Tag(x) => 1, E::Other => 2, _ => 0 }",
+        )
+        .expect("a match");
         let Some(Expr::Match { arms, .. }) = script.tail.as_deref() else {
             panic!("expected a trailing match expression");
         };
         let e = interner.intern("E");
-        assert!(matches!(&arms[0].pattern, Pattern::Variant { enum_name: Some(name), payload: Some(_), .. } if *name == e));
-        assert!(matches!(&arms[1].pattern, Pattern::Variant { enum_name: Some(name), payload: None, .. } if *name == e));
+        assert!(
+            matches!(&arms[0].pattern, Pattern::Variant { enum_name: Some(name), payload: Some(_), .. } if *name == e)
+        );
+        assert!(
+            matches!(&arms[1].pattern, Pattern::Variant { enum_name: Some(name), payload: None, .. } if *name == e)
+        );
 
-        for src in ["match v { a::b::C(x) => 1, _ => 0 }", "match v { a::b::C => 1, _ => 0 }"] {
+        for src in [
+            "match v { a::b::C(x) => 1, _ => 0 }",
+            "match v { a::b::C => 1, _ => 0 }",
+        ] {
             let refused = parse_script(&interner, src).expect_err(src);
             assert!(
-                refused.errors.iter().any(|error| matches!(error.kind, ParseErrorKind::InvalidPattern(_))),
+                refused
+                    .errors
+                    .iter()
+                    .any(|error| matches!(error.kind, ParseErrorKind::InvalidPattern(_))),
                 "{src}: {:?}",
                 refused.errors
             );
@@ -3104,7 +3789,10 @@ mod tests {
     fn binary_shape(source: &str) -> (BinOp, Option<BinOp>, Option<BinOp>) {
         let interner = Interner::new();
         let parsed = parse_expr(&interner, source).expect(source);
-        let Expr::BinaryOp { op, left, right, .. } = parsed else {
+        let Expr::BinaryOp {
+            op, left, right, ..
+        } = parsed
+        else {
             panic!("{source} parsed as {parsed:?}");
         };
         let op_of = |expr: &Expr| match expr {
@@ -3124,12 +3812,30 @@ mod tests {
         assert_eq!(binary_shape("a & b"), (BinOp::BitAnd, None, None));
         assert_eq!(binary_shape("a << b"), (BinOp::Shl, None, None));
         assert_eq!(binary_shape("a >> b"), (BinOp::Shr, None, None));
-        assert_eq!(binary_shape("a << b + c"), (BinOp::Shl, None, Some(BinOp::Add)));
-        assert_eq!(binary_shape("a & b >> c"), (BinOp::BitAnd, None, Some(BinOp::Shr)));
-        assert_eq!(binary_shape("a ^ b & c"), (BinOp::Xor, None, Some(BinOp::BitAnd)));
-        assert_eq!(binary_shape("a & b ^ c"), (BinOp::Xor, Some(BinOp::BitAnd), None));
-        assert_eq!(binary_shape("a ^ b == c"), (BinOp::Eq, Some(BinOp::Xor), None));
-        assert_eq!(binary_shape("a ^ b ^ c"), (BinOp::Xor, Some(BinOp::Xor), None));
+        assert_eq!(
+            binary_shape("a << b + c"),
+            (BinOp::Shl, None, Some(BinOp::Add))
+        );
+        assert_eq!(
+            binary_shape("a & b >> c"),
+            (BinOp::BitAnd, None, Some(BinOp::Shr))
+        );
+        assert_eq!(
+            binary_shape("a ^ b & c"),
+            (BinOp::Xor, None, Some(BinOp::BitAnd))
+        );
+        assert_eq!(
+            binary_shape("a & b ^ c"),
+            (BinOp::Xor, Some(BinOp::BitAnd), None)
+        );
+        assert_eq!(
+            binary_shape("a ^ b == c"),
+            (BinOp::Eq, Some(BinOp::Xor), None)
+        );
+        assert_eq!(
+            binary_shape("a ^ b ^ c"),
+            (BinOp::Xor, Some(BinOp::Xor), None)
+        );
     }
 
     /// A `&` before an operand is still a borrow, and `a & &b` is `&` of a
@@ -3137,9 +3843,17 @@ mod tests {
     #[test]
     fn a_prefix_ampersand_is_still_a_borrow() {
         let interner = Interner::new();
-        assert!(matches!(parse_expr(&interner, "&a"), Ok(Expr::Borrow { .. })));
+        assert!(matches!(
+            parse_expr(&interner, "&a"),
+            Ok(Expr::Borrow { .. })
+        ));
         let parsed = parse_expr(&interner, "a & &b").expect("a & &b");
-        let Expr::BinaryOp { op: BinOp::BitAnd, right, .. } = parsed else {
+        let Expr::BinaryOp {
+            op: BinOp::BitAnd,
+            right,
+            ..
+        } = parsed
+        else {
             panic!("a & &b parsed as {parsed:?}");
         };
         assert!(matches!(*right, Expr::Borrow { .. }));
@@ -3354,7 +4068,11 @@ mod tests {
             let source = "f(x., y)";
             let recovered = recovered_script(source);
             assert_eq!(error_spans(&recovered), vec![Span::new(4, 5)]);
-            let Some(Expr::FuncCall { args: Args::Positional(args), .. }) = recovered.tree.tail.as_deref() else {
+            let Some(Expr::FuncCall {
+                args: Args::Positional(args),
+                ..
+            }) = recovered.tree.tail.as_deref()
+            else {
                 panic!("{:?}", recovered.tree.tail);
             };
             let [Expr::Error(first), Expr::Ident { .. }] = args.as_slice() else {
@@ -3457,7 +4175,10 @@ mod tests {
                 appended(&recovered.tree.body[1]),
                 Expr::Ident { .. }
             ));
-            assert_eq!(text_of(recovered.tree.body.last().expect("the second line")), "b\n");
+            assert_eq!(
+                text_of(recovered.tree.body.last().expect("the second line")),
+                "b\n"
+            );
         }
 
         #[test]

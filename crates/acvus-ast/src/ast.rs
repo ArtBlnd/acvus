@@ -52,6 +52,8 @@ impl Slot for ErrorNode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Script<S = Clean> {
     pub id: AstId,
+    /// The `use`s at its head, which name what the whole script sees.
+    pub uses: Vec<UseDecl>,
     pub stmts: Vec<Stmt<S>>,
     pub tail: Option<Box<Expr<S>>>,
     pub span: Span,
@@ -164,13 +166,17 @@ pub enum Stmt<S = Clean> {
     Error(S),
 }
 
-/// `fn name(a, b) { body }` (RFC-0100). `name` and each of `params` is a
-/// binder, so each carries the span it is written at.
+/// `fn name<T>(a: A, b) -> R where .. { body }` (RFC-0100, programs §3):
+/// as much of its signature as it writes, and its body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl<S = Clean> {
     pub id: AstId,
     pub name: Binder,
-    pub params: Vec<Binder>,
+    pub generics: Option<Generics>,
+    pub params: Vec<Param>,
+    /// The type after `->`, where one is written.
+    pub ret: Option<TypeExpr>,
+    pub where_clause: Option<WhereClause>,
     pub body: Vec<Stmt<S>>,
     pub tail: Option<Box<Expr<S>>>,
     pub span: Span,
@@ -181,6 +187,8 @@ pub struct FnDecl<S = Clean> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module<S = Clean> {
     pub id: AstId,
+    /// The `use`s at its head, which name what the whole module sees.
+    pub uses: Vec<UseDecl>,
     pub decls: Vec<ModuleDecl<S>>,
     pub span: Span,
 }
@@ -191,26 +199,40 @@ pub enum ModuleDecl<S = Clean> {
     Fn(FnDecl<S>),
     Struct(StructDecl),
     Impl(ImplBlock<S>),
+    Bound(BoundDecl),
     Error(S),
 }
 
-/// `struct Name { a, b }`: the module's struct, by the names of its fields
-/// in the order written, which is the order of its parts. No field's type
-/// is written.
+/// `struct Name<T> where .. { a: T, b }`: the module's struct, its fields
+/// in the order written, each with the type it writes, if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructDecl {
     pub id: AstId,
     pub name: Binder,
-    pub fields: Vec<Binder>,
+    pub generics: Option<Generics>,
+    pub where_clause: Option<WhereClause>,
+    pub fields: Vec<Field>,
     pub span: Span,
 }
 
-/// `impl Name { fn .. }`: fns of the struct `name` names, the module's own.
+/// A field of a struct: its name, and the type written after its `:`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub binder: Binder,
+    pub ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// `impl<T> Name<T> where .. { fn .. }`: fns of the struct `name` names,
+/// the module's own, at the type arguments `args`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImplBlock<S = Clean> {
     pub id: AstId,
+    pub generics: Option<Generics>,
     /// The struct, as the `impl` names it.
     pub name: Binder,
+    pub args: Vec<TypeExpr>,
+    pub where_clause: Option<WhereClause>,
     pub fns: Vec<ImplFn<S>>,
     pub span: Span,
 }
@@ -240,6 +262,186 @@ pub enum ReceiverMode {
     Value,
     Shared,
     Exclusive,
+}
+
+/// A parameter of a `fn`: its name, and the type written after its `:`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub binder: Binder,
+    pub ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// `<T, U>`: the type parameters a declaration writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Generics {
+    pub params: Vec<Binder>,
+    pub span: Span,
+}
+
+/// `where ..`: what a declaration requires of its type parameters
+/// (programs §3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhereClause {
+    pub requirements: Vec<Requirement>,
+    pub span: Span,
+}
+
+/// One requirement of a `where` or a `bound`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Requirement {
+    /// `fn core::add(&T, &T) -> T`: a call of `name` at these types.
+    Fn(FnSig),
+    /// `Num<T>`: every requirement of the bound `name`, at `args`.
+    Bound(BoundRef),
+}
+
+/// `fn name(A, B) -> R`, a signature with no body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnSig {
+    pub id: AstId,
+    pub name: Path,
+    pub params: Vec<TypeExpr>,
+    /// The type after `->`, where one is written.
+    pub ret: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// `Name<A, B>`, a bound at its arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundRef {
+    pub id: AstId,
+    pub name: Path,
+    pub args: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+/// `bound Name<T> { use ..; fn .., Other<T>, }`: a named set of
+/// requirements over its type parameters (programs §3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundDecl {
+    pub id: AstId,
+    pub name: Binder,
+    pub generics: Option<Generics>,
+    /// The `use`s at the head of its body, which name what its requirements
+    /// see.
+    pub uses: Vec<UseDecl>,
+    pub requirements: Vec<Requirement>,
+    pub span: Span,
+}
+
+/// `use core::add;` or `use core::{add, mul};`: each of `imports` is a
+/// name the scope sees by its last segment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UseDecl {
+    pub id: AstId,
+    pub imports: Vec<Path>,
+    pub span: Span,
+}
+
+/// A name as written, `add` or `core::add`, which resolution reads by the
+/// id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path {
+    pub id: AstId,
+    pub name: QualifiedRef,
+    /// Where the last segment, the name itself, is written.
+    pub name_span: Span,
+    pub span: Span,
+}
+
+/// A type as a declaration writes it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeExpr {
+    /// `_`: the body decides it (programs §3).
+    Placeholder { id: AstId, span: Span },
+    /// `!`, the bottom type.
+    Never { id: AstId, span: Span },
+    /// `Self`: the struct of the `impl` it is written in.
+    SelfType { id: AstId, span: Span },
+    /// A type by its name, with the arguments written after it: `u32`,
+    /// `T`, `Vec<T>`.
+    Named {
+        id: AstId,
+        path: Path,
+        args: Vec<TypeExpr>,
+        span: Span,
+    },
+    /// `&T` or `&mut T`.
+    Ref {
+        id: AstId,
+        mutable: bool,
+        target: Box<TypeExpr>,
+        span: Span,
+    },
+    /// `(A, B)`, and `()` with no part. A type in parentheses alone, `(A)`,
+    /// is that type.
+    Tuple {
+        id: AstId,
+        elements: Vec<TypeExpr>,
+        span: Span,
+    },
+    /// `[T; n]`, the length as written.
+    Array {
+        id: AstId,
+        element: Box<TypeExpr>,
+        len: u128,
+        len_span: Span,
+        span: Span,
+    },
+    /// `[T]`.
+    Slice {
+        id: AstId,
+        element: Box<TypeExpr>,
+        span: Span,
+    },
+    /// `fn(A, B) -> R`.
+    Fn {
+        id: AstId,
+        params: Vec<TypeExpr>,
+        /// The type after `->`, where one is written.
+        ret: Option<Box<TypeExpr>>,
+        span: Span,
+    },
+}
+
+impl TypeExpr {
+    pub fn id(&self) -> AstId {
+        match self {
+            TypeExpr::Placeholder { id, .. }
+            | TypeExpr::Never { id, .. }
+            | TypeExpr::SelfType { id, .. }
+            | TypeExpr::Named { id, .. }
+            | TypeExpr::Ref { id, .. }
+            | TypeExpr::Tuple { id, .. }
+            | TypeExpr::Array { id, .. }
+            | TypeExpr::Slice { id, .. }
+            | TypeExpr::Fn { id, .. } => *id,
+        }
+    }
+
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Placeholder { span, .. }
+            | TypeExpr::Never { span, .. }
+            | TypeExpr::SelfType { span, .. }
+            | TypeExpr::Named { span, .. }
+            | TypeExpr::Ref { span, .. }
+            | TypeExpr::Tuple { span, .. }
+            | TypeExpr::Array { span, .. }
+            | TypeExpr::Slice { span, .. }
+            | TypeExpr::Fn { span, .. } => *span,
+        }
+    }
+}
+
+/// What `e as ..` names: a number type, `bool` or `char` by its name, or
+/// `_`, which lets the position the value passes into choose the change
+/// (types §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastTarget {
+    Named(Astr),
+    Infer,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -429,6 +631,9 @@ pub enum ForHead<S = Clean> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Template<S = Clean> {
     pub id: AstId,
+    /// The `% use` lines at its head, which name what the whole template
+    /// sees.
+    pub uses: Vec<UseDecl>,
     pub body: Vec<Stmt<S>>,
     pub span: Span,
 }
@@ -594,7 +799,7 @@ pub enum Expr<S = Clean> {
     Cast {
         id: AstId,
         expr: Box<Expr<S>>,
-        target: Astr,
+        target: CastTarget,
         target_span: Span,
         span: Span,
     },

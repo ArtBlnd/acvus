@@ -87,6 +87,15 @@ pub enum Token {
     /// The module's struct, as `Self { f: e }` builds its value.
     #[token("Self", priority = 3)]
     SelfType,
+    /// What a declaration requires of its type parameters (programs §3).
+    #[token("where", priority = 3)]
+    Where,
+    /// A named set of requirements (programs §3).
+    #[token("bound", priority = 3)]
+    Bound,
+    /// A name brought into a unit's or a bound's scope.
+    #[token("use", priority = 3)]
+    Use,
 
     // -- Identifiers --
     #[regex(r"[\p{L}_][\p{L}\p{N}_]*", |lex| lex.extras.intern(lex.slice()), priority = 2)]
@@ -220,7 +229,7 @@ pub enum Token {
 pub const KEYWORDS: &[&str] = &[
     "true", "false", "_", "Some", "None", "Ok", "Err", "let", "if", "else", "while", "for", "in",
     "break", "continue", "return", "anyorder", "fn", "match", "mut", "move", "as", "struct",
-    "impl", "self", "Self",
+    "impl", "self", "Self", "where", "bound", "use",
 ];
 
 impl Token {
@@ -253,6 +262,9 @@ impl Token {
             Token::Impl => Some("impl"),
             Token::SelfValue => Some("self"),
             Token::SelfType => Some("Self"),
+            Token::Where => Some("where"),
+            Token::Bound => Some("bound"),
+            Token::Use => Some("use"),
             Token::Ident(_)
             | Token::ParamRef(_)
             | Token::ContextRef(_)
@@ -345,6 +357,9 @@ impl fmt::Display for Token {
             Token::Impl => write!(f, "impl"),
             Token::SelfValue => write!(f, "self"),
             Token::SelfType => write!(f, "Self"),
+            Token::Where => write!(f, "where"),
+            Token::Bound => write!(f, "bound"),
+            Token::Use => write!(f, "use"),
             Token::Amp => write!(f, "&"),
             Token::DoubleColon => write!(f, "::"),
             Token::Plus => write!(f, "+"),
