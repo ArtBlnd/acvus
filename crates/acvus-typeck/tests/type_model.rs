@@ -17,8 +17,14 @@ use acvus_utils::{Interner, QualifiedRef};
 
 // -- Graph builder helpers (pure primitives, zero dummy nodes) ---------------
 
+fn signed(solver: &mut Solver<Acvus>, id: ClassId) -> ClassId {
+    solver.signature(id, Signature::Value(id));
+    id
+}
+
 fn ty(solver: &mut Solver<Acvus>, head: TypeHead, parts: &[ClassId]) -> ClassId {
-    solver.value(Quotient::Type(head), parts.to_vec())
+    let id = solver.value(Quotient::Type(head), parts.to_vec());
+    signed(solver, id)
 }
 
 fn scalar(solver: &mut Solver<Acvus>, s: Scalar) -> ClassId {
@@ -56,15 +62,18 @@ fn child_scope(ctx: &mut Context, id: u32, parent: ScopeId) -> ScopeId {
 }
 
 fn hole(solver: &mut Solver<Acvus>, scope: ScopeId) -> ClassId {
-    solver.domain(Domain::hole(scope))
+    let id = solver.domain(Domain::hole(scope));
+    signed(solver, id)
 }
 
 fn param(solver: &mut Solver<Acvus>, scope: ScopeId) -> ClassId {
-    solver.domain(Domain::parameter(scope))
+    let id = solver.domain(Domain::parameter(scope));
+    signed(solver, id)
 }
 
 fn int_lit(solver: &mut Solver<Acvus>, scope: ScopeId, value: i128) -> ClassId {
-    solver.domain(Domain::integer(IntRange::for_signed(value), scope))
+    let id = solver.domain(Domain::integer(IntRange::for_signed(value), scope));
+    signed(solver, id)
 }
 
 fn adapt(
@@ -78,14 +87,14 @@ fn adapt(
     solver.instance(node, Instance::adapt(scope, src, dst, policy));
     solver.flow(src, node);
     solver.flow(dst, node);
-    node
+    signed(solver, node)
 }
 
 fn detach(solver: &mut Solver<Acvus>, scope: ScopeId, src: ClassId) -> ClassId {
     let node = solver.domain(Domain::Detach(scope));
     solver.instance(node, Instance::detach());
     solver.flow(src, node);
-    node
+    signed(solver, node)
 }
 
 fn apply(
@@ -98,12 +107,13 @@ fn apply(
     let node = solver.domain(Domain::Decision);
     solver.instance(node, Instance::apply(scope, args.iter().copied(), ret));
     solver.flow(sig_node, node);
-    (node, ret)
+    (signed(solver, node), ret)
 }
 
 fn declared(ctx: &mut Context, solver: &mut Solver<Acvus>, candidates: Vec<Candidate>) -> ClassId {
     let sig_id = ctx.add_candidates(candidates);
-    solver.domain(Domain::Declared(sig_id))
+    let id = solver.domain(Domain::Declared(sig_id));
+    signed(solver, id)
 }
 
 fn quotient_type(solver: &mut Solver<Acvus>, id: ClassId) -> Option<TypeHead> {

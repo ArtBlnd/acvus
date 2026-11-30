@@ -2,17 +2,24 @@
 //!
 //! 1. [`Solver::merge_cycles`]: collapse strongly connected components of
 //!    unsigned lower-bound edges.
-//! 2. [`Solver::ask_instances_at_fixpoint`]: snapshot-ask all instances resting
-//!    until [`Stage::Fixpoint`], then apply their answers.
+//! 2. [`Solver::ask_tasks_at_fixpoint`]: snapshot-ask all instances and
+//!    generalizations resting until [`Stage::Fixpoint`], then apply answers
+//!    and commit ready signatures.
 //! 3. [`Solver::decide_at_fixpoint`]: snapshot-decide all valueless classes
 //!    waiting for [`Stage::Fixpoint`], then commit the resulting quotients.
-//! 4. [`Solver::ask_at_last_fixpoint`]: snapshot-ask all remaining instances
-//!    and valueless classes at [`Stage::AtLastFixpoint`], then apply all
-//!    answers and decisions.
+//! 4. [`Solver::decide_at_last_fixpoint`]: snapshot-decide all remaining
+//!    valueless classes at [`Stage::AtLastFixpoint`] (e.g., defaulting to `!`)
+//!    and re-solve before forcing generalizations or instances.
+//! 5. [`Solver::generalize_at_last_fixpoint`]: once `decide` has nothing left,
+//!    snapshot-ask all generalizations resting for [`Stage::AtLastFixpoint`],
+//!    commit ready signatures, and re-solve before forcing instances.
+//! 6. [`Solver::instantiate_at_last_fixpoint`]: once neither `decide` nor
+//!    `generalize` has work left, snapshot-ask all instances resting for
+//!    [`Stage::AtLastFixpoint`] and apply their answers.
 
 use super::Solver;
 use super::ask::Answer;
-use super::instance::{Fixpoint, InstanceId, InstancePhase};
+use super::task::{Fixpoint, GeneralizeId, InstanceId, Phase, TaskId};
 use crate::graph::ClassId;
 use crate::model::{Decided, TypeModel};
 
@@ -66,11 +73,16 @@ where
         true
     }
 
-    /// Asks every instance resting for [`Stage::Fixpoint`] against the current
-    /// snapshot graph, then applies all answers.
-    pub(super) fn ask_instances_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let answers = self.collect_resting_answers(Fixpoint::Next, context);
-        self.apply_answers(answers, context)
+    /// Asks every instance and generalization resting for [`Stage::Fixpoint`]
+    /// against the current snapshot graph, then applies all answers and
+    /// commits any ready signatures.
+    pub(super) fn ask_tasks_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
+        let instances = self.collect_resting_instances(Fixpoint::Next, context);
+        let signatures = self.collect_resting_generalizations(Fixpoint::Next, context);
+        let mut changed = !signatures.is_empty();
+        changed |= self.apply_instance_answers(instances, context);
+        self.apply_ready_signatures(signatures);
+        changed
     }
 
     /// Asks [`TypeModel::decide`] for every valueless class waiting for
@@ -83,37 +95,71 @@ where
         changed
     }
 
-    /// Asks all remaining resting instances and undecided valueless classes
-    /// against one snapshot graph at [`Stage::AtLastFixpoint`], then applies
-    /// all instance answers followed by all valueless decisions.
-    pub(super) fn ask_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let answers = self.collect_resting_answers(Fixpoint::Last, context);
+    /// Priority 1 at [`Stage::AtLastFixpoint`]: asks [`TypeModel::decide`] for
+    /// all remaining valueless classes against one snapshot graph and commits
+    /// any resulting quotients so inference re-runs before generalizations.
+    pub(super) fn decide_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let decisions = self.collect_valueless_decisions(Fixpoint::Last, context);
-
-        let mut changed = !decisions.is_empty();
-        changed |= self.apply_answers(answers, context);
+        let changed = !decisions.is_empty();
         self.apply_decisions(decisions);
         changed
     }
 
-    /// Snapshot-asks every instance currently in `Resting(fixpoint)`.
-    fn collect_resting_answers(
+    /// Priority 2 at [`Stage::AtLastFixpoint`]: once `decide` has nothing left,
+    /// asks all generalizations resting for [`Stage::AtLastFixpoint`] against
+    /// one snapshot graph and commits ready signatures so inference re-runs
+    /// before instances are forced.
+    pub(super) fn generalize_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
+        let signatures = self.collect_resting_generalizations(Fixpoint::Last, context);
+        let changed = !signatures.is_empty();
+        self.apply_ready_signatures(signatures);
+        changed
+    }
+
+    /// Priority 3 at [`Stage::AtLastFixpoint`]: once neither `decide` nor
+    /// `generalize` has work left, asks all instances resting for
+    /// [`Stage::AtLastFixpoint`] against one snapshot graph and applies them.
+    pub(super) fn instantiate_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
+        let instances = self.collect_resting_instances(Fixpoint::Last, context);
+        self.apply_instance_answers(instances, context)
+    }
+
+    fn collect_resting_instances(
         &mut self,
         fixpoint: Fixpoint,
         context: &mut M::Context,
     ) -> Vec<(InstanceId, Answer<M>)> {
         let stage = fixpoint.stage();
         let mut answers = Vec::new();
-        for inst in self.worklist.take_resting(fixpoint) {
-            if self.instances.get(inst).phase() != InstancePhase::Resting(fixpoint) {
+        for inst in self.worklist.take_resting_instances(fixpoint) {
+            if self.instances.get(inst).phase() != Phase::Resting(fixpoint) {
                 continue;
             }
-            self.forget_reads(inst);
+            self.forget_reads(TaskId::Instance(inst));
             if let Some(answer) = self.try_ask_instance(inst, stage, context) {
                 answers.push((inst, answer));
             }
         }
         answers
+    }
+
+    fn collect_resting_generalizations(
+        &mut self,
+        fixpoint: Fixpoint,
+        context: &mut M::Context,
+    ) -> Vec<(GeneralizeId, M::Signature)> {
+        let stage = fixpoint.stage();
+        let mut signatures = Vec::new();
+        for sig in self.worklist.take_resting_generalizations(fixpoint) {
+            if self.generalizations.get(sig).phase() != Phase::Resting(fixpoint) {
+                continue;
+            }
+            self.forget_reads(TaskId::Generalize(sig));
+            if let Some(signature) = self.try_ask_generalize(sig, stage, context) {
+                signatures.push((sig, signature));
+            }
+        }
+        signatures
     }
 
     /// Snapshot-asks `decide` for every valueless class waiting at `fixpoint`.
@@ -144,7 +190,7 @@ where
         decisions
     }
 
-    fn apply_answers(
+    fn apply_instance_answers(
         &mut self,
         answers: Vec<(InstanceId, Answer<M>)>,
         context: &mut M::Context,
@@ -155,6 +201,13 @@ where
             self.apply_instance(inst, answer, context);
         }
         changed
+    }
+
+    fn apply_ready_signatures(&mut self, signatures: Vec<(GeneralizeId, M::Signature)>) {
+        for (sig, signature) in signatures {
+            let class = self.graph.find(self.generalizations.get(sig).class());
+            self.commit_signature(class, signature);
+        }
     }
 
     /// Commits each snapshot decision whose class has neither been merged nor

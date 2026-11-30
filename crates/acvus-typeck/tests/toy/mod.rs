@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use acvus_typeck::{
-    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
+    ClassId, Decided, Generalized, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,8 +69,8 @@ pub enum Domain {
 /// the parameters its type reaches, where it is a function. A use has its
 /// own of everything a function's type reaches.
 pub struct Signature {
-    class: ClassId,
-    bounds: Vec<(Bound, ClassId)>,
+    pub class: ClassId,
+    pub bounds: Vec<(Bound, ClassId)>,
 }
 
 /// One use of the signatures below a class, as far as it has been made.
@@ -326,7 +326,13 @@ impl TypeModel for Toy {
     /// the bounds they are declared with and the bounds that the uses in its
     /// body keep of them: those are with its instances. Anything else is
     /// only itself.
-    fn generalize<'g, I, R>(instances: I, read: &mut R, (): &mut ()) -> Signature
+    fn generalize<'g, I, R>(
+        _so_far: Signature,
+        instances: I,
+        read: &mut R,
+        _stage: Stage,
+        (): &mut (),
+    ) -> Generalized<Signature>
     where
         I: Iterator<Item = &'g Instance>,
         R: Read<'g, Toy>,
@@ -337,7 +343,7 @@ impl TypeModel for Toy {
             .collect();
         let Some((Ty::Fn, function)) = quotient(read, class) else {
             let bounds = Vec::new();
-            return Signature { class, bounds };
+            return Generalized::Ready(Signature { class, bounds });
         };
         let mut bounds = Vec::new();
         for reached in reach(read, function) {
@@ -355,7 +361,7 @@ impl TypeModel for Toy {
                 }
             }
         }
-        Signature { class, bounds }
+        Generalized::Ready(Signature { class, bounds })
     }
 }
 
@@ -548,22 +554,37 @@ where
 
 // Building a graph.
 
+fn attach_signature(solver: &mut Solver<Toy>, id: ClassId) -> ClassId {
+    solver.signature(
+        id,
+        Signature {
+            class: id,
+            bounds: Vec::new(),
+        },
+    );
+    id
+}
+
 pub fn ty(solver: &mut Solver<Toy>, value: Ty, parts: &[ClassId]) -> ClassId {
-    solver.value(value, parts.to_vec())
+    let id = solver.value(value, parts.to_vec());
+    attach_signature(solver, id)
 }
 
 pub fn hole(solver: &mut Solver<Toy>) -> ClassId {
-    solver.domain(Domain::Any)
+    let id = solver.domain(Domain::Any);
+    attach_signature(solver, id)
 }
 
 /// A parameter of a function, with the bound it is declared with.
 pub fn parameter(solver: &mut Solver<Toy>, bound: Option<Bound>) -> ClassId {
-    solver.domain(Domain::Parameter(bound))
+    let id = solver.domain(Domain::Parameter(bound));
+    attach_signature(solver, id)
 }
 
 pub fn function(solver: &mut Solver<Toy>, parameters: &[ClassId], returned: ClassId) -> ClassId {
     let parts = [parameters, &[returned]].concat();
-    solver.value(Ty::Fn, parts)
+    let id = solver.value(Ty::Fn, parts);
+    attach_signature(solver, id)
 }
 
 /// A call of `function` with `arguments`, as a program is lowered: what it

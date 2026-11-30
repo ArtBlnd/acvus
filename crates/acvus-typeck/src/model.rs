@@ -18,24 +18,26 @@ use crate::graph::ClassId;
 ///   instance the class was given and the signature of every class below
 ///   it, and says which classes are thereby one class and what holds of
 ///   each, as a [`TypeModel::WhereClause`].
-/// - It is **generalized**: [`TypeModel::generalize`] makes its signature,
-///   once, for the classes above it to be instantiated from.
+/// - It is **generalized**: [`TypeModel::generalize`] is given the signature
+///   the class was given (or last handed back) and the ready instances of the
+///   class, and advances it toward [`Generalized::Ready`] for the classes
+///   above it to be instantiated from.
 ///
-/// A class that was given no instance is not instantiated, and one that
-/// nothing is above is not generalized.
+/// A class that was given no instance is not instantiated, and one that was
+/// given no signature is not generalized.
 ///
 /// # The order
 ///
 /// The bounds give it. A class is asked for nothing while a class below it
 /// has no signature. Once each has, it is instantiated; and it is asked for
 /// its signature once its instances are made, and not before: a class of
-/// which an instance is not ready has no signature. What `generalize` then
-/// says is the signature, for good.
+/// which an instance is not ready has no signature. Once `generalize` returns
+/// [`Generalized::Ready`], that signature is permanent for good.
 ///
-/// An instance that is not ready goes through the three stages in turn: it
-/// is asked while inferring whenever what it read has changed, once at each
-/// fixpoint of that, and once more at a fixpoint that is the last. See
-/// [`Stage`]. A signature is asked for once.
+/// An instance or signature that is not ready goes through the three stages in
+/// turn: it is asked while inferring whenever what it read has changed, once
+/// at each fixpoint of that, and once more at a fixpoint that is the last. See
+/// [`Stage`].
 ///
 /// So a signature is made of its class, of what is below the class, and of
 /// what the instances of the class came to. Whoever builds the graph puts
@@ -84,11 +86,13 @@ where
     /// quotient.
     type Quotient;
 
-    /// What the classes above a class are instantiated from. It is made
-    /// once, whole, by [`TypeModel::generalize`]: the solver makes none, and
-    /// there is nothing of one before it is made. From then on it is never
-    /// changed and never made one with anything: it is only given to
-    /// [`TypeModel::instantiate`].
+    /// What the classes above a class are instantiated from. Whoever builds
+    /// the graph gives an initial value to the class via
+    /// [`Solver::signature`](crate::Solver::signature): the solver makes none.
+    /// [`TypeModel::generalize`] is given it and hands it back as
+    /// [`Generalized::Pending`] until it returns [`Generalized::Ready`]. Once
+    /// ready, that signature is never changed; merging two classes keeps the
+    /// signatures of both.
     type Signature;
 
     /// What a class is of the signatures below it. Whoever builds the graph
@@ -156,20 +160,27 @@ where
         R: Read<'g, Self>,
         Self: 'g;
 
-    /// The signature of a class.
+    /// Advances the signature of a class.
     ///
-    /// `instances` are those of the class, each as it was handed back: all
-    /// of them are made. It is asked once, when every class below the class
-    /// has its signature and each instance of the class is made: see
-    /// [`TypeModel`]. So a signature that is to wait for something waits by
-    /// an instance of its class not being ready: this has no way to say that
-    /// it is not, and nothing to be handed that only an earlier asking knew.
-    /// What it says is the signature, for good.
+    /// `so_far` is the signature as the class was given it via
+    /// [`Solver::signature`](crate::Solver::signature), or as this last handed
+    /// it back in [`Generalized::Pending`]. `instances` are those of the
+    /// class, each as it was handed back: all of them are ready. It is asked
+    /// only when every class below the class has a ready signature and every
+    /// instance of the class is ready.
+    ///
+    /// Until it returns [`Generalized::Ready`], it is asked again whenever its
+    /// class or a class it read when it was last asked changes, once more in
+    /// [`Stage::Fixpoint`], and once more in [`Stage::AtLastFixpoint`]. Once
+    /// it returns [`Generalized::Ready`], that signature is permanent for
+    /// good and is not asked again.
     fn generalize<'g, I, R>(
+        so_far: Self::Signature,
         instances: I,
         read: &mut R,
+        stage: Stage,
         context: &mut Self::Context,
-    ) -> Self::Signature
+    ) -> Generalized<Self::Signature>
     where
         I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
@@ -197,11 +208,17 @@ pub enum Stage {
     /// The graph is a fixpoint, and it is the last: everything that is asked
     /// in [`Stage::Fixpoint`] was asked about it and had nothing to answer.
     ///
-    /// Every instance that is still not ready, and every class that still
-    /// has no value, is asked once more, all about this one graph, before
-    /// any answer is applied. What is not answered now is not asked again
-    /// unless the graph changes: so this is where what cannot be told is
-    /// settled, or refused.
+    /// Three phases run in strict priority order, each re-entering inference
+    /// if it changes the graph:
+    /// 1. Every valueless class still awaiting a decision (`decide`);
+    /// 2. Once `decide` has nothing left, every resting generalization (`generalize`);
+    /// 3. Once neither `decide` nor `generalize` has work left, every resting
+    ///    instance (`instantiate`).
+    ///
+    /// Within each phase, all eligible items are asked against the same
+    /// snapshot graph before any answer is applied. What does not answer now
+    /// is not asked again unless the graph changes: so this is where what
+    /// cannot be told is settled, or refused.
     /// A type system is told this by the solver because it cannot tell it
     /// itself: whether anything is left that may still change the graph is
     /// known to the solver alone.
@@ -293,6 +310,15 @@ where
         holes: Vec<M::Domain>,
         where_clauses: Vec<(Same, M::WhereClause)>,
     },
+}
+
+/// What generalizing a class has come to.
+pub enum Generalized<S> {
+    /// The signature is ready and permanent for good.
+    Ready(S),
+    /// It is not ready yet: `generalize` will be asked again with this state
+    /// when a watched class changes or at the next fixpoint stage.
+    Pending(S),
 }
 
 /// A graph, to be read for one answer.

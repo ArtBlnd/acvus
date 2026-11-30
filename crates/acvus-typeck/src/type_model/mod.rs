@@ -55,7 +55,9 @@ use instance::{
     ActiveReq, AdaptTask, ApplyTask, ChosenCandidate, HoleSlice, InstanceKind, OpenConstraint,
 };
 
-use crate::{ClassId, Decided, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
+use crate::{
+    ClassId, Decided, Generalized, Held, Instantiated, Node, Read, Same, Stage, TypeModel,
+};
 
 /// The Acvus [`TypeModel`] implementation.
 pub struct Acvus;
@@ -98,16 +100,18 @@ impl TypeModel for Acvus {
     }
 
     fn generalize<'g, I, R>(
+        so_far: Self::Signature,
         instances: I,
         read: &mut R,
+        stage: Stage,
         context: &mut Self::Context,
-    ) -> Self::Signature
+    ) -> Generalized<Self::Signature>
     where
         I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
         Self: 'g,
     {
-        generalize_class(instances, read, context)
+        generalize_class(so_far, instances, read, stage, context)
     }
 }
 
@@ -377,7 +381,13 @@ where
 /// what the vertices below it hold open. Any other class is itself, or, where
 /// an instance of it is made with a constraint still open, what that holds
 /// open: for the lambda above.
-fn generalize_class<'g, I, R>(instances: I, read: &mut R, context: &mut Context) -> Signature
+fn generalize_class<'g, I, R>(
+    _so_far: Signature,
+    instances: I,
+    read: &mut R,
+    _stage: Stage,
+    context: &mut Context,
+) -> Generalized<Signature>
 where
     I: Iterator<Item = &'g Instance>,
     R: Read<'g, Acvus>,
@@ -400,9 +410,9 @@ where
         _ => None,
     });
     if let Some(sig_id) = declared {
-        return Signature::Candidates(sig_id);
+        return Generalized::Ready(Signature::Candidates(sig_id));
     }
-    match read.quotient(class) {
+    let signature = match read.quotient(class) {
         Some((Quotient::Type(TypeHead::Exact(Exact::Fn(_))), fn_parts)) => {
             let fn_parts: Vec<ClassId> = fn_parts.to_vec();
             let held = lifted.iter().flat_map(|id| context.open(*id));
@@ -412,7 +422,8 @@ where
         }
         _ if open.is_empty() => Signature::Value(class),
         _ => Signature::Open(context.add_open(open)),
-    }
+    };
+    Generalized::Ready(signature)
 }
 
 /// Whether the class of `id` is `body`'s own: it has no quotient, and is of

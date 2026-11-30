@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 
 use super::class::ClassTable;
-use super::instance::{InstanceData, InstanceId};
+use super::task::{GeneralizeId, InstanceData, InstanceId, TaskId};
 use super::{Solver, node_value};
 use crate::graph::{ClassId, Reader};
-use crate::model::{Decided, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
+use crate::model::{Decided, Generalized, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
 
 /// Result returned by [`Solver::try_ask_instance`], ready to be applied to the graph.
 pub(super) struct Answer<M>
@@ -86,9 +86,8 @@ where
 
     /// Single gate checked before invoking [`TypeModel::instantiate`].
     ///
-    /// If any class below `inst`'s class still lacks a signature, moves `inst`
-    /// to `Blocked` and returns `None`. Otherwise invokes `instantiate` and
-    /// updates `inst`'s lifecycle state before returning its [`Answer`].
+    /// If any class below `inst`'s class still lacks a ready signature, moves
+    /// `inst` to `Blocked` and returns `None`.
     pub(super) fn try_ask_instance(
         &mut self,
         inst: InstanceId,
@@ -116,6 +115,7 @@ where
             classes,
             instances,
             worklist,
+            ..
         } = self;
 
         let InstanceData { so_far, holes } = instances.get_mut(inst).checkout();
@@ -148,7 +148,7 @@ where
             } => {
                 instances
                     .get_mut(inst)
-                    .finish_ready(InstanceData { so_far, holes });
+                    .finish_ready_with(InstanceData { so_far, holes });
                 classes.of_mut(class).finish_instance(inst);
                 Answer {
                     is_ready: true,
@@ -165,11 +165,11 @@ where
                     .get_mut(inst)
                     .finish_pending(InstanceData { so_far, holes }, stage);
                 if let Some(fixpoint) = next_fixpoint {
-                    worklist.push_resting(fixpoint, inst);
+                    worklist.push_resting_instance(fixpoint, inst);
                 }
                 for read_id in reads {
                     let target = graph.find(read_id);
-                    if classes.of_mut(target).add_reader(inst) {
+                    if classes.of_mut(target).add_reader(TaskId::Instance(inst)) {
                         instances.get_mut(inst).record_read(target);
                     }
                 }
@@ -182,29 +182,47 @@ where
         }
     }
 
-    /// Invokes [`TypeModel::generalize`] on `class` with all of its ready instances.
+    /// Single gate checked before invoking [`TypeModel::generalize`].
     ///
-    /// Called only after [`ClassState::take_generalize`](super::class::ClassState::take_generalize)
-    /// verified `can_generalize()`.
-    pub(super) fn ask_signature(
+    /// If `can_generalize()` (`unsigned_below == 0 && pending_instances.is_empty()`)
+    /// does not hold, moves `sig` to `Blocked` and returns `None`. Otherwise
+    /// invokes `generalize`: returns `Some(signature)` on [`Generalized::Ready`]
+    /// (to be committed via [`Solver::commit_signature`]), or records watched
+    /// reads and returns `None` on [`Generalized::Pending`].
+    pub(super) fn try_ask_generalize(
         &mut self,
-        class: ClassId,
+        sig: GeneralizeId,
+        stage: Stage,
         context: &mut M::Context,
-    ) -> M::Signature {
+    ) -> Option<M::Signature> {
+        let class = self.graph.find(self.generalizations.get(sig).class());
+        if !self.classes.of(class).can_generalize() {
+            self.generalizations.get_mut(sig).set_blocked();
+            return None;
+        }
+        self.ask_generalize(sig, class, stage, context)
+    }
+
+    fn ask_generalize(
+        &mut self,
+        sig: GeneralizeId,
+        class: ClassId,
+        stage: Stage,
+        context: &mut M::Context,
+    ) -> Option<M::Signature> {
         let Self {
             graph,
             nodes,
             classes,
             instances,
-            ..
+            generalizations,
+            worklist,
         } = self;
 
-        debug_assert!(
-            classes.of(class).can_generalize(),
-            "generalize called before lower bounds signed and instances ready"
-        );
+        let so_far = generalizations.get_mut(sig).checkout();
 
-        let mut reads = HashSet::new();
+        // A pending generalization always watches its own class in addition to any class it reads.
+        let mut reads = HashSet::from([class]);
         let mut view = View {
             class,
             graph: graph.read(),
@@ -217,12 +235,32 @@ where
             .ready_instances()
             .iter()
             .map(|&id| instances.get(id).ready_so_far());
-        M::generalize(ready, &mut view, context)
+
+        match M::generalize(so_far, ready, &mut view, stage, context) {
+            Generalized::Ready(signature) => {
+                generalizations.get_mut(sig).finish_ready_consumed();
+                classes.of_mut(class).finish_generalization(sig);
+                Some(signature)
+            }
+            Generalized::Pending(so_far) => {
+                let next_fixpoint = generalizations.get_mut(sig).finish_pending(so_far, stage);
+                if let Some(fixpoint) = next_fixpoint {
+                    worklist.push_resting_generalization(fixpoint, sig);
+                }
+                for read_id in reads {
+                    let target = graph.find(read_id);
+                    if classes.of_mut(target).add_reader(TaskId::Generalize(sig)) {
+                        generalizations.get_mut(sig).record_read(target);
+                    }
+                }
+                None
+            }
+        }
     }
 
     /// Applies an instance's [`Answer`]: allocates requested holes, merges and
-    /// decides each where clause, and wakes either generalization (if ready) or
-    /// the instance itself (if it requested holes).
+    /// decides each where clause, and wakes either generalizations (if ready)
+    /// or the instance itself (if it requested holes).
     pub(super) fn apply_instance(
         &mut self,
         inst: InstanceId,
@@ -250,9 +288,9 @@ where
 
         if is_ready {
             let class = self.graph.find(self.instances.get(inst).class());
-            self.sync_generalize(class);
+            self.wake_generalizations_if_ready(class);
         } else if requested_holes {
-            self.wake_instance(inst);
+            self.wake_task(TaskId::Instance(inst));
         }
     }
 }

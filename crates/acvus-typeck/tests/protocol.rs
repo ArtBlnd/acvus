@@ -2,7 +2,7 @@
 //! back, and how often.
 
 use acvus_typeck::{
-    ClassId, Decided, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
+    ClassId, Decided, Generalized, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
 };
 
 /// A type system that says nothing of types, and keeps what it was asked.
@@ -101,13 +101,19 @@ impl TypeModel for Probe {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, asked: &mut Asked) -> u32
+    fn generalize<'g, I, R>(
+        _: u32,
+        _: I,
+        read: &mut R,
+        _: Stage,
+        asked: &mut Asked,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Probe as TypeModel>::Instance>,
         R: Read<'g, Probe>,
     {
         asked.generalized += 1;
-        quotient_as_signature(read)
+        Generalized::Ready(quotient_as_signature(read))
     }
 }
 
@@ -120,6 +126,7 @@ fn an_instance_is_handed_what_it_has_come_to_and_the_ids_it_asked_for() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
     let upper = solver.domain(());
+    solver.signature(lower, 0);
     solver.instance(upper, 0);
     solver.flow(lower, upper);
 
@@ -137,6 +144,7 @@ fn what_an_instance_has_come_to_is_kept_when_its_class_is_made_one_with_another(
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(0, Vec::new());
     let upper = solver.domain(());
+    solver.signature(lower, 0);
     solver.instance(upper, 0);
     solver.flow(lower, upper);
     solver.solve(&mut asked);
@@ -160,6 +168,7 @@ fn an_instance_is_asked_once_every_class_below_has_its_signature() {
     solver.instance(upper, 0);
     for value in 1..=100 {
         let lower = solver.value(value, Vec::new());
+        solver.signature(lower, 0);
         solver.flow(lower, upper);
     }
 
@@ -177,6 +186,7 @@ fn a_signature_is_made_once_and_every_class_above_is_instantiated_from_it() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
     let upper = solver.domain(());
+    solver.signature(lower, 0);
     solver.instance(upper, 0);
     solver.flow(lower, upper);
     solver.solve(&mut asked);
@@ -295,12 +305,18 @@ impl TypeModel for Joining {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Joined) -> u32
+    fn generalize<'g, I, R>(
+        _: u32,
+        _: I,
+        read: &mut R,
+        _: Stage,
+        _: &mut Joined,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Joining as TypeModel>::Instance>,
         R: Read<'g, Joining>,
     {
-        quotient_as_signature(read)
+        Generalized::Ready(quotient_as_signature(read))
     }
 }
 
@@ -313,6 +329,8 @@ fn a_class_is_instantiated_again_when_what_its_instance_said_puts_a_signature_be
     let (mut solver, mut joined) = (Solver::<Joining>::default(), Joined::default());
     let [lower, other] = [1, 2].map(|value| solver.value(value, Vec::new()));
     let [upper, above_other] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
+    solver.signature(other, 0);
     solver.instance(upper, ());
     solver.instance(above_other, ());
     solver.flow(other, above_other);
@@ -410,12 +428,12 @@ impl TypeModel for Reading {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Reads) -> u32
+    fn generalize<'g, I, R>(_: u32, _: I, read: &mut R, _: Stage, _: &mut Reads) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Reading as TypeModel>::Instance>,
         R: Read<'g, Reading>,
     {
-        quotient_as_signature(read)
+        Generalized::Ready(quotient_as_signature(read))
     }
 }
 
@@ -428,6 +446,7 @@ fn a_request_is_asked_again_for_what_it_read_when_it_was_last_asked_and_for_its_
     let (mut solver, mut reads) = (Solver::<Reading>::default(), Reads::default());
     let lower = solver.value(1, Vec::new());
     let [upper, x] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
     solver.instance(upper, 0);
     solver.flow(lower, upper);
     reads.at_first = vec![x];
@@ -507,12 +526,18 @@ impl TypeModel for Crossing {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Crossed) -> u32
+    fn generalize<'g, I, R>(
+        _: u32,
+        _: I,
+        read: &mut R,
+        _: Stage,
+        _: &mut Crossed,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Crossing as TypeModel>::Instance>,
         R: Read<'g, Crossing>,
     {
-        quotient_as_signature(read)
+        Generalized::Ready(quotient_as_signature(read))
     }
 }
 
@@ -525,6 +550,7 @@ fn an_instance_is_asked_again_for_what_another_said_in_the_same_round_at_the_fix
     let (mut solver, mut crossed) = (Solver::<Crossing>::default(), Crossed::default());
     let lower = solver.value(1, Vec::new());
     let [first, second, a, b] = [(); 4].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
     solver.instance(first, ());
     solver.instance(second, ());
     solver.flow(lower, first);
@@ -556,6 +582,9 @@ fn classes_below_one_another_are_made_one_class_when_each_waits_for_the_other() 
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
     let [a, b] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
+    solver.signature(a, 0);
+    solver.signature(b, 0);
     solver.instance(a, 0);
     solver.instance(b, 0);
     solver.flow(a, b);
@@ -575,6 +604,8 @@ fn classes_below_one_another_are_made_one_class_when_each_waits_for_the_other() 
 fn classes_without_a_signature_are_made_one_for_being_below_one_another_whatever_they_are() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let [a, b] = [1, 2].map(|value| solver.value(value, Vec::new()));
+    solver.signature(a, 0);
+    solver.signature(b, 0);
     solver.instance(a, 0);
     solver.instance(b, 0);
     solver.flow(a, b);
@@ -594,6 +625,9 @@ fn a_class_that_has_its_signature_is_not_made_one_with_what_is_below_and_above_i
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
     let [a, b] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
+    solver.signature(a, 0);
+    solver.signature(b, 0);
     solver.instance(a, 0);
     solver.instance(b, 0);
     solver.flow(lower, a);
@@ -689,12 +723,19 @@ impl TypeModel for Sequenced {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, sequence: &mut Sequence)
+    fn generalize<'g, I, R>(
+        (): (),
+        _: I,
+        read: &mut R,
+        _: Stage,
+        sequence: &mut Sequence,
+    ) -> Generalized<()>
     where
         I: Iterator<Item = &'g ()>,
         R: Read<'g, Sequenced>,
     {
         sequence.asked.push(Asking::Generalize(read.class()));
+        Generalized::Ready(())
     }
 }
 
@@ -712,6 +753,9 @@ fn a_class_is_asked_for_its_signature_once_what_is_below_it_has_one_and_its_inst
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let [plus, capture] = [1, 2].map(|value| solver.value(value, Vec::new()));
     let [function, user] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(plus, ());
+    solver.signature(capture, ());
+    solver.signature(function, ());
     solver.instance(plus, ());
     solver.instance(function, ());
     solver.instance(user, ());
@@ -759,6 +803,9 @@ fn a_signature_is_not_asked_for_while_its_class_waits_for_what_is_below() {
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let early = solver.value(1, Vec::new());
     let [late, a, b, user, joiner] = [(); 5].map(|()| solver.domain(()));
+    solver.signature(early, ());
+    solver.signature(late, ());
+    solver.signature(a, ());
     solver.instance(late, ());
     solver.instance(a, ());
     solver.instance(b, ());
@@ -796,6 +843,8 @@ fn a_class_whose_instance_is_never_ready_has_no_signature() {
     let (mut solver, mut sequence) = (Solver::<Sequenced>::default(), Sequence::default());
     let lower = solver.value(1, Vec::new());
     let [middle, upper] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, ());
+    solver.signature(middle, ());
     solver.instance(middle, ());
     solver.instance(upper, ());
     solver.flow(lower, middle);
@@ -894,12 +943,12 @@ impl TypeModel for Last {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Lasts) -> u32
+    fn generalize<'g, I, R>(_: u32, _: I, read: &mut R, _: Stage, _: &mut Lasts) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Last as TypeModel>::Instance>,
         R: Read<'g, Last>,
     {
-        quotient_as_signature(read)
+        Generalized::Ready(quotient_as_signature(read))
     }
 }
 
@@ -911,6 +960,7 @@ fn what_is_not_ready_is_asked_once_in_each_stage_in_turn() {
     let (mut solver, mut lasts) = (Solver::<Last>::default(), Lasts::default());
     let lower = solver.value(1, Vec::new());
     let upper = solver.domain(());
+    solver.signature(lower, 0);
     solver.instance(upper, ());
     solver.flow(lower, upper);
 
@@ -934,6 +984,7 @@ fn the_last_fixpoint_is_after_everything_that_is_answered_at_a_fixpoint() {
     let (mut solver, mut lasts) = (Solver::<Last>::default(), Lasts::default());
     let lower = solver.value(1, Vec::new());
     let [first, second, x] = [(); 3].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
     solver.instance(first, ());
     solver.instance(second, ());
     solver.flow(lower, first);
@@ -1025,12 +1076,12 @@ impl TypeModel for Paired {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut Pairs) -> u32
+    fn generalize<'g, I, R>(_: u32, _: I, read: &mut R, _: Stage, _: &mut Pairs) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Paired as TypeModel>::Instance>,
         R: Read<'g, Paired>,
     {
-        quotient_as_signature(read)
+        Generalized::Ready(quotient_as_signature(read))
     }
 }
 
@@ -1115,14 +1166,20 @@ impl TypeModel for Given {
         }
     }
 
-    fn generalize<'g, I, R>(instances: I, read: &mut R, gave: &mut Gave) -> u32
+    fn generalize<'g, I, R>(
+        _: u32,
+        instances: I,
+        read: &mut R,
+        _: Stage,
+        gave: &mut Gave,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g u32>,
         R: Read<'g, Given>,
     {
         let given = (read.class(), instances.copied().collect());
         gave.generalized.push(given);
-        quotient_as_signature(read)
+        Generalized::Ready(quotient_as_signature(read))
     }
 }
 
@@ -1134,6 +1191,7 @@ fn an_instance_begins_as_it_was_given_and_is_asked_again_as_it_was_made() {
     let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
     let lower = solver.value(1, Vec::new());
     let upper = solver.domain(());
+    solver.signature(lower, 0);
     solver.instance(upper, 7);
     solver.flow(lower, upper);
 
@@ -1141,6 +1199,7 @@ fn an_instance_begins_as_it_was_given_and_is_asked_again_as_it_was_made() {
     assert_eq!(gave.asked, [(upper, 7, 1)]);
 
     let later = solver.value(2, Vec::new());
+    solver.signature(later, 0);
     solver.flow(later, upper);
     solver.solve(&mut gave);
 
@@ -1167,10 +1226,27 @@ fn a_class_that_was_given_no_instance_is_not_instantiated() {
     let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
     let lower = solver.value(1, Vec::new());
     let upper = solver.domain(());
+    solver.signature(lower, 0);
     solver.flow(lower, upper);
 
     solver.solve(&mut gave);
 
+    assert_eq!(gave.asked, []);
+}
+
+/// The solver makes no signature: a class that was given none is not
+/// generalized, whatever is above it.
+#[test]
+fn a_class_that_was_given_no_signature_is_not_generalized() {
+    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
+    let lower = solver.value(1, Vec::new());
+    let upper = solver.domain(());
+    solver.instance(upper, 0);
+    solver.flow(lower, upper);
+
+    solver.solve(&mut gave);
+
+    assert_eq!(gave.generalized, []);
     assert_eq!(gave.asked, []);
 }
 
@@ -1181,6 +1257,8 @@ fn generalize_is_given_the_instances_of_its_class_as_they_were_handed_back() {
     let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
     let lower = solver.value(1, Vec::new());
     let [middle, upper] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
+    solver.signature(middle, 0);
     solver.instance(middle, 7);
     solver.instance(upper, 0);
     solver.flow(lower, middle);
@@ -1191,94 +1269,253 @@ fn generalize_is_given_the_instances_of_its_class_as_they_were_handed_back() {
     assert_eq!(gave.generalized, [(lower, vec![]), (middle, vec![8])]);
 }
 
-/// Two classes that both await generalization and are merged before either
-/// generalizes are generalized once, not twice, and every upper class receives
-/// that single signature.
-#[test]
-fn two_classes_awaiting_generalization_merged_together_are_generalized_once() {
-    let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
-    let [a, b, u1, u2] = [(); 4].map(|()| solver.domain(()));
-    solver.instance(a, 1);
-    solver.instance(b, 2);
-    solver.instance(u1, 0);
-    solver.instance(u2, 0);
-    solver.flow(a, u1);
-    solver.flow(b, u2);
-    solver.same(a, b);
-
-    solver.solve(&mut gave);
-
-    let merged = solver.find(a);
-    assert_eq!(gave.generalized.len(), 1);
-    assert_eq!(gave.generalized[0].0, merged);
-    for upper in [u1, u2] {
-        let sig_counts: Vec<u32> = gave
-            .asked
-            .iter()
-            .filter(|(class, _, _)| *class == upper)
-            .map(|(_, _, count)| *count)
-            .collect();
-        assert_eq!(sig_counts, [1]);
-    }
-}
-
-/// A type system in which every valueless class defaults to `10` at
-/// `Stage::AtLastFixpoint`, while one instance emits a where clause `42` on a
-/// target class at `Stage::AtLastFixpoint`.
-struct LastConflict;
+/// A type system whose `generalize` advances a signature through `Pending`
+/// across stages or watched-class updates before returning `Ready`.
+struct StagedSig;
 
 #[derive(Default)]
-struct LastConflictState {
-    target: Option<ClassId>,
+struct StagedSigs {
+    /// Stage at which `generalize` returns `Ready` (None = never ready).
+    ready_at: Option<Stage>,
+    /// Optional class that `generalize` reads and waits to have a quotient.
+    wait_for_quotient: Option<ClassId>,
+    /// `(class, stage, so_far)` recorded on every `generalize` call.
+    generalized: Vec<(ClassId, Stage, u32)>,
+    /// Signatures received by `instantiate`.
+    received: Vec<(ClassId, Vec<u32>)>,
 }
 
-impl TypeModel for LastConflict {
+impl TypeModel for StagedSig {
     type Domain = ();
     type Quotient = u32;
     type Signature = u32;
     type Instance = ();
     type WhereClause = u32;
-    type Context = LastConflictState;
+    type Context = StagedSigs;
+
+    fn decide<'g, N>(
+        nodes: N,
+        said: Option<u32>,
+        _: Stage,
+        _: &mut StagedSigs,
+    ) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, StagedSig>>,
+    {
+        sum(nodes, said)
+    }
+
+    fn instantiate<'g, S, R>(
+        (): (),
+        signatures: S,
+        _: &[ClassId],
+        read: &mut R,
+        _: Stage,
+        ctx: &mut StagedSigs,
+    ) -> Instantiated<StagedSig>
+    where
+        S: Iterator<Item = (ClassId, &'g u32)>,
+        R: Read<'g, StagedSig>,
+    {
+        ctx.received
+            .push((read.class(), signatures.map(|(_, &sig)| sig).collect()));
+        Instantiated::Ready {
+            so_far: (),
+            where_clauses: Vec::new(),
+        }
+    }
+
+    fn generalize<'g, I, R>(
+        so_far: u32,
+        _: I,
+        read: &mut R,
+        stage: Stage,
+        ctx: &mut StagedSigs,
+    ) -> Generalized<u32>
+    where
+        I: Iterator<Item = &'g ()>,
+        R: Read<'g, StagedSig>,
+    {
+        ctx.generalized.push((read.class(), stage, so_far));
+        if let Some(target) = ctx.wait_for_quotient {
+            return match read.quotient(target) {
+                Some((&q, _)) => Generalized::Ready(so_far + q),
+                None => Generalized::Pending(so_far + 1),
+            };
+        }
+        if ctx.ready_at == Some(stage) {
+            Generalized::Ready(so_far + 10)
+        } else {
+            Generalized::Pending(so_far + 1)
+        }
+    }
+}
+
+/// A signature that returns `Pending(so_far)` advances through `Infer`,
+/// `Fixpoint`, and `AtLastFixpoint`, threading `so_far` across calls. Upper
+/// classes wait until `Ready`, receive the final signature, and `generalize`
+/// is not called again once `Ready`.
+#[test]
+fn a_signature_advances_through_pending_stages_and_becomes_permanent_when_ready() {
+    let (mut solver, mut ctx) = (Solver::<StagedSig>::default(), StagedSigs::default());
+    ctx.ready_at = Some(Stage::AtLastFixpoint);
+    let [lower, upper] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, 100);
+    solver.instance(upper, ());
+    solver.flow(lower, upper);
+
+    solver.solve(&mut ctx);
+    // Solving again (even after mutating `lower`) never re-asks a Ready signature.
+    let extra = solver.domain(());
+    solver.same(lower, extra);
+    solver.solve(&mut ctx);
+
+    assert_eq!(
+        ctx.generalized,
+        [
+            (lower, Stage::Infer, 100),
+            (lower, Stage::Fixpoint, 101),
+            (lower, Stage::AtLastFixpoint, 102),
+        ]
+    );
+    assert_eq!(ctx.received, [(upper, vec![112])]);
+}
+
+/// A pending signature wakes immediately in `Infer` when a class it read
+/// changes, receives its last `so_far`, and unlocks upper classes upon `Ready`.
+#[test]
+fn a_pending_signature_wakes_when_a_class_it_read_changes() {
+    let (mut solver, mut ctx) = (Solver::<StagedSig>::default(), StagedSigs::default());
+    let [lower, upper, watched] = [(); 3].map(|()| solver.domain(()));
+    ctx.wait_for_quotient = Some(watched);
+    solver.signature(lower, 10);
+    solver.instance(upper, ());
+    solver.flow(lower, upper);
+
+    solver.solve(&mut ctx);
+    // Never ready yet: asked once per stage, upper still blocked.
+    assert_eq!(
+        ctx.generalized,
+        [
+            (lower, Stage::Infer, 10),
+            (lower, Stage::Fixpoint, 11),
+            (lower, Stage::AtLastFixpoint, 12),
+        ]
+    );
+    assert!(ctx.received.is_empty());
+
+    // Giving `watched` a value wakes the stalled generalization in `Infer`.
+    let val = solver.value(50, Vec::new());
+    solver.same(watched, val);
+    solver.solve(&mut ctx);
+
+    assert_eq!(ctx.generalized.last(), Some(&(lower, Stage::Infer, 13)));
+    assert_eq!(ctx.received, [(upper, vec![63])]);
+}
+
+/// A type system that records `Stage::AtLastFixpoint` callbacks in order and
+/// verifies the `decide -> generalize -> instantiate` priority chain.
+struct LastPriority;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastEvent {
+    Decide(ClassId),
+    Generalize(ClassId, Stage, Option<u32>),
+    Instantiate(ClassId, Stage, Option<u32>, usize),
+}
+
+#[derive(Default)]
+struct LastPriorityState {
+    /// Class whose `decide` defaults to `10` at `Stage::AtLastFixpoint`.
+    default_hole: Option<ClassId>,
+    /// Class whose generalization watches `default_hole` and finishes once it
+    /// has a quotient.
+    watching_gen: Option<ClassId>,
+    /// Class whose generalization finishes only when forced at `AtLastFixpoint`.
+    forced_gen: Option<ClassId>,
+    /// Class whose instance finishes only when forced at `AtLastFixpoint`.
+    forced_inst: Option<ClassId>,
+    /// Class above `forced_gen` that finishes as soon as `forced_gen` signs.
+    above_forced: Option<ClassId>,
+    events: Vec<LastEvent>,
+}
+
+impl TypeModel for LastPriority {
+    /// Whether this valueless class defaults to `10` at `Stage::AtLastFixpoint`.
+    type Domain = bool;
+    type Quotient = u32;
+    type Signature = u32;
+    type Instance = ();
+    type WhereClause = u32;
+    type Context = LastPriorityState;
 
     fn decide<'g, N>(
         nodes: N,
         said: Option<u32>,
         stage: Stage,
-        _: &mut LastConflictState,
+        state: &mut LastPriorityState,
     ) -> Option<Decided<u32>>
     where
-        N: Iterator<Item = Held<'g, LastConflict>>,
+        N: Iterator<Item = Held<'g, LastPriority>>,
     {
-        if let Some(decided) = sum(nodes, said) {
-            return Some(decided);
+        let mut is_default = false;
+        let mut value_sum: Option<u32> = None;
+        for held in nodes {
+            match held.node {
+                Node::Value(v) => value_sum = Some(value_sum.unwrap_or(0) + v),
+                Node::Domain(flag) => is_default |= *flag,
+            }
         }
-        (stage == Stage::AtLastFixpoint).then_some(Decided {
-            quotient: 10,
-            parts: Vec::new(),
-        })
+        if let Some(v) = said {
+            value_sum = Some(value_sum.unwrap_or(0) + v);
+        }
+        if let Some(quotient) = value_sum {
+            return Some(Decided {
+                quotient,
+                parts: Vec::new(),
+            });
+        }
+        if stage == Stage::AtLastFixpoint && is_default {
+            let hole = state.default_hole.expect("default hole recorded");
+            state.events.push(LastEvent::Decide(hole));
+            return Some(Decided {
+                quotient: 10,
+                parts: Vec::new(),
+            });
+        }
+        None
     }
 
     fn instantiate<'g, S, R>(
         (): (),
-        _: S,
+        signatures: S,
         _: &[ClassId],
-        _: &mut R,
+        read: &mut R,
         stage: Stage,
-        state: &mut LastConflictState,
-    ) -> Instantiated<LastConflict>
+        state: &mut LastPriorityState,
+    ) -> Instantiated<LastPriority>
     where
         S: Iterator<Item = (ClassId, &'g u32)>,
-        R: Read<'g, LastConflict>,
+        R: Read<'g, LastPriority>,
     {
-        if stage == Stage::AtLastFixpoint {
-            let where_clauses = state
-                .target
-                .into_iter()
-                .map(|target| (target.into(), 42))
-                .collect();
+        let me = read.class();
+        let sig_count = signatures.count();
+        if state.above_forced == Some(me) {
+            state
+                .events
+                .push(LastEvent::Instantiate(me, stage, None, sig_count));
             return Instantiated::Ready {
                 so_far: (),
-                where_clauses,
+                where_clauses: Vec::new(),
+            };
+        }
+        if state.forced_inst == Some(me) && stage == Stage::AtLastFixpoint {
+            state
+                .events
+                .push(LastEvent::Instantiate(me, stage, None, sig_count));
+            return Instantiated::Ready {
+                so_far: (),
+                where_clauses: Vec::new(),
             };
         }
         Instantiated::Pending {
@@ -1288,30 +1525,76 @@ impl TypeModel for LastConflict {
         }
     }
 
-    fn generalize<'g, I, R>(_: I, read: &mut R, _: &mut LastConflictState) -> u32
+    fn generalize<'g, I, R>(
+        so_far: u32,
+        _: I,
+        read: &mut R,
+        stage: Stage,
+        state: &mut LastPriorityState,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g ()>,
-        R: Read<'g, LastConflict>,
+        R: Read<'g, LastPriority>,
     {
-        quotient_as_signature(read)
+        let me = read.class();
+        if state.watching_gen == Some(me) {
+            let hole = state.default_hole.expect("default hole recorded");
+            let seen = read.quotient(hole).map(|(&q, _)| q);
+            if let Some(q) = seen {
+                state.events.push(LastEvent::Generalize(me, stage, Some(q)));
+                return Generalized::Ready(so_far + q);
+            }
+            return Generalized::Pending(so_far);
+        }
+        if state.forced_gen == Some(me) && stage == Stage::AtLastFixpoint {
+            state.events.push(LastEvent::Generalize(me, stage, None));
+            return Generalized::Ready(so_far + 1);
+        }
+        Generalized::Pending(so_far)
     }
 }
 
-/// At `Stage::AtLastFixpoint`, if an instance's where clause decides a
-/// singleton valueless class before snapshot decisions are applied, the
-/// stale valueless default must not overwrite that quotient.
+/// At `Stage::AtLastFixpoint`, priority is strictly:
+/// `decide` -> `generalize` -> `instantiate`, re-entering `Infer` after each
+/// phase that makes progress.
 #[test]
-fn an_instance_where_clause_at_the_last_fixpoint_is_not_overwritten_by_a_valueless_default() {
+fn at_last_fixpoint_runs_decide_then_generalize_then_instantiate_with_re_solving() {
     let (mut solver, mut state) = (
-        Solver::<LastConflict>::default(),
-        LastConflictState::default(),
+        Solver::<LastPriority>::default(),
+        LastPriorityState::default(),
     );
-    let [driver, target, untouched] = [(); 3].map(|()| solver.domain(()));
-    solver.instance(driver, ());
-    state.target = Some(target);
+    let hole = solver.domain(true);
+    let [watching_gen, forced_gen, above_forced, forced_inst] =
+        [(); 4].map(|()| solver.domain(false));
+    state.default_hole = Some(hole);
+    state.watching_gen = Some(watching_gen);
+    state.forced_gen = Some(forced_gen);
+    state.above_forced = Some(above_forced);
+    state.forced_inst = Some(forced_inst);
+
+    solver.signature(watching_gen, 0);
+    solver.signature(forced_gen, 0);
+    solver.instance(above_forced, ());
+    solver.flow(forced_gen, above_forced);
+    solver.instance(forced_inst, ());
 
     solver.solve(&mut state);
 
-    assert_eq!(quotient_of(&mut solver, target), Some(42));
-    assert_eq!(quotient_of(&mut solver, untouched), Some(10));
+    assert_eq!(
+        state.events,
+        [
+            // 1. decide_at_last_fixpoint runs first and defaults `hole` to 10.
+            LastEvent::Decide(hole),
+            // 2. Re-solving wakes `watching_gen` in Stage::Infer with hole=10
+            //    before generalize_at_last_fixpoint runs.
+            LastEvent::Generalize(watching_gen, Stage::Infer, Some(10)),
+            // 3. Once decide has nothing left, generalize_at_last_fixpoint forces `forced_gen`.
+            LastEvent::Generalize(forced_gen, Stage::AtLastFixpoint, None),
+            // 4. Re-solving instantiates `above_forced` in Stage::Infer before
+            //    instantiate_at_last_fixpoint runs.
+            LastEvent::Instantiate(above_forced, Stage::Infer, None, 1),
+            // 5. Finally, instantiate_at_last_fixpoint forces `forced_inst`.
+            LastEvent::Instantiate(forced_inst, Stage::AtLastFixpoint, None, 0),
+        ]
+    );
 }

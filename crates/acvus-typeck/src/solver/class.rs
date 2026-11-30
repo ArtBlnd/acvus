@@ -2,16 +2,14 @@
 //!
 //! Every equivalence class has a single [`ClassState`] entry indexed by its
 //! canonical representative [`ClassId`] inside [`ClassTable`]. All fields of
-//! [`ClassState`] are private so that invariants coupling `unsigned_below`,
-//! `pending_instances`, `ready_instances`, `generalize_state`, and
-//! `decide_state` are enforced in this module alone.
+//! [`ClassState`] are private so coupled updates stay localized in this module.
 
 use std::collections::HashSet;
 use std::mem;
 
-use super::instance::{Fixpoint, InstanceId};
 use super::members::{ClassMembers, Ring, Rings};
 use super::per_class::PerClass;
+use super::task::{Fixpoint, GeneralizeId, InstanceId, TaskId};
 use crate::graph::{ClassId, Graph, Merged};
 
 /// Scheduling state of `TypeModel::decide` for one equivalence class.
@@ -45,36 +43,22 @@ pub(super) enum DecideSchedule {
     Fixpoint,
 }
 
-/// Scheduling state of `TypeModel::generalize` for one equivalence class.
-///
-/// Invariants (outside the brief window between `ask_instance` and `apply_instance`):
-/// - `Queued`  => `unsigned_below == 0 && pending_instances.is_empty()`
-/// - `Waiting` => `unsigned_below > 0 || !pending_instances.is_empty()`
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum GeneralizeState {
-    /// No signature is currently pending (none requested, or already produced).
-    Idle,
-    /// A signature is needed, waiting for `unsigned_below == 0 && pending_instances.is_empty()`.
-    Waiting,
-    /// Preconditions hold; queued on `to_ask` via `WorkItem::Generalize`.
-    Queued,
-}
-
 /// Complete solver state kept for one equivalence class representative.
 pub(super) struct ClassState<S> {
     members: ClassMembers,
     decide_state: DecideState,
-    generalize_state: GeneralizeState,
-    /// Number of classes strictly below this class that have no signature yet.
+    /// Derived count of classes strictly below this class with no ready signature.
     unsigned_below: usize,
-    /// Signatures already produced for this class (immutable once pushed).
+    /// Ready signatures committed for this class (permanent; merged classes keep both).
     signatures: Vec<S>,
-    /// Instances of this class that are not `Ready`.
+    /// Derived index: instances of this class whose phase is not `Ready`.
     pending_instances: HashSet<InstanceId>,
-    /// Instances of this class that are currently `Ready`.
+    /// Derived index: instances of this class whose phase is `Ready`.
     ready_instances: Vec<InstanceId>,
-    /// `Resting` or `Stalled` instances currently watching this class.
-    readers: HashSet<InstanceId>,
+    /// Derived index: generalizations of this class whose phase is not `Ready`.
+    pending_generalizations: HashSet<GeneralizeId>,
+    /// Derived index: `Resting` or `Stalled` tasks currently watching this class.
+    readers: HashSet<TaskId>,
     /// Whether this class is queued as a starting point for SCC cycle detection.
     dirty_for_cycles: bool,
 }
@@ -84,11 +68,11 @@ impl<S> ClassState<S> {
         Self {
             members: ClassMembers::singleton(id, is_value),
             decide_state: DecideState::Idle,
-            generalize_state: GeneralizeState::Idle,
             unsigned_below: 0,
             signatures: Vec::new(),
             pending_instances: HashSet::new(),
             ready_instances: Vec::new(),
+            pending_generalizations: HashSet::new(),
             readers: HashSet::new(),
             dirty_for_cycles: false,
         }
@@ -102,10 +86,6 @@ impl<S> ClassState<S> {
 
     pub(super) fn decide_state(&self) -> DecideState {
         self.decide_state
-    }
-
-    pub(super) fn generalize_state(&self) -> GeneralizeState {
-        self.generalize_state
     }
 
     pub(super) fn has_signature(&self) -> bool {
@@ -132,7 +112,11 @@ impl<S> ClassState<S> {
         &self.ready_instances
     }
 
-    pub(super) fn readers(&self) -> &HashSet<InstanceId> {
+    pub(super) fn pending_generalizations(&self) -> &HashSet<GeneralizeId> {
+        &self.pending_generalizations
+    }
+
+    pub(super) fn readers(&self) -> &HashSet<TaskId> {
         &self.readers
     }
 
@@ -197,106 +181,56 @@ impl<S> ClassState<S> {
         self.members.commit_singleton()
     }
 
-    // -- Lower-bound, instance, and generalization transitions ---------------
+    // -- Lower-bound, instance, and generalization indices -------------------
 
-    /// Records a newly added unsigned lower bound, demoting queued
-    /// generalization back to `Waiting`.
     pub(super) fn add_unsigned_below(&mut self) {
         self.unsigned_below += 1;
-        self.demote_generalize();
     }
 
-    /// Registers a new pending instance on this class, demoting queued
-    /// generalization back to `Waiting`.
     pub(super) fn add_pending_instance(&mut self, inst: InstanceId) {
         self.pending_instances.insert(inst);
-        self.demote_generalize();
     }
 
-    /// Moves `inst` from `pending_instances` to `ready_instances`.
     pub(super) fn finish_instance(&mut self, inst: InstanceId) {
         let was_pending = self.pending_instances.remove(&inst);
         debug_assert!(was_pending, "completed instance must have been pending");
         self.ready_instances.push(inst);
     }
 
-    /// Moves every `Ready` instance back to `pending_instances`, demoting
-    /// queued generalization back to `Waiting` if any were restarted.
     #[must_use]
     pub(super) fn restart_ready_instances(&mut self) -> Vec<InstanceId> {
         let ready = mem::take(&mut self.ready_instances);
         if !ready.is_empty() {
-            self.demote_generalize();
             self.pending_instances.extend(ready.iter().copied());
         }
         ready
     }
 
-    /// Requests generalization if currently `Idle`. Returns `true` iff this
-    /// class transitioned to `Queued` and should be pushed onto `to_ask`.
-    #[must_use]
-    pub(super) fn request_generalize(&mut self) -> bool {
-        if self.generalize_state != GeneralizeState::Idle {
-            return false;
-        }
-        if self.can_generalize() {
-            self.generalize_state = GeneralizeState::Queued;
-            true
-        } else {
-            self.generalize_state = GeneralizeState::Waiting;
-            false
-        }
+    pub(super) fn add_pending_generalization(&mut self, sig: GeneralizeId) {
+        self.pending_generalizations.insert(sig);
     }
 
-    /// Promotes `GeneralizeState::Waiting` to `Queued` if preconditions hold.
-    /// Returns `true` iff the caller should push `WorkItem::Generalize`.
-    #[must_use]
-    pub(super) fn promote_generalize(&mut self) -> bool {
-        if self.generalize_state == GeneralizeState::Waiting && self.can_generalize() {
-            self.generalize_state = GeneralizeState::Queued;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Single gate checked before calling `TypeModel::generalize`.
-    ///
-    /// Returns `true` (transitioning `Queued` -> `Idle`) only when this class
-    /// is both `Queued` and satisfies `can_generalize()`. If a precondition no
-    /// longer holds, demotes back to `Waiting` in O(1) and returns `false`.
-    #[must_use]
-    pub(super) fn take_generalize(&mut self) -> bool {
-        if self.generalize_state != GeneralizeState::Queued {
-            return false;
-        }
-        if !self.can_generalize() {
-            self.generalize_state = GeneralizeState::Waiting;
-            return false;
-        }
-        self.generalize_state = GeneralizeState::Idle;
-        true
-    }
-
-    fn demote_generalize(&mut self) {
-        if self.generalize_state == GeneralizeState::Queued {
-            self.generalize_state = GeneralizeState::Waiting;
-        }
+    pub(super) fn finish_generalization(&mut self, sig: GeneralizeId) {
+        let was_pending = self.pending_generalizations.remove(&sig);
+        debug_assert!(
+            was_pending,
+            "completed generalization must have been pending"
+        );
     }
 
     // -- Readers and cycle roots ---------------------------------------------
 
     #[must_use]
-    pub(super) fn add_reader(&mut self, inst: InstanceId) -> bool {
-        self.readers.insert(inst)
+    pub(super) fn add_reader(&mut self, task: TaskId) -> bool {
+        self.readers.insert(task)
     }
 
-    pub(super) fn remove_reader(&mut self, inst: InstanceId) {
-        self.readers.remove(&inst);
+    pub(super) fn remove_reader(&mut self, task: TaskId) {
+        self.readers.remove(&task);
     }
 
     #[must_use]
-    pub(super) fn take_readers(&mut self) -> HashSet<InstanceId> {
+    pub(super) fn take_readers(&mut self) -> HashSet<TaskId> {
         mem::take(&mut self.readers)
     }
 
@@ -317,17 +251,14 @@ impl<S> ClassState<S> {
 
 /// Information produced by merging two classes inside `Graph::union`'s pre-merge hook.
 pub(super) struct MergeOutcome {
-    /// Readers that were watching either of the two merged classes.
-    pub(super) readers_into: HashSet<InstanceId>,
-    pub(super) readers_from: HashSet<InstanceId>,
-    /// Upper classes that gained at least one signature below them due to this merge.
+    /// Tasks that were watching either of the two merged classes.
+    pub(super) readers_into: HashSet<TaskId>,
+    pub(super) readers_from: HashSet<TaskId>,
+    /// Upper classes that gained at least one ready signature below them due to this merge.
     pub(super) signed_for: Vec<ClassId>,
     /// Whether either side had `unsigned_below > 0` before the merge and the
     /// merged class now has `unsigned_below == 0`.
     pub(super) became_unblocked: bool,
-    /// Whether the merged class transitioned into `GeneralizeState::Queued`
-    /// and should be pushed onto `to_ask`.
-    pub(super) queue_generalize: bool,
 }
 
 /// Owns the per-class state table and the shared member [`Rings`].
@@ -377,6 +308,7 @@ impl<S> ClassTable<S> {
     ///
     /// Must be called from [`Graph::union`]'s `before` callback while `graph`'s
     /// bounds still reflect the pre-merge state.
+    #[must_use]
     pub(super) fn merge(&mut self, graph: &Graph, merged: Merged) -> MergeOutcome {
         let Merged { into, from } = merged;
         let into_signed = self.classes.of(into).has_signature();
@@ -393,24 +325,14 @@ impl<S> ClassTable<S> {
 
         merge_hash_set(&mut kept.pending_instances, moved.pending_instances);
         merge_vec(&mut kept.ready_instances, &mut moved.ready_instances);
+        merge_hash_set(
+            &mut kept.pending_generalizations,
+            moved.pending_generalizations,
+        );
         merge_vec(&mut kept.signatures, &mut moved.signatures);
 
         let readers_into = mem::take(&mut kept.readers);
         let readers_from = moved.readers;
-        let wants_generalize = kept.generalize_state != GeneralizeState::Idle
-            || moved.generalize_state != GeneralizeState::Idle;
-        let queue_generalize = if wants_generalize {
-            if kept.can_generalize() {
-                let was_queued = kept.generalize_state == GeneralizeState::Queued;
-                kept.generalize_state = GeneralizeState::Queued;
-                !was_queued
-            } else {
-                kept.generalize_state = GeneralizeState::Waiting;
-                false
-            }
-        } else {
-            false
-        };
         let became_unblocked = had_unsigned_below && kept.unsigned_below == 0;
 
         MergeOutcome {
@@ -418,7 +340,6 @@ impl<S> ClassTable<S> {
             readers_from,
             signed_for,
             became_unblocked,
-            queue_generalize,
         }
     }
 
@@ -436,8 +357,6 @@ impl<S> ClassTable<S> {
 
         let mut signed_for = Vec::new();
         if into_signed && from_signed {
-            // Both had signatures: no unsigned_below count changes, but classes
-            // above only one side now gain the other side's signatures.
             signed_for.extend(
                 above_into
                     .symmetric_difference(above_from)
@@ -445,16 +364,12 @@ impl<S> ClassTable<S> {
                     .copied(),
             );
         } else if into_signed != from_signed {
-            // Exactly one side was signed: every external class above the unsigned
-            // side loses one unsigned lower bound and gains the signed side's signatures.
             let above_unsigned = if into_signed { above_from } else { above_into };
             for upper in above_unsigned.iter().filter(is_external) {
                 self.classes.of_mut(*upper).unsigned_below -= 1;
                 signed_for.push(*upper);
             }
         } else {
-            // Neither was signed: a class above both counted two unsigned lower
-            // bounds and now counts one.
             for upper in above_from
                 .iter()
                 .filter(|upper| above_into.contains(*upper))
@@ -486,7 +401,7 @@ impl<S> ClassTable<S> {
         duplicate
     }
 
-    /// Records a newly committed signature for `class` and decrements
+    /// Records a newly committed ready signature for `class` and decrements
     /// `unsigned_below` for every class above `class` if this was its first.
     pub(super) fn record_signature(&mut self, graph: &Graph, class: ClassId, signature: S) {
         let is_first = !self.classes.of(class).has_signature();
@@ -673,18 +588,5 @@ mod tests {
         assert!(f.classes.of(class).all_below_signed());
         assert!(f.classes.of(upper).all_below_signed());
         assert!(f.is_coherent(&[class, upper]));
-    }
-
-    #[test]
-    fn take_generalize_demotes_to_waiting_if_precondition_does_not_hold() {
-        let (mut f, [a]) = setup(&[]);
-        let state = f.classes.of_mut(a);
-        assert!(state.request_generalize());
-        assert_eq!(state.generalize_state(), GeneralizeState::Queued);
-
-        // Simulate a stale Queued state where unsigned_below > 0.
-        state.unsigned_below = 1;
-        assert!(!state.take_generalize());
-        assert_eq!(state.generalize_state(), GeneralizeState::Waiting);
     }
 }

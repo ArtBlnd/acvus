@@ -227,7 +227,17 @@ fn a_literal_is_the_integer_type_it_meets_and_its_default_when_it_meets_none() {
     let mut solver = Solver::default();
     let (new, push) = (vec_new(&mut solver), vec_push(&mut solver));
     let [v, w] = [(); 2].map(|()| call(&mut solver, new, &[]));
-    let [one, other] = [(); 2].map(|()| solver.domain(Domain::Integer));
+    let [one, other] = [(); 2].map(|()| {
+        let id = solver.domain(Domain::Integer);
+        solver.signature(
+            id,
+            toy::Signature {
+                class: id,
+                bounds: Vec::new(),
+            },
+        );
+        id
+    });
     let zero = ty(&mut solver, Ty::U8, &[]);
     call(&mut solver, push, &[v, one]);
     call(&mut solver, push, &[v, zero]);

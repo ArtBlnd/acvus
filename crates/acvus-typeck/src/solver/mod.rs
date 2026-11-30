@@ -5,71 +5,70 @@
 //! | Owner | Primary state | Derived indices (avoid scanning) |
 //! |---|---|---|
 //! | [`Graph`] | equivalence classes, lower/upper bounds, node parts | — |
-//! | [`ClassTable`] / [`ClassState`](class::ClassState) | member ring & current quotient, `DecideState`, `GeneralizeState`, `signatures`, `dirty_for_cycles` | `unsigned_below` (count of unsigned lower bounds), `pending_instances`, `ready_instances`, `readers` |
-//! | [`Instances`] / [`Instance`](instance::Instance) | permanent [`InstanceId`], [`InstancePhase`], payload (`so_far`, `holes`), watched `reads` | — |
-//! | [`Worklist`] | FIFO queues (`to_decide`, `to_ask`) and fixpoint/cycle buffers | lazily deduplicated against `ClassState` and `Instance` on pop |
+//! | [`ClassTable`] / [`ClassState`](class::ClassState) | member ring & current quotient, `DecideState`, `signatures`, `dirty_for_cycles` | `unsigned_below` (count of unsigned lower bounds), `pending_instances`, `ready_instances`, `pending_generalizations`, `readers` |
+//! | [`Instances`] & [`Generalizations`] ([`Task`](task::Task)) | permanent [`InstanceId`](task::InstanceId) / [`GeneralizeId`](task::GeneralizeId), [`Phase`], payload, watched `reads` | — |
+//! | [`Worklist`] | FIFO queues (`to_decide`, `to_ask`) and fixpoint/cycle buffers | lazily deduplicated against `ClassState` and `Task` on pop |
 //!
-//! All fields of [`ClassState`](class::ClassState) and
-//! [`Instance`](instance::Instance) are private to their modules so coupled
-//! transitions stay localized. Both asking paths funnel through a single O(1)
-//! gate that re-verifies ordering preconditions before calling [`TypeModel`]:
+//! All fields of [`ClassState`](class::ClassState) and [`Task`](task::Task)
+//! are private to their modules so coupled updates stay localized. Both asking
+//! paths funnel through single O(1) gates that re-verify ordering preconditions
+//! before calling [`TypeModel`]:
 //! - [`Solver::try_ask_instance`] checks `all_below_signed()`.
-//! - [`ClassState::take_generalize`](class::ClassState::take_generalize)
-//!   checks `can_generalize()`.
+//! - [`Solver::try_ask_generalize`] checks `can_generalize()`.
 //!
-//! # Generalization rule
+//! # Signatures and merging
 //!
-//! Each class has at most one pending generalization (`GeneralizeState`).
-//! Merging two classes that both await generalization collapses them into a
-//! single pending generalization (so `generalize` runs once on the merged
-//! class). Merging an already-signed class with an unsigned class awaiting
-//! generalization retains the pending generalization until the merged class
-//! satisfies `can_generalize()`.
+//! Signatures are attached explicitly via [`Solver::signature`] (symmetric to
+//! [`Solver::instance`]). Each pending generalization advances through
+//! `Stage::Infer` / `Fixpoint` / `AtLastFixpoint` via [`crate::Generalized`]
+//! until it returns [`crate::Generalized::Ready`], at which point the signature
+//! is permanent and never re-asked. Merging two classes preserves both their
+//! ready signatures and their pending generalizations.
 //!
 //! # Complexity
 //!
 //! - Merging two classes moves the bounds of the lower-degree class (in
 //!   [`Graph::union`]), joins member rings in O(1), small-to-large merges
-//!   `pending_instances`, `ready_instances`, and `signatures`, updates
-//!   `unsigned_below` on affected upper classes, and wakes readers of both
-//!   classes.
+//!   `pending_instances`, `ready_instances`, `pending_generalizations`, and
+//!   `signatures`, updates `unsigned_below` on affected upper classes, and
+//!   wakes readers of both classes.
 //! - Each `ClassId` is passed to [`TypeModel::decide`] at most once; committing
 //!   a quotient collapses its member ring to that single id.
-//! - Whether every lower bound of a class has a signature is an O(1) counter
-//!   (`unsigned_below == 0`).
+//! - Whether every lower bound of a class has a ready signature is an O(1)
+//!   counter (`unsigned_below == 0`).
 //! - Restarting or waking instances on lower-bound changes visits only
-//!   `ready_instances` (and `pending_instances` when `unsigned_below == 0`),
-//!   reusing existing `InstanceId`s with no tombstone buildup.
-//! - Forgetting an instance's reads touches only the classes it read during its
-//!   previous `instantiate` call.
+//!   `ready_instances` (and `pending_instances` / `pending_generalizations`
+//!   when preconditions hold), reusing existing ids with no tombstone buildup.
+//! - Forgetting a task's reads touches only the classes it read during its
+//!   previous callback.
 //! - Cycle merging searches downward only through unsigned classes reachable
 //!   from `cycle_roots` (classes whose lower bounds changed since the last
 //!   check).
 //!
 //! # Termination
 //!
-//! An instance is re-asked only after a monotonic change (two classes merged,
-//! a quotient committed, a signature committed, or holes added for it), or
-//! once per fixpoint stage (`Fixpoint`, then `AtLastFixpoint`). Two classes
-//! merge fewer times than there are ids; a class is decided at most once per
-//! added id, merge, or where clause; and a class generalizes at most once per
-//! `flow` on an unsigned class. Solving therefore terminates whenever every
-//! instance requests finitely many holes and emits finitely many where clauses
-//! across all calls (see [`TypeModel`]).
+//! A task is re-asked only after a monotonic change (two classes merged, a
+//! quotient committed, a signature committed, an instance completed, or holes
+//! added for an instance), or once per fixpoint stage (`Fixpoint`, then
+//! `AtLastFixpoint`). Two classes merge fewer times than there are ids; a class
+//! is decided at most once per added id, merge, or where clause; and each
+//! `Solver::signature` commits at most once. Solving therefore terminates
+//! whenever every instance requests finitely many holes and emits finitely
+//! many where clauses across all calls (see [`TypeModel`]).
 
 mod ask;
 mod class;
 mod fixpoint;
-mod instance;
 mod members;
 mod per_class;
+mod task;
 mod worklist;
 
 use std::collections::HashSet;
 
-use class::{ClassTable, DecideSchedule, DecideState, GeneralizeState, MergeOutcome};
-use instance::{Fixpoint, InstanceId, InstancePhase, Instances};
-use worklist::{WorkItem, Worklist};
+use class::{ClassTable, DecideSchedule, DecideState, MergeOutcome};
+use task::{Fixpoint, Generalizations, GeneralizeId, InstanceId, Instances, Phase, Task, TaskId};
+use worklist::Worklist;
 
 use crate::graph::{ClassId, Graph, Merged};
 use crate::model::{Decided, Node, Stage, TypeModel};
@@ -77,8 +76,8 @@ use crate::model::{Decided, Node, Stage, TypeModel};
 /// A constraint graph over [`ClassId`]s and the solver state for a [`TypeModel`].
 ///
 /// Build a graph with [`Solver::domain`], [`Solver::value`], [`Solver::same`],
-/// [`Solver::flow`], and [`Solver::instance`], then run [`Solver::solve`].
-/// A solved graph can be extended and solved again.
+/// [`Solver::flow`], [`Solver::instance`], and [`Solver::signature`], then run
+/// [`Solver::solve`]. A solved graph can be extended and solved again.
 pub struct Solver<M>
 where
     M: TypeModel,
@@ -88,6 +87,7 @@ where
     nodes: Vec<Node<M>>,
     classes: ClassTable<M::Signature>,
     instances: Instances<M::Instance>,
+    generalizations: Generalizations<M::Signature>,
     worklist: Worklist,
 }
 
@@ -101,6 +101,7 @@ where
             nodes: Vec::new(),
             classes: ClassTable::default(),
             instances: Instances::default(),
+            generalizations: Generalizations::default(),
             worklist: Worklist::default(),
         }
     }
@@ -132,17 +133,36 @@ where
     /// Attaches `instance` to the class of `id`.
     ///
     /// [`TypeModel::instantiate`] is invoked once every class below this class
-    /// has a signature, and re-invoked with its returned state whenever its
-    /// lower bounds or watched classes change.
+    /// has a ready signature, and re-invoked with its returned state whenever
+    /// its lower bounds or watched classes change.
     pub fn instance(&mut self, id: ClassId, instance: M::Instance) {
         let class = self.graph.find(id);
         let inst = self.instances.add(class, instance);
         let state = self.classes.of_mut(class);
         state.add_pending_instance(inst);
         if state.all_below_signed() {
-            self.worklist.push_ask(WorkItem::Instance(inst));
+            self.worklist.push_ask(TaskId::Instance(inst));
         } else {
             self.instances.get_mut(inst).set_blocked();
+        }
+    }
+
+    /// Attaches an initial `signature` to the class of `id`.
+    ///
+    /// [`TypeModel::generalize`] is invoked once every class below this class
+    /// has a ready signature and every instance of this class is ready, and
+    /// re-invoked with its returned [`Generalized::Pending`](crate::Generalized::Pending)
+    /// state whenever a watched class changes or at fixpoint stages until it
+    /// returns [`Generalized::Ready`](crate::Generalized::Ready).
+    pub fn signature(&mut self, id: ClassId, signature: M::Signature) {
+        let class = self.graph.find(id);
+        let sig = self.generalizations.add(class, signature);
+        let state = self.classes.of_mut(class);
+        state.add_pending_generalization(sig);
+        if state.can_generalize() {
+            self.worklist.push_ask(TaskId::Generalize(sig));
+        } else {
+            self.generalizations.get_mut(sig).set_blocked();
         }
     }
 
@@ -153,15 +173,11 @@ where
             return;
         }
 
-        let lower_signed = self.classes.of(lower).has_signature();
-        if !lower_signed {
+        if !self.classes.of(lower).has_signature() {
             self.classes.of_mut(upper).add_unsigned_below();
         }
 
         self.mark_cycle_root(upper);
-        if !lower_signed {
-            self.request_generalize(lower);
-        }
         self.notify_lower_changed(upper);
     }
 
@@ -191,9 +207,11 @@ where
         loop {
             self.infer(context);
             let changed = self.merge_cycles()
-                || self.ask_instances_at_fixpoint(context)
+                || self.ask_tasks_at_fixpoint(context)
                 || self.decide_at_fixpoint(context)
-                || self.ask_at_last_fixpoint(context);
+                || self.decide_at_last_fixpoint(context)
+                || self.generalize_at_last_fixpoint(context)
+                || self.instantiate_at_last_fixpoint(context);
             if !changed {
                 break;
             }
@@ -206,10 +224,10 @@ where
         loop {
             if let Some(class) = self.next_class_to_decide() {
                 self.decide(class, None, context);
-            } else if let Some(item) = self.worklist.pop_ask() {
-                match item {
-                    WorkItem::Instance(inst) => self.run_queued_instance(inst, context),
-                    WorkItem::Generalize(id) => self.run_queued_generalize(id, context),
+            } else if let Some(task) = self.worklist.pop_ask() {
+                match task {
+                    TaskId::Instance(inst) => self.run_queued_instance(inst, context),
+                    TaskId::Generalize(sig) => self.run_queued_generalize(sig, context),
                 }
             } else {
                 break;
@@ -228,7 +246,7 @@ where
     }
 
     fn run_queued_instance(&mut self, inst: InstanceId, context: &mut M::Context) {
-        if self.instances.get(inst).phase() != InstancePhase::Queued {
+        if self.instances.get(inst).phase() != Phase::Queued {
             return;
         }
         if let Some(answer) = self.try_ask_instance(inst, Stage::Infer, context) {
@@ -236,13 +254,14 @@ where
         }
     }
 
-    fn run_queued_generalize(&mut self, id: ClassId, context: &mut M::Context) {
-        let class = self.graph.find(id);
-        if !self.classes.of_mut(class).take_generalize() {
+    fn run_queued_generalize(&mut self, sig: GeneralizeId, context: &mut M::Context) {
+        if self.generalizations.get(sig).phase() != Phase::Queued {
             return;
         }
-        let signature = self.ask_signature(class, context);
-        self.commit_signature(class, signature);
+        if let Some(signature) = self.try_ask_generalize(sig, Stage::Infer, context) {
+            let class = self.graph.find(self.generalizations.get(sig).class());
+            self.commit_signature(class, signature);
+        }
     }
 
     // -- Core graph mutations ------------------------------------------------
@@ -270,34 +289,44 @@ where
             readers_from,
             signed_for,
             became_unblocked,
-            queue_generalize,
         } = outcome;
 
         self.schedule_decide(into);
         if !self.graph.below(into).is_empty() {
             self.mark_cycle_root(into);
         }
-        if queue_generalize {
-            self.worklist.push_ask(WorkItem::Generalize(into));
-        }
 
-        for inst in readers_into {
-            self.wake_instance(inst);
+        for task in readers_into {
+            self.wake_task(task);
         }
-        for inst in readers_from {
-            self.wake_instance(inst);
+        for task in readers_from {
+            self.wake_task(task);
         }
         if became_unblocked {
-            let pending: Vec<InstanceId> = self
+            let pending_instances: Vec<InstanceId> = self
                 .classes
                 .of(into)
                 .pending_instances()
                 .iter()
                 .copied()
                 .collect();
-            for inst in pending {
-                if self.instances.get(inst).phase() == InstancePhase::Blocked {
-                    self.wake_instance(inst);
+            for inst in pending_instances {
+                if self.instances.get(inst).phase() == Phase::Blocked {
+                    self.wake_task(TaskId::Instance(inst));
+                }
+            }
+            if self.classes.of(into).can_generalize() {
+                let pending_gens: Vec<GeneralizeId> = self
+                    .classes
+                    .of(into)
+                    .pending_generalizations()
+                    .iter()
+                    .copied()
+                    .collect();
+                for sig in pending_gens {
+                    if self.generalizations.get(sig).phase() == Phase::Blocked {
+                        self.wake_task(TaskId::Generalize(sig));
+                    }
                 }
             }
         }
@@ -339,7 +368,7 @@ where
         true
     }
 
-    /// Installs `signature` on `class` and notifies every class above `class`.
+    /// Installs a ready `signature` on `class` and notifies every class above `class`.
     fn commit_signature(&mut self, class: ClassId, signature: M::Signature) {
         self.classes.record_signature(&self.graph, class, signature);
         let above: Vec<ClassId> = self.graph.above(class).iter().copied().collect();
@@ -372,52 +401,78 @@ where
         }
     }
 
-    /// Requests generalization for `class` if none is currently pending.
-    fn request_generalize(&mut self, class: ClassId) {
-        if self.classes.of_mut(class).request_generalize() {
-            self.worklist.push_ask(WorkItem::Generalize(class));
+    fn task_phase(&self, task: TaskId) -> Phase {
+        match task {
+            TaskId::Instance(inst) => self.instances.get(inst).phase(),
+            TaskId::Generalize(sig) => self.generalizations.get(sig).phase(),
         }
     }
 
-    /// Promotes `GeneralizeState::Waiting` to `Queued` if preconditions now hold.
-    fn sync_generalize(&mut self, class: ClassId) {
-        if self.classes.of_mut(class).promote_generalize() {
-            self.worklist.push_ask(WorkItem::Generalize(class));
-        }
-    }
-
-    /// Wakes every instance currently watching `class`.
+    /// Wakes every task currently watching `class`.
     fn wake_readers(&mut self, class: ClassId) {
         let readers = self.classes.of_mut(class).take_readers();
-        for inst in readers {
-            self.wake_instance(inst);
+        for task in readers {
+            self.wake_task(task);
         }
     }
 
-    /// Removes `inst` from every class's `readers` set and clears `inst.reads`.
-    fn forget_reads(&mut self, inst: InstanceId) {
-        let reads = self.instances.get_mut(inst).take_reads();
+    /// Removes `task` from every class's `readers` set and clears `task.reads`.
+    fn forget_reads(&mut self, task: TaskId) {
+        let reads = match task {
+            TaskId::Instance(inst) => self.instances.get_mut(inst).take_reads(),
+            TaskId::Generalize(sig) => self.generalizations.get_mut(sig).take_reads(),
+        };
         for id in reads {
             let class = self.graph.find(id);
-            self.classes.of_mut(class).remove_reader(inst);
+            self.classes.of_mut(class).remove_reader(task);
         }
     }
 
-    /// Moves a `Blocked`, `Resting`, or `Stalled` instance to `Queued` (if its
-    /// class's lower bounds are all signed) or `Blocked` (otherwise).
-    /// Idempotent if already `Queued`.
-    fn wake_instance(&mut self, inst: InstanceId) {
-        if self.instances.get(inst).phase() == InstancePhase::Queued {
+    /// Moves a `Blocked`, `Resting`, or `Stalled` task to `Queued` (if its
+    /// precondition holds) or `Blocked` (otherwise). Idempotent if `Queued`.
+    fn wake_task(&mut self, task: TaskId) {
+        if self.task_phase(task) == Phase::Queued {
             return;
         }
-        self.forget_reads(inst);
-        let class = self.graph.find(self.instances.get(inst).class());
-        if self.classes.of(class).all_below_signed() {
-            if self.instances.get_mut(inst).set_queued() {
-                self.worklist.push_ask(WorkItem::Instance(inst));
+        self.forget_reads(task);
+        match task {
+            TaskId::Instance(inst) => {
+                let class = self.graph.find(self.instances.get(inst).class());
+                if self.classes.of(class).all_below_signed() {
+                    if self.instances.get_mut(inst).set_queued() {
+                        self.worklist.push_ask(task);
+                    }
+                } else {
+                    self.instances.get_mut(inst).set_blocked();
+                }
             }
-        } else {
-            self.instances.get_mut(inst).set_blocked();
+            TaskId::Generalize(sig) => {
+                let class = self.graph.find(self.generalizations.get(sig).class());
+                if self.classes.of(class).can_generalize() {
+                    if self.generalizations.get_mut(sig).set_queued() {
+                        self.worklist.push_ask(task);
+                    }
+                } else {
+                    self.generalizations.get_mut(sig).set_blocked();
+                }
+            }
+        }
+    }
+
+    /// Wakes every pending generalization of `class` when `can_generalize()` holds.
+    fn wake_generalizations_if_ready(&mut self, class: ClassId) {
+        if !self.classes.of(class).can_generalize() {
+            return;
+        }
+        let pending: Vec<GeneralizeId> = self
+            .classes
+            .of(class)
+            .pending_generalizations()
+            .iter()
+            .copied()
+            .collect();
+        for sig in pending {
+            self.wake_task(TaskId::Generalize(sig));
         }
     }
 
@@ -426,7 +481,7 @@ where
     ///
     /// - Restarts every `Ready` instance of `class` (reusing its `InstanceId`).
     /// - If every class below `class` now has a signature, wakes all pending
-    ///   instances of `class` and promotes waiting generalization if ready.
+    ///   instances of `class` and any pending generalizations if `can_generalize()`.
     fn notify_lower_changed(&mut self, class: ClassId) {
         let ready = self.classes.of_mut(class).restart_ready_instances();
         let unblocked = self.classes.of(class).all_below_signed();
@@ -434,7 +489,7 @@ where
         for inst in ready {
             if unblocked {
                 if self.instances.get_mut(inst).set_queued() {
-                    self.worklist.push_ask(WorkItem::Instance(inst));
+                    self.worklist.push_ask(TaskId::Instance(inst));
                 }
             } else {
                 self.instances.get_mut(inst).set_blocked();
@@ -450,9 +505,9 @@ where
                 .copied()
                 .collect();
             for inst in pending {
-                self.wake_instance(inst);
+                self.wake_task(TaskId::Instance(inst));
             }
-            self.sync_generalize(class);
+            self.wake_generalizations_if_ready(class);
         }
     }
 
@@ -479,7 +534,6 @@ where
             return false;
         }
 
-        // Collect canonicalized worklist reachability sets.
         let queued_decide: HashSet<ClassId> = self
             .worklist
             .decide_entries()
@@ -495,22 +549,9 @@ where
             .valueless_entries(Fixpoint::Last)
             .map(|id| self.graph.find(id))
             .collect();
-        let mut queued_instances = HashSet::new();
-        let mut queued_generalize = HashSet::new();
-        for item in self.worklist.ask_entries() {
-            match item {
-                WorkItem::Instance(inst) => {
-                    queued_instances.insert(inst);
-                }
-                WorkItem::Generalize(id) => {
-                    queued_generalize.insert(self.graph.find(id));
-                }
-            }
-        }
-        let resting_next: HashSet<InstanceId> =
-            self.worklist.resting_entries(Fixpoint::Next).collect();
-        let resting_last: HashSet<InstanceId> =
-            self.worklist.resting_entries(Fixpoint::Last).collect();
+        let queued_tasks: HashSet<TaskId> = self.worklist.ask_entries().collect();
+        let resting_next: HashSet<TaskId> = self.worklist.resting_entries(Fixpoint::Next).collect();
+        let resting_last: HashSet<TaskId> = self.worklist.resting_entries(Fixpoint::Last).collect();
         let cycle_roots: HashSet<ClassId> = self
             .worklist
             .cycle_root_entries()
@@ -518,18 +559,21 @@ where
             .collect();
 
         // Check per-class invariants.
-        let mut total_pending_on_classes = 0usize;
-        let mut total_ready_on_classes = 0usize;
+        let mut total_pending_instances = 0usize;
+        let mut total_ready_instances = 0usize;
+        let mut total_pending_gens = 0usize;
+        let mut total_signatures = 0usize;
         for &class in &names {
             let state = self.classes.of(class);
-            total_pending_on_classes += state.pending_instances().len();
-            total_ready_on_classes += state.ready_instances().len();
+            total_pending_instances += state.pending_instances().len();
+            total_ready_instances += state.ready_instances().len();
+            total_pending_gens += state.pending_generalizations().len();
+            total_signatures += state.signatures().len();
 
             if state.is_dirty_for_cycles() && !cycle_roots.contains(&class) {
                 return false;
             }
 
-            // DecideState matches worklists.
             let decide_ok = match state.decide_state() {
                 DecideState::Idle => true,
                 DecideState::Queued => queued_decide.contains(&class),
@@ -540,88 +584,149 @@ where
                 return false;
             }
 
-            // GeneralizeState matches preconditions and worklist.
-            let gen_ok = match state.generalize_state() {
-                GeneralizeState::Idle => true,
-                GeneralizeState::Waiting => !state.can_generalize(),
-                GeneralizeState::Queued => {
-                    state.can_generalize() && queued_generalize.contains(&class)
-                }
-            };
-            if !gen_ok {
-                return false;
-            }
-
-            // Every reader of `class` must be watching reads and list `class`.
             for &reader in state.readers() {
-                let inst = self.instances.get(reader);
-                if !inst.is_watching_reads()
-                    || !inst.reads().iter().any(|&id| self.graph.find(id) == class)
-                {
+                let (watching, reads) = match reader {
+                    TaskId::Instance(id) => {
+                        let task = self.instances.get(id);
+                        (task.is_watching_reads(), task.reads())
+                    }
+                    TaskId::Generalize(id) => {
+                        let task = self.generalizations.get(id);
+                        (task.is_watching_reads(), task.reads())
+                    }
+                };
+                if !watching || !reads.iter().any(|&id| self.graph.find(id) == class) {
                     return false;
                 }
             }
         }
 
         // Check per-instance invariants.
-        let mut actual_pending = 0usize;
-        let mut actual_ready = 0usize;
+        let mut actual_pending_instances = 0usize;
+        let mut actual_ready_instances = 0usize;
         for (id, inst) in self.instances.iter() {
             let class = self.graph.find(inst.class());
             let state = self.classes.of(class);
             match inst.phase() {
-                InstancePhase::Ready => {
-                    actual_ready += 1;
+                Phase::Ready => {
+                    actual_ready_instances += 1;
                     if !inst.reads().is_empty() || !state.ready_instances().contains(&id) {
                         return false;
                     }
                 }
-                InstancePhase::InFlight => return false,
-                phase => {
-                    actual_pending += 1;
+                Phase::InFlight => return false,
+                _ => {
+                    actual_pending_instances += 1;
                     if !state.pending_instances().contains(&id) {
                         return false;
                     }
-                    let phase_ok = match phase {
-                        InstancePhase::Queued => {
-                            inst.reads().is_empty() && queued_instances.contains(&id)
-                        }
-                        InstancePhase::Blocked => {
-                            inst.reads().is_empty() && !state.all_below_signed()
-                        }
-                        InstancePhase::Resting(Fixpoint::Next) => {
-                            resting_next.contains(&id) && state.readers().contains(&id)
-                        }
-                        InstancePhase::Resting(Fixpoint::Last) => {
-                            resting_last.contains(&id) && state.readers().contains(&id)
-                        }
-                        InstancePhase::Stalled => state.readers().contains(&id),
-                        InstancePhase::InFlight | InstancePhase::Ready => unreachable!(),
-                    };
-                    if !phase_ok {
+                    let gate_holds = state.all_below_signed();
+                    if !is_pending_task_coherent(
+                        &mut self.graph,
+                        &self.classes,
+                        TaskId::Instance(id),
+                        inst,
+                        class,
+                        gate_holds,
+                        &queued_tasks,
+                        &resting_next,
+                        &resting_last,
+                    ) {
                         return false;
-                    }
-                    if inst.is_watching_reads() {
-                        let watches_own_class = inst
-                            .reads()
-                            .iter()
-                            .any(|&read_id| self.graph.find(read_id) == class);
-                        if !watches_own_class {
-                            return false;
-                        }
-                        for &read_id in inst.reads() {
-                            let target = self.graph.find(read_id);
-                            if !self.classes.of(target).readers().contains(&id) {
-                                return false;
-                            }
-                        }
                     }
                 }
             }
         }
 
-        actual_pending == total_pending_on_classes && actual_ready == total_ready_on_classes
+        // Check per-generalization invariants.
+        let mut actual_pending_gens = 0usize;
+        let mut actual_ready_gens = 0usize;
+        for (id, sig) in self.generalizations.iter() {
+            let class = self.graph.find(sig.class());
+            let state = self.classes.of(class);
+            match sig.phase() {
+                Phase::Ready => {
+                    actual_ready_gens += 1;
+                    if !sig.reads().is_empty() || state.pending_generalizations().contains(&id) {
+                        return false;
+                    }
+                }
+                Phase::InFlight => return false,
+                _ => {
+                    actual_pending_gens += 1;
+                    if !state.pending_generalizations().contains(&id) {
+                        return false;
+                    }
+                    let gate_holds = state.can_generalize();
+                    if !is_pending_task_coherent(
+                        &mut self.graph,
+                        &self.classes,
+                        TaskId::Generalize(id),
+                        sig,
+                        class,
+                        gate_holds,
+                        &queued_tasks,
+                        &resting_next,
+                        &resting_last,
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        actual_pending_instances == total_pending_instances
+            && actual_ready_instances == total_ready_instances
+            && actual_pending_gens == total_pending_gens
+            && actual_ready_gens == total_signatures
     }
+}
+
+/// Shared coherence check for any non-`Ready`, non-`InFlight` task.
+#[allow(clippy::too_many_arguments)]
+fn is_pending_task_coherent<P, S>(
+    graph: &mut Graph,
+    classes: &ClassTable<S>,
+    task_id: TaskId,
+    task: &Task<P>,
+    class: ClassId,
+    gate_holds: bool,
+    queued_tasks: &HashSet<TaskId>,
+    resting_next: &HashSet<TaskId>,
+    resting_last: &HashSet<TaskId>,
+) -> bool {
+    let state = classes.of(class);
+    let phase_ok = match task.phase() {
+        Phase::Queued => task.reads().is_empty() && queued_tasks.contains(&task_id),
+        Phase::Blocked => task.reads().is_empty() && !gate_holds,
+        Phase::Resting(Fixpoint::Next) => {
+            resting_next.contains(&task_id) && state.readers().contains(&task_id)
+        }
+        Phase::Resting(Fixpoint::Last) => {
+            resting_last.contains(&task_id) && state.readers().contains(&task_id)
+        }
+        Phase::Stalled => state.readers().contains(&task_id),
+        Phase::InFlight | Phase::Ready => unreachable!(),
+    };
+    if !phase_ok {
+        return false;
+    }
+    if task.is_watching_reads() {
+        let watches_own_class = task
+            .reads()
+            .iter()
+            .any(|&read_id| graph.find(read_id) == class);
+        if !watches_own_class {
+            return false;
+        }
+        for &read_id in task.reads() {
+            let target = graph.find(read_id);
+            if !classes.of(target).readers().contains(&task_id) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Extracts the [`TypeModel::Quotient`] stored in a `Node::Value`.
@@ -638,19 +743,23 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Held, Instantiated, Read, Stage};
+    use crate::model::{Generalized, Held, Instantiated, Read, Stage};
 
-    /// Minimal model tracking generalization and instantiation counts.
+    /// Minimal model tracking generalization and instantiation calls.
     struct Counter;
 
     #[derive(Default)]
     struct Counts {
-        generalized: Vec<ClassId>,
+        generalized: Vec<(ClassId, Stage, u32)>,
         instantiated: Vec<(ClassId, Stage, usize)>,
         /// Classes whose instance stays pending until `Stage::Fixpoint`.
-        late: HashSet<ClassId>,
+        late_instance: HashSet<ClassId>,
+        /// Classes whose generalization stays pending until `Stage::Fixpoint`.
+        late_generalize: HashSet<ClassId>,
         /// Classes whose instance never completes (reaches `Stalled`).
-        never: HashSet<ClassId>,
+        never_instance: HashSet<ClassId>,
+        /// Classes whose generalization never completes (reaches `Stalled`).
+        never_generalize: HashSet<ClassId>,
     }
 
     impl TypeModel for Counter {
@@ -692,8 +801,8 @@ mod tests {
             let me = read.class();
             let sig_count = signatures.count();
             counts.instantiated.push((me, stage, sig_count));
-            let is_never = counts.never.iter().any(|&id| read.find(id) == me);
-            let is_late = counts.late.iter().any(|&id| read.find(id) == me);
+            let is_never = counts.never_instance.iter().any(|&id| read.find(id) == me);
+            let is_late = counts.late_instance.iter().any(|&id| read.find(id) == me);
             if is_never || (is_late && stage == Stage::Infer) {
                 return Instantiated::Pending {
                     so_far,
@@ -707,70 +816,40 @@ mod tests {
             }
         }
 
-        fn generalize<'g, I, R>(instances: I, read: &mut R, counts: &mut Counts) -> u32
+        fn generalize<'g, I, R>(
+            so_far: u32,
+            instances: I,
+            read: &mut R,
+            stage: Stage,
+            counts: &mut Counts,
+        ) -> Generalized<u32>
         where
             I: Iterator<Item = &'g u32>,
             R: Read<'g, Counter>,
         {
             let me = read.class();
-            counts.generalized.push(me);
-            instances.sum()
+            counts.generalized.push((me, stage, so_far));
+            let is_never = counts
+                .never_generalize
+                .iter()
+                .any(|&id| read.find(id) == me);
+            let is_late = counts.late_generalize.iter().any(|&id| read.find(id) == me);
+            if is_never || (is_late && stage == Stage::Infer) {
+                return Generalized::Pending(so_far + 1);
+            }
+            Generalized::Ready(so_far + instances.sum::<u32>())
         }
     }
 
-    /// Merging two classes that both await generalization generalizes the
-    /// merged class once rather than redundantly twice.
-    #[test]
-    fn merged_classes_awaiting_generalization_generalize_once() {
-        let mut solver = Solver::<Counter>::default();
-        let mut counts = Counts::default();
-        let [a, b, u1, u2] = [(); 4].map(|()| solver.domain(()));
-        solver.instance(a, 1);
-        solver.instance(b, 2);
-        solver.flow(a, u1);
-        solver.flow(b, u2);
-        solver.same(a, b);
-
-        solver.solve(&mut counts);
-
-        let merged = solver.find(a);
-        assert_eq!(counts.generalized, [merged]);
-        assert_eq!(solver.classes.of(merged).signatures(), [3]);
-    }
-
-    /// Merging a signed class with an unsigned class whose instance is still
-    /// pending still generalizes once that pending instance completes.
-    #[test]
-    fn merging_signed_with_unsigned_still_generalizes_when_ready() {
-        let mut solver = Solver::<Counter>::default();
-        let mut counts = Counts::default();
-        let [signed, unsigned, u1, u2] = [(); 4].map(|()| solver.domain(()));
-        solver.flow(signed, u1);
-        solver.solve(&mut counts);
-        assert_eq!(counts.generalized, [signed]);
-
-        solver.instance(unsigned, 9);
-        solver.flow(unsigned, u2);
-        counts.late.insert(unsigned);
-        solver.same(signed, unsigned);
-
-        solver.solve(&mut counts);
-
-        let merged = solver.find(signed);
-        assert_eq!(counts.generalized, [signed, merged]);
-        assert_eq!(solver.classes.of(merged).signatures(), [0, 9]);
-    }
-
-    /// A `Blocked` instance wakes immediately when `union` eliminates its only
-    /// unsigned lower bound.
     #[test]
     fn blocked_instance_unblocks_when_merged_with_its_unsigned_lower_bound() {
         let mut solver = Solver::<Counter>::default();
         let mut counts = Counts::default();
         let [lower, upper] = [(); 2].map(|()| solver.domain(()));
         solver.instance(lower, 1);
+        solver.signature(lower, 0);
         solver.instance(upper, 2);
-        counts.late.insert(lower);
+        counts.late_instance.insert(lower);
         solver.flow(lower, upper);
         solver.same(lower, upper);
 
@@ -781,16 +860,13 @@ mod tests {
         assert!(solver.classes.of(merged).pending_instances().is_empty());
     }
 
-    /// A `Resting` instance whose class receives a new unsigned lower bound
-    /// blocks until that lower bound is signed, then resumes.
     #[test]
     fn resting_instance_blocks_on_new_unsigned_lower_and_resumes_when_signed() {
         let mut solver = Solver::<Counter>::default();
         let mut counts = Counts::default();
         let [target, late_lower] = [(); 2].map(|()| solver.domain(()));
         solver.instance(target, 1);
-        counts.late.insert(target);
-        // Step through infer so `target` rests for Fixpoint.
+        counts.late_instance.insert(target);
         solver.infer(&mut counts);
         let target_inst = *solver
             .classes
@@ -801,16 +877,14 @@ mod tests {
             .expect("target has one pending instance");
         assert_eq!(
             solver.instances.get(target_inst).phase(),
-            InstancePhase::Resting(Fixpoint::Next)
+            Phase::Resting(Fixpoint::Next)
         );
 
-        // Put a new unsigned lower bound below `target`.
         solver.instance(late_lower, 2);
-        counts.late.insert(late_lower);
+        solver.signature(late_lower, 0);
+        counts.late_instance.insert(late_lower);
         solver.flow(late_lower, target);
 
-        // Now solve to completion: `late_lower` finishes at Fixpoint, signs,
-        // and wakes `target` with 1 signature.
         solver.solve(&mut counts);
 
         assert!(
@@ -823,28 +897,52 @@ mod tests {
         assert_eq!(solver.classes.of(target).ready_instances().len(), 1);
     }
 
-    /// `is_coherent` rejects a `Stalled` instance that stopped watching its own class.
     #[test]
-    fn coherence_requires_stalled_instance_to_watch_its_own_class() {
+    fn coherence_requires_stalled_instance_and_generalization_to_watch_own_class() {
         let mut solver = Solver::<Counter>::default();
         let mut counts = Counts::default();
-        let class = solver.domain(());
-        solver.instance(class, 1);
-        counts.never.insert(class);
+        let [inst_class, gen_class] = [(); 2].map(|()| solver.domain(()));
+        solver.instance(inst_class, 1);
+        solver.signature(gen_class, 0);
+        counts.never_instance.insert(inst_class);
+        counts.never_generalize.insert(gen_class);
         solver.solve(&mut counts);
 
         let inst = *solver
             .classes
-            .of(class)
+            .of(inst_class)
             .pending_instances()
             .iter()
             .next()
             .expect("one stalled instance");
-        assert_eq!(solver.instances.get(inst).phase(), InstancePhase::Stalled);
+        let sig = *solver
+            .classes
+            .of(gen_class)
+            .pending_generalizations()
+            .iter()
+            .next()
+            .expect("one stalled generalization");
+        assert_eq!(solver.instances.get(inst).phase(), Phase::Stalled);
+        assert_eq!(solver.generalizations.get(sig).phase(), Phase::Stalled);
         assert!(solver.is_coherent());
 
-        // Break the invariant: drop `inst` from its own class's readers.
-        solver.classes.of_mut(class).remove_reader(inst);
+        solver
+            .classes
+            .of_mut(inst_class)
+            .remove_reader(TaskId::Instance(inst));
+        assert!(!solver.is_coherent());
+        assert!(
+            solver
+                .classes
+                .of_mut(inst_class)
+                .add_reader(TaskId::Instance(inst))
+        );
+        assert!(solver.is_coherent());
+
+        solver
+            .classes
+            .of_mut(gen_class)
+            .remove_reader(TaskId::Generalize(sig));
         assert!(!solver.is_coherent());
     }
 }

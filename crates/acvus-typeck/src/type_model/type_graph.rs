@@ -12,7 +12,7 @@ use acvus_utils::{Astr, QualifiedRef};
 use super::{
     Acvus, AdaptPolicy, BrandId, Candidate, CandidateId, CastingTable, Context, Domain,
     ErrorRecord, Exact, Indexed, Instance, IntRange, Mutability, NameSetId, Quotient, Scalar,
-    ScopeId, SigId, Step, TypeHead,
+    ScopeId, SigId, Signature, Step, TypeHead,
 };
 use crate::{ClassId, Solver};
 
@@ -70,6 +70,8 @@ pub struct TypeGraph {
     tasks_in: HashMap<ScopeId, Vec<ClassId>>,
     /// The vertices that were given their instance.
     instantiated: HashSet<ClassId>,
+    /// The vertices that were given their initial signature.
+    signed: HashSet<ClassId>,
     /// The scopes that are the body of a lambda.
     bodies: HashSet<ScopeId>,
 }
@@ -259,8 +261,15 @@ impl TypeGraph {
 
         let mut scopes = vec![body];
         while let Some(scope) = scopes.pop() {
-            for task in self.tasks_in.get(&scope).into_iter().flatten() {
-                self.solver.flow(*task, vertex);
+            for task in self
+                .tasks_in
+                .get(&scope)
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>()
+            {
+                self.flow_edge(task, vertex);
             }
             scopes.extend(self.scopes_within.get(&scope).into_iter().flatten());
         }
@@ -346,6 +355,13 @@ impl TypeGraph {
         self.solver.same(a, b);
     }
 
+    fn flow_edge(&mut self, lower: ClassId, upper: ClassId) {
+        if self.signed.insert(lower) {
+            self.solver.signature(lower, Signature::Value(lower));
+        }
+        self.solver.flow(lower, upper);
+    }
+
     /// Puts `lower` below `upper`: see [`Solver::flow`]. A vertex that is
     /// written as no rule is a place from the first class put below it:
     /// it is the join of what is below.
@@ -353,7 +369,7 @@ impl TypeGraph {
         if !self.instantiated.contains(&upper) {
             self.instance(upper, Instance::place());
         }
-        self.solver.flow(lower, upper);
+        self.flow_edge(lower, upper);
     }
 
     /// Registers a declared signature or overload set as a graph node.
@@ -387,8 +403,8 @@ impl TypeGraph {
         let scope = self.declared_scope(scope);
         let node = self.solver.domain(Domain::Decision);
         self.instance(node, Instance::adapt(scope, src, dst, policy));
-        self.solver.flow(src, node);
-        self.solver.flow(dst, node);
+        self.flow_edge(src, node);
+        self.flow_edge(dst, node);
         self.task(scope, node)
     }
 
@@ -399,7 +415,7 @@ impl TypeGraph {
             .solver
             .domain(Domain::Detach(self.declared_scope(scope)));
         self.instance(node, Instance::detach());
-        self.solver.flow(src, node);
+        self.flow_edge(src, node);
         self.task(scope, node)
     }
 
@@ -431,7 +447,7 @@ impl TypeGraph {
         let node = self.solver.domain(Domain::Decision);
         self.instance(node, Instance::apply(scope, args, ret));
         for sig in sig_nodes {
-            self.solver.flow(sig, node);
+            self.flow_edge(sig, node);
         }
         self.task(scope, node)
     }
