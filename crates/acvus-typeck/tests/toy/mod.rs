@@ -327,8 +327,15 @@ impl TypeModel for Toy {
     /// body still ask of them. That is known at the fixpoint, when nothing
     /// more will be asked. Anything else is only itself, as soon as it is a
     /// value or a parameter, and at the fixpoint whatever it is.
-    fn generalize<'g, R>(_: Signature, read: &mut R, stage: Stage, (): &mut ()) -> Step<Signature>
+    fn generalize<'g, I, R>(
+        _: Signature,
+        _: I,
+        read: &mut R,
+        stage: Stage,
+        (): &mut (),
+    ) -> Step<Signature>
     where
+        I: Iterator<Item = &'g Instance>,
         R: Read<'g, Toy>,
     {
         let class = read.class();

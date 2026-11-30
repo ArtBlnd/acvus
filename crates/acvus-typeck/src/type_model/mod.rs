@@ -103,13 +103,15 @@ impl TypeModel for Acvus {
         instantiate_class(so_far, signatures, holes, read, stage, context)
     }
 
-    fn generalize<'g, R>(
+    fn generalize<'g, I, R>(
         so_far: Self::Signature,
+        _instances: I,
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
     ) -> SolverStep<Self::Signature>
     where
+        I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
         Self: 'g,
     {

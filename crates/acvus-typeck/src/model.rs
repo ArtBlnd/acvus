@@ -158,19 +158,24 @@ where
 
     /// Brings the signature of a class further.
     ///
+    /// `instances` are those of the class, each as it was last handed back:
+    /// a signature is made of what they have come to.
+    ///
     /// It is asked once every class below the class has its signature and
     /// the instances of the class have answered: see [`TypeModel`]. Until it
     /// is ready it is asked again whenever the class, or a class it read
     /// when it was last asked, has changed, in [`Stage::Fixpoint`], and in
     /// [`Stage::AtLastFixpoint`].
     /// What it says is ready is made at once, and it is not asked again.
-    fn generalize<'g, R>(
+    fn generalize<'g, I, R>(
         so_far: Self::Signature,
+        instances: I,
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
     ) -> Step<Self::Signature>
     where
+        I: Iterator<Item = &'g Self::Instance>,
         R: Read<'g, Self>,
         Self: 'g;
 }

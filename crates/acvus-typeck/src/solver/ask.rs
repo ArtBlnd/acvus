@@ -260,7 +260,8 @@ where
             agenda: &*agenda,
             reads: &mut reads,
         };
-        match M::generalize(so_far, &mut view, stage, context) {
+        let instances = requests.instances_of(class);
+        match M::generalize(so_far, instances, &mut view, stage, context) {
             Step::Ready(signature) => Some(signature),
             Step::Pending(so_far) => {
                 requests.hand_back(request, Making::Signature(so_far));

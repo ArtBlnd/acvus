@@ -268,6 +268,19 @@ impl<I, S> Requests<I, S> {
         reopened
     }
 
+    /// The instances of `class`, a name, each as far as it has come: those
+    /// that are pending and those that are settled. None is asked while this
+    /// is asked for.
+    pub(super) fn instances_of(&self, class: ClassId) -> impl Iterator<Item = &I> + '_ {
+        let of = self.classes.of(class);
+        let requests = of.instantiating.iter().chain(&of.settled);
+        requests.filter_map(|request| match &self.all[request.0].state {
+            State::Pending(Making::Instance { so_far, .. })
+            | State::Settled(Making::Instance { so_far, .. }) => Some(so_far),
+            _ => None,
+        })
+    }
+
     /// The signature `request`, which is asked, is for is made: `class`,
     /// the name of its class, has `signature` from here on.
     ///
@@ -598,6 +611,7 @@ mod tests {
                 let so_far = requests.so_far(instance);
                 assert_eq!(so_far, expected.contains(&instance).then_some(&4));
             }
+            assert_eq!(requests.instances_of(into).count(), 2);
             assert!(requests.is_coherent(&[into], |id| graph.find(id)));
         }
     }
@@ -622,6 +636,7 @@ mod tests {
         requests.instance_settled(instance, class, as_it_is(5));
         assert!(!requests.is_instantiating(class));
         assert_eq!(requests.pending(instance), None);
+        assert_eq!(requests.instances_of(class).collect::<Vec<_>>(), [&5]);
         assert!(requests.is_coherent(&[class], |id| graph.find(id)));
 
         assert_eq!(requests.reopen(class), [instance]);
