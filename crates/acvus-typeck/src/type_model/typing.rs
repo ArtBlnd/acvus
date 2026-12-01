@@ -107,10 +107,9 @@ impl Typing {
 
     // -- What has no type yet -----------------------------------------------------
 
-    /// A metavariable: a type that is to be found out here, as that of a
-    /// place or of what an expression gives. A use that waits for it, and
-    /// finds nothing of it once nothing more is to come, is made of it as it
-    /// is.
+    /// A metavariable: a type that is to be found out here. That of a place,
+    /// of what an expression gives, of a parameter that is written without a
+    /// type, of `_`.
     pub fn variable(&mut self) -> ClassId {
         self.solver.domain(TypeDomain::Any)
     }
@@ -125,10 +124,13 @@ impl Typing {
         self.solver.domain(TypeDomain::Float)
     }
 
-    /// A hole: a type the program leaves open, as it writes one. A parameter
-    /// without a type, `_`, `T`. Nothing here finds it out. A use that waits
-    /// for it is left to whoever applies the function it is of, and each
-    /// application has a copy of its own.
+    /// A hole: a generic the program writes, `T`. It is not found out here:
+    /// it is `T` wherever the function it is of is written. A use that waits
+    /// for it is left to whoever applies that function, and each application
+    /// has a metavariable of its own in its place.
+    ///
+    /// A metavariable that comes to be one class with a hole is found out:
+    /// it is that hole.
     pub fn hole(&mut self) -> ClassId {
         self.solver.domain(TypeDomain::Hole)
     }
@@ -289,28 +291,26 @@ impl Typing {
             callees: callees.to_vec(),
             arguments: arguments.to_vec(),
             result,
-            copies: TypeDomain::Any,
         };
         self.used(None, &[], call);
         result
     }
 
     /// One of `callees` applied to `arguments`, written in the function
-    /// `within`: the class of what it gives. What it gives and what it copies
-    /// are of that function, and so are holes. A callee may be a hole of
-    /// the function: the call is then what the function requires of it.
+    /// `within`: the class of what it gives, a metavariable. A callee may be
+    /// a hole of the function: the call is then what the function requires
+    /// of it.
     pub fn apply_in(
         &mut self,
         within: ClassId,
         callees: &[ClassId],
         arguments: &[ClassId],
     ) -> ClassId {
-        let result = self.hole();
+        let result = self.variable();
         let call = Mapping::Call {
             callees: callees.to_vec(),
             arguments: arguments.to_vec(),
             result,
-            copies: TypeDomain::Hole,
         };
         self.used(Some(within), &[], call);
         result

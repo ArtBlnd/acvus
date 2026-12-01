@@ -57,8 +57,8 @@ pub fn references(solver: &mut Solver<Types>, stack: &[Mutability], end: ClassId
     ids
 }
 
-/// A metavariable: a type that is to be found out here, as that of a place
-/// or of what an expression gives.
+/// A metavariable: a type that is to be found out here. That of a place, of
+/// what an expression gives, of a parameter written without a type, of `_`.
 pub fn variable(solver: &mut Solver<Types>) -> ClassId {
     solver.domain(TypeDomain::Any)
 }
@@ -68,7 +68,7 @@ pub fn literal(solver: &mut Solver<Types>) -> ClassId {
     solver.domain(TypeDomain::Integer(IntRange::for_signed(1)))
 }
 
-/// A hole: a type the program leaves open, as it writes one. `_`, `T`.
+/// A hole: a generic the program writes, `T`.
 pub fn hole(solver: &mut Solver<Types>) -> ClassId {
     solver.domain(TypeDomain::Hole)
 }
@@ -175,20 +175,18 @@ pub fn lambda(solver: &mut Solver<Types>, class: ClassId, parameters: &[ClassId]
 }
 
 /// One of `callees` applied to `arguments`, written in the lambda `within`:
-/// the class of what it gives. What it gives and what it copies are of the
-/// lambda: holes.
+/// the class of what it gives, a metavariable.
 pub fn call_in(
     solver: &mut Solver<Types>,
     within: ClassId,
     callees: &[ClassId],
     arguments: &[ClassId],
 ) -> ClassId {
-    let result = hole(solver);
+    let result = variable(solver);
     let call = Mapping::Call {
         callees: callees.to_vec(),
         arguments: arguments.to_vec(),
         result,
-        copies: TypeDomain::Hole,
     };
     used(solver, Some(within), &[], call);
     result
@@ -201,7 +199,6 @@ pub fn call(solver: &mut Solver<Types>, callees: &[ClassId], arguments: &[ClassI
         callees: callees.to_vec(),
         arguments: arguments.to_vec(),
         result,
-        copies: TypeDomain::Any,
     };
     used(solver, None, &[], call);
     result

@@ -304,8 +304,6 @@ pub(super) struct Copies<'h> {
     of_hole: HashMap<ClassId, ClassId>,
     /// The holes of the function that is being applied, as it says.
     holes: Vec<ClassId>,
-    /// What a class that is asked for is made as.
-    pub(super) made_as: TypeDomain,
 }
 
 /// What [`Copies`] had of the application around the one that is begun.
@@ -321,7 +319,6 @@ impl<'h> Copies<'h> {
             needed: Vec::new(),
             of_hole: HashMap::new(),
             holes: Vec::new(),
-            made_as: TypeDomain::Any,
         }
     }
 
@@ -363,10 +360,10 @@ impl<'h> Copies<'h> {
         self.needed.iter().skip(self.given.len()).copied().collect()
     }
 
-    /// The next class. Where it was not given yet, `instead` stands in:
-    /// nothing that names it is said.
+    /// The next class, a metavariable of this application. Where it was not
+    /// given yet, `instead` stands in: nothing that names it is said.
     fn fresh(&mut self, instead: ClassId) -> ClassId {
-        self.fresh_as(instead, self.made_as)
+        self.fresh_as(instead, TypeDomain::Any)
     }
 
     /// The next class, made as `domain`.

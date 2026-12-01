@@ -166,19 +166,29 @@ where
     found
 }
 
-/// Whether `id` is a hole: it has no value, and its class is made of nothing
-/// but holes. Nothing but an instance, of its own copy, ever decides it.
+/// Whether `id` is a hole: it has no value, and a hole is of its class.
+/// Nothing but an instance, of its own copy, ever decides it.
 ///
-/// A hole that has come to be one class with anything else is a hole no
-/// more: it is what that is, where that is.
+/// A metavariable that is of the class with the hole is found out by that:
+/// it is the hole. A literal is not: a class a literal is of is the type the
+/// literal takes, and is no hole.
 pub(super) fn is_hole<'g, R>(read: &mut R, id: ClassId) -> bool
 where
     R: Read<'g, Types>,
 {
-    read.quotient(id).is_none()
-        && read
-            .nodes(id)
-            .all(|held| matches!(held.node, Node::Domain(TypeDomain::Hole)))
+    if read.quotient(id).is_some() {
+        return false;
+    }
+    let mut has_a_hole = false;
+    let mut has_a_literal = false;
+    for held in read.nodes(id) {
+        match held.node {
+            Node::Domain(TypeDomain::Hole) => has_a_hole = true,
+            Node::Domain(domain) => has_a_literal |= domain.is_literal(),
+            Node::Value(_) => {}
+        }
+    }
+    has_a_hole && !has_a_literal
 }
 
 /// Whether `id` has no value and a literal is of its class.

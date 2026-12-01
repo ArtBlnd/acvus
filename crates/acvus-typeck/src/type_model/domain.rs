@@ -110,11 +110,10 @@ pub enum TypeDomain {
     /// A metavariable: something of which nothing is known yet, and which is
     /// to be found out here.
     Any,
-    /// A hole: a type that may be left open for good, as a generic of a
-    /// signature is. While nothing else is of its class, nothing decides it,
-    /// and each instance decides its own copy. Once it is one class with
-    /// what has a type, or with a literal, it is that type as anything else
-    /// is.
+    /// A hole: a generic the program writes, `T`. Nothing here decides it,
+    /// and each instance decides a copy of its own. A metavariable that is
+    /// one class with it is that hole. Once the class has a type, or a
+    /// literal is of it, it is that type as anything else is.
     Hole,
     /// Unsuffixed integer literal restricted to representable integer scalars.
     Integer(IntRange),

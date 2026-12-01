@@ -66,13 +66,12 @@ pub enum Mapping {
     /// waited for, and so are the arguments while more than one of the
     /// callees may still be the one.
     ///
-    /// `copies` is what the classes it asks for are made as: holes where the
-    /// call is written in a function, and so they are of that function.
+    /// Each hole of the function that is applied has a metavariable of this
+    /// application in its place.
     Call {
         callees: Vec<ClassId>,
         arguments: Vec<ClassId>,
         result: ClassId,
-        copies: TypeDomain,
     },
     /// The place is of this scope, and holds no brand that is made in a
     /// scope the place is not within. The place is watched for as long as
@@ -219,10 +218,7 @@ impl Instantiate {
                         &mut said,
                     )
                 }
-                Mapping::Call {
-                    copies: made_as, ..
-                } => {
-                    copies.made_as = *made_as;
+                Mapping::Call { .. } => {
                     let constraint = demand.constraint(&above);
                     discharge(
                         &constraint,
@@ -303,7 +299,6 @@ impl Mapping {
                 callees,
                 arguments,
                 result,
-                ..
             }
             | Mapping::Require {
                 callees,
