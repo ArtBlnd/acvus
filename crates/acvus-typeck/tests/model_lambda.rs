@@ -1,14 +1,14 @@
-//! A lambda: a candidate whose types are found out by solving what it is
+//! A lambda: a function whose types are found out by solving what it is
 //! written as.
 //!
-//!     candidate  <  { its parameters, result }
+//!     function  <  { its parameters, result }
 //!
-//! It is the candidate a declaration is, but for when it is ready. Its
+//! It is the function a declaration is, but for when it is ready. Its
 //! signature waits for the structure of its parameters and its result, which
 //! are above it, and what is written in the body is above the parameters: so
 //! the body is solved first, and a call, which is instantiated from the
 //! signature, after it. What the body leaves without a value when nothing is
-//! left to infer is a variable of the candidate, and each call has its own
+//! left to infer is a variable of the function, and each call has its own
 //! copy of it.
 
 mod draw;

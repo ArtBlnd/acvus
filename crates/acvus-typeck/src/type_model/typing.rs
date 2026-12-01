@@ -8,7 +8,7 @@
 //!
 //! Once it is solved, everything is read from the quotient of an id: the type
 //! it is and its parts, what was done to an end for it to be of the class,
-//! what did not hold, and, at what a call gave, which candidate was applied
+//! what did not hold, and, at what a call gave, which function was applied
 //! and with which classes for its variables.
 
 use acvus_utils::{Astr, QualifiedRef};
@@ -29,9 +29,9 @@ pub struct Typing {
 /// What a call applied, as [`Typing::applied`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
-    /// The class whose signature was applied.
-    pub candidate: ClassId,
-    /// Each variable of that candidate, with the class this application has
+    /// The class of the function that was applied.
+    pub function: ClassId,
+    /// Each variable of that function, with the class this application has
     /// in its place.
     pub copies: Vec<(ClassId, ClassId)>,
 }
@@ -120,7 +120,7 @@ impl Typing {
         self.solver.domain(TypeDomain::Float)
     }
 
-    /// A variable of a candidate: what may be left open for good.
+    /// A variable of a function: what may be left open for good.
     pub fn variable(&mut self) -> ClassId {
         self.solver.domain(TypeDomain::Hole)
     }
@@ -146,9 +146,9 @@ impl Typing {
     // -- A use ----------------------------------------------------------------------
     //
     // A use is a class of its own. Below it is what it is instantiated from,
-    // and nothing of any other use. Where it is written in a candidate, it
-    // has a signature that says what it came to, and is below the candidate:
-    // so the candidate is not made before the use has answered, and is given
+    // and nothing of any other use. Where it is written in a function, it
+    // has a signature that says what it came to, and is below the function:
+    // so the function is not made before the use has answered, and is given
     // what the use left open.
 
     /// `below` is one type with `above`, as it is.
@@ -167,17 +167,17 @@ impl Typing {
         self.used_of(None, &[above], Mapping::Adjustment(below));
     }
 
-    /// As [`Typing::identity`], written in the candidate `within`.
+    /// As [`Typing::identity`], written in the function `within`.
     pub fn identity_in(&mut self, within: ClassId, below: ClassId, above: ClassId) {
         self.used_of(Some(within), &[above], Mapping::Identity(below));
     }
 
-    /// As [`Typing::join`], written in the candidate `within`.
+    /// As [`Typing::join`], written in the function `within`.
     pub fn join_in(&mut self, within: ClassId, below: ClassId, above: &[ClassId]) {
         self.used_of(Some(within), above, Mapping::Join(below));
     }
 
-    /// As [`Typing::adjust`], written in the candidate `within`.
+    /// As [`Typing::adjust`], written in the function `within`.
     pub fn adjust_in(&mut self, within: ClassId, below: ClassId, above: ClassId) {
         self.used_of(Some(within), &[above], Mapping::Adjustment(below));
     }
@@ -203,7 +203,7 @@ impl Typing {
     }
 
     /// A use: a class whose instance is to make `mapping` of the signatures
-    /// of `from`, written in the candidate `within` or in none.
+    /// of `from`, written in the function `within` or in none.
     fn used(&mut self, within: Option<ClassId>, from: &[ClassId], mapping: Mapping) -> ClassId {
         let class = self.unknown();
         self.solver.instance(
@@ -237,9 +237,9 @@ impl Typing {
     /// A function with nothing written in it: what is declared with its
     /// types written. One of `parameters` and `result` that is a
     /// [`Typing::variable`] is a variable of it.
-    pub fn candidate(&mut self, parameters: &[ClassId], result: ClassId) -> ClassId {
-        let class = self.candidate_class();
-        self.candidate_of(class, parameters, result);
+    pub fn function(&mut self, parameters: &[ClassId], result: ClassId) -> ClassId {
+        let class = self.function_class();
+        self.function_of(class, parameters, result);
         class
     }
 
@@ -247,15 +247,15 @@ impl Typing {
     /// drawn with this class as what it is written in ([`Typing::apply_in`],
     /// [`Typing::require`], [`Typing::identity_in`] and the like), and what
     /// the function is, is said once that is drawn
-    /// ([`Typing::candidate_of`]).
-    pub fn candidate_class(&mut self) -> ClassId {
+    /// ([`Typing::function_of`]).
+    pub fn function_class(&mut self) -> ClassId {
         self.unknown()
     }
 
     /// Says what the function `class` is: `|parameters| .. result`. It is
     /// that once what is written in it has answered, and it requires what
     /// that left.
-    pub fn candidate_of(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
+    pub fn function_of(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
         self.solver.instance(
             class,
             Instantiate::Query {
@@ -363,10 +363,10 @@ impl Typing {
             .filter_map(|step| match step {
                 Axiom::Applied {
                     at: of,
-                    candidate,
+                    function,
                     copies,
                 } if *of == at => Some(Applied {
-                    candidate: *candidate,
+                    function: *function,
                     copies: copies.clone(),
                 }),
                 _ => None,
@@ -375,8 +375,8 @@ impl Typing {
     }
 
     /// The class an application has in the place of `id`, which is written in
-    /// the candidate it applied: `id` itself, where it is no variable of that
-    /// candidate, and so is one for every application.
+    /// the function it applied: `id` itself, where it is no variable of that
+    /// function, and so is one for every application.
     pub fn in_application(&mut self, applied: &Applied, id: ClassId) -> ClassId {
         let class = self.solver.find(id);
         for (variable, copy) in &applied.copies {

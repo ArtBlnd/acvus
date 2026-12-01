@@ -1,9 +1,9 @@
 //! What one graph lets another apply.
 //!
-//! A graph is solved by itself, and its classes are its own. A candidate that
+//! A graph is solved by itself, and its classes are its own. A function that
 //! is to be applied in another graph is carried there as what its parameters
 //! and its result are, with no class named: [`Typing::export`] reads that
-//! from one graph, and [`Typing::import`] draws it in another as a candidate
+//! from one graph, and [`Typing::import`] draws it in another as a function
 //! that is declared.
 
 use std::collections::HashMap;
@@ -13,20 +13,20 @@ use acvus_utils::{Astr, QualifiedRef};
 use super::{Constructor, Exact, Indexed, Mutability, Typing};
 use crate::ClassId;
 
-/// A candidate as it is carried from one graph to another.
+/// A function as it is carried from one graph to another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exported {
     pub parameters: Vec<Shape>,
     pub result: Shape,
-    /// What the candidate requires of its variables: its `where` clauses.
+    /// What the function requires of its variables: its `where` clauses.
     pub requirements: Vec<Required>,
 }
 
-/// One thing a candidate requires of its variables: that something of this
+/// One thing a function requires of its variables: that something of this
 /// name takes `arguments` and gives `result`.
 ///
 /// What is of that name is not carried: it is whatever the graph the
-/// candidate is drawn in has by it.
+/// function is drawn in has by it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Required {
     pub name: QualifiedRef,
@@ -37,7 +37,7 @@ pub struct Required {
 /// A type that names no class of any graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
-    /// A variable of the candidate: the same number is the same variable.
+    /// A variable of the function: the same number is the same variable.
     Variable(usize),
     Never,
     Exact(Exact, Vec<Shape>),
@@ -47,12 +47,12 @@ pub enum Shape {
     ErrorVariants(Vec<(Astr, Shape)>),
 }
 
-/// A candidate that was drawn from what another graph exported: the classes
+/// A function that was drawn from what another graph exported: the classes
 /// it is here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Imported {
-    /// The class whose signature the candidate is: what is applied.
-    pub candidate: ClassId,
+    /// The class of the function: what is applied.
+    pub function: ClassId,
     pub parameters: Vec<ClassId>,
     pub result: ClassId,
     /// What each requirement gives, in their order. What an application
@@ -61,7 +61,7 @@ pub struct Imported {
     pub requirements: Vec<ClassId>,
 }
 
-/// Why a candidate is not carried to another graph.
+/// Why a function is not carried to another graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotExported {
     /// This class of it is refused.
@@ -71,7 +71,7 @@ pub enum NotExported {
 }
 
 impl Typing {
-    /// The candidate of `parameters` and `result`, as another graph is to
+    /// The function of `parameters` and `result`, as another graph is to
     /// have it. It is read as the graph has it now: export what is solved.
     ///
     /// A class of it that has no value is a variable of what is exported,
@@ -88,7 +88,7 @@ impl Typing {
         self.export_requiring(parameters, result, &[])
     }
 
-    /// As [`Typing::export`], of a candidate that requires each of
+    /// As [`Typing::export`], of a function that requires each of
     /// `requirements` of its variables: the name of what is required, its
     /// arguments, and what it gives.
     ///
@@ -161,9 +161,9 @@ impl Typing {
         })
     }
 
-    /// Draws `exported` here as a candidate, to be applied as any other.
+    /// Draws `exported` here as a function, to be applied as any other.
     ///
-    /// `named` gives the candidates this graph has by a name, for what
+    /// `named` gives the functions this graph has by a name, for what
     /// `exported` requires: whoever applies it chooses among those.
     pub fn import<F>(&mut self, exported: &Exported, mut named: F) -> Imported
     where
@@ -178,13 +178,13 @@ impl Typing {
         let result = self.drawn(&exported.result, &mut variables);
         if exported.requirements.is_empty() {
             return Imported {
-                candidate: self.candidate(&parameters, result),
+                function: self.function(&parameters, result),
                 parameters,
                 result,
                 requirements: Vec::new(),
             };
         }
-        let candidate = self.candidate_class();
+        let function = self.function_class();
         let mut requirements = Vec::with_capacity(exported.requirements.len());
         for required in &exported.requirements {
             let arguments: Vec<ClassId> = required
@@ -194,12 +194,12 @@ impl Typing {
                 .collect();
             let gives = self.drawn(&required.result, &mut variables);
             let candidates = named(required.name);
-            self.require(candidate, &candidates, &arguments, gives);
+            self.require(function, &candidates, &arguments, gives);
             requirements.push(gives);
         }
-        self.candidate_of(candidate, &parameters, result);
+        self.function_of(function, &parameters, result);
         Imported {
-            candidate,
+            function,
             parameters,
             result,
             requirements,

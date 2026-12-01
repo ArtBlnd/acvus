@@ -4,34 +4,37 @@
 //! asks three things. This says each of them, and nothing of it is a
 //! construct of the language:
 //!
-//! - **A signature is a query and then its result** ([`Generalize`]). It is
-//!   of what is above its class: it says what it waits for there, and what
-//!   that came to once it is there. A candidate that is declared waits for
-//!   nothing and is a result from the start.
-//! - **An instance is a query and then its result** ([`Instantiate`]). It is
-//!   given the results below it and says what holds, as a stack of
-//!   [`Axiom`]s on the classes it makes one.
 //! - **A quotient is what is in a class as one type** ([`Quotient`]), by what
-//!   was said of it. What does not hold is not left out and stops nothing:
-//!   the class is refused, with every constructor that met in it and each
-//!   thing that did not hold.
+//!   was said of it. A function is a type like any other: `Fn` of its
+//!   parameters and its result, with what it requires ([`Where`]). What does
+//!   not hold stops nothing: the class is refused, with every constructor
+//!   that met in it and each thing that did not hold.
+//! - **A use makes a constraint hold** ([`Constraint`]): an identity, a join,
+//!   an adjustment, or a call, which names the classes it may call. A use is
+//!   a class of its own. Its instance ([`Instantiate`]) makes the constraint
+//!   hold once what it waits for is there, and leaves it where what it waits
+//!   for is a variable: what was left in a function is what the function
+//!   requires, and whoever applies the function makes each hold of its own
+//!   copies. A function is instantiated only where it is used.
+//! - **A signature is a query and then its result** ([`Generalize`]). It is
+//!   of what is above its class, or of what the use of its class left: it is
+//!   how a use waits for the structure of what it is of, and how what is
+//!   written in a function reaches the function.
 //!
-//! Whoever builds the graph draws a use as
+//! What an instance waits for goes down by one ladder, to what has its
+//! value, to the default of a literal, to what is there as it is; how far
+//! down is the one thing it reads of the stage the solver asks in.
 //!
-//! ```text
-//! instance  <<  signature  <  what the use is of
-//! ```
-//!
-//! and the instance names what the use gives. An identity, a join, an
-//! adjustment, a call and a place held to its scope are each a
-//! [`Mapping`]; a lambda is a candidate that waits; a coercion and a casting
-//! are a candidate applied where they are written; a brand and never are
+//! A lambda and a declared function are the same; a coercion and a casting
+//! are a function applied where they are written; functions that meet are
+//! met as any two types are, and keep what each requires; a `where` clause
+//! is a constraint that is left from the start; a brand and never are
 //! constructors.
 //!
 //! [`Typing`] is what whoever lowers a program draws with and reads from:
 //! one operation for each of those, at no higher a level. One graph is one
 //! unit that is solved by itself; what one unit lets another apply goes from
-//! graph to graph as an [`Exported`] candidate, which names no class.
+//! graph to graph as an [`Exported`] function, which names no class.
 //!
 //! Under it is the algebra: the constructors and their order ([`Exact`],
 //! [`Indexed`]), what is known of a class that has no value yet

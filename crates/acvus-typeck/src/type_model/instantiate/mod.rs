@@ -20,7 +20,9 @@ use self::stack::Stack;
 use self::wait::{
     Depth, Lowered, is_variable, lower, unknown_among, unknown_within, variables_within,
 };
-use super::{Answer, Axiom, Constraint, Context, Generalize, ScopeId, TypeDomain, Types, Where};
+use super::{
+    Answer, Axiom, Constraint, Context, Generalize, Refusal, ScopeId, TypeDomain, Types, Where,
+};
 use crate::{ClassId, Read, Same, Stage};
 
 /// The instance of a class.
@@ -127,6 +129,10 @@ pub(super) enum Made {
     Waiting,
     /// It waits for what will never be there: these are left open.
     Open(Vec<Constraint>),
+    /// It does not hold. Whoever asked for it says so of what it gives: a
+    /// constraint that a function brought is wrong of the use that applied
+    /// the function.
+    Refused(Refusal),
 }
 
 impl Instantiate {
@@ -207,7 +213,6 @@ impl Instantiate {
                         &constraint,
                         Depth::Last,
                         depth,
-                        None,
                         &mut copies,
                         read,
                         context,
@@ -223,7 +228,6 @@ impl Instantiate {
                         &constraint,
                         depth,
                         depth,
-                        None,
                         &mut copies,
                         read,
                         context,
@@ -235,6 +239,18 @@ impl Instantiate {
                 Made::Done(mapped) => results.push(mapped),
                 Made::Waiting => is_waiting = true,
                 Made::Open(calls) => open.extend(calls),
+                Made::Refused(refusal) => {
+                    let Mapping::Call { result, .. } = demand else {
+                        unreachable!("only a call is refused");
+                    };
+                    let refused = Axiom::Refuse(refusal);
+                    said.push((Same::from(*result), vec![refused.clone()]));
+                    results.push(Mapped {
+                        below: *result,
+                        above: Vec::new(),
+                        axiom: vec![refused],
+                    });
+                }
             }
         }
         // What was said names classes this has not been given yet: it asks
@@ -359,19 +375,17 @@ where
 /// it waits for is a variable of which nothing more is to come.
 ///
 /// This is the one way a constraint is made hold: where its use is written,
-/// and where a candidate that carries it is applied.
+/// and where a function that carries it is applied.
 ///
 /// The upper ends of an identity, a join or an adjustment are waited for as
 /// far down as `above_depth`: where a signature has waited for them already,
 /// nothing more is to come of them. Everything else is waited for as far
-/// down as `depth`. What a call finds wrong is said of `blamed`, or of what
-/// the call gives.
+/// down as `depth`.
 #[allow(clippy::too_many_arguments)]
 fn discharge<'g, R>(
     constraint: &Constraint,
     above_depth: Depth,
     depth: Depth,
-    blamed: Option<ClassId>,
     copies: &mut Copies<'_>,
     read: &mut R,
     context: &Context,
@@ -387,15 +401,7 @@ where
             result,
         } => {
             return call(
-                arguments,
-                *result,
-                callees,
-                blamed.unwrap_or(*result),
-                copies,
-                read,
-                depth,
-                context,
-                said,
+                arguments, *result, callees, copies, read, depth, context, said,
             );
         }
         Constraint::Identity { below, above }

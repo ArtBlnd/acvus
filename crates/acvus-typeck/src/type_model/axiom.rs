@@ -22,7 +22,7 @@ pub enum Axiom {
     /// the steps before it do, and is not kept.
     Adjustment,
     /// The class is this type, of these parts, because what is above it says
-    /// so: a candidate that was applied.
+    /// so: a function that was applied.
     DecideByUpper {
         constructor: Constructor,
         parts: Vec<ClassId>,
@@ -40,14 +40,14 @@ pub enum Axiom {
     /// This does not hold of the class, as an instance found.
     Refuse(Refusal),
     /// The class is what an application gave: `at` is the id of what it
-    /// gave, `candidate` the class whose signature was applied, and `copies`
-    /// each variable of that candidate with the class this application has
-    /// in its place. What the candidate is here is read from those classes;
+    /// gave, `function` the class of the function that was applied, and `copies`
+    /// each variable of that function with the class this application has
+    /// in its place. What the function is here is read from those classes;
     /// a call it brought that was left open where it was written is in turn
     /// the application at the copy of what that call gives.
     Applied {
         at: ClassId,
-        candidate: ClassId,
+        function: ClassId,
         copies: Vec<(ClassId, ClassId)>,
     },
 }

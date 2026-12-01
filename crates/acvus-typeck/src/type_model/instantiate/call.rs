@@ -38,15 +38,13 @@ struct Candidate {
 /// made hold here in turn, of the copies of this application.
 ///
 /// Where everything known speaks against every function, or where all is
-/// known and more than one takes it, `blamed` is refused: what this call
-/// gives, or, of a call that was brought, what the application that brought
-/// it gives.
+/// known and more than one takes it, the call is refused: that is handed
+/// back, for whoever asked to say of what it gives.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn call<'g, R>(
     arguments: &[ClassId],
     result: ClassId,
     callees: &[ClassId],
-    blamed: ClassId,
     copies: &mut Copies<'_>,
     read: &mut R,
     depth: Depth,
@@ -101,10 +99,10 @@ where
     }
     let of_the_arity: Vec<&Candidate> = functions.iter().collect();
 
-    // One of the candidates: the one that nothing known of the arguments and
+    // One of the functions: the one that nothing known of the arguments and
     // of what the call gives speaks against.
     let chosen = match of_the_arity.as_slice() {
-        [] => return refuse(result, blamed, Refusal::NoCandidate, said),
+        [] => return Made::Refused(Refusal::NoCandidate),
         // The only one is the one, whatever is known.
         [only] => *only,
         several => {
@@ -119,7 +117,7 @@ where
                 }
             }
             match fitting.as_slice() {
-                [] => return refuse(result, blamed, Refusal::NoCandidate, said),
+                [] => return Made::Refused(Refusal::NoCandidate),
                 [one] => *one,
                 _ => {
                     // What is refused among them speaks against nothing, and
@@ -146,9 +144,7 @@ where
                     unknown.extend(unknown_among(read, &[result]));
                     return match lower(read, &unknown, depth, said) {
                         Lowered::Wait => Made::Waiting,
-                        _ if unknown_arguments.is_empty() => {
-                            refuse(result, blamed, Refusal::Ambiguous, said)
-                        }
+                        _ if unknown_arguments.is_empty() => Made::Refused(Refusal::Ambiguous),
                         Lowered::Open => {
                             let among: Vec<ClassId> = fitting
                                 .iter()
@@ -163,14 +159,14 @@ where
         }
     };
 
-    // The candidate as this instance has it: each of its variables is a class
-    // of this instance alone, and of this application of the candidate.
+    // The function as this instance has it: each of its variables is a class
+    // of this instance alone, and of this application of the function.
     let outer = copies.begin(read, chosen);
     for (parameter, argument) in chosen.parameters.iter().zip(arguments) {
         copies.impose(read, *parameter, *argument, said);
     }
     copies.impose(read, chosen.result, result, said);
-    // What the candidate brought: each constraint that was left in it, of
+    // What the function brought: each constraint that was left in it, of
     // the classes this application has for the ones it names.
     let mut brought: Vec<Constraint> = Vec::with_capacity(chosen.open.len());
     for left in &chosen.open {
@@ -178,7 +174,7 @@ where
     }
     let applied = Axiom::Applied {
         at: result,
-        candidate: chosen.signature,
+        function: chosen.signature,
         copies: copies.made(),
     };
     copies.end(outer);
@@ -188,19 +184,15 @@ where
     let mut open = Vec::new();
     let mut is_waiting = false;
     for left in &brought {
-        match super::discharge(
-            left,
-            depth,
-            depth,
-            Some(blamed),
-            copies,
-            read,
-            context,
-            said,
-        ) {
+        match super::discharge(left, depth, depth, copies, read, context, said) {
             Made::Done(_) => {}
             Made::Waiting => is_waiting = true,
             Made::Open(left) => open.extend(left),
+            // What the function requires and does not hold is wrong of this
+            // use of the function.
+            Made::Refused(refusal) => {
+                said.push((Same::from(result), vec![Axiom::Refuse(refusal)]));
+            }
         }
     }
     if is_waiting {
@@ -216,18 +208,6 @@ where
         below: result,
         above: vec![chosen.signature],
         axiom: vec![applied],
-    })
-}
-
-/// Says that a call is refused, of `blamed`: what the call gives, or what the
-/// application that brought the call gives. What a candidate requires and
-/// does not hold is wrong of the use that applied the candidate.
-fn refuse(result: ClassId, blamed: ClassId, refusal: Refusal, said: &mut Said) -> Made {
-    said.push((Same::from(blamed), vec![Axiom::Refuse(refusal.clone())]));
-    Made::Done(Mapped {
-        below: result,
-        above: Vec::new(),
-        axiom: vec![Axiom::Refuse(refusal)],
     })
 }
 
@@ -262,15 +242,15 @@ where
 }
 
 /// The classes an instance was given for having asked, as the copies of what
-/// the candidates it applies are made of.
+/// the functions it applies are made of.
 pub(super) struct Copies<'h> {
     given: &'h [ClassId],
     /// What each class that was needed so far is to be made as, in the order
     /// they were needed: the first of them are `given`.
     needed: Vec<TypeDomain>,
-    /// The copy of each variable of the candidate that is being applied.
+    /// The copy of each variable of the function that is being applied.
     of_variable: HashMap<ClassId, ClassId>,
-    /// The variables of the candidate that is being applied, as it says.
+    /// The variables of the function that is being applied, as it says.
     variables: Vec<ClassId>,
     /// What a class that is asked for is made as.
     pub(super) made_as: TypeDomain,
@@ -293,7 +273,7 @@ impl<'h> Copies<'h> {
         }
     }
 
-    /// A candidate is applied: its variables are its own. What is handed
+    /// A function is applied: its variables are its own. What is handed
     /// back is for [`Copies::end`].
     fn begin<'g, R>(&mut self, read: &mut R, candidate: &Candidate) -> Outer
     where
@@ -314,7 +294,7 @@ impl<'h> Copies<'h> {
         self.variables = outer.variables;
     }
 
-    /// Each variable of the candidate that is being applied, with its copy:
+    /// Each variable of the function that is being applied, with its copy:
     /// in an order of their own, as they are kept in none.
     fn made(&self) -> Vec<(ClassId, ClassId)> {
         let mut made: Vec<(ClassId, ClassId)> = self
@@ -368,7 +348,7 @@ impl<'h> Copies<'h> {
         said.push((Same::from(target), vec![holds]));
     }
 
-    /// The class a use that the candidate brought names by `id`, in this
+    /// The class a use that the function brought names by `id`, in this
     /// application: the copy of a variable, and anything else itself. What a
     /// use names is what it is of, not a pattern of it: what is no variable
     /// is one for every application, and is not copied.
@@ -391,9 +371,9 @@ impl<'h> Copies<'h> {
     /// A class that is what `pattern` is, for this application.
     ///
     /// A variable has a copy, one for each application however often the
-    /// candidate names it. What has a value has a copy that is said to be
+    /// function names it. What has a value has a copy that is said to be
     /// that value, of copies in turn. What has no value and is no variable
-    /// is written outside the candidate, and is itself: it is one for every
+    /// is written outside the function, and is itself: it is one for every
     /// application.
     fn copy<'g, R>(&mut self, read: &mut R, pattern: ClassId, said: &mut Said) -> ClassId
     where
@@ -404,7 +384,7 @@ impl<'h> Copies<'h> {
             self.impose(read, pattern, copy, said);
             return copy;
         }
-        // What is a variable is what the candidate says is one: it is not
+        // What is a variable is what the function says is one: it is not
         // found out again here, where the graph has gone on.
         let class = read.find(pattern);
         if !self.variables.contains(&class) {

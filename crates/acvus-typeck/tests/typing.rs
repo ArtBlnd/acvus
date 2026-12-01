@@ -26,7 +26,7 @@ fn is(typing: &mut Typing, id: ClassId) -> Option<Scalar> {
 /// `add(of, of) -> of`
 fn add_of(typing: &mut Typing, of: Scalar) -> ClassId {
     let ty = scalar(typing, of);
-    typing.candidate(&[ty, ty], ty)
+    typing.function(&[ty, ty], ty)
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn what_a_call_applied_is_read_at_what_it_gave() {
     typing.solve();
 
     let applied = typing.applied(sum).expect("it was chosen");
-    assert_eq!(applied.candidate, adds[0]);
+    assert_eq!(applied.function, adds[0]);
     assert!(applied.copies.is_empty(), "the candidate has no variable");
     assert_eq!(is(&mut typing, sum), Some(Scalar::U8));
 }
@@ -53,7 +53,7 @@ fn what_a_variable_is_in_one_application_is_read_from_its_copy() {
     // `id(T) -> T`;  `id(a)` with `a: u8`, `id(b)` with `b: str`
     let mut typing = Typing::default();
     let t = typing.variable();
-    let id = typing.candidate(&[t], t);
+    let id = typing.function(&[t], t);
     let (a, b) = (
         scalar(&mut typing, Scalar::U8),
         scalar(&mut typing, Scalar::Str),
@@ -85,9 +85,9 @@ fn what_is_written_in_a_candidate_is_read_for_each_application_of_it() {
         add_of(&mut typing, Scalar::I32),
     ];
     let (x, y) = (typing.variable(), typing.variable());
-    let f = typing.candidate_class();
+    let f = typing.function_class();
     let sum = typing.apply_in(f, &adds, &[x, y]);
-    typing.candidate_of(f, &[x, y], sum);
+    typing.function_of(f, &[x, y], sum);
     let (a, b) = (scalar(&mut typing, Scalar::U8), typing.unknown());
     let (c, d) = (typing.unknown(), scalar(&mut typing, Scalar::I32));
     let (of_ab, of_cd) = (typing.apply(&[f], &[a, b]), typing.apply(&[f], &[c, d]));
@@ -100,12 +100,12 @@ fn what_is_written_in_a_candidate_is_read_for_each_application_of_it() {
     // what it gives.
     for (at, add, scalar) in [(of_ab, adds[0], Scalar::U8), (of_cd, adds[1], Scalar::I32)] {
         let of_f = typing.applied(at).expect("the lambda was applied");
-        assert_eq!(of_f.candidate, f);
+        assert_eq!(of_f.function, f);
         let sum_here = typing.in_application(&of_f, sum);
         let of_add = typing
             .applied(sum_here)
             .expect("`add` was chosen for this call");
-        assert_eq!(of_add.candidate, add);
+        assert_eq!(of_add.function, add);
         let x_here = typing.in_application(&of_f, x);
         assert_eq!(is(&mut typing, x_here), Some(scalar));
     }
@@ -120,16 +120,16 @@ fn what_is_decided_where_it_is_written_is_one_for_every_application() {
         add_of(&mut typing, Scalar::I32),
     ];
     let (x, one) = (typing.variable(), literal(&mut typing));
-    let f = typing.candidate_class();
+    let f = typing.function_class();
     let sum = typing.apply_in(f, &adds, &[x, one]);
-    typing.candidate_of(f, &[x], sum);
+    typing.function_of(f, &[x], sum);
     let c = typing.unknown();
     let of_c = typing.apply(&[f], &[c]);
 
     typing.solve();
 
     assert_eq!(
-        typing.applied(sum).map(|applied| applied.candidate),
+        typing.applied(sum).map(|applied| applied.function),
         Some(adds[1])
     );
     let of_f = typing.applied(of_c).unwrap();
@@ -201,7 +201,7 @@ fn objects_enums_brands_and_scopes_are_drawn_and_what_is_refused_is_read() {
 // -- From one graph to another ---------------------------------------------------
 
 #[test]
-fn a_candidate_of_one_graph_is_applied_in_another() {
+fn a_function_of_one_graph_is_applied_in_another() {
     // In one unit: `get(&mut T) -> T`, and `wrap(u8) -> {a: u8}`.
     let interner = Interner::new();
     let (get, wrap) = {
@@ -225,8 +225,8 @@ fn a_candidate_of_one_graph_is_applied_in_another() {
     // In another: `get(s)` with `s: &mut str`, and `wrap(1)`.
     let mut unit = Typing::default();
     let (get, wrap) = (
-        unit.import(&get, |_| Vec::new()).candidate,
-        unit.import(&wrap, |_| Vec::new()).candidate,
+        unit.import(&get, |_| Vec::new()).function,
+        unit.import(&wrap, |_| Vec::new()).function,
     );
     let str_ty = scalar(&mut unit, Scalar::Str);
     let s = unit.value(Indexed::Ref(Mutability::Mut), vec![str_ty]);
@@ -260,9 +260,9 @@ fn what_a_unit_found_out_by_solving_is_what_it_exports() {
             add_of(&mut unit, Scalar::I32),
         ];
         let (x, one) = (unit.variable(), literal(&mut unit));
-        let f = unit.candidate_class();
+        let f = unit.function_class();
         let sum = unit.apply_in(f, &adds, &[x, one]);
-        unit.candidate_of(f, &[x], sum);
+        unit.function_of(f, &[x], sum);
         unit.solve();
         unit.export(&[x], sum).unwrap()
     };
@@ -272,7 +272,7 @@ fn what_a_unit_found_out_by_solving_is_what_it_exports() {
 
     // In another: `f(c)`.
     let mut unit = Typing::default();
-    let f = unit.import(&exported, |_| Vec::new()).candidate;
+    let f = unit.import(&exported, |_| Vec::new()).function;
     let c = unit.unknown();
     let of_c = unit.apply(&[f], &[c]);
 
@@ -298,7 +298,7 @@ fn a_brand_and_what_is_refused_are_not_exported() {
     assert_eq!(unit.export(&[u8_ty], b), Err(NotExported::Refused(u8_ty)));
 }
 
-// -- What a candidate requires of its variables ------------------------------------
+// -- What a function requires of its variables ------------------------------------
 
 /// `struct A<T> where fn add(T, T) -> T { x: T }`, in a graph of its own:
 /// what it lets another graph apply.
@@ -333,10 +333,10 @@ fn made_of_a(adds: &[Scalar]) -> Vec<(Option<Scalar>, Vec<String>, Option<usize>
     let mut unit = Typing::default();
     let adds: Vec<ClassId> = adds
         .iter()
-        .map(|add| unit.import(add, |_| Vec::new()).candidate)
+        .map(|add| unit.import(add, |_| Vec::new()).function)
         .collect();
     let a = unit.import(&a, |_| adds.clone());
-    let (a, sum) = (a.candidate, a.requirements[0]);
+    let (a, sum) = (a.function, a.requirements[0]);
     let xs = [
         scalar(&mut unit, Scalar::U8),
         scalar(&mut unit, Scalar::I32),
@@ -362,7 +362,7 @@ fn made_of_a(adds: &[Scalar]) -> Vec<(Option<Scalar>, Vec<String>, Option<usize>
                 .applied(made)
                 .map(|of_a| unit.in_application(&of_a, sum))
                 .and_then(|sum_here| unit.applied(sum_here))
-                .and_then(|add| adds.iter().position(|class| *class == add.candidate));
+                .and_then(|add| adds.iter().position(|class| *class == add.function));
             (is(&mut unit, *x), refused, add)
         })
         .collect()
@@ -390,7 +390,7 @@ fn what_a_candidate_requires_is_chosen_by_each_application_of_it() {
 #[test]
 fn what_a_candidate_requires_says_nothing_of_its_variable_though_one_candidate_be_all_there_is() {
     // `add` for `u8` alone: `A` is of any `T` still. Each application makes
-    // the requirement as it makes any call, and the only candidate of a call
+    // the requirement as it makes any call, and the only function of a call
     // says what its arguments are: so an argument that is not `u8` is what
     // is refused, as it is of any call of the one `add`.
     let made = made_of_a(&[Scalar::U8]);
@@ -429,11 +429,11 @@ fn everything_a_candidate_requires_is_to_hold_and_each_choice_is_read_by_what_it
     let mut unit = Typing::default();
     let adds = [Scalar::U8, Scalar::I32].map(|of| {
         unit.import(&add_in_its_own_graph(of), |_| Vec::new())
-            .candidate
+            .function
     });
     let muls = [unit
         .import(&add_in_its_own_graph(Scalar::U8), |_| Vec::new())
-        .candidate];
+        .function];
     let b = unit.import(&b, |name| {
         if name == add {
             adds.to_vec()
@@ -446,8 +446,8 @@ fn everything_a_candidate_requires_is_to_hold_and_each_choice_is_read_by_what_it
         scalar(&mut unit, Scalar::I32),
     );
     let (of_u8, of_i32) = (
-        unit.apply(&[b.candidate], &[u8_x]),
-        unit.apply(&[b.candidate], &[i32_x]),
+        unit.apply(&[b.function], &[u8_x]),
+        unit.apply(&[b.function], &[i32_x]),
     );
 
     unit.solve();
@@ -461,7 +461,7 @@ fn everything_a_candidate_requires_is_to_hold_and_each_choice_is_read_by_what_it
     let chosen: Vec<ClassId> = unit
         .applied_all(t_here)
         .into_iter()
-        .map(|applied| applied.candidate)
+        .map(|applied| applied.function)
         .collect();
     assert_eq!(chosen.len(), 2);
     assert!(chosen.contains(&adds[0]) && chosen.contains(&muls[0]));
@@ -478,8 +478,8 @@ fn everything_a_candidate_requires_is_to_hold_and_each_choice_is_read_by_what_it
     );
     // What was applied is read all the same: `B` was chosen.
     assert_eq!(
-        unit.applied(of_i32).map(|of_b| of_b.candidate),
-        Some(b.candidate)
+        unit.applied(of_i32).map(|of_b| of_b.function),
+        Some(b.function)
     );
 }
 
@@ -497,10 +497,10 @@ fn each_call_written_in_a_candidate_chooses_among_its_own() {
         add_of(&mut typing, Scalar::I32),
     ];
     let (x, y) = (typing.variable(), typing.variable());
-    let f = typing.candidate_class();
+    let f = typing.function_class();
     let sum = typing.apply_in(f, &adds, &[x, y]);
     let product = typing.apply_in(f, &muls, &[sum, y]);
-    typing.candidate_of(f, &[x, y], product);
+    typing.function_of(f, &[x, y], product);
     let (a, b) = (scalar(&mut typing, Scalar::U8), typing.unknown());
     let of_ab = typing.apply(&[f], &[a, b]);
 
@@ -514,11 +514,11 @@ fn each_call_written_in_a_candidate_chooses_among_its_own() {
         typing.in_application(&of_f, product),
     );
     assert_eq!(
-        typing.applied(sum_here).map(|add| add.candidate),
+        typing.applied(sum_here).map(|add| add.function),
         Some(adds[0])
     );
     assert_eq!(
-        typing.applied(product_here).map(|mul| mul.candidate),
+        typing.applied(product_here).map(|mul| mul.function),
         Some(muls[0])
     );
 }
@@ -544,9 +544,9 @@ fn a_join_written_in_a_candidate_is_made_by_each_application() {
     let x = scalar(&mut typing, Scalar::U8);
     let borrowed = reference(&mut typing, Mutability::Shared, x);
     let (y, met) = (typing.variable(), typing.variable());
-    let f = typing.candidate_class();
+    let f = typing.function_class();
     typing.join_in(f, met, &[y, borrowed]);
-    typing.candidate_of(f, &[y], met);
+    typing.function_of(f, &[y], met);
     let (a, b) = (
         scalar(&mut typing, Scalar::U8),
         scalar(&mut typing, Scalar::U8),
@@ -585,10 +585,10 @@ fn an_adjustment_written_in_a_candidate_is_made_by_each_application() {
     let under = scalar(&mut typing, Scalar::U8);
     let d = reference(&mut typing, Mutability::Mut, under);
     let x = typing.variable();
-    let f = typing.candidate_class();
+    let f = typing.function_class();
     typing.adjust_in(f, x, d);
     let unit = scalar(&mut typing, Scalar::Unit);
-    typing.candidate_of(f, &[x], unit);
+    typing.function_of(f, &[x], unit);
     let a = scalar(&mut typing, Scalar::U8);
     let inner = scalar(&mut typing, Scalar::U8);
     let unique = reference(&mut typing, Mutability::Mut, inner);
@@ -623,10 +623,10 @@ fn what_a_candidate_puts_in_a_place_outside_is_put_there_by_each_application() {
     let mut typing = Typing::default();
     let last = typing.unknown();
     let y = typing.variable();
-    let f = typing.candidate_class();
+    let f = typing.function_class();
     typing.identity_in(f, last, y);
     let unit = scalar(&mut typing, Scalar::Unit);
-    typing.candidate_of(f, &[y], unit);
+    typing.function_of(f, &[y], unit);
     let (a, b) = (
         scalar(&mut typing, Scalar::U8),
         scalar(&mut typing, Scalar::Str),
@@ -644,27 +644,27 @@ fn what_a_candidate_puts_in_a_place_outside_is_put_there_by_each_application() {
     );
 }
 
-// -- Candidates that meet ----------------------------------------------------------
+// -- Functions that meet ----------------------------------------------------------
 
 /// `|x, y| op(x, y)` over `ops`: the lambda.
 fn lambda_of(typing: &mut Typing, ops: &[ClassId]) -> ClassId {
     let (x, y) = (typing.variable(), typing.variable());
-    let f = typing.candidate_class();
+    let f = typing.function_class();
     let given = typing.apply_in(f, ops, &[x, y]);
-    typing.candidate_of(f, &[x, y], given);
+    typing.function_of(f, &[x, y], given);
     f
 }
 
-/// What two candidates meet at: a candidate that requires each of them of the
+/// What two functions meet at: a function that requires each of them of the
 /// same parameters and the same result. No type of one is met with a type of
 /// the other: what meets is what they require.
 fn met(typing: &mut Typing, candidates: &[ClassId]) -> ClassId {
     let (p, q, r) = (typing.variable(), typing.variable(), typing.variable());
-    let both = typing.candidate_class();
+    let both = typing.function_class();
     for candidate in candidates {
         typing.require(both, &[*candidate], &[p, q], r);
     }
-    typing.candidate_of(both, &[p, q], r);
+    typing.function_of(both, &[p, q], r);
     both
 }
 
@@ -695,7 +695,7 @@ fn candidates_that_meet_are_a_candidate_that_requires_each_of_them() {
     let applied: Vec<ClassId> = typing
         .applied_all(of_ab)
         .into_iter()
-        .map(|applied| applied.candidate)
+        .map(|applied| applied.function)
         .collect();
     assert!(applied.contains(&f));
     let of_f = typing.applied(of_ab).expect("the two were applied as one");
@@ -703,7 +703,7 @@ fn candidates_that_meet_are_a_candidate_that_requires_each_of_them() {
         .copies
         .iter()
         .flat_map(|(_, copy)| typing.applied_all(*copy))
-        .map(|applied| applied.candidate)
+        .map(|applied| applied.function)
         .collect();
     assert!(chosen_within.contains(&adding) && chosen_within.contains(&multiplying));
 }
@@ -719,7 +719,7 @@ fn candidates_that_meet_give_one_type_or_none() {
     ];
     let sames = [Scalar::U8, Scalar::I32].map(|of| {
         let (ty, str_ty) = (scalar(&mut typing, of), scalar(&mut typing, Scalar::Str));
-        typing.candidate(&[ty, ty], str_ty)
+        typing.function(&[ty, ty], str_ty)
     });
     let (adding, comparing) = (
         lambda_of(&mut typing, &adds),
@@ -742,26 +742,7 @@ fn candidates_that_meet_give_one_type_or_none() {
     );
 }
 
-// -- A function that is a value ------------------------------------------------------
-//
-// Nothing of the model is of this. A function that is a value is a type like
-// any other, `Fn` of its parameters and its result, and two things are drawn
-// with what is there already:
-//
-// - a candidate that is used as a value is applied, to classes that are the
-//   parameters of that value, giving the class that is its result;
-// - a value that is called is said to be the `Fn` of its arguments and of
-//   what the call gives.
-
-/// The candidate `candidate` as a value, `Fn` of `arity` parameters: the
-/// value, and what the application that makes it gives.
-fn as_a_value(typing: &mut Typing, candidate: ClassId, arity: usize) -> (ClassId, ClassId) {
-    let parameters: Vec<ClassId> = (0..arity).map(|_| typing.unknown()).collect();
-    let result = typing.apply(&[candidate], &parameters);
-    let mut parts = parameters;
-    parts.push(result);
-    (typing.value(Exact::Fn(arity), parts), result)
-}
+// -- A function that is given, and a parameter that is called ------------------------
 
 #[test]
 fn a_parameter_that_is_called_is_a_function_of_what_it_is_called_with() {
@@ -769,30 +750,24 @@ fn a_parameter_that_is_called_is_a_function_of_what_it_is_called_with() {
     // with `to_str(u8) -> str`, and `a`, `b` of `u8`
     let mut typing = Typing::default();
     let (h, v) = (typing.variable(), typing.variable());
-    let ap = typing.candidate_class();
-    let given = typing.variable();
-    let called_as = typing.value(Exact::Fn(1), vec![v, given]);
-    typing.identity_in(ap, h, called_as);
-    typing.candidate_of(ap, &[h, v], given);
+    let ap = typing.function_class();
+    let given = typing.apply_in(ap, &[h], &[v]);
+    typing.function_of(ap, &[h, v], given);
 
     let x = typing.variable();
-    let id = typing.candidate(&[x], x);
+    let id = typing.function(&[x], x);
     let (u8_ty, str_ty) = (
         scalar(&mut typing, Scalar::U8),
         scalar(&mut typing, Scalar::Str),
     );
-    let to_str = typing.candidate(&[u8_ty], str_ty);
-    let (id_value, to_str_value) = (
-        as_a_value(&mut typing, id, 1).0,
-        as_a_value(&mut typing, to_str, 1).0,
-    );
+    let to_str = typing.function(&[u8_ty], str_ty);
     let (a, b) = (
         scalar(&mut typing, Scalar::U8),
         scalar(&mut typing, Scalar::U8),
     );
     let (of_id, of_to_str) = (
-        typing.apply(&[ap], &[id_value, a]),
-        typing.apply(&[ap], &[to_str_value, b]),
+        typing.apply(&[ap], &[id, a]),
+        typing.apply(&[ap], &[to_str, b]),
     );
 
     typing.solve();
@@ -806,8 +781,8 @@ fn a_parameter_that_is_called_is_a_function_of_what_it_is_called_with() {
 }
 
 #[test]
-fn a_lambda_that_is_given_as_an_argument_is_used_at_the_type_it_is_taken_as() {
-    // `add` for `u8` and for `i32`;  `take(Fn(u8, u8) -> u8)`;
+fn a_lambda_that_is_given_as_an_argument_is_used_at_the_type_it_is_required_at() {
+    // `add` for `u8` and for `i32`;  `fn take<H>(h: H) where H(u8, u8) -> u8`;
     // `let f = |x, y| add(x, y);  take(f);  f(c, d)` with `c: i32`
     let mut typing = Typing::default();
     let adds = [
@@ -815,30 +790,36 @@ fn a_lambda_that_is_given_as_an_argument_is_used_at_the_type_it_is_taken_as() {
         add_of(&mut typing, Scalar::I32),
     ];
     let f = lambda_of(&mut typing, &adds);
-    let taken: Vec<ClassId> = (0..3).map(|_| scalar(&mut typing, Scalar::U8)).collect();
-    let taken_as = typing.value(Exact::Fn(2), taken);
+    let h = typing.variable();
+    let take = typing.function_class();
+    let (p, q, r) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::U8),
+    );
+    typing.require(take, &[h], &[p, q], r);
     let unit = scalar(&mut typing, Scalar::Unit);
-    let take = typing.candidate(&[taken_as], unit);
+    typing.function_of(take, &[h], unit);
 
-    let (f_value, given_by_the_value) = as_a_value(&mut typing, f, 2);
-    typing.apply(&[take], &[f_value]);
+    typing.apply(&[take], &[f]);
     let (c, d) = (scalar(&mut typing, Scalar::I32), typing.unknown());
     let of_cd = typing.apply(&[f], &[c, d]);
 
     typing.solve();
 
-    // As the value `take` is given, `f` is of `u8`, and which `add` that is
-    // was chosen by that use of it alone.
-    assert_eq!(is(&mut typing, given_by_the_value), Some(Scalar::U8));
-    let of_f = typing
-        .applied(given_by_the_value)
-        .expect("`f` was applied for the value");
-    assert_eq!(of_f.candidate, f);
+    // What `take` requires of what it is given was made hold of `f`: `f` was
+    // applied at `u8`, and which `add` that is was chosen by that alone.
+    let class_of_f = typing.find(f);
+    let required: Vec<_> = typing.applied_all(r);
+    let of_f = required
+        .iter()
+        .find(|applied| typing.find(applied.function) == class_of_f)
+        .expect("`f` was applied for what `take` requires");
     let chosen: Vec<ClassId> = of_f
         .copies
         .iter()
         .flat_map(|(_, copy)| typing.applied_all(*copy))
-        .map(|applied| applied.candidate)
+        .map(|applied| applied.function)
         .collect();
     assert_eq!(chosen, [adds[0]]);
     // Called elsewhere, it is of what it is called with.
@@ -847,24 +828,30 @@ fn a_lambda_that_is_given_as_an_argument_is_used_at_the_type_it_is_taken_as() {
 }
 
 #[test]
-fn a_function_value_that_is_not_what_is_taken_is_refused() {
-    // `take(Fn(u8) -> u8)`;  `take(to_str)` with `to_str(u8) -> str`
+fn a_function_that_is_not_what_is_required_is_refused() {
+    // `fn take<H>(h: H) where H(u8) -> u8`;  `take(to_str)` with `to_str(u8) -> str`
     let mut typing = Typing::default();
-    let taken: Vec<ClassId> = (0..2).map(|_| scalar(&mut typing, Scalar::U8)).collect();
-    let taken_as = typing.value(Exact::Fn(1), taken);
+    let h = typing.variable();
+    let take = typing.function_class();
+    let (p, r) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::U8),
+    );
+    typing.require(take, &[h], &[p], r);
     let unit = scalar(&mut typing, Scalar::Unit);
-    let take = typing.candidate(&[taken_as], unit);
+    typing.function_of(take, &[h], unit);
     let (u8_ty, str_ty) = (
         scalar(&mut typing, Scalar::U8),
         scalar(&mut typing, Scalar::Str),
     );
-    let to_str = typing.candidate(&[u8_ty], str_ty);
-    let (to_str_value, given) = as_a_value(&mut typing, to_str, 1);
-    typing.apply(&[take], &[to_str_value]);
+    let to_str = typing.function(&[u8_ty], str_ty);
+    typing.apply(&[take], &[to_str]);
 
     typing.solve();
 
-    let (value, _) = typing.quotient(given).expect("it gives two types");
+    let (value, _) = typing
+        .quotient(r)
+        .expect("what is required is not what it gives");
     assert!(!value.refusals().is_empty());
 }
 
@@ -879,7 +866,7 @@ fn a_function_in_a_variable_is_used_at_each_type_it_is_called_with() {
     // `let f = |x| x;  let g = f;  g(a);  g(b)` with `a: u8`, `b: str`
     let mut typing = Typing::default();
     let x = typing.variable();
-    let f = typing.candidate(&[x], x);
+    let f = typing.function(&[x], x);
     let g = typing.unknown();
     typing.identity(g, f);
     let (a, b) = (
@@ -904,14 +891,14 @@ fn a_parameter_that_is_called_is_what_the_function_requires_of_it() {
     // `let both = |h, a, b| (h(a), h(b));  both(|x| x, c, d)` with `c: u8`, `d: str`
     let mut typing = Typing::default();
     let (h, a, b) = (typing.variable(), typing.variable(), typing.variable());
-    let both = typing.candidate_class();
+    let both = typing.function_class();
     let (of_a, of_b) = (
         typing.apply_in(both, &[h], &[a]),
         typing.apply_in(both, &[h], &[b]),
     );
-    typing.candidate_of(both, &[h, a, b], of_a);
+    typing.function_of(both, &[h, a, b], of_a);
     let x = typing.variable();
-    let id = typing.candidate(&[x], x);
+    let id = typing.function(&[x], x);
     let (c, d) = (
         scalar(&mut typing, Scalar::U8),
         scalar(&mut typing, Scalar::Str),
@@ -972,7 +959,7 @@ fn functions_that_meet_are_one_function_that_requires_what_each_does() {
         .copies
         .iter()
         .flat_map(|(_, copy)| typing.applied_all(*copy))
-        .map(|applied| applied.candidate)
+        .map(|applied| applied.function)
         .collect();
     assert!(chosen.contains(&adds[0]) && chosen.contains(&muls[0]));
 }

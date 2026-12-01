@@ -1,14 +1,14 @@
-//! A call: one of the candidates below is applied.
+//! A call: one of the functions below is applied.
 //!
-//!     instance  <<  { candidate, .. }           (the instance names the
-//!     candidate  <  { its parameters, result }   arguments and the result)
+//!     instance  <<  { function, .. }           (the instance names the
+//!     function  <  { its parameters, result }   arguments and the result)
 //!
-//! A candidate is a signature that is ready from the start. It holds no
+//! A function is a signature that is ready from the start. It holds no
 //! types: it names the classes its parameters and its result are, and is
 //! below them. One of those that has no value is a variable of it.
 //!
 //! The instance sees the arguments as they are when it is first asked, and
-//! again once a literal among them has taken its default. A candidate that is
+//! again once a literal among them has taken its default. A function that is
 //! the only one is the one at once; among several it waits for the arguments
 //! to leave one.
 

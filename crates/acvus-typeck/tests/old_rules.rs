@@ -34,11 +34,11 @@ fn rf(t: &mut Typing, m: Mutability, of: ClassId) -> ClassId {
 }
 fn f1(t: &mut Typing, p: Scalar, r: Scalar) -> ClassId {
     let (p, r) = (sc(t, p), sc(t, r));
-    t.candidate(&[p], r)
+    t.function(&[p], r)
 }
 fn op2(t: &mut Typing, of: Scalar) -> ClassId {
     let ty = sc(t, of);
-    t.candidate(&[ty, ty], ty)
+    t.function(&[ty, ty], ty)
 }
 fn show(t: &mut Typing, id: ClassId) -> String {
     let Some((v, parts)) = t.quotient(id) else {
@@ -94,9 +94,9 @@ fn old_rules() {
         let take = f1(&mut t, U8, Scalar::Unit);
         let z = lit(&mut t);
         let (y, a) = (t.variable(), lit(&mut t));
-        let f = t.candidate_class();
+        let f = t.function_class();
         t.apply_in(f, &adds, &[a, a]);
-        t.candidate_of(f, &[y], y);
+        t.function_of(f, &[y], y);
         let r = t.apply(&[f], &[z]);
         t.apply(&[take], &[r]);
         t.solve();
@@ -111,8 +111,8 @@ fn old_rules() {
     {
         let mut t = Typing::default();
         let x = t.variable();
-        let f = t.candidate_class();
-        t.candidate_of(f, &[x], x);
+        let f = t.function_class();
+        t.function_of(f, &[x], x);
         let one = lit(&mut t);
         let r = t.apply(&[f], &[one]);
         let w = sc(&mut t, U8);
@@ -135,7 +135,7 @@ fn old_rules() {
             sc(&mut t, U64),
         );
         let u = sc(&mut t, Scalar::Unit);
-        let hs = [t.candidate(&[a, b], u), t.candidate(&[c, d], u)];
+        let hs = [t.function(&[a, b], u), t.function(&[c, d], u)];
         let n = lit(&mut t);
         let big = t.integer(IntRange::for_signed(9223372036854775807));
         t.apply(&hs, &[n, big]);
@@ -170,9 +170,9 @@ fn old_rules() {
         let take = f1(&mut t, U8, Scalar::Unit);
         let x = sc(&mut t, U8);
         let y = t.variable();
-        let f = t.candidate_class();
+        let f = t.function_class();
         t.apply_in(f, &[only_str], &[y]);
-        t.candidate_of(f, &[y], x);
+        t.function_of(f, &[y], x);
         let two = sc(&mut t, U8);
         let r = t.apply(&[f], &[two]);
         t.apply(&[take], &[x]);
@@ -198,10 +198,10 @@ fn old_rules() {
         let mut t = Typing::default();
         let only_str = f1(&mut t, Str, Scalar::Unit);
         let (tv, ret) = (t.variable(), sc(&mut t, U8));
-        let chk = t.candidate_class();
+        let chk = t.function_class();
         let unit = sc(&mut t, Scalar::Unit);
         t.require(chk, &[only_str], &[tv], unit);
-        t.candidate_of(chk, &[tv], ret);
+        t.function_of(chk, &[tv], ret);
         let (a, b) = (sc(&mut t, U8), sc(&mut t, Str));
         let (ra, rb) = (t.apply(&[chk], &[a]), t.apply(&[chk], &[b]));
         t.solve();
@@ -247,7 +247,7 @@ fn old_rules() {
     {
         let mut t = Typing::default();
         let tv = t.variable();
-        let id = t.candidate(&[tv], tv);
+        let id = t.function(&[tv], tv);
         let v = sc(&mut t, U8);
         let r = t.apply(&[id], &[v]);
         t.identity(v, r);
@@ -264,10 +264,10 @@ fn old_rules() {
         let mut t = Typing::default();
         let last = t.unknown();
         let y = t.variable();
-        let f = t.candidate_class();
+        let f = t.function_class();
         t.identity_in(f, last, y);
         let unit = sc(&mut t, Scalar::Unit);
-        t.candidate_of(f, &[y], unit);
+        t.function_of(f, &[y], unit);
         let a = sc(&mut t, U8);
         t.apply(&[f], &[a]);
         t.solve();
@@ -284,7 +284,7 @@ fn old_rules() {
         let f = f1(&mut t, U8, Scalar::Unit);
         let u = sc(&mut t, Scalar::Unit);
         let (p, q) = (sc(&mut t, U8), sc(&mut t, Str));
-        let ks = [t.candidate(&[p, p], u), t.candidate(&[q, q], u)];
+        let ks = [t.function(&[p, p], u), t.function(&[q, q], u)];
         let (a, b, c) = (t.unknown(), t.unknown(), t.unknown());
         t.apply(&ks, &[b, c]);
         t.apply(&ks, &[a, b]);
@@ -325,7 +325,7 @@ fn old_rules() {
             rf(&mut t, Mutability::Shared, s),
         );
         let u = sc(&mut t, Scalar::Unit);
-        let (f, g) = (t.candidate(&[pm], u), t.candidate(&[ps], u));
+        let (f, g) = (t.function(&[pm], u), t.function(&[ps], u));
         let a = t.unknown();
         t.apply(&[f], &[a]);
         t.apply(&[g], &[a]);
@@ -348,7 +348,7 @@ fn old_rules() {
         t.scope(ScopeId(1), Some(ScopeId(0)));
         let (b, _) = t.brand(ScopeId(1));
         let u = sc(&mut t, Scalar::Unit);
-        let f = t.candidate(&[b], u);
+        let f = t.function(&[b], u);
         let a = t.unknown();
         t.within(a, ScopeId(0));
         t.apply(&[f], &[a]);
@@ -371,12 +371,12 @@ fn old_rules() {
         let vec = QualifiedRef::root(interner.intern("Vec"));
         let e = t.variable();
         let made = t.value(Exact::Struct(vec), vec![e]);
-        let new = t.candidate(&[], made);
+        let new = t.function(&[], made);
         let e2 = t.variable();
         let v2 = t.value(Exact::Struct(vec), vec![e2]);
         let p = rf(&mut t, Mutability::Mut, v2);
         let u = sc(&mut t, Scalar::Unit);
-        let push = t.candidate(&[p, e2], u);
+        let push = t.function(&[p, e2], u);
         let v = t.apply(&[new], &[]);
         let (x1, x2) = (sc(&mut t, U8), sc(&mut t, second));
         let (r1, r2) = (
@@ -410,12 +410,12 @@ fn old_rules() {
                 let vec = QualifiedRef::root(interner.intern("Vec"));
                 let e = t.variable();
                 let made = t.value(Exact::Struct(vec), vec![e]);
-                let new = t.candidate(&[], made);
+                let new = t.function(&[], made);
                 let e2 = t.variable();
                 let v2 = t.value(Exact::Struct(vec), vec![e2]);
                 let p = rf(&mut t, Mutability::Mut, v2);
                 let u = sc(&mut t, Scalar::Unit);
-                let push = t.candidate(&[p, e2], u);
+                let push = t.function(&[p, e2], u);
                 let v = t.apply(&[new], &[]);
                 let (x1, x2) = (sc(&mut t, U8), sc(&mut t, Str));
                 let (r1, r2) = (
@@ -449,7 +449,7 @@ fn old_rules() {
     {
         let mut t = Typing::default();
         let tv = t.variable();
-        let id = t.candidate(&[tv], tv);
+        let id = t.function(&[tv], tv);
         let s = sc(&mut t, Str);
         let r = sc(&mut t, U8);
         let of = t.apply(&[id], &[s]);
@@ -468,11 +468,11 @@ fn old_rules() {
         let adds = [op2(&mut t, U8), op2(&mut t, I32)];
         let acc = lit(&mut t);
         let y = t.variable();
-        let f = t.candidate_class();
+        let f = t.function_class();
         let sum = t.apply_in(f, &adds, &[acc, y]);
         t.identity_in(f, acc, sum);
         let unit = sc(&mut t, Scalar::Unit);
-        t.candidate_of(f, &[y], unit);
+        t.function_of(f, &[y], unit);
         let a = sc(&mut t, U8);
         t.apply(&[f], &[a]);
         t.solve();
@@ -488,9 +488,9 @@ fn old_rules() {
         let mut t = Typing::default();
         let adds = [op2(&mut t, U8), op2(&mut t, I32)];
         let (x, one) = (t.variable(), lit(&mut t));
-        let f = t.candidate_class();
+        let f = t.function_class();
         let sum = t.apply_in(f, &adds, &[x, one]);
-        t.candidate_of(f, &[x], sum);
+        t.function_of(f, &[x], sum);
         let (a, b) = (sc(&mut t, U8), sc(&mut t, I32));
         let (ra, rb) = (t.apply(&[f], &[a]), t.apply(&[f], &[b]));
         t.solve();

@@ -8,7 +8,7 @@
 //! the one thing the solver says by the stage it asks in.
 //!
 //! What a use waits for is a combination of those: all of some classes, or
-//! whatever leaves one of several candidates. How they are combined is the
+//! whatever leaves one of several functions. How they are combined is the
 //! use's to say; what is done about what is still not known is said here,
 //! once, for every use.
 

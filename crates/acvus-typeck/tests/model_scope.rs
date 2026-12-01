@@ -2,7 +2,7 @@
 //!
 //! A brand is a type like any other: where one is made is known to whoever
 //! builds the graph, which puts it there as a value. Nothing of it is special
-//! to a candidate, a copy or a join.
+//! to a function, a copy or a join.
 //!
 //! What holds it to its scope is an instance at each place that has a scope.
 //! The instance names the place, reads the type the place has come to through

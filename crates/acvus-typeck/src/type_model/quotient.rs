@@ -137,9 +137,9 @@ pub enum Refusal {
     },
     /// An integer literal and a float literal are in the class.
     Literals,
-    /// Everything known of the arguments speaks against every candidate.
+    /// Everything known of the arguments speaks against every function.
     NoCandidate,
-    /// Everything of the arguments is known, and more than one candidate
+    /// Everything of the arguments is known, and more than one function
     /// takes them.
     Ambiguous,
     /// A place of `scope` has come to hold `brand`, which is made in a scope

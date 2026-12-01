@@ -1,8 +1,8 @@
-//! A coercion is a casting written at the use: a candidate that is applied.
+//! A coercion is a casting written at the use: a function that is applied.
 //!
 //! Nothing converts a value where it flows. Where one type is to become
 //! another, whoever builds the graph puts the casting there by its name, as a
-//! call of a candidate of one parameter, and the call is chosen and decided
+//! call of a function of one parameter, and the call is chosen and decided
 //! as any other.
 
 mod draw;
