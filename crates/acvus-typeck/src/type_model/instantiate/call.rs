@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::wait::{Depth, Lowered, lower, unknown_among, unknown_within};
 use super::{Made, Mapped, Said};
 use crate::type_model::{
-    Axiom, Candidate, Constructor, Context, Mapping, Open, OpenCall, Refusal, TypeDomain, Types,
+    Axiom, Candidate, Constraint, Constructor, Context, Refusal, TypeDomain, Types,
 };
 use crate::{ClassId, Read, Same};
 
@@ -48,11 +48,11 @@ where
         .filter(|candidate| candidate.parameters.len() == arguments.len())
         .collect();
     let left_open = |among: &[&Candidate]| {
-        Made::Open(vec![Open::Call(OpenCall {
+        Made::Open(vec![Constraint::Call {
             arguments: arguments.to_vec(),
             result,
             candidates: among.iter().map(|candidate| (*candidate).clone()).collect(),
-        })])
+        }])
     };
 
     // One of the candidates: the one that nothing known of the arguments and
@@ -118,39 +118,11 @@ where
         copies.impose(read, *parameter, *argument, said);
     }
     copies.impose(read, chosen.result, result, said);
-    // What the candidate brought: each use that was left open where it was
-    // written, as it is of the copies of this application.
-    let mut brought: Vec<Open> = Vec::with_capacity(chosen.open.len());
+    // What the candidate brought: each constraint that was left in it, of
+    // the classes this application has for the ones it names.
+    let mut brought: Vec<Constraint> = Vec::with_capacity(chosen.open.len());
     for left in &chosen.open {
-        brought.push(match left {
-            Open::Call(call) => {
-                let mut arguments = Vec::with_capacity(call.arguments.len());
-                for argument in &call.arguments {
-                    arguments.push(copies.here(read, *argument));
-                }
-                Open::Call(OpenCall {
-                    arguments,
-                    result: copies.here(read, call.result),
-                    candidates: call.candidates.clone(),
-                })
-            }
-            Open::Ends { mapping, above } => {
-                let mut copied = Vec::with_capacity(above.len());
-                for end in above {
-                    copied.push(copies.here(read, *end));
-                }
-                let mapping = match mapping {
-                    Mapping::Identity(below) => Mapping::Identity(copies.here(read, *below)),
-                    Mapping::Join(below) => Mapping::Join(copies.here(read, *below)),
-                    Mapping::Adjustment(below) => Mapping::Adjustment(copies.here(read, *below)),
-                    other => other.clone(),
-                };
-                Open::Ends {
-                    mapping,
-                    above: copied,
-                }
-            }
-        });
+        brought.push(left.of(|id| copies.here(read, id)));
     }
     let applied = Axiom::Applied {
         at: result,
@@ -159,31 +131,21 @@ where
     };
     copies.end(outer);
 
-    // Each is made here as it would have been where it was written, had the
-    // variables been what they are here.
+    // Each is made hold here by what would have made it hold where it was
+    // written, had the variables been what they are here.
     let mut open = Vec::new();
     let mut is_waiting = false;
-    for left in brought {
-        let made = match left {
-            Open::Call(left) => {
-                let among: Vec<&Candidate> = left.candidates.iter().collect();
-                call(
-                    &left.arguments,
-                    left.result,
-                    &among,
-                    blamed,
-                    copies,
-                    read,
-                    depth,
-                    context,
-                    said,
-                )
-            }
-            Open::Ends { mapping, above } => {
-                super::of_ends(&mapping, &above, depth, depth, read, context, said)
-            }
-        };
-        match made {
+    for left in &brought {
+        match super::discharge(
+            left,
+            depth,
+            depth,
+            Some(blamed),
+            copies,
+            read,
+            context,
+            said,
+        ) {
             Made::Done(_) => {}
             Made::Waiting => is_waiting = true,
             Made::Open(left) => open.extend(left),

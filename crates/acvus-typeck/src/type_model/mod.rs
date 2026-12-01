@@ -55,7 +55,7 @@ pub use context::{BrandId, Context, NameSetId, ScopeId};
 pub use domain::{IntRange, TypeDomain};
 pub use exact::{Exact, Scalar};
 pub use exported::{Exported, Imported, NotExported, Required, Shape};
-pub use generalize::{Answer, Candidate, Demand, Generalize, Open, OpenCall};
+pub use generalize::{Answer, Candidate, Constraint, Demand, Generalize};
 pub use indexed::{Indexed, Mutability};
 pub use instantiate::{Advanced, Instantiate, Mapped, Mapping};
 pub use quotient::{Constructor, Quotient, Refusal};

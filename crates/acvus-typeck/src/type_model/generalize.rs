@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::{Constructor, Instantiate, Mapping, Quotient, TypeDomain};
+use super::{Constructor, Instantiate, Quotient, TypeDomain};
 use crate::{ClassId, Node, Read, Stage, TypeModel};
 
 /// The signature of a class.
@@ -53,7 +53,7 @@ pub enum Answer {
     /// Something that may be applied.
     Candidate(Candidate),
     /// What a use came to: what it left open, or nothing where it is done.
-    Use { open: Vec<Open> },
+    Use { open: Vec<Constraint> },
 }
 
 /// Something that may be applied: the classes its parameters and its result
@@ -73,52 +73,100 @@ pub struct Candidate {
     /// application. It is said here once, and not found out again by whoever
     /// applies the candidate.
     pub variables: Vec<ClassId>,
-    /// What could not be chosen where the candidate was written, for want of
-    /// what its variables are. Whoever applies the candidate chooses it, of
-    /// its own copies: once these hold there, all that the candidate asks of
-    /// its variables holds.
-    pub open: Vec<Open>,
+    /// What was left where the candidate was written, and what it requires.
+    /// Whoever applies the candidate makes each hold of its own copies:
+    /// once these hold there, all that the candidate asks of its variables
+    /// holds.
+    pub open: Vec<Constraint>,
 }
 
-/// A use that was left open where it was written, for want of what a variable
-/// is: what it was to make, as whoever applies the candidate is to make it of
-/// its own copies. Any use is left open in the same way.
+/// What a use makes hold of the classes it names: a `where` clause.
+///
+/// A use is this from where it is written to where it holds. Where it is
+/// written it is made hold, or it is left, for want of what a variable is.
+/// What a candidate requires is one that is left from the start. A candidate
+/// carries the ones that were left in it, and whoever applies the candidate
+/// makes each hold of its own copies, by what makes it hold anywhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Open {
-    /// A call, with what it may choose among.
-    Call(OpenCall),
-    /// An identity, a join or an adjustment: `mapping` names its lower end,
-    /// and `above` are its upper ends.
-    Ends {
-        mapping: Mapping,
-        above: Vec<ClassId>,
+pub enum Constraint {
+    /// `below` is one type with each of `above`, as it is.
+    Identity { below: ClassId, above: Vec<ClassId> },
+    /// `below` is what `above` meet at.
+    Join { below: ClassId, above: Vec<ClassId> },
+    /// `below` is brought to the type of `above`, by references taken off it
+    /// or put on it.
+    Adjustment { below: ClassId, above: Vec<ClassId> },
+    /// One of `candidates` takes `arguments` and gives `result`.
+    Call {
+        arguments: Vec<ClassId>,
+        result: ClassId,
+        candidates: Vec<Candidate>,
     },
 }
 
-impl Open {
-    /// The classes the use names: what it is of.
+impl Constraint {
+    /// The classes it names: what it holds of.
     pub fn names(&self) -> Vec<ClassId> {
         match self {
-            Open::Call(call) => {
-                let mut names = call.arguments.clone();
-                names.push(call.result);
+            Constraint::Identity { below, above }
+            | Constraint::Join { below, above }
+            | Constraint::Adjustment { below, above } => {
+                let mut names = vec![*below];
+                names.extend(above.iter().copied());
                 names
             }
-            Open::Ends { mapping, above } => {
-                let mut names: Vec<ClassId> = mapping.lower_end().into_iter().collect();
-                names.extend(above.iter().copied());
+            Constraint::Call {
+                arguments, result, ..
+            } => {
+                let mut names = arguments.clone();
+                names.push(*result);
                 names
             }
         }
     }
-}
 
-/// A call that was left open, with what it may choose among.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenCall {
-    pub arguments: Vec<ClassId>,
-    pub result: ClassId,
-    pub candidates: Vec<Candidate>,
+    /// The same, of other classes: each class it names as `to` gives it.
+    pub fn of<F>(&self, mut to: F) -> Self
+    where
+        F: FnMut(ClassId) -> ClassId,
+    {
+        let mut each = |ids: &[ClassId]| -> Vec<ClassId> { ids.iter().map(|id| to(*id)).collect() };
+        match self {
+            Constraint::Identity { below, above } => {
+                let above = each(above);
+                Constraint::Identity {
+                    below: each(&[*below])[0],
+                    above,
+                }
+            }
+            Constraint::Join { below, above } => {
+                let above = each(above);
+                Constraint::Join {
+                    below: each(&[*below])[0],
+                    above,
+                }
+            }
+            Constraint::Adjustment { below, above } => {
+                let above = each(above);
+                Constraint::Adjustment {
+                    below: each(&[*below])[0],
+                    above,
+                }
+            }
+            Constraint::Call {
+                arguments,
+                result,
+                candidates,
+            } => {
+                let arguments = each(arguments);
+                Constraint::Call {
+                    arguments,
+                    result: each(&[*result])[0],
+                    candidates: candidates.clone(),
+                }
+            }
+        }
+    }
 }
 
 impl Generalize {
@@ -141,7 +189,7 @@ impl Generalize {
         let Generalize::Query { demands } = self else {
             return self;
         };
-        let open: Vec<Open> = instances
+        let open: Vec<Constraint> = instances
             .filter_map(|instance| match instance {
                 Instantiate::Open { open, .. } => Some(open.iter().cloned()),
                 Instantiate::Query { .. } | Instantiate::Result { .. } => None,
@@ -163,7 +211,7 @@ impl Generalize {
 impl Demand {
     /// What the demand has come to, if every value it goes through is there,
     /// or if `is_last` and so none is waited for.
-    fn follow<'g, M, R>(&self, read: &mut R, is_last: bool, open: &[Open]) -> Option<Answer>
+    fn follow<'g, M, R>(&self, read: &mut R, is_last: bool, open: &[Constraint]) -> Option<Answer>
     where
         M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
         R: Read<'g, M>,

@@ -19,7 +19,7 @@ use self::scope::within;
 use self::stack::Stack;
 use self::wait::{Depth, Lowered, lower, unknown_among};
 use super::{
-    Answer, Axiom, Candidate, Context, Generalize, Open, OpenCall, ScopeId, TypeDomain, Types,
+    Answer, Axiom, Candidate, Constraint, Context, Generalize, ScopeId, TypeDomain, Types,
 };
 use crate::{ClassId, Read, Same, Stage};
 
@@ -39,7 +39,7 @@ pub enum Instantiate {
     /// instantiated from the signature of this class.
     Open {
         demands: Vec<Mapping>,
-        open: Vec<Open>,
+        open: Vec<Constraint>,
     },
 }
 
@@ -117,7 +117,7 @@ pub(super) enum Made {
     /// It waits for what is not there yet.
     Waiting,
     /// It waits for what will never be there: these are left open.
-    Open(Vec<Open>),
+    Open(Vec<Constraint>),
 }
 
 impl Instantiate {
@@ -163,7 +163,7 @@ impl Instantiate {
         answered.sort_by_key(|(class, _)| class.index());
         let mut above: Vec<ClassId> = Vec::new();
         let mut candidates: Vec<&Candidate> = Vec::new();
-        let mut left_open_below: Vec<Open> = Vec::new();
+        let mut left_open_below: Vec<Constraint> = Vec::new();
         for answer in answered.iter().flat_map(|(_, results)| results.iter()) {
             match answer {
                 Answer::StructuralEnd(through) => above.extend(through.first()),
@@ -180,16 +180,6 @@ impl Instantiate {
         let mut said = Said::new();
         for demand in &demands {
             let made = match demand {
-                Mapping::Identity(_) | Mapping::Join(_) | Mapping::Adjustment(_)
-                    if above.is_empty() =>
-                {
-                    Made::Waiting
-                }
-                // The signature below waited for the upper ends: nothing
-                // more is to come of them.
-                Mapping::Identity(_) | Mapping::Join(_) | Mapping::Adjustment(_) => {
-                    of_ends(demand, &above, Depth::Last, depth, read, context, &mut said)
-                }
                 Mapping::Scope { place, scope } => within(*place, *scope, read, context, &mut said),
                 Mapping::Collect if left_open_below.is_empty() => Made::Done(Mapped {
                     below: read.class(),
@@ -197,28 +187,41 @@ impl Instantiate {
                     axiom: Vec::new(),
                 }),
                 Mapping::Collect => Made::Open(left_open_below.clone()),
-                Mapping::Require { arguments, result } => Made::Open(vec![Open::Call(OpenCall {
-                    arguments: arguments.clone(),
-                    result: *result,
-                    candidates: candidates
-                        .iter()
-                        .map(|candidate| (*candidate).clone())
-                        .collect(),
-                })]),
-                Mapping::Call {
-                    arguments,
-                    result,
-                    copies: made_as,
-                } => {
-                    copies.made_as = *made_as;
-                    call(
-                        arguments,
-                        *result,
-                        &candidates,
-                        *result,
+                Mapping::Identity(_) | Mapping::Join(_) | Mapping::Adjustment(_)
+                    if above.is_empty() =>
+                {
+                    Made::Waiting
+                }
+                // It is left from the start: it says nothing of what the
+                // variables are.
+                Mapping::Require { .. } => Made::Open(vec![demand.constraint(&above, &candidates)]),
+                // The signature below waited for the upper ends: nothing
+                // more is to come of them.
+                Mapping::Identity(_) | Mapping::Join(_) | Mapping::Adjustment(_) => {
+                    let constraint = demand.constraint(&above, &candidates);
+                    discharge(
+                        &constraint,
+                        Depth::Last,
+                        depth,
+                        None,
                         &mut copies,
                         read,
+                        context,
+                        &mut said,
+                    )
+                }
+                Mapping::Call {
+                    copies: made_as, ..
+                } => {
+                    copies.made_as = *made_as;
+                    let constraint = demand.constraint(&above, &candidates);
+                    discharge(
+                        &constraint,
                         depth,
+                        depth,
+                        None,
+                        &mut copies,
+                        read,
                         context,
                         &mut said,
                     )
@@ -256,30 +259,63 @@ impl Instantiate {
 }
 
 impl Mapping {
-    /// The lower end an identity, a join or an adjustment names.
-    pub fn lower_end(&self) -> Option<ClassId> {
+    /// What the use makes hold, of what the signatures below it gave:
+    /// `above`, the upper ends they waited for, and `candidates`.
+    ///
+    /// # Panics
+    /// Of what makes nothing hold between classes: a scope, or what a
+    /// candidate collects.
+    fn constraint(&self, above: &[ClassId], candidates: &[&Candidate]) -> Constraint {
+        let above = above.to_vec();
         match self {
-            Mapping::Identity(below) | Mapping::Join(below) | Mapping::Adjustment(below) => {
-                Some(*below)
+            Mapping::Identity(below) => Constraint::Identity {
+                below: *below,
+                above,
+            },
+            Mapping::Join(below) => Constraint::Join {
+                below: *below,
+                above,
+            },
+            Mapping::Adjustment(below) => Constraint::Adjustment {
+                below: *below,
+                above,
+            },
+            Mapping::Call {
+                arguments, result, ..
             }
-            Mapping::Call { .. }
-            | Mapping::Scope { .. }
-            | Mapping::Collect
-            | Mapping::Require { .. } => None,
+            | Mapping::Require { arguments, result } => Constraint::Call {
+                arguments: arguments.clone(),
+                result: *result,
+                candidates: candidates
+                    .iter()
+                    .map(|candidate| (*candidate).clone())
+                    .collect(),
+            },
+            Mapping::Scope { .. } | Mapping::Collect => {
+                unreachable!("it makes nothing hold between classes")
+            }
         }
     }
 }
 
-/// Makes an identity, a join or an adjustment of `above`, the upper ends.
+/// Makes `constraint` hold, if what it waits for is there; leaves it, if what
+/// it waits for is a variable of which nothing more is to come.
 ///
-/// It waits for the upper ends, as far down as `above_depth`: where a
-/// signature has waited for them already, nothing more is to come of them.
-/// An adjustment waits for the references of its lower end too.
-fn of_ends<'g, R>(
-    mapping: &Mapping,
-    above: &[ClassId],
+/// This is the one way a constraint is made hold: where its use is written,
+/// and where a candidate that carries it is applied.
+///
+/// The upper ends of an identity, a join or an adjustment are waited for as
+/// far down as `above_depth`: where a signature has waited for them already,
+/// nothing more is to come of them. Everything else is waited for as far
+/// down as `depth`. What a call finds wrong is said of `blamed`, or of what
+/// the call gives.
+#[allow(clippy::too_many_arguments)]
+fn discharge<'g, R>(
+    constraint: &Constraint,
     above_depth: Depth,
     depth: Depth,
+    blamed: Option<ClassId>,
+    copies: &mut Copies<'_>,
     read: &mut R,
     context: &Context,
     said: &mut Said,
@@ -287,36 +323,50 @@ fn of_ends<'g, R>(
 where
     R: Read<'g, Types>,
 {
-    let left_open = || {
-        Made::Open(vec![Open::Ends {
-            mapping: mapping.clone(),
-            above: above.to_vec(),
-        }])
+    let (below, above) = match constraint {
+        Constraint::Call {
+            arguments,
+            result,
+            candidates,
+        } => {
+            let among: Vec<&Candidate> = candidates.iter().collect();
+            return call(
+                arguments,
+                *result,
+                &among,
+                blamed.unwrap_or(*result),
+                copies,
+                read,
+                depth,
+                context,
+                said,
+            );
+        }
+        Constraint::Identity { below, above }
+        | Constraint::Join { below, above }
+        | Constraint::Adjustment { below, above } => (*below, above.as_slice()),
     };
+    let left = || Made::Open(vec![constraint.clone()]);
     let unknown = unknown_among(read, above);
     match lower(read, &unknown, above_depth, said) {
         Lowered::Wait => return Made::Waiting,
-        Lowered::Open => return left_open(),
+        Lowered::Open => return left(),
         Lowered::AsItIs => {}
     }
-    match mapping {
-        Mapping::Identity(below) => done(Some(identity(*below, above)), said),
-        Mapping::Join(below) => done(Some(join(*below, above, read, context)), said),
-        Mapping::Adjustment(below) => {
-            let end = Stack::of(read, *below).end;
+    match constraint {
+        Constraint::Identity { .. } => done(Some(identity(below, above)), said),
+        Constraint::Join { .. } => done(Some(join(below, above, read, context)), said),
+        Constraint::Adjustment { .. } => {
+            // The references of the lower end are waited for too.
+            let end = Stack::of(read, below).end;
             let unknown = unknown_among(read, &[end]);
             match lower(read, &unknown, depth, said) {
                 Lowered::Wait => Made::Waiting,
-                Lowered::Open => left_open(),
-                Lowered::AsItIs => done(Some(adjustment(*below, above, read)), said),
+                Lowered::Open => left(),
+                Lowered::AsItIs => done(Some(adjustment(below, above, read)), said),
             }
         }
-        Mapping::Call { .. }
-        | Mapping::Scope { .. }
-        | Mapping::Collect
-        | Mapping::Require { .. } => {
-            unreachable!("a use of ends is an identity, a join or an adjustment")
-        }
+        Constraint::Call { .. } => unreachable!("a call is made above"),
     }
 }
 
