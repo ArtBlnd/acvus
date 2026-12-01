@@ -11,9 +11,9 @@ use crate::graph::ClassId;
 ///
 /// # What a class goes through
 ///
-/// - It is **decided**: [`TypeModel::decide`] is given the ids of one class
-///   and what holds of it, and takes its quotient. The parts of the
-///   quotient are decided next.
+/// - It is **decided**: [`TypeModel::decide`] is given the ids of one class,
+///   the classes below it, and what holds of it, and takes its quotient. The
+///   parts of the quotient are decided next.
 /// - It is **instantiated**: [`TypeModel::instantiate`] is given the
 ///   instance the class was given and the signature of every class below
 ///   it, and says which classes are thereby one class and what holds of
@@ -117,6 +117,10 @@ where
     /// `nodes` are the quotient the class has, if it has one, and what the
     /// ids that have come into it since were made as: each id of a class is
     /// given once, and after that the quotient stands for it.
+    /// `below` are the lower bounds of the class: every class that was put
+    /// below it, each once and as the class it now is, in no order. They are
+    /// given whole, and what each is, is read: its quotient where it has
+    /// one, and what is in it where it has none.
     /// `where_clause` is what [`TypeModel::instantiate`] said holds of the
     /// class, when that is why it is asked.
     ///
@@ -124,14 +128,18 @@ where
     /// classes are made one and one of them has a value, and, in
     /// [`Stage::Fixpoint`] and again in [`Stage::AtLastFixpoint`], of a
     /// class that still has none.
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        below: B,
         where_clause: Option<Self::WhereClause>,
+        read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
     ) -> Option<Decided<Self::Quotient>>
     where
         N: Iterator<Item = Held<'g, Self>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Self>,
         Self: 'g;
 
     /// Brings the instance a class is of what is below it further.

@@ -785,9 +785,18 @@ mod tests {
         type WhereClause = ();
         type Context = Counts;
 
-        fn decide<'g, N>(nodes: N, _: Option<()>, _: Stage, _: &mut Counts) -> Option<Decided<u32>>
+        fn decide<'g, N, B, R>(
+            nodes: N,
+            _: B,
+            _: Option<()>,
+            _: &mut R,
+            _: Stage,
+            _: &mut Counts,
+        ) -> Option<Decided<u32>>
         where
             N: Iterator<Item = Held<'g, Counter>>,
+            B: Iterator<Item = ClassId>,
+            R: Read<'g, Counter>,
         {
             let quotient = nodes
                 .filter_map(|held| match held.node {

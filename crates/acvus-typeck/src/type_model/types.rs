@@ -28,16 +28,20 @@ impl TypeModel for Types {
     type WhereClause = Vec<Axiom>;
     type Context = Context;
 
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        below: B,
         said: Option<Vec<Axiom>>,
+        read: &mut R,
         stage: Stage,
         context: &mut Context,
     ) -> Option<Decided<Quotient>>
     where
         N: Iterator<Item = Held<'g, Types>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Types>,
     {
-        decide(nodes, said, stage, context)
+        decide(nodes, below, said, read, stage, context)
     }
 
     fn instantiate<'g, S, R>(

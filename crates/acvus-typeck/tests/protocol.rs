@@ -36,14 +36,18 @@ impl TypeModel for Probe {
     type WhereClause = u32;
     type Context = Asked;
 
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        _: B,
         where_clause: Option<u32>,
+        _: &mut R,
         _: Stage,
         asked: &mut Asked,
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Probe>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Probe>,
     {
         let (mut given, mut sum) = (0, None);
         for held in nodes {
@@ -271,9 +275,18 @@ impl TypeModel for Joining {
     type WhereClause = ();
     type Context = Joined;
 
-    fn decide<'g, N>(nodes: N, _: Option<()>, _: Stage, _: &mut Joined) -> Option<Decided<u32>>
+    fn decide<'g, N, B, R>(
+        nodes: N,
+        _: B,
+        _: Option<()>,
+        _: &mut R,
+        _: Stage,
+        _: &mut Joined,
+    ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Joining>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Joining>,
     {
         let values = nodes.filter_map(|held| match held.node {
             Node::Value(value) => Some(*value),
@@ -400,9 +413,18 @@ impl TypeModel for Reading {
     type WhereClause = u32;
     type Context = Reads;
 
-    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Reads) -> Option<Decided<u32>>
+    fn decide<'g, N, B, R>(
+        nodes: N,
+        _: B,
+        said: Option<u32>,
+        _: &mut R,
+        _: Stage,
+        _: &mut Reads,
+    ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Reading>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Reading>,
     {
         sum(nodes, said)
     }
@@ -498,9 +520,18 @@ impl TypeModel for Crossing {
     type WhereClause = u32;
     type Context = Crossed;
 
-    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Crossed) -> Option<Decided<u32>>
+    fn decide<'g, N, B, R>(
+        nodes: N,
+        _: B,
+        said: Option<u32>,
+        _: &mut R,
+        _: Stage,
+        _: &mut Crossed,
+    ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Crossing>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Crossing>,
     {
         sum(nodes, said)
     }
@@ -690,14 +721,18 @@ impl TypeModel for Sequenced {
     type WhereClause = u32;
     type Context = Sequence;
 
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        _: B,
         said: Option<u32>,
+        _: &mut R,
         _: Stage,
         _: &mut Sequence,
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Sequenced>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Sequenced>,
     {
         sum(nodes, said)
     }
@@ -910,9 +945,18 @@ impl TypeModel for Last {
     type WhereClause = u32;
     type Context = Lasts;
 
-    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Lasts) -> Option<Decided<u32>>
+    fn decide<'g, N, B, R>(
+        nodes: N,
+        _: B,
+        said: Option<u32>,
+        _: &mut R,
+        _: Stage,
+        _: &mut Lasts,
+    ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Last>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Last>,
     {
         sum(nodes, said)
     }
@@ -1053,14 +1097,18 @@ impl TypeModel for Paired {
     type WhereClause = ();
     type Context = Pairs;
 
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        _: B,
         _: Option<()>,
+        _: &mut R,
         stage: Stage,
         pairs: &mut Pairs,
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Paired>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Paired>,
     {
         let nodes: Vec<Held<'g, Paired>> = nodes.collect();
         if let Some(Node::Value(value)) = nodes.iter().map(|held| held.node).next() {
@@ -1171,9 +1219,18 @@ impl TypeModel for Given {
     type WhereClause = u32;
     type Context = Gave;
 
-    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Gave) -> Option<Decided<u32>>
+    fn decide<'g, N, B, R>(
+        nodes: N,
+        _: B,
+        said: Option<u32>,
+        _: &mut R,
+        _: Stage,
+        _: &mut Gave,
+    ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Given>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Given>,
     {
         sum(nodes, said)
     }
@@ -1327,14 +1384,18 @@ impl TypeModel for StagedSig {
     type WhereClause = u32;
     type Context = StagedSigs;
 
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        _: B,
         said: Option<u32>,
+        _: &mut R,
         _: Stage,
         _: &mut StagedSigs,
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, StagedSig>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, StagedSig>,
     {
         sum(nodes, said)
     }
@@ -1485,14 +1546,18 @@ impl TypeModel for LastPriority {
     type WhereClause = u32;
     type Context = LastPriorityState;
 
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        _: B,
         said: Option<u32>,
+        _: &mut R,
         stage: Stage,
         state: &mut LastPriorityState,
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, LastPriority>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, LastPriority>,
     {
         let mut is_default = false;
         let mut value_sum: Option<u32> = None;
@@ -1661,9 +1726,18 @@ impl TypeModel for Above {
     type WhereClause = u32;
     type Context = Aboves;
 
-    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Aboves) -> Option<Decided<u32>>
+    fn decide<'g, N, B, R>(
+        nodes: N,
+        _: B,
+        said: Option<u32>,
+        _: &mut R,
+        _: Stage,
+        _: &mut Aboves,
+    ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Above>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Above>,
     {
         sum(nodes, said)
     }

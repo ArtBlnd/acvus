@@ -64,6 +64,9 @@ where
     }
 
     /// Invokes [`TypeModel::decide`] on `class` without mutating the graph.
+    ///
+    /// It is given the members of `class`, every lower bound of `class`, each
+    /// by its name, and the graph to read what each of those is.
     pub(super) fn ask_decide(
         &mut self,
         class: ClassId,
@@ -77,11 +80,25 @@ where
             classes,
             ..
         } = self;
-        let held = classes.member_ids(class).map(|id| Held {
+        let reader = graph.read();
+        let still = reader.still();
+        let classes = &*classes;
+        let nodes = nodes.as_slice();
+        let members = classes.member_ids(class).map(move |id| Held {
             node: &nodes[id.index()],
-            parts: graph.parts(id),
+            parts: still.parts(id),
         });
-        M::decide(held, where_clause, stage, context)
+        let below = still.below(class).iter().copied();
+        // A decision is no task: what it read is not watched.
+        let mut reads = HashSet::new();
+        let mut view = View {
+            class,
+            graph: reader,
+            nodes,
+            classes,
+            reads: &mut reads,
+        };
+        M::decide(members, below, where_clause, &mut view, stage, context)
     }
 
     /// Single gate checked before invoking [`TypeModel::instantiate`].

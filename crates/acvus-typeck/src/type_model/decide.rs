@@ -4,7 +4,7 @@ use super::{
     Axiom, Constructor, Context, Exact, Indexed, IntRange, Mutability, Quotient, Refusal, Scalar,
     TypeDomain, Types, Where,
 };
-use crate::{ClassId, Decided, Held, Node, Same, Stage};
+use crate::{ClassId, Decided, Held, Node, Read, Same, Stage};
 
 /// What is in the class as one type, or as the failure to be one.
 ///
@@ -32,14 +32,18 @@ use crate::{ClassId, Decided, Held, Node, Same, Stage};
 /// What does not hold is not left out and stops nothing: the class is
 /// refused, with each thing that did not hold of it. Its parts are then
 /// left as they are, so that one refusal is not many.
-pub(super) fn decide<'g, N>(
+pub(super) fn decide<'g, N, B, R>(
     nodes: N,
+    below: B,
     said: Option<Vec<Axiom>>,
+    read: &mut R,
     stage: Stage,
     context: &mut Context,
 ) -> Option<Decided<Quotient>>
 where
     N: Iterator<Item = Held<'g, Types>>,
+    B: Iterator<Item = ClassId>,
+    R: Read<'g, Types>,
 {
     let said = said.unwrap_or_default();
     // What has come into the class: the types, and what was refused of
@@ -93,6 +97,31 @@ where
                 by.extend(said_before.iter().cloned());
             }
         }
+    }
+    // What is below the class is a lower bound of it: the type each of those
+    // is, where it is one yet, is of the class as its own values are. What
+    // was said of a class below, and what was refused of it, is that class's.
+    for lower in below {
+        let Some((
+            Quotient::Type {
+                constructor,
+                requires: required_below,
+                ..
+            },
+            parts,
+        )) = read.quotient(lower)
+        else {
+            continue;
+        };
+        if *constructor == Constructor::Never {
+            has_never = true;
+            continue;
+        }
+        types.push((*constructor, parts));
+        requires.holes.extend(required_below.holes.iter().copied());
+        requires
+            .constraints
+            .extend(required_below.constraints.iter().cloned());
     }
     met.extend(types.iter().map(|(constructor, _)| *constructor));
     if has_never {

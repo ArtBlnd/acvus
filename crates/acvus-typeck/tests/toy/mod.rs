@@ -115,14 +115,18 @@ impl TypeModel for Toy {
     /// is said to hold of the class, is one constructor of as many parts;
     /// an integer literal among them is an integer type. A class of nothing
     /// but an integer literal is an `i32` at the fixpoint.
-    fn decide<'g, N>(
+    fn decide<'g, N, B, R>(
         nodes: N,
+        _: B,
         where_clause: Option<WhereClause>,
+        _: &mut R,
         stage: Stage,
         (): &mut (),
     ) -> Option<Decided<Ty>>
     where
         N: Iterator<Item = Held<'g, Toy>>,
+        B: Iterator<Item = ClassId>,
+        R: Read<'g, Toy>,
     {
         let mut is_integer = false;
         let mut found: Option<(Ty, Vec<Vec<ClassId>>)> = None;
