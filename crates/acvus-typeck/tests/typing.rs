@@ -963,3 +963,77 @@ fn functions_that_meet_are_one_function_that_requires_what_each_does() {
         .collect();
     assert!(chosen.contains(&adds[0]) && chosen.contains(&muls[0]));
 }
+
+// -- A casting at a call ---------------------------------------------------------------
+
+/// `f(<arg, cast>)` with `arg: &mut u8`, the casting one of `(T) -> T` and
+/// `(&mut T) -> &T`, and `f` taking what `parameter` draws: what the casting
+/// gives, whether it is refused, and which of the two it applied.
+fn cast_into<F>(parameter: F) -> (Option<Mutability>, Vec<Refusal>, Option<&'static str>)
+where
+    F: FnOnce(&mut Typing) -> ClassId,
+{
+    let mut typing = Typing::default();
+    let v = typing.variable();
+    let identity = typing.function(&[v], v);
+    let w = typing.variable();
+    let (from, into) = (
+        reference(&mut typing, Mutability::Mut, w),
+        reference(&mut typing, Mutability::Shared, w),
+    );
+    let shared = typing.function(&[from], into);
+    let taken = parameter(&mut typing);
+    let unit = scalar(&mut typing, Scalar::Unit);
+    let f = typing.function(&[taken], unit);
+    let under = scalar(&mut typing, Scalar::U8);
+    let arg = reference(&mut typing, Mutability::Mut, under);
+    let cast = typing.apply(&[identity, shared], &[arg]);
+    typing.apply(&[f], &[cast]);
+
+    typing.solve();
+
+    let applied = typing.applied(cast).map(|applied| {
+        if applied.function == identity {
+            "identity"
+        } else {
+            "shared"
+        }
+    });
+    let refusals = typing
+        .quotient(cast)
+        .map(|(value, _)| value.refusals().to_vec())
+        .unwrap_or_default();
+    (reference_to_u8(&mut typing, cast), refusals, applied)
+}
+
+#[test]
+fn a_casting_is_chosen_by_what_its_result_is_given_to() {
+    // A variable of a function is one type in one application: `(T) -> T`
+    // of `&mut u8` gives `&mut u8`, and so is not what gives `&u8`.
+    let to_shared = cast_into(|typing| {
+        let under = scalar(typing, Scalar::U8);
+        reference(typing, Mutability::Shared, under)
+    });
+    let to_mutable = cast_into(|typing| {
+        let under = scalar(typing, Scalar::U8);
+        reference(typing, Mutability::Mut, under)
+    });
+
+    assert_eq!(
+        to_shared,
+        (Some(Mutability::Shared), Vec::new(), Some("shared"))
+    );
+    assert_eq!(
+        to_mutable,
+        (Some(Mutability::Mut), Vec::new(), Some("identity"))
+    );
+}
+
+#[test]
+fn a_casting_that_nothing_tells_apart_is_refused() {
+    // `f<T>(T)` takes either: both castings give something it takes.
+    let (_, refusals, applied) = cast_into(|typing| typing.variable());
+
+    assert_eq!(refusals, [Refusal::Ambiguous]);
+    assert_eq!(applied, None);
+}

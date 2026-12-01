@@ -108,10 +108,15 @@ where
         several => {
             let mut fitting = Vec::with_capacity(several.len());
             for candidate in several {
-                let mut is_fitting = fits(read, candidate.result, result);
+                // What has no value in what the function takes and gives is
+                // one type all the same: what the arguments make it is what
+                // the result is held to.
+                let mut met = Met::default();
+                let mut is_fitting = true;
                 for (parameter, argument) in candidate.parameters.iter().zip(arguments) {
-                    is_fitting &= fits(read, *parameter, *argument);
+                    is_fitting &= fits(read, *parameter, *argument, &mut met);
                 }
+                is_fitting &= fits(read, candidate.result, result, &mut met);
                 if is_fitting {
                     fitting.push(*candidate);
                 }
@@ -211,14 +216,31 @@ where
     })
 }
 
+/// What each class that has no value, in what a function takes and gives,
+/// was first met with, while it is asked whether the function fits one call.
+#[derive(Default)]
+struct Met {
+    with: HashMap<ClassId, ClassId>,
+}
+
 /// Whether nothing that is known of `actual` speaks against its being what
-/// `pattern` is. What has no value speaks against nothing.
-fn fits<'g, R>(read: &mut R, pattern: ClassId, actual: ClassId) -> bool
+/// `pattern` is.
+///
+/// What has no value speaks against nothing by itself. But it is one type,
+/// whether it is a variable of the function, of which this application has
+/// one copy, or is written outside the function: so what it is met with a
+/// second time is to be what it was met with first.
+fn fits<'g, R>(read: &mut R, pattern: ClassId, actual: ClassId, met: &mut Met) -> bool
 where
     R: Read<'g, Types>,
 {
     let Some((wanted, wanted_parts)) = read.quotient(pattern) else {
-        return true;
+        let class = read.find(pattern);
+        let Some(first) = met.with.get(&class).copied() else {
+            met.with.insert(class, actual);
+            return true;
+        };
+        return agree(read, first, actual);
     };
     let Some((given, given_parts)) = read.quotient(actual) else {
         return true;
@@ -236,9 +258,39 @@ where
     }
     let mut is_fitting = true;
     for (wanted, given) in wanted_parts.iter().zip(given_parts) {
-        is_fitting &= fits(read, *wanted, *given);
+        is_fitting &= fits(read, *wanted, *given, met);
     }
     is_fitting
+}
+
+/// Whether nothing that is known of the two speaks against their being one
+/// type.
+fn agree<'g, R>(read: &mut R, one: ClassId, other: ClassId) -> bool
+where
+    R: Read<'g, Types>,
+{
+    if read.find(one) == read.find(other) {
+        return true;
+    }
+    let (Some((one, one_parts)), Some((other, other_parts))) =
+        (read.quotient(one), read.quotient(other))
+    else {
+        return true;
+    };
+    let (Some(one), Some(other)) = (one.constructor(), other.constructor()) else {
+        return true;
+    };
+    if one == Constructor::Never || other == Constructor::Never {
+        return true;
+    }
+    if one != other || one_parts.len() != other_parts.len() {
+        return false;
+    }
+    let mut is_agreeing = true;
+    for (one, other) in one_parts.iter().zip(other_parts) {
+        is_agreeing &= agree(read, *one, *other);
+    }
+    is_agreeing
 }
 
 /// The classes an instance was given for having asked, as the copies of what
