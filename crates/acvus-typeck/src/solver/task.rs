@@ -14,11 +14,11 @@
 //! | `InFlight` | `Pending` | `Infer` / `Fixpoint` / `AtLastFixpoint` | `Resting(Next)` / `Resting(Last)` / `Stalled` |
 //! | `Blocked` | precondition newly holds | gate holds | `Queued` |
 //! | `Resting(_)` / `Stalled` | watched class changed, or lower/instance changed | gate holds / fails | `Queued` / `Blocked` |
-//! | `Ready` (instance only) | lower bounds changed | `unsigned_below == 0` / `> 0` | `Queued` / `Blocked` |
+//! | `Ready` (instance only) | lower bounds changed | every class below signed / not | `Queued` / `Blocked` |
 //!
 //! Gate conditions:
-//! - `Instance`: `all_below_signed()` (`unsigned_below == 0`).
-//! - `Generalize`: `can_generalize()` (`unsigned_below == 0 && pending_instances.is_empty()`).
+//! - `Instance`: `all_below_signed()` (no class below is without a signature).
+//! - `Generalize`: `can_generalize()` (`all_below_signed()` and no pending instance).
 //!
 //! `Blocked` never transitions directly to `InFlight`: it must first wake to
 //! `Queued` once its gate holds. A `Ready` generalization is permanent and

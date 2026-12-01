@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::mem;
 
+use super::below::{BelowCounts, Counted};
 use super::members::{ClassMembers, Ring, Rings};
 use super::per_class::PerClass;
 use super::task::{Fixpoint, GeneralizeId, InstanceId, TaskId};
@@ -47,8 +48,11 @@ pub(super) enum DecideSchedule {
 pub(super) struct ClassState<S> {
     members: ClassMembers,
     decide_state: DecideState,
-    /// Derived count of classes strictly below this class with no ready signature.
-    unsigned_below: usize,
+    /// Derived counts of the classes strictly below this class: see
+    /// [`BelowCounts`].
+    below: BelowCounts,
+    /// Whether a signature was ever asked of this class.
+    is_generalized: bool,
     /// Ready signatures committed for this class (permanent; merged classes keep both).
     signatures: Vec<S>,
     /// Derived index: instances of this class whose phase is not `Ready`.
@@ -68,7 +72,8 @@ impl<S> ClassState<S> {
         Self {
             members: ClassMembers::singleton(id, is_value),
             decide_state: DecideState::Idle,
-            unsigned_below: 0,
+            below: BelowCounts::default(),
+            is_generalized: false,
             signatures: Vec::new(),
             pending_instances: HashSet::new(),
             ready_instances: Vec::new(),
@@ -99,11 +104,19 @@ impl<S> ClassState<S> {
     /// Whether a signature is of this class: one it has, or one that is
     /// still to answer. Such a class is made of what is above it.
     pub(super) fn is_generalized(&self) -> bool {
-        !self.signatures.is_empty() || !self.pending_generalizations.is_empty()
+        self.is_generalized
+    }
+
+    pub(super) fn below_counts(&self) -> &BelowCounts {
+        &self.below
+    }
+
+    pub(super) fn below_counts_mut(&mut self) -> &mut BelowCounts {
+        &mut self.below
     }
 
     pub(super) fn all_below_signed(&self) -> bool {
-        self.unsigned_below == 0
+        self.below.of(Counted::Unsigned) == 0
     }
 
     /// Whether this class has no quotient and nothing of its own is still to
@@ -116,7 +129,7 @@ impl<S> ClassState<S> {
     }
 
     pub(super) fn can_generalize(&self) -> bool {
-        self.unsigned_below == 0 && self.pending_instances.is_empty()
+        self.all_below_signed() && self.pending_instances.is_empty()
     }
 
     pub(super) fn pending_instances(&self) -> &HashSet<InstanceId> {
@@ -210,10 +223,6 @@ impl<S> ClassState<S> {
 
     // -- Lower-bound, instance, and generalization indices -------------------
 
-    pub(super) fn add_unsigned_below(&mut self) {
-        self.unsigned_below += 1;
-    }
-
     pub(super) fn add_pending_instance(&mut self, inst: InstanceId) {
         self.pending_instances.insert(inst);
     }
@@ -235,6 +244,7 @@ impl<S> ClassState<S> {
 
     pub(super) fn add_pending_generalization(&mut self, sig: GeneralizeId) {
         self.pending_generalizations.insert(sig);
+        self.is_generalized = true;
     }
 
     pub(super) fn finish_generalization(&mut self, sig: GeneralizeId) {
@@ -283,8 +293,8 @@ pub(super) struct MergeOutcome {
     pub(super) readers_from: HashSet<TaskId>,
     /// Upper classes that gained at least one ready signature below them due to this merge.
     pub(super) signed_for: Vec<ClassId>,
-    /// Whether either side had `unsigned_below > 0` before the merge and the
-    /// merged class now has `unsigned_below == 0`.
+    /// Whether either side had a class without a signature below it before
+    /// the merge and the merged class now has none.
     pub(super) became_unblocked: bool,
 }
 
@@ -325,13 +335,15 @@ impl<S> ClassTable<S> {
         self.rings.iter(self.classes.of(class).members.head())
     }
 
-    pub(super) fn commit_quotient(&mut self, class: ClassId, quotient: ClassId) {
+    pub(super) fn commit_quotient(&mut self, graph: &Graph, class: ClassId, quotient: ClassId) {
+        let held = self.held(class);
         let state = self.classes.of_mut(class);
         state.members.commit_quotient(&mut self.rings, quotient);
         state.decide_state = DecideState::Idle;
+        self.uncount_lost(graph, class, held);
     }
 
-    /// Updates `unsigned_below` counts and merges `from`'s [`ClassState`] into `into`.
+    /// Updates the counts of what is below and merges `from`'s [`ClassState`] into `into`.
     ///
     /// Must be called from [`Graph::union`]'s `before` callback while `graph`'s
     /// bounds still reflect the pre-merge state.
@@ -341,13 +353,14 @@ impl<S> ClassTable<S> {
         let into_signed = self.classes.of(into).has_signature();
         let from_signed = self.classes.of(from).has_signature();
         let had_unsigned_below =
-            self.classes.of(into).unsigned_below > 0 || self.classes.of(from).unsigned_below > 0;
+            !self.classes.of(into).all_below_signed() || !self.classes.of(from).all_below_signed();
 
-        let signed_for = self.update_above_on_merge(graph, merged, into_signed, from_signed);
-        let counted_twice = self.count_duplicate_below(graph, merged, into_signed, from_signed);
+        let signed_for = newly_signed_above(graph, merged, into_signed, from_signed);
+        let below = self.counts_once_merged(graph, merged);
 
         let (kept, mut moved) = self.classes.merge(merged);
-        kept.unsigned_below = kept.unsigned_below + moved.unsigned_below - counted_twice;
+        kept.below = below;
+        kept.is_generalized |= moved.is_generalized;
         kept.members.merge(&mut self.rings, moved.members);
 
         merge_hash_set(&mut kept.pending_instances, moved.pending_instances);
@@ -360,7 +373,7 @@ impl<S> ClassTable<S> {
 
         let readers_into = mem::take(&mut kept.readers);
         let readers_from = moved.readers;
-        let became_unblocked = had_unsigned_below && kept.unsigned_below == 0;
+        let became_unblocked = had_unsigned_below && kept.all_below_signed();
 
         MergeOutcome {
             readers_into,
@@ -370,77 +383,12 @@ impl<S> ClassTable<S> {
         }
     }
 
-    /// Updates `unsigned_below` for every class strictly above `into` or `from`,
-    /// returning the upper classes that now see a signature they did not before.
-    fn update_above_on_merge(
-        &mut self,
-        graph: &Graph,
-        Merged { into, from }: Merged,
-        into_signed: bool,
-        from_signed: bool,
-    ) -> Vec<ClassId> {
-        let (above_into, above_from) = (graph.above(into), graph.above(from));
-        let is_external = |class: &&ClassId| **class != into && **class != from;
-
-        let mut signed_for = Vec::new();
-        if into_signed && from_signed {
-            signed_for.extend(
-                above_into
-                    .symmetric_difference(above_from)
-                    .filter(is_external)
-                    .copied(),
-            );
-        } else if into_signed != from_signed {
-            let above_unsigned = if into_signed { above_from } else { above_into };
-            for upper in above_unsigned.iter().filter(is_external) {
-                self.classes.of_mut(*upper).unsigned_below -= 1;
-                signed_for.push(*upper);
-            }
-        } else {
-            for upper in above_from
-                .iter()
-                .filter(|upper| above_into.contains(*upper))
-            {
-                self.classes.of_mut(*upper).unsigned_below -= 1;
-            }
-        }
-        signed_for
-    }
-
-    /// Counts unsigned lower bounds that were counted by both `into` and `from`,
-    /// or that become self-loops eliminated by the merge.
-    fn count_duplicate_below(
-        &self,
-        graph: &Graph,
-        Merged { into, from }: Merged,
-        into_signed: bool,
-        from_signed: bool,
-    ) -> usize {
-        let (below_into, below_from) = (graph.below(into), graph.below(from));
-        let mut duplicate = below_from
-            .iter()
-            .filter(|lower| {
-                below_into.contains(*lower) && !self.classes.of(**lower).has_signature()
-            })
-            .count();
-        duplicate += usize::from(below_into.contains(&from) && !from_signed);
-        duplicate += usize::from(below_from.contains(&into) && !into_signed);
-        duplicate
-    }
-
-    /// Records a newly committed ready signature for `class` and decrements
-    /// `unsigned_below` for every class above `class` if this was its first.
+    /// Records a newly committed ready signature for `class`.
     pub(super) fn record_signature(&mut self, graph: &Graph, class: ClassId, signature: S) {
-        let is_first = !self.classes.of(class).has_signature();
-        self.classes.of_mut(class).signatures.push(signature);
-        if is_first {
-            for upper in graph.above(class) {
-                self.classes.of_mut(*upper).unsigned_below -= 1;
-            }
-        }
+        self.changing(graph, class, |state| state.signatures.push(signature));
     }
 
-    /// Verifies `members` and `unsigned_below` coherence for all live classes.
+    /// Verifies `members` and the counts of what is below for all live classes.
     pub(super) fn is_members_and_counts_coherent<F>(
         &self,
         graph: &Graph,
@@ -452,14 +400,31 @@ impl<S> ClassTable<S> {
     {
         names.iter().all(|&class| {
             let state = self.classes.of(class);
-            let actual_unsigned = graph
-                .below(class)
-                .iter()
-                .filter(|&&lower| !self.classes.of(lower).has_signature())
-                .count();
             state.members.is_coherent(&self.rings, &is_value)
-                && state.unsigned_below == actual_unsigned
+                && state.below == self.recounted(graph.below(class))
         })
+    }
+}
+
+/// The classes above `into` or `from` that see a signature below them once
+/// the two are one class, and saw none before. `graph` is as before the merge.
+fn newly_signed_above(
+    graph: &Graph,
+    Merged { into, from }: Merged,
+    into_signed: bool,
+    from_signed: bool,
+) -> Vec<ClassId> {
+    let (above_into, above_from) = (graph.above(into), graph.above(from));
+    let is_neither = |class: &&ClassId| **class != into && **class != from;
+    match (into_signed, from_signed) {
+        (true, true) => above_into
+            .symmetric_difference(above_from)
+            .filter(is_neither)
+            .copied()
+            .collect(),
+        (true, false) => above_from.iter().filter(is_neither).copied().collect(),
+        (false, true) => above_into.iter().filter(is_neither).copied().collect(),
+        (false, false) => Vec::new(),
     }
 }
 
@@ -486,6 +451,7 @@ fn merge_vec<T>(kept: &mut Vec<T>, moved: &mut Vec<T>) {
 mod tests {
     use std::collections::HashSet;
 
+    use super::super::task::Generalizations;
     use super::*;
 
     struct Fixture {
@@ -512,9 +478,7 @@ mod tests {
     impl Fixture {
         fn put_below(&mut self, lower: ClassId, upper: ClassId) {
             assert!(self.graph.put_below(lower, upper));
-            if !self.classes.of(lower).has_signature() {
-                self.classes.of_mut(upper).add_unsigned_below();
-            }
+            self.classes.count_below(lower, upper);
         }
 
         fn sign(&mut self, class: ClassId) {
@@ -530,6 +494,15 @@ mod tests {
             let unique: HashSet<ClassId> = outcome.signed_for.iter().copied().collect();
             assert_eq!(unique.len(), outcome.signed_for.len());
             (into, unique)
+        }
+
+        /// Whether the counts kept of each of `names` are what going
+        /// through the classes below it gives.
+        fn are_counts_as_recounted(&self, names: &[ClassId]) -> bool {
+            names.iter().all(|class| {
+                let recounted = self.classes.recounted(self.graph.below(*class));
+                *self.classes.of(*class).below_counts() == recounted
+            })
         }
 
         fn is_coherent(&self, names: &[ClassId]) -> bool {
@@ -548,6 +521,55 @@ mod tests {
         f.sign(b);
         assert!(f.classes.of(upper).all_below_signed());
         assert!(f.is_coherent(&[a, b, upper]));
+    }
+
+    /// `a` and `b` are below `upper`. A class that gets its quotient is no
+    /// longer waited for by the value above, and one that a signature is
+    /// asked of is no lower bound of that value at all.
+    #[test]
+    fn the_counts_of_the_value_follow_a_quotient_and_a_signature_that_is_asked() {
+        let (mut f, [a, b, upper]) = setup(&[(0, 2), (1, 2)]);
+        let counts = |f: &Fixture| {
+            let below = f.classes.of(upper).below_counts();
+            (below.of(Counted::Value), below.of(Counted::UndecidedValue))
+        };
+        assert_eq!(counts(&f), (2, 2));
+
+        let quotient = f.graph.add();
+        f.classes.commit_quotient(&f.graph, a, quotient);
+        assert_eq!(counts(&f), (2, 1));
+
+        let asked = Generalizations::default().add(b, 1);
+        f.classes.changing(&f.graph, b, |state| {
+            state.add_pending_generalization(asked);
+        });
+        assert_eq!(counts(&f), (1, 0));
+        assert!(f.are_counts_as_recounted(&[a, b, upper]));
+    }
+
+    /// `a`, which has its quotient, and `b`, which has none, are below
+    /// `both`, and `a` is below `only_a`. Made one class, they are one lower
+    /// bound of each, and it is decided.
+    #[test]
+    fn merging_a_decided_class_with_an_undecided_one_leaves_one_decided_lower_bound() {
+        for decided_first in [true, false] {
+            let (mut f, [a, b, both, only_a]) = setup(&[(0, 2), (1, 2), (0, 3)]);
+            let quotient = f.graph.add();
+            f.classes.commit_quotient(&f.graph, a, quotient);
+
+            let (class, _) = if decided_first {
+                f.merge(a, b)
+            } else {
+                f.merge(b, a)
+            };
+
+            for upper in [both, only_a] {
+                let below = f.classes.of(upper).below_counts();
+                assert_eq!(below.of(Counted::Value), 1);
+                assert_eq!(below.of(Counted::UndecidedValue), 0);
+            }
+            assert!(f.are_counts_as_recounted(&[class, both, only_a]));
+        }
     }
 
     #[test]

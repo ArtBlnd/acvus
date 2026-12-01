@@ -203,7 +203,7 @@ where
 
     /// Single gate checked before invoking [`TypeModel::generalize`].
     ///
-    /// If `can_generalize()` (`unsigned_below == 0 && pending_instances.is_empty()`)
+    /// If `can_generalize()` (every class below is signed and no instance is pending)
     /// does not hold, moves `sig` to `Blocked` and returns `None`. Otherwise
     /// invokes `generalize`, giving it the classes above `sig`'s class: returns `Some(signature)` on [`Generalized::Ready`]
     /// (to be committed via [`Solver::commit_signature`]), or records watched
@@ -355,6 +355,6 @@ where
 
     fn below(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'v, 'g, M> {
         let class = self.find(id);
-        Below::new(self.classes, self.graph.still().below(class)).values()
+        Below::new(self.classes, class, self.graph.still().below(class)).values()
     }
 }

@@ -5,7 +5,7 @@
 //! | Owner | Primary state | Derived indices (avoid scanning) |
 //! |---|---|---|
 //! | [`Graph`] | equivalence classes, lower/upper bounds, node parts | — |
-//! | [`ClassTable`] / [`ClassState`](class::ClassState) | member ring & current quotient, `DecideState`, `signatures`, `dirty_for_cycles` | `unsigned_below` (count of unsigned lower bounds), `pending_instances`, `ready_instances`, `pending_generalizations`, `readers` |
+//! | [`ClassTable`] / [`ClassState`](class::ClassState) | member ring & current quotient, `DecideState`, `signatures`, `dirty_for_cycles` | `below` (counts of the classes below: without a signature, lower bounds of the value, undecided ones), `pending_instances`, `ready_instances`, `pending_generalizations`, `readers` |
 //! | [`Instances`] & [`Generalizations`] ([`Task`](task::Task)) | permanent [`InstanceId`](task::InstanceId) / [`GeneralizeId`](task::GeneralizeId), [`Phase`], payload, watched `reads` | — |
 //! | [`Worklist`] | FIFO queues (`to_decide`, `to_ask`) and fixpoint/cycle buffers | lazily deduplicated against `ClassState` and `Task` on pop |
 //!
@@ -37,12 +37,13 @@
 //! - Merging two classes moves the bounds of the lower-degree class (in
 //!   [`Graph::union`]), joins member rings in O(1), small-to-large merges
 //!   `pending_instances`, `ready_instances`, `pending_generalizations`, and
-//!   `signatures`, updates `unsigned_below` on affected upper classes, and
-//!   wakes readers of both classes.
+//!   `signatures`, updates the counts of what is below on affected upper
+//!   classes, and wakes readers of both classes.
 //! - Each `ClassId` is passed to [`TypeModel::decide`] at most once; committing
 //!   a quotient collapses its member ring to that single id.
-//! - Whether every lower bound of a class has a ready signature is an O(1)
-//!   counter (`unsigned_below == 0`).
+//! - Whether every class below a class has a ready signature, whether the
+//!   value of a class has a lower bound, and whether each of those has its
+//!   quotient, are O(1) counters ([`below`]).
 //! - Restarting or waking instances on lower-bound changes visits only
 //!   `ready_instances` (and `pending_instances` / `pending_generalizations`
 //!   when preconditions hold), reusing existing ids with no tombstone buildup.
@@ -167,9 +168,10 @@ where
     pub fn signature(&mut self, id: ClassId, signature: M::Signature) {
         let class = self.graph.find(id);
         let sig = self.generalizations.add(class, signature);
-        let state = self.classes.of_mut(class);
-        state.add_pending_generalization(sig);
-        if state.can_generalize() {
+        self.classes.changing(&self.graph, class, |state| {
+            state.add_pending_generalization(sig)
+        });
+        if self.classes.of(class).can_generalize() {
             self.worklist.push_ask(TaskId::Generalize(sig));
         } else {
             self.generalizations.get_mut(sig).set_blocked();
@@ -186,9 +188,7 @@ where
             return;
         }
 
-        if !self.classes.of(lower).has_signature() {
-            self.classes.of_mut(upper).add_unsigned_below();
-        }
+        self.classes.count_below(lower, upper);
 
         self.mark_cycle_root(upper);
         self.notify_lower_changed(upper);
@@ -365,7 +365,7 @@ where
             linked.is_some_and(|(merged, ())| merged.into == class),
             "fresh quotient node has degree 0, so class keeps its representative"
         );
-        self.classes.commit_quotient(class, id);
+        self.classes.commit_quotient(&self.graph, class, id);
 
         self.wake_readers(class);
         self.notify_upper_decided(class);
@@ -379,7 +379,10 @@ where
 
     /// Fast-path commitment of a singleton value class without calling `decide`.
     fn commit_singleton(&mut self, class: ClassId) -> bool {
-        if !self.classes.of_mut(class).commit_singleton() {
+        let is_committed = self
+            .classes
+            .changing(&self.graph, class, |state| state.commit_singleton());
+        if !is_committed {
             return false;
         }
         self.wake_readers(class);
