@@ -17,11 +17,14 @@
 //!    `generalize` has work left, snapshot-ask all instances resting for
 //!    [`Stage::AtLastFixpoint`] and apply their answers.
 
+use std::collections::HashSet;
+
 use super::Solver;
 use super::ask::Answer;
+use super::class::DecideState;
 use super::task::{Fixpoint, GeneralizeId, InstanceId, Phase, TaskId};
 use crate::graph::ClassId;
-use crate::model::{Decided, TypeModel};
+use crate::model::{Decided, Stage, TypeModel};
 
 /// Quotient returned for a valueless class during a fixpoint snapshot, before
 /// any answers from that round are applied.
@@ -35,11 +38,21 @@ impl<M> Solver<M>
 where
     M: TypeModel,
 {
-    /// Collapses each strongly connected component of unsigned classes under
-    /// lower-bound edges into a single equivalence class.
+    /// Makes one class of each group of unsigned classes that wait for one
+    /// another.
     ///
-    /// Only searches downward from classes whose lower bounds changed since
-    /// the last cycle check (`cycle_roots`), skipping signed classes.
+    /// A class waits for the classes below it; and a class that is held up
+    /// with nothing below it (no quotient, and no instance or signature of
+    /// its own still to answer) waits for the classes above it that have no
+    /// quotient, as they wait for it. Classes that wait for one another are
+    /// one type, and none of them is decided before the others: so they are
+    /// one class. A class that has a signature is in no group: what is above
+    /// it is instantiated from it, and waits for it in that way.
+    ///
+    /// Only searches from classes whose lower bounds changed since the last
+    /// check (`cycle_roots`), and from what was made one here: a class that
+    /// was made of a group may have nothing below it, and then waits for
+    /// what is above it.
     pub(super) fn merge_cycles(&mut self) -> bool {
         let mut roots = Vec::new();
         for id in self.worklist.take_cycle_roots() {
@@ -48,29 +61,33 @@ where
                 roots.push(class);
             }
         }
-        if roots.is_empty() {
-            return false;
-        }
 
-        let groups = self
-            .graph
-            .below_one_another(roots, |class| !self.classes.of(class).has_signature());
-        if groups.is_empty() {
-            return false;
-        }
-
-        for group in groups {
-            for pair in group.windows(2) {
-                self.union(pair[0], pair[1]);
+        let mut is_any_made_one = false;
+        while !roots.is_empty() {
+            let groups = self.graph.waiting_for_one_another(
+                roots,
+                |class| !self.classes.of(class).has_signature(),
+                |class| self.classes.of(class).is_held_up(),
+                |class| self.classes.of(class).members().quotient().is_none(),
+            );
+            roots = Vec::with_capacity(groups.len());
+            for group in groups {
+                for pair in group.windows(2) {
+                    self.union(pair[0], pair[1]);
+                }
+                let made = self.graph.find(group[0]);
+                self.queue_decide_once_below_is_decided(made);
+                roots.push(made);
+                is_any_made_one = true;
             }
         }
-        // Merging SCCs cannot introduce a new cycle among unsigned classes, so
-        // clear the cycle-root flags set by the merges above.
+        // The classes that were made one were searched from here: the
+        // cycle-root flags their merges set are cleared.
         for id in self.worklist.take_cycle_roots() {
             let class = self.graph.find(id);
             self.classes.of_mut(class).clear_dirty_for_cycles();
         }
-        true
+        is_any_made_one
     }
 
     /// Asks every instance and generalization resting for [`Stage::Fixpoint`]
@@ -89,7 +106,7 @@ where
     /// [`Stage::Fixpoint`] against the current snapshot graph, then commits
     /// the resulting quotients.
     pub(super) fn decide_at_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let decisions = self.collect_valueless_decisions(Fixpoint::Next, context);
+        let decisions = self.collect_fixpoint_decisions(context);
         let changed = !decisions.is_empty();
         self.apply_decisions(decisions);
         changed
@@ -99,7 +116,7 @@ where
     /// all remaining valueless classes against one snapshot graph and commits
     /// any resulting quotients so inference re-runs before generalizations.
     pub(super) fn decide_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
-        let decisions = self.collect_valueless_decisions(Fixpoint::Last, context);
+        let decisions = self.collect_last_fixpoint_decisions(context);
         let changed = !decisions.is_empty();
         self.apply_decisions(decisions);
         changed
@@ -162,29 +179,101 @@ where
         signatures
     }
 
-    /// Snapshot-asks `decide` for every valueless class waiting at `fixpoint`.
-    fn collect_valueless_decisions(
+    /// Asks `decide` in [`Stage::Fixpoint`] of the valueless classes that
+    /// were held up while inferring, from the lowest up, against one
+    /// snapshot graph.
+    ///
+    /// A class is asked once none of its lower bounds is still to be asked
+    /// here. One that has no lower bound is not asked: nothing below gives it
+    /// a quotient, and what is above it is asked with it as a lower bound.
+    /// Where a class answers nothing, the classes above it are asked in
+    /// turn; where there is none above it, it waits for
+    /// [`Stage::AtLastFixpoint`]. A class above one that was decided here is
+    /// not asked: it is asked once that decision is applied.
+    fn collect_fixpoint_decisions(
         &mut self,
-        fixpoint: Fixpoint,
         context: &mut M::Context,
     ) -> Vec<PendingDecision<M::Quotient>> {
-        let stage = fixpoint.stage();
-        let mut decisions = Vec::new();
-        for id in self.worklist.take_valueless(fixpoint) {
+        let mut waiting: Vec<ClassId> = Vec::new();
+        for id in self.worklist.take_valueless(Fixpoint::Next) {
             let class = self.graph.find(id);
-            if !self.classes.of_mut(class).take_fixpoint_decide(fixpoint) {
+            let is_waiting = self.classes.of(class).decide_state() == DecideState::AtFixpoint;
+            if is_waiting && !waiting.contains(&class) {
+                waiting.push(class);
+            }
+        }
+
+        let mut decisions = Vec::new();
+        let mut decided: HashSet<ClassId> = HashSet::new();
+        loop {
+            let mut held_up = Vec::with_capacity(waiting.len());
+            for class in &waiting {
+                if self.is_below_still_to_be_asked(*class, &decided) {
+                    held_up.push(*class);
+                    continue;
+                }
+                let was_waiting = self.classes.of_mut(*class).take_fixpoint_decide(Fixpoint::Next);
+                debug_assert!(was_waiting, "a class that waits is at the fixpoint");
+                let has_above = !self.graph.above(*class).is_empty();
+                if self.graph.below(*class).is_empty() {
+                    if !has_above {
+                        self.schedule_decide_at_last(*class);
+                    }
+                    continue;
+                }
+                match self.ask_decide(*class, None, Stage::Fixpoint, context) {
+                    Some(answer) => {
+                        decided.insert(*class);
+                        decisions.push(PendingDecision {
+                            class: *class,
+                            member_len: self.classes.of(*class).members().len(),
+                            decided: answer,
+                        });
+                    }
+                    None if !has_above => self.schedule_decide_at_last(*class),
+                    None => {}
+                }
+            }
+            let is_any_gone_through = held_up.len() < waiting.len();
+            waiting = held_up;
+            if !is_any_gone_through {
+                break;
+            }
+        }
+        // What is still held up waits for the next fixpoint.
+        for class in waiting {
+            self.worklist.push_valueless(Fixpoint::Next, class);
+        }
+        decisions
+    }
+
+    /// Whether a lower bound of `class` is still to be asked at this
+    /// fixpoint, or was decided at it and has not got its quotient yet.
+    fn is_below_still_to_be_asked(&self, class: ClassId, decided: &HashSet<ClassId>) -> bool {
+        self.graph.below(class).iter().any(|lower| {
+            decided.contains(lower)
+                || self.classes.of(*lower).decide_state() == DecideState::AtFixpoint
+        })
+    }
+
+    /// Asks `decide` in [`Stage::AtLastFixpoint`] of every class that waits
+    /// for it, against one snapshot graph.
+    fn collect_last_fixpoint_decisions(
+        &mut self,
+        context: &mut M::Context,
+    ) -> Vec<PendingDecision<M::Quotient>> {
+        let mut decisions = Vec::new();
+        for id in self.worklist.take_valueless(Fixpoint::Last) {
+            let class = self.graph.find(id);
+            if !self.classes.of_mut(class).take_fixpoint_decide(Fixpoint::Last) {
                 continue;
             }
-            match self.ask_decide(class, None, stage, context) {
-                Some(decided) => decisions.push(PendingDecision {
+            if let Some(decided) = self.ask_decide(class, None, Stage::AtLastFixpoint, context) {
+                decisions.push(PendingDecision {
                     class,
                     member_len: self.classes.of(class).members().len(),
                     decided,
-                }),
-                None if fixpoint == Fixpoint::Next => {
-                    self.schedule_decide_at_last(class);
-                }
-                None => {}
+                });
             }
         }
         decisions

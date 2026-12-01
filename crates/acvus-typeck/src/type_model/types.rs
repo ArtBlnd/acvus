@@ -28,9 +28,8 @@ impl TypeModel for Types {
     type WhereClause = Vec<Axiom>;
     type Context = Context;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        below: B,
         said: Option<Vec<Axiom>>,
         read: &mut R,
         stage: Stage,
@@ -38,16 +37,14 @@ impl TypeModel for Types {
     ) -> Option<Decided<Quotient>>
     where
         N: Iterator<Item = Held<'g, Types>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Types>,
     {
-        decide(nodes, below, said, read, stage, context)
+        decide(nodes, said, read, stage, context)
     }
 
     fn instantiate<'g, S, R>(
         so_far: Instantiate,
         signatures: S,
-        holes: &[ClassId],
         read: &mut R,
         stage: Stage,
         context: &mut Context,
@@ -56,11 +53,9 @@ impl TypeModel for Types {
         S: Iterator<Item = (ClassId, &'g Generalize)>,
         R: Read<'g, Types>,
     {
-        let Advanced {
-            so_far,
-            holes,
-            said,
-        } = so_far.advance(signatures, holes, read, stage, context);
+        // The solver hands an instance no ids: none is given, and none that
+        // it asks for is made.
+        let Advanced { so_far, said, .. } = so_far.advance(signatures, &[], read, stage, context);
         match so_far {
             Instantiate::Result { .. } | Instantiate::Open { .. } => Instantiated::Ready {
                 so_far,
@@ -68,7 +63,6 @@ impl TypeModel for Types {
             },
             Instantiate::Query { .. } => Instantiated::Pending {
                 so_far,
-                holes,
                 where_clauses: said,
             },
         }

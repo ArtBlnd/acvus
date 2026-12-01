@@ -139,15 +139,23 @@ impl Graph {
         self.bounds.put_below(lower, class)
     }
 
-    /// The groups of classes that are below one another by way of classes
-    /// for which `open` holds, among the classes below `from`, which are
-    /// names: see [`cycles::below_one_another`].
-    pub(crate) fn below_one_another<I, F>(&self, from: I, open: F) -> Vec<Vec<ClassId>>
+    /// The groups of classes that wait for one another by way of classes
+    /// for which `open` holds, among the classes `from` wait for, which are
+    /// names: see [`cycles::waiting_for_one_another`].
+    pub(crate) fn waiting_for_one_another<I, F, G, H>(
+        &self,
+        from: I,
+        open: F,
+        is_held_up: G,
+        is_undecided: H,
+    ) -> Vec<Vec<ClassId>>
     where
         I: IntoIterator<Item = ClassId>,
         F: Fn(ClassId) -> bool,
+        G: Fn(ClassId) -> bool,
+        H: Fn(ClassId) -> bool,
     {
-        cycles::below_one_another(&self.bounds, from, open)
+        cycles::waiting_for_one_another(&self.bounds, from, open, is_held_up, is_undecided)
     }
 
     /// The parts of `id`, in the order of their places. They are ids, and

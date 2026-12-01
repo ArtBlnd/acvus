@@ -351,10 +351,13 @@ where
             linked.is_some_and(|(merged, ())| merged.into == class),
             "fresh quotient node has degree 0, so class keeps its representative"
         );
-        self.classes.commit_quotient(class, id);
+        let is_first = self.classes.commit_quotient(class, id);
 
         self.wake_readers(class);
         self.notify_upper_decided(class);
+        if is_first {
+            self.queue_decide_above(class);
+        }
         for same in parts {
             for other in same.rest {
                 self.union(same.first, other);
@@ -369,6 +372,7 @@ where
         }
         self.wake_readers(class);
         self.notify_upper_decided(class);
+        self.queue_decide_above(class);
         true
     }
 
@@ -390,6 +394,37 @@ where
             Some(DecideSchedule::Infer) => self.worklist.push_decide(class),
             Some(DecideSchedule::Fixpoint) => self.worklist.push_valueless(Fixpoint::Next, class),
             None => {}
+        }
+    }
+
+    /// Handles `class` having got its quotient, as the lower bound it is of
+    /// every class above it: queues for `decide` in `Infer` each of those
+    /// that has no quotient and whose lower bounds have now all got theirs.
+    /// One that has its quotient is decided, and is not asked again. One
+    /// that still has a lower bound without a quotient waits for that one,
+    /// or for the fixpoint.
+    fn queue_decide_above(&mut self, class: ClassId) {
+        let above: Vec<ClassId> = self.graph.above(class).iter().copied().collect();
+        for upper in above {
+            self.queue_decide_once_below_is_decided(upper);
+        }
+    }
+
+    /// Queues `class` for `decide` in `Infer` if it has no quotient, has a
+    /// lower bound, and every lower bound of it has its quotient.
+    fn queue_decide_once_below_is_decided(&mut self, class: ClassId) {
+        if self.classes.of(class).members().quotient().is_some() {
+            return;
+        }
+        let below = self.graph.below(class);
+        let is_every_lower_decided = below
+            .iter()
+            .all(|lower| self.classes.of(*lower).members().quotient().is_some());
+        if below.is_empty() || !is_every_lower_decided {
+            return;
+        }
+        if self.classes.of_mut(class).queue_decide() {
+            self.worklist.push_decide(class);
         }
     }
 
@@ -785,9 +820,8 @@ mod tests {
         type WhereClause = ();
         type Context = Counts;
 
-        fn decide<'g, N, B, R>(
+        fn decide<'g, N, R>(
             nodes: N,
-            _: B,
             _: Option<()>,
             _: &mut R,
             _: Stage,
@@ -795,7 +829,6 @@ mod tests {
         ) -> Option<Decided<u32>>
         where
             N: Iterator<Item = Held<'g, Counter>>,
-            B: Iterator<Item = ClassId>,
             R: Read<'g, Counter>,
         {
             let quotient = nodes

@@ -37,16 +37,19 @@ where
     /// Decides `class` in [`Stage::Infer`], optionally with `where_clause`.
     /// Returns whether a new quotient was committed.
     ///
-    /// Without a where clause, a singleton value commits directly without
-    /// invoking [`TypeModel::decide`], and a class that needs no decision
-    /// (valueless or already solely its own quotient) is skipped.
+    /// Without a where clause and without a lower bound, a singleton value
+    /// commits directly without invoking [`TypeModel::decide`], and a class
+    /// that needs no decision (valueless or already solely its own quotient)
+    /// is skipped. A class that has a lower bound is asked with it; where it
+    /// has no value and that comes to nothing, it is asked again at the next
+    /// fixpoint.
     pub(super) fn decide(
         &mut self,
         class: ClassId,
         where_clause: Option<M::WhereClause>,
         context: &mut M::Context,
     ) -> bool {
-        if where_clause.is_none() {
+        if where_clause.is_none() && self.graph.below(class).is_empty() {
             if !self.classes.of(class).members().needs_decide() {
                 return false;
             }
@@ -55,6 +58,9 @@ where
             }
         }
         let Some(decided) = self.ask_decide(class, where_clause, Stage::Infer, context) else {
+            if !self.classes.of(class).members().has_value() {
+                self.schedule_decide(class);
+            }
             return false;
         };
         self.commit_quotient(class, decided);
@@ -63,8 +69,8 @@ where
 
     /// Invokes [`TypeModel::decide`] on `class` without mutating the graph.
     ///
-    /// It is given the members of `class`, every lower bound of `class`, each
-    /// by its name, and the graph to read what each of those is.
+    /// It is given the members of `class` and the graph to read: what is below
+    /// which class, and what each class is.
     pub(super) fn ask_decide(
         &mut self,
         class: ClassId,
@@ -86,7 +92,6 @@ where
             node: &nodes[id.index()],
             parts: still.parts(id),
         });
-        let below = still.below(class).iter().copied();
         // A decision is no task: what it read is not watched.
         let mut reads = HashSet::new();
         let mut view = View {
@@ -96,7 +101,7 @@ where
             classes,
             reads: &mut reads,
         };
-        M::decide(members, below, where_clause, &mut view, stage, context)
+        M::decide(members, where_clause, &mut view, stage, context)
     }
 
     /// Single gate checked before invoking [`TypeModel::instantiate`].
@@ -344,5 +349,10 @@ where
             node: &nodes[id.index()],
             parts: still.parts(id),
         })
+    }
+
+    fn below(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'v, 'g, M> {
+        let class = self.find(id);
+        self.graph.still().below(class).iter().copied()
     }
 }

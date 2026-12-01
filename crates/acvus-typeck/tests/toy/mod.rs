@@ -66,8 +66,8 @@ pub enum Domain {
 }
 
 /// What a class is instantiated from: the class, and what is required of
-/// the parameters its type reaches, where it is a function. A use has its
-/// own of everything a function's type reaches.
+/// the parameters its type reaches, where it is a function. At each use, a
+/// class of the function that has no type is a class that is at the use.
 pub struct Signature {
     pub class: ClassId,
     pub bounds: Vec<(Bound, ClassId)>,
@@ -76,12 +76,12 @@ pub struct Signature {
 /// One use of the signatures below a class, as far as it has been made.
 #[derive(Default)]
 pub struct Instance {
-    /// The classes of the called function's type that this use has its own
-    /// of: the class at each place is copied to the id asked for at that
-    /// place.
-    copied: Option<Vec<ClassId>>,
-    /// Whether each copy has been said to be what it is a copy of.
-    are_copies_said: bool,
+    /// Each class of the called function's type that has no type, with the
+    /// class that it is at this use.
+    met: Vec<(ClassId, ClassId)>,
+    /// Whether the bounds of the function have been taken, each of what its
+    /// parameter is at this use.
+    are_bounds_taken: bool,
     /// Whether what the call returns has been said.
     is_return_said: bool,
     /// The arguments that have been handed over.
@@ -115,9 +115,8 @@ impl TypeModel for Toy {
     /// is said to hold of the class, is one constructor of as many parts;
     /// an integer literal among them is an integer type. A class of nothing
     /// but an integer literal is an `i32` at the fixpoint.
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         where_clause: Option<WhereClause>,
         _: &mut R,
         stage: Stage,
@@ -125,7 +124,6 @@ impl TypeModel for Toy {
     ) -> Option<Decided<Ty>>
     where
         N: Iterator<Item = Held<'g, Toy>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Toy>,
     {
         let mut is_integer = false;
@@ -171,11 +169,12 @@ impl TypeModel for Toy {
     ///
     /// **A call.** The class below is a function, and the class is how it is
     /// called: a function of what it is given at each place, returning the
-    /// result. The use has a copy of its own of everything the function's
-    /// type reaches, so two uses share nothing. What it returns is the copy
-    /// of what the function returns; what it is given at each place is
-    /// handed to the copy of the parameter there; and each bound is to hold
-    /// of the copy of its parameter.
+    /// result. No class is made for a use: a class of the function's type
+    /// that has no type is, at this use, the class it is met with, so two
+    /// uses share nothing and the function is left as it was. What the call
+    /// returns is what the function returns there; what it is given at each
+    /// place is handed to the parameter there; and each bound is to hold of
+    /// what its parameter is there.
     ///
     /// **A flow.** The classes below are values that flow into the class:
     /// an argument, into what a call is given at its place. They are one
@@ -184,7 +183,6 @@ impl TypeModel for Toy {
     fn instantiate<'g, S, R>(
         mut instance: Instance,
         signatures: S,
-        holes: &[ClassId],
         read: &mut R,
         stage: Stage,
         (): &mut (),
@@ -204,34 +202,6 @@ impl TypeModel for Toy {
                 continue;
             };
 
-            // The use has its own of everything the function's type reaches.
-            let copied = instance.copied.get_or_insert_with(|| reach(read, function));
-            if holes.len() < copied.len() {
-                let holes = vec![Domain::Any; copied.len() - holes.len()];
-                return Instantiated::Pending {
-                    so_far: instance,
-                    holes,
-                    where_clauses,
-                };
-            }
-            let copied = copied.clone();
-            let copy = |read: &mut R, id: ClassId| {
-                let class = read.find(id);
-                let place = copied.iter().position(|copied| *copied == class);
-                place.map_or(class, |place| holes[place])
-            };
-            if !mem_replace(&mut instance.are_copies_said) {
-                for (place, class) in copied.iter().enumerate() {
-                    if let Some((ty, parts)) = quotient(read, *class) {
-                        let parts = parts.iter().map(|part| copy(read, *part)).collect();
-                        where_clauses.push((holes[place].into(), WhereClause::Is(ty, parts)));
-                    }
-                }
-                for (bound, parameter) in &signature.bounds {
-                    instance.bounds.push((*bound, copy(read, *parameter)));
-                }
-            }
-
             // The call: what is handed over, and what comes back.
             let Some((Ty::Fn, call)) = quotient(read, me) else {
                 waits = true;
@@ -246,42 +216,49 @@ impl TypeModel for Toy {
                 where_clauses.push((me.into(), WhereClause::Is(Ty::Fail, Vec::new())));
                 continue;
             }
-            if !mem_replace(&mut instance.is_return_said) {
-                let same = Same {
-                    first: *result,
-                    rest: vec![copy(read, *returned)],
-                };
-                where_clauses.push((same, WhereClause::Same));
-            }
             for (place, (argument, parameter)) in arguments.iter().zip(parameters).enumerate() {
                 if instance.handed.contains(&place) {
                     continue;
                 }
-                match hand_over(read, *argument, *parameter, &copy) {
-                    Some(same) => {
-                        where_clauses.push((same, WhereClause::Same));
-                        instance.handed.push(place);
-                    }
-                    None => waits = true,
+                let Some((taken, given)) = hand_over(read, *argument, *parameter) else {
+                    waits = true;
+                    continue;
+                };
+                if is_at(read, &mut instance.met, taken, given, &mut where_clauses) {
+                    instance.handed.push(place);
+                } else {
+                    waits = true;
+                }
+            }
+            if !instance.is_return_said {
+                instance.is_return_said =
+                    is_at(read, &mut instance.met, *returned, *result, &mut where_clauses);
+                waits |= !instance.is_return_said;
+            }
+            if !instance.are_bounds_taken {
+                let mut taken = Vec::with_capacity(signature.bounds.len());
+                for (bound, parameter) in &signature.bounds {
+                    let class = read.find(*parameter);
+                    let met = instance.met.iter().find(|(of, _)| *of == class);
+                    taken.extend(met.map(|(_, at_use)| (*bound, *at_use)));
+                }
+                if taken.len() == signature.bounds.len() {
+                    instance.bounds.extend(taken);
+                    instance.are_bounds_taken = true;
+                } else {
+                    waits = true;
                 }
             }
         }
 
         flows.retain(|below| !instance.flowed.contains(below));
         if !flows.is_empty() {
-            match flow(read, me, &flows, holes, stage) {
+            match flow(read, me, &flows, stage) {
                 Flow::Said(said) => {
                     where_clauses.extend(said);
                     instance.flowed.extend(flows);
                 }
                 Flow::Waits => waits = true,
-                Flow::Needs(holes) => {
-                    return Instantiated::Pending {
-                        so_far: instance,
-                        holes,
-                        where_clauses,
-                    };
-                }
             }
         }
 
@@ -315,7 +292,6 @@ impl TypeModel for Toy {
         if waits || is_one_still_asked {
             Instantiated::Pending {
                 so_far: instance,
-                holes: Vec::new(),
                 where_clauses,
             }
         } else {
@@ -371,9 +347,63 @@ impl TypeModel for Toy {
     }
 }
 
-/// Sets `flag`, and says whether it was set.
-fn mem_replace(flag: &mut bool) -> bool {
-    std::mem::replace(flag, true)
+/// Says that `at_use`, a class that is at a use, is what `of`, a class of the
+/// function's type, is there. Whether it could be said: it cannot while a
+/// part of `of` is a type no class at the use is yet.
+///
+/// A class of the function that has no type is `at_use` itself, the first
+/// time it is met; met again, the two it was met with are one class.
+/// Anything else is the type it is: `at_use` is that type, of what its parts
+/// are at the use.
+fn is_at<'g, R>(
+    read: &mut R,
+    met: &mut Vec<(ClassId, ClassId)>,
+    of: ClassId,
+    at_use: ClassId,
+    said: &mut Vec<(Same, WhereClause)>,
+) -> bool
+where
+    R: Read<'g, Toy>,
+{
+    let class = read.find(of);
+    let Some((ty, parts)) = quotient(read, class) else {
+        match met.iter().find(|(before, _)| *before == class) {
+            Some((_, before)) => {
+                let same = Same {
+                    first: *before,
+                    rest: vec![at_use],
+                };
+                said.push((same, WhereClause::Same));
+            }
+            None => met.push((class, at_use)),
+        }
+        return true;
+    };
+    if let Some((given, given_parts)) = quotient(read, at_use)
+        && given == ty
+        && given_parts.len() == parts.len()
+    {
+        let mut is_said = true;
+        for (part, given) in parts.iter().zip(given_parts) {
+            is_said &= is_at(read, met, *part, *given, said);
+        }
+        return is_said;
+    }
+    let mut parts_at_use = Vec::with_capacity(parts.len());
+    for part in parts {
+        let part = read.find(*part);
+        let is_one_everywhere = reach(read, &[part])
+            .into_iter()
+            .all(|reached| quotient(read, reached).is_some());
+        let found = met.iter().find(|(of, _)| *of == part);
+        match (is_one_everywhere, found) {
+            (true, _) => parts_at_use.push(part),
+            (false, Some((_, at_use))) => parts_at_use.push(*at_use),
+            (false, None) => return false,
+        }
+    }
+    said.push((at_use.into(), WhereClause::Is(ty, parts_at_use)));
+    true
 }
 
 /// The quotient of the class of `id`: its constructor and its parts.
@@ -438,30 +468,25 @@ where
     }
 }
 
-/// The classes that are one class when `argument` is handed to `parameter`,
-/// a class of the function's type whose copies `copy` says; `None` while
-/// that cannot be told.
+/// The class of the function's type and the class at the use that are one
+/// type when `argument` is handed to `parameter`; `None` while that cannot be
+/// told.
 ///
 /// A parameter that is a `&` to something takes a reference to it, however
 /// many references deep where what it refers to is no reference itself; and
 /// takes what is no reference by referring to it. Which of the two it is
 /// cannot be told while the head of the argument is not known. Any other
 /// parameter is the argument.
-fn hand_over<'g, R, C>(
+fn hand_over<'g, R>(
     read: &mut R,
     argument: ClassId,
     parameter: ClassId,
-    copy: &C,
-) -> Option<Same>
+) -> Option<(ClassId, ClassId)>
 where
     R: Read<'g, Toy>,
-    C: Fn(&mut R, ClassId) -> ClassId,
 {
     let Some((Ty::Ref, [to])) = quotient(read, parameter) else {
-        return Some(Same {
-            first: copy(read, parameter),
-            rest: vec![argument],
-        });
+        return Some((parameter, argument));
     };
     let is_plain = matches!(quotient(read, *to), Some((ty, _)) if !ty.is_reference());
     let mut referred = match head(read, argument)? {
@@ -471,10 +496,7 @@ where
     while is_plain && let Head::Reference(to) = head(read, referred)? {
         referred = to;
     }
-    Some(Same {
-        first: copy(read, *to),
-        rest: vec![referred],
-    })
+    Some((*to, referred))
 }
 
 /// What a flow into a class comes to.
@@ -483,21 +505,18 @@ enum Flow {
     Said(Vec<(Same, WhereClause)>),
     /// It cannot be told yet.
     Waits,
-    /// It needs ids of its own, made with these.
-    Needs(Vec<Domain>),
 }
 
 /// The classes `below` flow into the class `me`.
 ///
 /// Into a class that is a `&`, a reference flows by referring to the same
 /// thing. Into a class that has no value, a `&mut` and a `&` flow together
-/// as a `&` to the one thing both refer to, which is the last of `holes`.
+/// as a `&` to the one thing both refer to.
 /// Anything else is one type with the class, or fails to be.
 fn flow<'g, R>(
     read: &mut R,
     me: ClassId,
     below: &[ClassId],
-    holes: &[ClassId],
     stage: Stage,
 ) -> Flow
 where
@@ -542,17 +561,17 @@ where
             if !(are_references && is_shared && is_unique) {
                 return all_same(me);
             }
-            let Some(to) = holes.last() else {
-                return Flow::Needs(vec![Domain::Any]);
+            let mut referred = heads.iter().flat_map(|(_, parts)| parts.iter().copied());
+            let Some(to) = referred.next() else {
+                return all_same(me);
             };
-            let referred = heads.iter().flat_map(|(_, parts)| parts.iter().copied());
             let same = Same {
-                first: *to,
+                first: to,
                 rest: referred.collect(),
             };
             Flow::Said(vec![
-                (me.into(), WhereClause::Is(Ty::Ref, vec![*to])),
                 (same, WhereClause::Same),
+                (me.into(), WhereClause::Is(Ty::Ref, vec![to])),
             ])
         }
     }

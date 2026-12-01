@@ -23,9 +23,8 @@ impl TypeModel for Waiting {
     type WhereClause = ();
     type Context = Answers;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         _: Option<()>,
         _: &mut R,
         _: Stage,
@@ -33,7 +32,6 @@ impl TypeModel for Waiting {
     ) -> Option<Decided<Quotient>>
     where
         N: Iterator<Item = Held<'g, Waiting>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Waiting>,
     {
         let mut values = nodes.filter_map(|held| match held.node {
@@ -50,7 +48,6 @@ impl TypeModel for Waiting {
     fn instantiate<'g, S, R>(
         (): (),
         _: S,
-        _: &[ClassId],
         _: &mut R,
         _: Stage,
         _: &mut Answers,

@@ -76,6 +76,16 @@ pub struct Where {
 }
 
 impl Quotient {
+    /// A class that is not one type, for `refusals`: `met` are the
+    /// constructors that met in it, and nothing was said of it.
+    pub(super) fn refused(refusals: Vec<Refusal>, met: Vec<Constructor>) -> Self {
+        Quotient::Refused {
+            refusals,
+            met,
+            by: Vec::new(),
+        }
+    }
+
     /// What the type requires where it is used: nothing, of what is no
     /// function.
     pub fn requires(&self) -> Option<&Where> {

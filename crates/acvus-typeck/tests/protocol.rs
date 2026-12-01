@@ -9,10 +9,9 @@ use acvus_typeck::{
 ///
 /// A value is a number, and a class is the sum of the numbers that come
 /// into it. The signature of a class is its quotient, or nothing where it
-/// has none when it is asked for. An instance asks for
-/// an id of its own the first two times it is asked; after that it says the
-/// class and those ids are one class, which is the sum of the signatures
-/// below, unless that sum is nothing, when it waits.
+/// has none when it is asked for. An instance waits
+/// the first two times it is asked; after that it says the class is the sum
+/// of the signatures below, unless that sum is nothing, when it waits.
 struct Probe;
 
 #[derive(Default)]
@@ -21,9 +20,8 @@ struct Asked {
     decided: Vec<usize>,
     /// How many where clauses `decide` was given.
     where_clauses: usize,
-    /// What an instance had come to and how many ids it was handed, each
-    /// time `instantiate` was asked.
-    instantiated: Vec<(usize, usize)>,
+    /// What an instance had come to, each time `instantiate` was asked.
+    instantiated: Vec<usize>,
     /// How many times `generalize` was asked.
     generalized: usize,
 }
@@ -36,9 +34,8 @@ impl TypeModel for Probe {
     type WhereClause = u32;
     type Context = Asked;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         where_clause: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -46,7 +43,6 @@ impl TypeModel for Probe {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Probe>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Probe>,
     {
         let (mut given, mut sum) = (0, None);
@@ -70,7 +66,6 @@ impl TypeModel for Probe {
     fn instantiate<'g, S, R>(
         so_far: usize,
         signatures: S,
-        holes: &[ClassId],
         read: &mut R,
         _: Stage,
         asked: &mut Asked,
@@ -79,11 +74,10 @@ impl TypeModel for Probe {
         S: Iterator<Item = (ClassId, &'g u32)>,
         R: Read<'g, Probe>,
     {
-        asked.instantiated.push((so_far, holes.len()));
+        asked.instantiated.push(so_far);
         if so_far < 2 {
             return Instantiated::Pending {
                 so_far: so_far + 1,
-                holes: vec![()],
                 where_clauses: Vec::new(),
             };
         }
@@ -91,14 +85,10 @@ impl TypeModel for Probe {
         if sum == 0 {
             return Instantiated::Pending {
                 so_far,
-                holes: Vec::new(),
                 where_clauses: Vec::new(),
             };
         }
-        let same = Same {
-            first: read.class(),
-            rest: holes.to_vec(),
-        };
+        let same = Same::from(read.class());
         Instantiated::Ready {
             so_far,
             where_clauses: vec![(same, sum)],
@@ -128,7 +118,7 @@ fn quotient(solver: &mut Solver<Probe>, id: ClassId) -> Option<u32> {
 }
 
 #[test]
-fn an_instance_is_handed_what_it_has_come_to_and_the_ids_it_asked_for() {
+fn an_instance_is_handed_what_it_has_come_to_each_time_it_is_asked() {
     let (mut solver, mut asked) = (Solver::<Probe>::default(), Asked::default());
     let lower = solver.value(5, Vec::new());
     let upper = solver.domain(());
@@ -138,12 +128,12 @@ fn an_instance_is_handed_what_it_has_come_to_and_the_ids_it_asked_for() {
 
     solver.solve(&mut asked);
 
-    assert_eq!(asked.instantiated, [(0, 0), (1, 1), (2, 2)]);
+    assert_eq!(asked.instantiated, [0, 1, 2]);
     assert_eq!(quotient(&mut solver, upper), Some(5));
     assert_eq!(asked.where_clauses, 1);
 }
 
-/// The instance waits, having come to 2 with two ids of its own. Its class
+/// The instance waits, having come to 2. Its class
 /// is then made one with another, and it is asked again as it was.
 #[test]
 fn what_an_instance_has_come_to_is_kept_when_its_class_is_made_one_with_another() {
@@ -155,14 +145,14 @@ fn what_an_instance_has_come_to_is_kept_when_its_class_is_made_one_with_another(
     solver.flow(lower, upper);
     solver.solve(&mut asked);
     let asks = asked.instantiated.len();
-    assert_eq!(asked.instantiated[asks - 1], (2, 2));
+    assert_eq!(asked.instantiated[asks - 1], 2);
 
     let other = solver.domain(());
     solver.same(upper, other);
     solver.solve(&mut asked);
 
     assert!(asked.instantiated.len() > asks);
-    assert!(asked.instantiated[asks..].iter().all(|at| *at == (2, 2)));
+    assert!(asked.instantiated[asks..].iter().all(|at| *at == 2));
 }
 
 /// A class above many classes is asked for its instance once they all have
@@ -180,7 +170,7 @@ fn an_instance_is_asked_once_every_class_below_has_its_signature() {
 
     solver.solve(&mut asked);
 
-    assert_eq!(asked.instantiated, [(0, 0), (1, 1), (2, 2)]);
+    assert_eq!(asked.instantiated, [0, 1, 2]);
     assert_eq!(quotient(&mut solver, upper), Some(5050));
     assert_eq!(asked.generalized, 100);
 }
@@ -275,9 +265,8 @@ impl TypeModel for Joining {
     type WhereClause = ();
     type Context = Joined;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         _: Option<()>,
         _: &mut R,
         _: Stage,
@@ -285,7 +274,6 @@ impl TypeModel for Joining {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Joining>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Joining>,
     {
         let values = nodes.filter_map(|held| match held.node {
@@ -300,7 +288,6 @@ impl TypeModel for Joining {
     fn instantiate<'g, S, R>(
         (): (),
         signatures: S,
-        _: &[ClassId],
         read: &mut R,
         _: Stage,
         joined: &mut Joined,
@@ -413,9 +400,8 @@ impl TypeModel for Reading {
     type WhereClause = u32;
     type Context = Reads;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -423,7 +409,6 @@ impl TypeModel for Reading {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Reading>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Reading>,
     {
         sum(nodes, said)
@@ -432,7 +417,6 @@ impl TypeModel for Reading {
     fn instantiate<'g, S, R>(
         asked: usize,
         _: S,
-        _: &[ClassId],
         read: &mut R,
         _: Stage,
         reads: &mut Reads,
@@ -449,7 +433,6 @@ impl TypeModel for Reading {
         }
         Instantiated::Pending {
             so_far: asked + 1,
-            holes: Vec::new(),
             where_clauses: Vec::new(),
         }
     }
@@ -520,9 +503,8 @@ impl TypeModel for Crossing {
     type WhereClause = u32;
     type Context = Crossed;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -530,7 +512,6 @@ impl TypeModel for Crossing {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Crossing>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Crossing>,
     {
         sum(nodes, said)
@@ -539,7 +520,6 @@ impl TypeModel for Crossing {
     fn instantiate<'g, S, R>(
         (): (),
         _: S,
-        _: &[ClassId],
         read: &mut R,
         stage: Stage,
         crossed: &mut Crossed,
@@ -564,7 +544,6 @@ impl TypeModel for Crossing {
         }
         Instantiated::Pending {
             so_far: (),
-            holes: Vec::new(),
             where_clauses,
         }
     }
@@ -721,9 +700,8 @@ impl TypeModel for Sequenced {
     type WhereClause = u32;
     type Context = Sequence;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -731,7 +709,6 @@ impl TypeModel for Sequenced {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Sequenced>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Sequenced>,
     {
         sum(nodes, said)
@@ -740,7 +717,6 @@ impl TypeModel for Sequenced {
     fn instantiate<'g, S, R>(
         (): (),
         signatures: S,
-        _: &[ClassId],
         read: &mut R,
         stage: Stage,
         sequence: &mut Sequence,
@@ -762,7 +738,6 @@ impl TypeModel for Sequenced {
         if is_late || is_among(&sequence.never) {
             return Instantiated::Pending {
                 so_far: (),
-                holes: Vec::new(),
                 where_clauses,
             };
         }
@@ -945,9 +920,8 @@ impl TypeModel for Last {
     type WhereClause = u32;
     type Context = Lasts;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -955,7 +929,6 @@ impl TypeModel for Last {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Last>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Last>,
     {
         sum(nodes, said)
@@ -964,7 +937,6 @@ impl TypeModel for Last {
     fn instantiate<'g, S, R>(
         (): (),
         _: S,
-        _: &[ClassId],
         read: &mut R,
         stage: Stage,
         lasts: &mut Lasts,
@@ -998,7 +970,6 @@ impl TypeModel for Last {
         }
         Instantiated::Pending {
             so_far: (),
-            holes: Vec::new(),
             where_clauses: Vec::new(),
         }
     }
@@ -1097,9 +1068,8 @@ impl TypeModel for Paired {
     type WhereClause = ();
     type Context = Pairs;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         _: Option<()>,
         _: &mut R,
         stage: Stage,
@@ -1107,7 +1077,6 @@ impl TypeModel for Paired {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Paired>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Paired>,
     {
         let nodes: Vec<Held<'g, Paired>> = nodes.collect();
@@ -1133,7 +1102,6 @@ impl TypeModel for Paired {
     fn instantiate<'g, S, R>(
         (): (),
         _: S,
-        _: &[ClassId],
         _: &mut R,
         _: Stage,
         _: &mut Pairs,
@@ -1219,9 +1187,8 @@ impl TypeModel for Given {
     type WhereClause = u32;
     type Context = Gave;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -1229,7 +1196,6 @@ impl TypeModel for Given {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Given>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Given>,
     {
         sum(nodes, said)
@@ -1238,7 +1204,6 @@ impl TypeModel for Given {
     fn instantiate<'g, S, R>(
         so_far: u32,
         signatures: S,
-        _: &[ClassId],
         read: &mut R,
         _: Stage,
         gave: &mut Gave,
@@ -1384,9 +1349,8 @@ impl TypeModel for StagedSig {
     type WhereClause = u32;
     type Context = StagedSigs;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -1394,7 +1358,6 @@ impl TypeModel for StagedSig {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, StagedSig>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, StagedSig>,
     {
         sum(nodes, said)
@@ -1403,7 +1366,6 @@ impl TypeModel for StagedSig {
     fn instantiate<'g, S, R>(
         (): (),
         signatures: S,
-        _: &[ClassId],
         read: &mut R,
         _: Stage,
         ctx: &mut StagedSigs,
@@ -1546,9 +1508,8 @@ impl TypeModel for LastPriority {
     type WhereClause = u32;
     type Context = LastPriorityState;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         stage: Stage,
@@ -1556,7 +1517,6 @@ impl TypeModel for LastPriority {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, LastPriority>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, LastPriority>,
     {
         let mut is_default = false;
@@ -1590,7 +1550,6 @@ impl TypeModel for LastPriority {
     fn instantiate<'g, S, R>(
         (): (),
         signatures: S,
-        _: &[ClassId],
         read: &mut R,
         stage: Stage,
         state: &mut LastPriorityState,
@@ -1621,7 +1580,6 @@ impl TypeModel for LastPriority {
         }
         Instantiated::Pending {
             so_far: (),
-            holes: Vec::new(),
             where_clauses: Vec::new(),
         }
     }
@@ -1726,9 +1684,8 @@ impl TypeModel for Above {
     type WhereClause = u32;
     type Context = Aboves;
 
-    fn decide<'g, N, B, R>(
+    fn decide<'g, N, R>(
         nodes: N,
-        _: B,
         said: Option<u32>,
         _: &mut R,
         _: Stage,
@@ -1736,7 +1693,6 @@ impl TypeModel for Above {
     ) -> Option<Decided<u32>>
     where
         N: Iterator<Item = Held<'g, Above>>,
-        B: Iterator<Item = ClassId>,
         R: Read<'g, Above>,
     {
         sum(nodes, said)
@@ -1745,7 +1701,6 @@ impl TypeModel for Above {
     fn instantiate<'g, S, R>(
         (): (),
         _: S,
-        _: &[ClassId],
         _: &mut R,
         _: Stage,
         aboves: &mut Aboves,

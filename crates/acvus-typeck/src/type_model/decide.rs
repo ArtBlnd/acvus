@@ -1,40 +1,19 @@
 //! The quotient of one class.
 
-use super::{
-    Axiom, Constructor, Context, Exact, Indexed, IntRange, Mutability, Quotient, Refusal, Scalar,
-    TypeDomain, Types, Where,
-};
+use std::collections::HashSet;
+
+use acvus_utils::Astr;
+
+use super::{Axiom, Constructor, Context, Quotient, Refusal, TypeDomain, Types};
 use crate::{ClassId, Decided, Held, Node, Read, Same, Stage};
 
-/// What is in the class as one type, or as the failure to be one.
+/// The quotient of the class that is asked about.
 ///
-/// - Where what is above said what the class is, it is that, and its
-///   values are to be that.
-/// - Where a join was said of the class, its values are references and
-///   it is the reference they meet at, to what the axiom names.
-/// - Where its values were said to meet, objects are the object of the
-///   fields of all and enums of one name the enum of the variants of all,
-///   what is under one name one class.
-/// - Otherwise its values are one constructor and it is that, their
-///   parts one class place by place.
-///
-/// Never is the empty type: it adds nothing to a class. A class it is of is
-/// what anything else in the class makes it, as though never were not
-/// there; and a class nothing else is in is never.
-///
-/// A class without a value is none yet, and stays as it is, but for two
-/// rules. A literal that nothing has given a type takes its default: it
-/// does where a use that waits for it says so, and at the last fixpoint. And
-/// a class that nothing but never is in is never: that nothing else is in
-/// it, is known at the last fixpoint. A class that is nothing but holes is
-/// passed over, however often it is asked about.
-///
-/// What does not hold is not left out and stops nothing: the class is
-/// refused, with each thing that did not hold of it. Its parts are then
-/// left as they are, so that one refusal is not many.
-pub(super) fn decide<'g, N, B, R>(
+/// `nodes` are what is in the class, `said` what an instance said holds of
+/// it, and `read` the graph: what is below which class, and what each class
+/// is.
+pub(super) fn decide<'g, N, R>(
     nodes: N,
-    below: B,
     said: Option<Vec<Axiom>>,
     read: &mut R,
     stage: Stage,
@@ -42,348 +21,336 @@ pub(super) fn decide<'g, N, B, R>(
 ) -> Option<Decided<Quotient>>
 where
     N: Iterator<Item = Held<'g, Types>>,
-    B: Iterator<Item = ClassId>,
     R: Read<'g, Types>,
 {
-    let said = said.unwrap_or_default();
-    // What has come into the class: the types, and what was refused of
-    // it before.
-    let mut types: Vec<(Constructor, &[ClassId])> = Vec::new();
-    let mut domains: Vec<TypeDomain> = Vec::new();
-    let mut met: Vec<Constructor> = Vec::new();
-    let mut by: Vec<Axiom> = Vec::new();
-    let mut refusals: Vec<Refusal> = Vec::new();
-    let mut was_refused = false;
-    // What the types of the class require: types that meet keep what each of
-    // them requires.
-    let mut requires = Where::default();
-    let mut has_never = false;
-    // Whether the class was found to be never before: it has been through a
-    // last fixpoint.
-    let mut was_never = false;
-    for held in nodes {
-        match held.node {
-            Node::Domain(TypeDomain::Never) => has_never = true,
-            Node::Domain(domain) => domains.push(*domain),
-            Node::Value(Quotient::Type {
-                constructor: Constructor::Never,
-                by: said_before,
-                ..
-            }) => {
-                has_never = true;
-                was_never = true;
-                by.extend(said_before.iter().cloned());
-            }
-            Node::Value(Quotient::Type {
-                constructor,
-                by: said_before,
-                requires: required_before,
-            }) => {
-                types.push((*constructor, held.parts));
-                by.extend(said_before.iter().cloned());
-                requires.holes.extend(required_before.holes.iter().copied());
-                requires
-                    .constraints
-                    .extend(required_before.constraints.iter().cloned());
-            }
-            Node::Value(Quotient::Refused {
-                refusals: before,
-                met: met_before,
-                by: said_before,
-            }) => {
-                was_refused = true;
-                refusals.extend(before.iter().cloned());
-                met.extend(met_before.iter().copied());
-                by.extend(said_before.iter().cloned());
-            }
-        }
+    match stage {
+        Stage::Infer => at_infer(nodes, said, read, context),
+        Stage::Fixpoint => at_fixpoint(nodes, said, read, context),
+        Stage::AtLastFixpoint => at_last_fixpoint(nodes, said, read, context),
     }
-    // What is below the class is a lower bound of it: the type each of those
-    // is, where it is one yet, is of the class as its own values are. What
-    // was said of a class below, and what was refused of it, is that class's.
-    for lower in below {
-        let Some((
-            Quotient::Type {
-                constructor,
-                requires: required_below,
-                ..
-            },
-            parts,
-        )) = read.quotient(lower)
-        else {
-            continue;
-        };
-        if *constructor == Constructor::Never {
-            has_never = true;
-            continue;
-        }
-        types.push((*constructor, parts));
-        requires.holes.extend(required_below.holes.iter().copied());
-        requires
-            .constraints
-            .extend(required_below.constraints.iter().cloned());
-    }
-    met.extend(types.iter().map(|(constructor, _)| *constructor));
-    if has_never {
-        met.push(Constructor::Never);
-    }
-    let mut by_upper = None;
-    let mut met_at = None;
-    let mut is_meeting = false;
-    let mut is_asked_to_default = false;
-    for step in &said {
-        match step {
-            Axiom::Refuse(refusal) => refusals.push(refusal.clone()),
-            Axiom::DecideByUpper { constructor, parts } => {
-                by_upper = Some((*constructor, parts.clone()));
-            }
-            // A function is `Fn` of its parameters and its result, with
-            // what it requires.
-            Axiom::Function {
-                parameters,
-                result,
-                requires: required,
-            } => {
-                let mut parts = parameters.clone();
-                parts.push(*result);
-                by_upper = Some((Constructor::Exact(Exact::Fn(parameters.len())), parts));
-                requires.holes.extend(required.holes.iter().copied());
-                requires
-                    .constraints
-                    .extend(required.constraints.iter().cloned());
-            }
-            Axiom::Join(refers_to) => met_at = Some(*refers_to),
-            Axiom::Meet => is_meeting = true,
-            Axiom::Default => is_asked_to_default = true,
-            Axiom::Deref(_) | Axiom::Autoref(_) | Axiom::Adjustment | Axiom::Applied { .. } => {}
-        }
-    }
-    for step in said.iter().filter(|step| is_kept(step)) {
-        // An application is said once, however often its instance is asked.
-        if matches!(step, Axiom::Applied { .. }) && by.contains(step) {
-            continue;
-        }
-        by.push(step.clone());
-    }
+}
 
-    // The type the class is by that, and its parts, if it is one.
-    let found = || once(types.iter().map(|(constructor, _)| *constructor).collect());
-    let is_refused = was_refused || !refusals.is_empty();
-    let decided: Option<(Constructor, Vec<Same>)> = if let Some((wanted, parts)) = by_upper {
-        let is_that = types
-            .iter()
-            .all(|(constructor, own)| *constructor == wanted && own.len() == parts.len());
-        if is_that {
-            let parts = parts
-                .iter()
-                .enumerate()
-                .map(|(place, part)| Same {
-                    first: *part,
-                    rest: types.iter().map(|(_, own)| own[place]).collect(),
-                })
-                .collect();
-            Some((wanted, parts))
-        } else {
-            refusals.push(Refusal::NotWanted {
-                wanted,
-                found: found(),
-            });
-            None
-        }
-    } else if let Some((first, first_parts)) = types.first().copied() {
-        if let Some(refers_to) = met_at {
-            let mutabilities: Option<Vec<Mutability>> = types
-                .iter()
-                .map(|(constructor, _)| constructor.as_reference())
-                .collect();
-            match mutabilities.and_then(|all| all.into_iter().reduce(Mutability::join)) {
-                Some(mutability) => Some((
-                    Constructor::Indexed(Indexed::Ref(mutability)),
-                    vec![refers_to.into()],
-                )),
-                None => {
-                    let others = found()
-                        .into_iter()
-                        .filter(|constructor| constructor.as_reference().is_none())
-                        .collect();
-                    refusals.push(Refusal::NotAReference(others));
-                    None
-                }
-            }
-        } else if let Some(met) = is_meeting.then(|| meeting(&types, context)).flatten() {
-            Some(met)
-        } else if types
-            .iter()
-            .all(|(constructor, parts)| *constructor == first && parts.len() == first_parts.len())
-        {
-            let parts = (0..first_parts.len())
-                .map(|place| Same {
-                    first: first_parts[place],
-                    rest: types[1..].iter().map(|(_, parts)| parts[place]).collect(),
-                })
-                .collect();
-            Some((first, parts))
-        } else {
-            refusals.push(Refusal::Mismatch(found()));
-            None
-        }
-    } else if is_refused {
-        None
-    } else {
-        // Nothing but never, if that, is in the class. A literal that is of
-        // it is what the class is, and takes its default once a use that
-        // waits for it says so, or once nothing at all is left to say what
-        // it is: a use that is not asked yet may still be what says it. And
-        // only then is it known that nothing but never is in the class.
-        //
-        // A class that was found to be never has been there once: what
-        // comes into it after is decided as it comes.
-        let is_last = stage == Stage::AtLastFixpoint || was_never;
-        let is_defaulting = is_asked_to_default || is_last;
-        match default(&domains) {
-            Ok(Some(_)) | Err(_) if !is_defaulting => return None,
-            Ok(Some(scalar)) => Some((Constructor::Exact(Exact::Scalar(scalar)), Vec::new())),
-            Ok(None) if has_never && is_last => Some((Constructor::Never, Vec::new())),
-            Ok(None) => return None,
-            Err(refusal) => {
-                refusals.push(refusal);
-                None
-            }
-        }
-    };
-    if let Some((constructor, _)) = &decided {
-        refusals.extend(unaccepted(&domains, *constructor));
-    }
+// -- The three stages -------------------------------------------------------------
 
-    let decided = decided.filter(|_| !was_refused && refusals.is_empty());
-    let Some((constructor, parts)) = decided else {
+/// The quotient of the class while something may still be inferred: what it
+/// is by what is known of it and the types it has, where that says anything.
+fn at_infer<'g, N, R>(
+    nodes: N,
+    said: Option<Vec<Axiom>>,
+    read: &mut R,
+    context: &mut Context,
+) -> Option<Decided<Quotient>>
+where
+    N: Iterator<Item = Held<'g, Types>>,
+    R: Read<'g, Types>,
+{
+    let nodes: Vec<Held<'g, Types>> = nodes.collect();
+    by_what_is_known(&nodes, read, context)
+}
+
+/// The quotient of the class at a fixpoint of inferring: what it is by what
+/// is known of it and the types it has, where that says anything.
+fn at_fixpoint<'g, N, R>(
+    nodes: N,
+    said: Option<Vec<Axiom>>,
+    read: &mut R,
+    context: &mut Context,
+) -> Option<Decided<Quotient>>
+where
+    N: Iterator<Item = Held<'g, Types>>,
+    R: Read<'g, Types>,
+{
+    let nodes: Vec<Held<'g, Types>> = nodes.collect();
+    by_what_is_known(&nodes, read, context)
+}
+
+/// The quotient of the class at the last fixpoint: as at any fixpoint, and
+/// where the class has no type and nothing more is to come, what is known
+/// of it by default, if that has a default. What is known of it is then
+/// every domain that is in it and in all that is below it, however far down.
+fn at_last_fixpoint<'g, N, R>(
+    nodes: N,
+    said: Option<Vec<Axiom>>,
+    read: &mut R,
+    context: &mut Context,
+) -> Option<Decided<Quotient>>
+where
+    N: Iterator<Item = Held<'g, Types>>,
+    R: Read<'g, Types>,
+{
+    let nodes: Vec<Held<'g, Types>> = nodes.collect();
+    if let Some(decided) = by_what_is_known(&nodes, read, context) {
+        return Some(decided);
+    }
+    let types = types_of(&nodes, read)?;
+    if !types.is_empty() {
+        return None;
+    }
+    let below = all_below(read);
+    let Some(known) = try_decide_domain_of(&nodes, &below, read) else {
         return Some(Decided {
-            quotient: Quotient::Refused {
-                refusals: once(refusals),
-                met: once(met),
-                by,
-            },
+            quotient: Quotient::refused(vec![Refusal::Literals], Vec::new()),
             parts: Vec::new(),
         });
     };
+    let fallback = known.fallback()?;
     Some(Decided {
-        quotient: Quotient::Type {
-            constructor,
-            by,
-            requires: Where {
-                holes: once(requires.holes),
-                constraints: once(requires.constraints),
-            },
-        },
-        parts,
+        quotient: fallback.into(),
+        parts: Vec::new(),
     })
 }
 
-/// `items`, each once, in an order that is theirs alone: what met in a class
-/// is a set, whatever order it came in.
-fn once<T>(mut items: Vec<T>) -> Vec<T>
+/// What the class is by what is known of it and the types it has, held
+/// against one another:
+///
+/// - where what is known is nothing together, the class is refused;
+/// - where a type it has is none that what is known lets it be, the class
+///   is refused;
+/// - where it has types, it is what they are together;
+/// - where it has none, nothing is said.
+fn by_what_is_known<'g, R>(
+    nodes: &[Held<'g, Types>],
+    read: &mut R,
+    context: &mut Context,
+) -> Option<Decided<Quotient>>
 where
-    T: std::fmt::Debug + PartialEq,
+    R: Read<'g, Types>,
 {
-    items.sort_by_cached_key(|item| format!("{item:?}"));
-    items.dedup();
-    items
-}
+    let class = read.class();
+    let below: Vec<ClassId> = read.below(class).collect();
+    let Some(known) = try_decide_domain_of(nodes, &below, read) else {
+        return Some(Decided {
+            quotient: Quotient::refused(vec![Refusal::Literals], Vec::new()),
+            parts: Vec::new(),
+        });
+    };
+    let types = types_of(nodes, read)?;
 
-/// The scalar a class without a value is by default, from what is known of
-/// it: that of a literal. A hole that is of the class does not keep it from
-/// that: a hole that has come to be one class with a literal is the type the
-/// literal is.
-fn default(domains: &[TypeDomain]) -> Result<Option<Scalar>, Refusal> {
-    let mut integers: Option<IntRange> = None;
-    let mut is_float = false;
-    for domain in domains {
-        match *domain {
-            TypeDomain::Integer(range) => {
-                integers = Some(integers.map_or(range, |all| all.intersect(range)));
-            }
-            TypeDomain::Float => is_float = true,
-            TypeDomain::Any | TypeDomain::Hole | TypeDomain::Never => {}
+    let mut outside = Vec::new();
+    for (constructor, _) in &types {
+        if !known.contains(*constructor) {
+            outside.push(Refusal::Literal {
+                literal: known,
+                constructor: *constructor,
+            });
         }
     }
-    match (integers, is_float) {
-        (Some(_), true) => Err(Refusal::Literals),
-        (Some(range), false) => Ok(range.default_scalar()),
-        (None, true) => Ok(Some(Scalar::F64)),
-        (None, false) => Ok(None),
-    }
-}
-
-/// Whether a step is kept in the quotient of the class it is said of: it is
-/// where it says what was done to an id for it to be of the class.
-fn is_kept(step: &Axiom) -> bool {
-    match step {
-        Axiom::Deref(_)
-        | Axiom::Autoref(_)
-        | Axiom::Join(_)
-        | Axiom::Meet
-        | Axiom::Applied { .. } => true,
-        Axiom::Adjustment
-        | Axiom::DecideByUpper { .. }
-        | Axiom::Function { .. }
-        | Axiom::Default
-        | Axiom::Refuse(_) => false,
-    }
-}
-
-/// What values that were said to meet are together, with their parts: the
-/// object of the fields of all, or the enum or the error of the variants of
-/// all, what is under one name one class. Nothing, where they are not all of
-/// one such kind: then they are one constructor or none, as without it.
-fn meeting(
-    types: &[(Constructor, &[ClassId])],
-    context: &mut Context,
-) -> Option<(Constructor, Vec<Same>)> {
-    let mut joined: Option<Indexed> = None;
-    for (constructor, _) in types {
-        let Constructor::Indexed(indexed) = *constructor else {
-            return None;
-        };
-        joined = Some(match joined {
-            None => indexed,
-            Some(so_far) => so_far.join(indexed, context).ok()?,
+    if !outside.is_empty() {
+        return Some(Decided {
+            quotient: Quotient::refused(outside, constructors_of(&types)),
+            parts: Vec::new(),
         });
     }
-    let joined = joined?;
-    let names = context.names(joined.name_set()?);
-    let mut parts = Vec::with_capacity(names.len());
-    for name in names {
-        let mut under_the_name = Vec::with_capacity(types.len());
-        for (constructor, own) in types {
-            let Constructor::Indexed(indexed) = constructor else {
-                continue;
-            };
-            let own_names = context.names(indexed.name_set()?);
-            if own_names.len() != own.len() {
-                return None;
-            }
-            under_the_name.extend(own_names.binary_search(name).ok().map(|place| own[place]));
-        }
-        parts.push(Same::of(under_the_name)?);
+
+    if types.is_empty() {
+        return None;
     }
-    Some((Constructor::Indexed(joined), parts))
+    Some(one_type(&types, context))
 }
 
-/// The literals among `domains` that cannot be `constructor`.
-fn unaccepted(domains: &[TypeDomain], constructor: Constructor) -> impl Iterator<Item = Refusal> {
-    domains
-        .iter()
-        .filter(move |domain| match (**domain, constructor) {
-            (TypeDomain::Integer(range), Constructor::Exact(Exact::Scalar(scalar))) => {
-                !range.contains(scalar)
+// -- What the class has -------------------------------------------------------------
+
+/// The types the class that is asked about has: the quotients that are in
+/// it and those of its lower bounds, each as its constructor and its parts.
+/// None where one of them is refused.
+fn types_of<'g, R>(
+    nodes: &[Held<'g, Types>],
+    read: &mut R,
+) -> Option<Vec<(Constructor, &'g [ClassId])>>
+where
+    R: Read<'g, Types>,
+{
+    let mut quotients: Vec<(&Quotient, &[ClassId])> = Vec::new();
+    for held in nodes {
+        if let Node::Value(quotient) = held.node {
+            quotients.push((quotient, held.parts));
+        }
+    }
+    let class = read.class();
+    let below: Vec<ClassId> = read.below(class).collect();
+    for lower in below {
+        if let Some(quotient) = read.quotient(lower) {
+            quotients.push(quotient);
+        }
+    }
+
+    let mut types = Vec::with_capacity(quotients.len());
+    for (quotient, parts) in quotients {
+        let constructor = quotient.constructor()?;
+        types.push((constructor, parts));
+    }
+    Some(types)
+}
+
+/// What is known of the class that is asked about: every domain that is in
+/// it and in `below`, as one. None where they are nothing together.
+fn try_decide_domain_of<'g, R>(
+    nodes: &[Held<'g, Types>],
+    below: &[ClassId],
+    read: &mut R,
+) -> Option<TypeDomain>
+where
+    R: Read<'g, Types>,
+{
+    let mut domains: Vec<TypeDomain> = Vec::new();
+    for held in nodes {
+        if let Node::Domain(domain) = held.node {
+            domains.push(*domain);
+        }
+    }
+    for lower in below {
+        for held in read.nodes(*lower) {
+            if let Node::Domain(domain) = held.node {
+                domains.push(*domain);
             }
-            (TypeDomain::Float, Constructor::Exact(Exact::Scalar(scalar))) => !scalar.is_float(),
-            (TypeDomain::Integer(_) | TypeDomain::Float, Constructor::Never) => false,
-            (TypeDomain::Integer(_) | TypeDomain::Float, _) => true,
-            (TypeDomain::Any | TypeDomain::Hole | TypeDomain::Never, _) => false,
-        })
-        .map(move |literal| Refusal::Literal {
-            literal: *literal,
-            constructor,
-        })
+        }
+    }
+
+    let mut known = TypeDomain::Any;
+    for domain in domains {
+        known = known.join(domain)?;
+    }
+    Some(known)
+}
+
+/// Every class below the class that is asked about: its lower bounds, their
+/// lower bounds, and so on down, each once.
+fn all_below<'g, R>(read: &mut R) -> Vec<ClassId>
+where
+    R: Read<'g, Types>,
+{
+    let mut all = Vec::new();
+    let mut seen = HashSet::new();
+    let mut to_go_below = vec![read.class()];
+    while let Some(class) = to_go_below.pop() {
+        let below: Vec<ClassId> = read.below(class).collect();
+        for lower in below {
+            if seen.insert(read.find(lower)) {
+                all.push(lower);
+                to_go_below.push(lower);
+            }
+        }
+    }
+    all
+}
+
+// -- Types as one type ------------------------------------------------------------------
+
+/// What `types`, at least one, are together.
+///
+/// Where they are of one kind, they are that constructor, at the join of
+/// their indices. Its part at each place is the parts they have at that
+/// place, which are thereby one class: whether those are one type is for the
+/// decision of that class to find. Where they are of more than one kind,
+/// they are refused.
+fn one_type(types: &[(Constructor, &[ClassId])], context: &mut Context) -> Decided<Quotient> {
+    let ((first, _), rest) = types.split_first().expect("at least one type");
+    let mut joined = Some(*first);
+    for (constructor, _) in rest {
+        joined = joined.and_then(|so_far| join(so_far, *constructor, context));
+    }
+    let Some(joined) = joined else {
+        let met = constructors_of(types);
+        return Decided {
+            quotient: Quotient::refused(vec![Refusal::Mismatch(met.clone())], met),
+            parts: Vec::new(),
+        };
+    };
+    Decided {
+        quotient: joined.into(),
+        parts: parts_at_each_place(joined, types, context),
+    }
+}
+
+/// The one constructor two constructors are together, where they are of one
+/// kind: the same one, at the join of the two indices.
+fn join(a: Constructor, b: Constructor, context: &mut Context) -> Option<Constructor> {
+    match (a, b) {
+        (Constructor::Indexed(a), Constructor::Indexed(b)) => {
+            let joined = a.join(b, context).ok()?;
+            Some(Constructor::Indexed(joined))
+        }
+        _ if a == b => Some(a),
+        _ => None,
+    }
+}
+
+/// The constructors of `types`.
+fn constructors_of(types: &[(Constructor, &[ClassId])]) -> Vec<Constructor> {
+    types.iter().map(|(constructor, _)| *constructor).collect()
+}
+
+// -- The parts of the one type --------------------------------------------------------
+
+/// For each place of `joined`, the parts that `types` have at that place, as
+/// one class.
+///
+/// A constructor that is indexed by names has its places by those names: two
+/// of them have a place in common where they have a name in common. Any
+/// other constructor has its places in their order.
+fn parts_at_each_place(
+    joined: Constructor,
+    types: &[(Constructor, &[ClassId])],
+    context: &Context,
+) -> Vec<Same> {
+    match names_of(joined, context) {
+        Some(names) => parts_by_name(names, types, context),
+        None => parts_in_order(types),
+    }
+}
+
+/// The names `constructor` has its places by, where it is indexed by names.
+fn names_of(constructor: Constructor, context: &Context) -> Option<&[Astr]> {
+    let Constructor::Indexed(indexed) = constructor else {
+        return None;
+    };
+    let set = indexed.name_set()?;
+    Some(context.names(set))
+}
+
+/// For each of `names`, the parts that `types` have under that name.
+fn parts_by_name(
+    names: &[Astr],
+    types: &[(Constructor, &[ClassId])],
+    context: &Context,
+) -> Vec<Same> {
+    let mut parts = Vec::with_capacity(names.len());
+    for name in names {
+        let mut under_the_name = Vec::new();
+        for (constructor, own_parts) in types {
+            let Some(own_names) = names_of(*constructor, context) else {
+                continue;
+            };
+            let Ok(place) = own_names.binary_search(name) else {
+                continue;
+            };
+            under_the_name.push(own_parts[place]);
+        }
+        if let Some(same) = Same::of(under_the_name) {
+            parts.push(same);
+        }
+    }
+    parts
+}
+
+/// For each place, in their order, the parts that `types` have there.
+fn parts_in_order(types: &[(Constructor, &[ClassId])]) -> Vec<Same> {
+    let mut places = 0;
+    for (_, own_parts) in types {
+        places = places.max(own_parts.len());
+    }
+
+    let mut parts = Vec::with_capacity(places);
+    for place in 0..places {
+        let mut at_the_place = Vec::new();
+        for (_, own_parts) in types {
+            if let Some(part) = own_parts.get(place) {
+                at_the_place.push(*part);
+            }
+        }
+        if let Some(same) = Same::of(at_the_place) {
+            parts.push(same);
+        }
+    }
+    parts
 }

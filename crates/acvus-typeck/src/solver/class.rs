@@ -100,6 +100,15 @@ impl<S> ClassState<S> {
         self.unsigned_below == 0
     }
 
+    /// Whether this class has no quotient and nothing of its own is still to
+    /// answer: no instance of it and no signature of it is pending. Where
+    /// nothing is below such a class, nothing will give it a quotient.
+    pub(super) fn is_held_up(&self) -> bool {
+        self.members.quotient().is_none()
+            && self.pending_instances.is_empty()
+            && self.pending_generalizations.is_empty()
+    }
+
     pub(super) fn can_generalize(&self) -> bool {
         self.unsigned_below == 0 && self.pending_instances.is_empty()
     }
@@ -141,6 +150,18 @@ impl<S> ClassState<S> {
             return Some(DecideSchedule::Fixpoint);
         }
         None
+    }
+
+    /// Transitions `decide_state` to `Queued` whatever the class holds: a
+    /// class below it was decided. Returns `true` iff the state changed and
+    /// the caller should enqueue this class on `to_decide`.
+    #[must_use]
+    pub(super) fn queue_decide(&mut self) -> bool {
+        if self.decide_state == DecideState::Queued {
+            return false;
+        }
+        self.decide_state = DecideState::Queued;
+        true
     }
 
     /// Transitions `decide_state` to `AtLastFixpoint`, returning `true` iff
@@ -298,10 +319,15 @@ impl<S> ClassTable<S> {
         self.rings.iter(self.classes.of(class).members.head())
     }
 
-    pub(super) fn commit_quotient(&mut self, class: ClassId, quotient: ClassId) {
+    /// Replaces the members of `class` with `quotient`. Returns whether the
+    /// class had no quotient before.
+    #[must_use]
+    pub(super) fn commit_quotient(&mut self, class: ClassId, quotient: ClassId) -> bool {
         let state = self.classes.of_mut(class);
+        let is_first = state.members.quotient().is_none();
         state.members.commit_quotient(&mut self.rings, quotient);
         state.decide_state = DecideState::Idle;
+        is_first
     }
 
     /// Updates `unsigned_below` counts and merges `from`'s [`ClassState`] into `into`.

@@ -1,7 +1,7 @@
 //! What is known of a class before it has a quotient: which constructors it
 //! may take.
 
-use super::Scalar;
+use super::{Constructor, Exact, Scalar};
 
 /// A subset of the nine Acvus integer scalar types stored as a `u16` bitmask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,6 +127,60 @@ pub enum TypeDomain {
 }
 
 impl TypeDomain {
+    /// What is known of a class that both are of, if anything can be both.
+    ///
+    /// A metavariable knows nothing, and never adds nothing: either is what
+    /// the other is. Two integer literals are an integer that both may be,
+    /// and two float literals a float. An integer literal and a float
+    /// literal are nothing together, and neither are two integer literals
+    /// that no one type can be. A hole is what a literal with it is, and two
+    /// holes are nothing together: two generics are not said to be one.
+    pub fn join(self, other: TypeDomain) -> Option<TypeDomain> {
+        match (self, other) {
+            (TypeDomain::Any, known) | (known, TypeDomain::Any) => Some(known),
+            (TypeDomain::Never, known) | (known, TypeDomain::Never) => Some(known),
+            (TypeDomain::Integer(a), TypeDomain::Integer(b)) => {
+                let both = a.intersect(b);
+                (!both.is_empty()).then_some(TypeDomain::Integer(both))
+            }
+            (TypeDomain::Float, TypeDomain::Float) => Some(TypeDomain::Float),
+            (TypeDomain::Integer(_), TypeDomain::Float)
+            | (TypeDomain::Float, TypeDomain::Integer(_)) => None,
+            (TypeDomain::Hole, literal @ (TypeDomain::Integer(_) | TypeDomain::Float))
+            | (literal @ (TypeDomain::Integer(_) | TypeDomain::Float), TypeDomain::Hole) => {
+                Some(literal)
+            }
+            (TypeDomain::Hole, TypeDomain::Hole) => None,
+        }
+    }
+
+    /// Whether a class of which this is known may be `constructor`.
+    ///
+    /// An integer literal is one of the integer types that can hold it, and
+    /// a float literal a float type. Of anything else, nothing is known
+    /// that keeps it from a type.
+    pub fn contains(self, constructor: Constructor) -> bool {
+        match (self, constructor) {
+            (TypeDomain::Integer(range), Constructor::Exact(Exact::Scalar(scalar))) => {
+                range.contains(scalar)
+            }
+            (TypeDomain::Float, Constructor::Exact(Exact::Scalar(scalar))) => scalar.is_float(),
+            (TypeDomain::Integer(_) | TypeDomain::Float, _) => false,
+            (TypeDomain::Any | TypeDomain::Hole | TypeDomain::Never, _) => true,
+        }
+    }
+
+    /// The type a class of which this is known is where nothing says which:
+    /// that of a literal. None where it has none.
+    pub fn fallback(self) -> Option<Constructor> {
+        let scalar = match self {
+            TypeDomain::Integer(range) => range.default_scalar()?,
+            TypeDomain::Float => Scalar::F64,
+            TypeDomain::Any | TypeDomain::Hole | TypeDomain::Never => return None,
+        };
+        Some(Constructor::Exact(Exact::Scalar(scalar)))
+    }
+
     /// Whether this is a literal. Which type it is, is still to come; but
     /// its structure is not: it is a scalar, so it is no reference and has
     /// no parts.
