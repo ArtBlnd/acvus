@@ -57,7 +57,7 @@ pub use axiom::Axiom;
 pub use context::{BrandId, Context, NameSetId, ScopeId};
 pub use domain::{IntRange, TypeDomain};
 pub use exact::{Exact, Scalar};
-pub use exported::{Exported, Imported, NotExported, Required, Shape};
+pub use exported::{Callee, Exported, Imported, NotExported, Required, Shape};
 pub use generalize::{Answer, Constraint, Demand, Generalize};
 pub use indexed::{Indexed, Mutability};
 pub use instantiate::{Advanced, Instantiate, Mapped, Mapping};

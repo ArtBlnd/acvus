@@ -1,16 +1,20 @@
 //! What one graph lets another apply.
 //!
-//! A graph is solved by itself, and its classes are its own. A function that
-//! is to be applied in another graph is carried there as what its parameters
-//! and its result are, with no class named: [`Typing::export`] reads that
-//! from one graph, and [`Typing::import`] draws it in another as a function
-//! that is declared.
+//! A graph is solved by itself, and its classes are its own. A function is a
+//! type, and what a unit lets another apply is that type as it is, carried
+//! with no class named: what its parameters and its result are, and what it
+//! requires. [`Typing::export`] reads it from the class the function is, and
+//! [`Typing::import`] draws it in another graph as a function there.
+//!
+//! What a function requires may be a call of something by its name. The
+//! functions of that name are not carried: they are whatever the graph the
+//! function is drawn in has by it.
 
 use std::collections::HashMap;
 
 use acvus_utils::{Astr, QualifiedRef};
 
-use super::{Constructor, Exact, Indexed, Mutability, Typing};
+use super::{Constraint, Constructor, Exact, Indexed, Mutability, Typing};
 use crate::ClassId;
 
 /// A function as it is carried from one graph to another.
@@ -18,20 +22,40 @@ use crate::ClassId;
 pub struct Exported {
     pub parameters: Vec<Shape>,
     pub result: Shape,
-    /// What the function requires of its variables: its `where` clauses.
-    pub requirements: Vec<Required>,
+    /// What the function requires: what was left where it was written, and
+    /// its `where` clauses.
+    pub requires: Vec<Required>,
 }
 
-/// One thing a function requires of its variables: that something of this
-/// name takes `arguments` and gives `result`.
-///
-/// What is of that name is not carried: it is whatever the graph the
-/// function is drawn in has by it.
+/// One thing a function requires, of shapes and not of classes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Required {
-    pub name: QualifiedRef,
-    pub arguments: Vec<Shape>,
-    pub result: Shape,
+pub enum Required {
+    Identity {
+        below: Shape,
+        above: Vec<Shape>,
+    },
+    Join {
+        below: Shape,
+        above: Vec<Shape>,
+    },
+    Adjustment {
+        below: Shape,
+        above: Vec<Shape>,
+    },
+    Call {
+        callee: Callee,
+        arguments: Vec<Shape>,
+        result: Shape,
+    },
+}
+
+/// What a required call calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Callee {
+    /// Whatever the graph the function is drawn in has by this name.
+    Named(QualifiedRef),
+    /// What this is: a variable of the function, as in `T(..) -> ..`.
+    Is(Shape),
 }
 
 /// A type that names no class of any graph.
@@ -55,73 +79,121 @@ pub struct Imported {
     pub function: ClassId,
     pub parameters: Vec<ClassId>,
     pub result: ClassId,
-    /// What each requirement gives, in their order. What an application
-    /// chose for a requirement is read at the class that application has in
-    /// the place of this one.
+    /// What each requirement gives, in their order: of a call what the call
+    /// gives, of anything else its lower end. What an application chose for
+    /// a requirement is read at the class that application has in the place
+    /// of this one.
     pub requirements: Vec<ClassId>,
 }
 
 /// Why a function is not carried to another graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotExported {
+    /// This class is not a function: nothing has said it is one yet, or it
+    /// is something else.
+    NotAFunction(ClassId),
     /// This class of it is refused.
     Refused(ClassId),
     /// This class of it is a brand, which is of a scope of its own graph.
     Brand(ClassId),
+    /// It requires a call of this class, which is neither a variable of the
+    /// function nor of a name that was given: there is nothing to carry it
+    /// as.
+    Unnamed(ClassId),
 }
 
 impl Typing {
-    /// The function of `parameters` and `result`, as another graph is to
-    /// have it. It is read as the graph has it now: export what is solved.
+    /// The function `function` is, as another graph is to have it. It is
+    /// read as the graph has it now: export what is solved.
     ///
     /// A class of it that has no value is a variable of what is exported,
     /// whatever it was made as: a graph that is solved down to its variables
     /// is solved.
     ///
-    /// # Errors
-    /// A class of it is refused, or is a brand.
-    pub fn export(
-        &mut self,
-        parameters: &[ClassId],
-        result: ClassId,
-    ) -> Result<Exported, NotExported> {
-        self.export_requiring(parameters, result, &[])
-    }
-
-    /// As [`Typing::export`], of a function that requires each of
-    /// `requirements` of its variables: the name of what is required, its
-    /// arguments, and what it gives.
+    /// `name_of` gives the name a class that the function requires a call of
+    /// stands for, where it stands for one. A required call of a class that
+    /// has no name and no value is a call of a variable.
     ///
     /// # Errors
-    /// A class of it is refused, or is a brand.
-    pub fn export_requiring(
-        &mut self,
-        parameters: &[ClassId],
-        result: ClassId,
-        requirements: &[(QualifiedRef, Vec<ClassId>, ClassId)],
-    ) -> Result<Exported, NotExported> {
+    /// The class is not a function, a class of it is refused or is a brand,
+    /// or it requires a call of what cannot be carried.
+    pub fn export<F>(&mut self, function: ClassId, mut name_of: F) -> Result<Exported, NotExported>
+    where
+        F: FnMut(ClassId) -> Option<QualifiedRef>,
+    {
+        let not_a_function = NotExported::NotAFunction(function);
+        let (value, parts) = self.solver.quotient(function).ok_or(not_a_function)?;
+        let Some(Constructor::Exact(Exact::Fn(arity))) = value.constructor() else {
+            return Err(not_a_function);
+        };
+        let constraints = value
+            .requires()
+            .map(|requires| requires.constraints.clone())
+            .unwrap_or_default();
+        let parts = parts.to_vec();
+        if parts.len() != arity + 1 {
+            return Err(not_a_function);
+        }
+
         let mut variables = HashMap::new();
-        let parameters = parameters
-            .iter()
-            .map(|parameter| self.shape(*parameter, &mut variables))
-            .collect::<Result<Vec<Shape>, NotExported>>()?;
-        let result = self.shape(result, &mut variables)?;
-        let mut required = Vec::with_capacity(requirements.len());
-        for (name, arguments, gives) in requirements {
-            let arguments = arguments
-                .iter()
-                .map(|argument| self.shape(*argument, &mut variables))
-                .collect::<Result<Vec<Shape>, NotExported>>()?;
-            required.push(Required {
-                name: *name,
-                arguments,
-                result: self.shape(*gives, &mut variables)?,
+        let mut shapes = |typing: &mut Self, ids: &[ClassId]| -> Result<Vec<Shape>, NotExported> {
+            ids.iter()
+                .map(|id| typing.shape(*id, &mut variables))
+                .collect()
+        };
+        let parameters = shapes(self, &parts[..arity])?;
+        let result = shapes(self, &parts[arity..])?.remove(0);
+        let mut requires = Vec::with_capacity(constraints.len());
+        for constraint in &constraints {
+            requires.push(match constraint {
+                Constraint::Identity { below, above } => Required::Identity {
+                    below: shapes(self, &[*below])?.remove(0),
+                    above: shapes(self, above)?,
+                },
+                Constraint::Join { below, above } => Required::Join {
+                    below: shapes(self, &[*below])?.remove(0),
+                    above: shapes(self, above)?,
+                },
+                Constraint::Adjustment { below, above } => Required::Adjustment {
+                    below: shapes(self, &[*below])?.remove(0),
+                    above: shapes(self, above)?,
+                },
+                Constraint::Call {
+                    callees,
+                    arguments,
+                    result,
+                } => {
+                    // One name for all it may call, or the one variable it
+                    // is a call of.
+                    let mut names: Vec<QualifiedRef> = Vec::with_capacity(callees.len());
+                    let mut unnamed = Vec::new();
+                    for callee in callees {
+                        match name_of(*callee) {
+                            Some(name) if !names.contains(&name) => names.push(name),
+                            Some(_) => {}
+                            None => unnamed.push(*callee),
+                        }
+                    }
+                    let callee = match (names.as_slice(), unnamed.as_slice()) {
+                        ([name], []) => Callee::Named(*name),
+                        ([], [variable]) if self.solver.quotient(*variable).is_none() => {
+                            Callee::Is(shapes(self, &[*variable])?.remove(0))
+                        }
+                        (_, [unnamed, ..]) => return Err(NotExported::Unnamed(*unnamed)),
+                        _ => return Err(NotExported::Unnamed(callees[0])),
+                    };
+                    Required::Call {
+                        callee,
+                        arguments: shapes(self, arguments)?,
+                        result: shapes(self, &[*result])?.remove(0),
+                    }
+                }
             });
         }
         Ok(Exported {
             parameters,
             result,
-            requirements: required,
+            requires,
         })
     }
 
@@ -163,39 +235,60 @@ impl Typing {
 
     /// Draws `exported` here as a function, to be applied as any other.
     ///
-    /// `named` gives the functions this graph has by a name, for what
-    /// `exported` requires: whoever applies it chooses among those.
+    /// `named` gives the functions this graph has by a name, for the calls
+    /// `exported` requires by name: whoever applies it chooses among those.
     pub fn import<F>(&mut self, exported: &Exported, mut named: F) -> Imported
     where
         F: FnMut(QualifiedRef) -> Vec<ClassId>,
     {
         let mut variables = HashMap::new();
-        let parameters: Vec<ClassId> = exported
-            .parameters
-            .iter()
-            .map(|parameter| self.drawn(parameter, &mut variables))
-            .collect();
-        let result = self.drawn(&exported.result, &mut variables);
-        if exported.requirements.is_empty() {
-            return Imported {
-                function: self.function(&parameters, result),
-                parameters,
-                result,
-                requirements: Vec::new(),
-            };
-        }
-        let function = self.function_class();
-        let mut requirements = Vec::with_capacity(exported.requirements.len());
-        for required in &exported.requirements {
-            let arguments: Vec<ClassId> = required
-                .arguments
+        let mut classes = |typing: &mut Self, shapes: &[Shape]| -> Vec<ClassId> {
+            shapes
                 .iter()
-                .map(|argument| self.drawn(argument, &mut variables))
-                .collect();
-            let gives = self.drawn(&required.result, &mut variables);
-            let candidates = named(required.name);
-            self.require(function, &candidates, &arguments, gives);
-            requirements.push(gives);
+                .map(|shape| typing.drawn(shape, &mut variables))
+                .collect()
+        };
+        let parameters = classes(self, &exported.parameters);
+        let result = classes(self, std::slice::from_ref(&exported.result))[0];
+        let function = self.function_class();
+        let mut requirements = Vec::with_capacity(exported.requires.len());
+        for required in &exported.requires {
+            requirements.push(match required {
+                Required::Identity { below, above } => {
+                    let below = classes(self, std::slice::from_ref(below))[0];
+                    for end in classes(self, above) {
+                        self.identity_in(function, below, end);
+                    }
+                    below
+                }
+                Required::Join { below, above } => {
+                    let below = classes(self, std::slice::from_ref(below))[0];
+                    let above = classes(self, above);
+                    self.join_in(function, below, &above);
+                    below
+                }
+                Required::Adjustment { below, above } => {
+                    let below = classes(self, std::slice::from_ref(below))[0];
+                    for end in classes(self, above) {
+                        self.adjust_in(function, below, end);
+                    }
+                    below
+                }
+                Required::Call {
+                    callee,
+                    arguments,
+                    result,
+                } => {
+                    let callees = match callee {
+                        Callee::Named(name) => named(*name),
+                        Callee::Is(shape) => classes(self, std::slice::from_ref(shape)),
+                    };
+                    let arguments = classes(self, arguments);
+                    let gives = classes(self, std::slice::from_ref(result))[0];
+                    self.require(function, &callees, &arguments, gives);
+                    gives
+                }
+            });
         }
         self.function_of(function, &parameters, result);
         Imported {

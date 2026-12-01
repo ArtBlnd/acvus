@@ -2,8 +2,8 @@
 
 use acvus_typeck::ClassId;
 use acvus_typeck::type_model::{
-    Axiom, Constructor, Exact, Exported, Indexed, IntRange, Mutability, NotExported, Refusal,
-    Scalar, ScopeId, Shape, Typing,
+    Axiom, Callee, Constructor, Exact, Exported, Indexed, IntRange, Mutability, NotExported,
+    Refusal, Required, Scalar, ScopeId, Shape, Typing,
 };
 use acvus_utils::{Interner, QualifiedRef};
 
@@ -210,10 +210,14 @@ fn a_function_of_one_graph_is_applied_in_another() {
         let parameter = unit.value(Indexed::Ref(Mutability::Mut), vec![t]);
         let (from, a) = (scalar(&mut unit, Scalar::U8), scalar(&mut unit, Scalar::U8));
         let wrapped = unit.object([(interner.intern("a"), a)]);
+        let (get, wrap) = (
+            unit.function(&[parameter], t),
+            unit.function(&[from], wrapped),
+        );
         unit.solve();
         (
-            unit.export(&[parameter], t).unwrap(),
-            unit.export(&[from], wrapped).unwrap(),
+            unit.export(get, |_| None).unwrap(),
+            unit.export(wrap, |_| None).unwrap(),
         )
     };
     assert_eq!(
@@ -264,7 +268,7 @@ fn what_a_unit_found_out_by_solving_is_what_it_exports() {
         let sum = unit.apply_in(f, &adds, &[x, one]);
         unit.function_of(f, &[x], sum);
         unit.solve();
-        unit.export(&[x], sum).unwrap()
+        unit.export(f, |_| None).unwrap()
     };
     let i32_ty = Shape::Exact(Exact::Scalar(Scalar::I32), Vec::new());
     assert_eq!(exported.parameters, std::slice::from_ref(&i32_ty));
@@ -292,10 +296,18 @@ fn a_brand_and_what_is_refused_are_not_exported() {
         scalar(&mut unit, Scalar::Str),
     );
     unit.same(u8_ty, str_ty);
+    let (of_a_brand, of_what_is_refused) = (unit.function(&[], b), unit.function(&[u8_ty], b));
     unit.solve();
 
-    assert_eq!(unit.export(&[], b), Err(NotExported::Brand(b)));
-    assert_eq!(unit.export(&[u8_ty], b), Err(NotExported::Refused(u8_ty)));
+    assert_eq!(
+        unit.export(of_a_brand, |_| None),
+        Err(NotExported::Brand(b))
+    );
+    assert_eq!(
+        unit.export(of_what_is_refused, |_| None),
+        Err(NotExported::Refused(u8_ty))
+    );
+    assert_eq!(unit.export(b, |_| None), Err(NotExported::NotAFunction(b)));
 }
 
 // -- What a function requires of its variables ------------------------------------
@@ -305,11 +317,16 @@ fn a_brand_and_what_is_refused_are_not_exported() {
 fn struct_a(interner: &Interner) -> Exported {
     let mut unit = Typing::default();
     let t = unit.variable();
-    let a = QualifiedRef::root(interner.intern("A"));
-    let a_of_t = unit.value(Exact::Struct(a), vec![t]);
+    let name = QualifiedRef::root(interner.intern("A"));
+    let a_of_t = unit.value(Exact::Struct(name), vec![t]);
+    // What `add` is in this graph: a name, and nothing by it here.
+    let add = unit.unknown();
+    let a = unit.function_class();
+    unit.require(a, &[add], &[t, t], t);
+    unit.function_of(a, &[t], a_of_t);
     unit.solve();
-    let add = QualifiedRef::root(interner.intern("add"));
-    unit.export_requiring(&[t], a_of_t, &[(add, vec![t, t], t)])
+    let add_name = QualifiedRef::root(interner.intern("add"));
+    unit.export(a, |class| (class == add).then_some(add_name))
         .unwrap()
 }
 
@@ -317,8 +334,9 @@ fn struct_a(interner: &Interner) -> Exported {
 fn add_in_its_own_graph(of: Scalar) -> Exported {
     let mut unit = Typing::default();
     let ty = scalar(&mut unit, of);
+    let add = unit.function(&[ty, ty], ty);
     unit.solve();
-    unit.export(&[ty, ty], ty).unwrap()
+    unit.export(add, |_| None).unwrap()
 }
 
 /// A graph that has `A` and each of `adds`, and `A { x }` for each of the
@@ -422,9 +440,22 @@ fn everything_a_candidate_requires_is_to_hold_and_each_choice_is_read_by_what_it
         let t = unit.variable();
         let name = QualifiedRef::root(interner.intern("B"));
         let b_of_t = unit.value(Exact::Struct(name), vec![t]);
+        let (adds_here, muls_here) = (unit.unknown(), unit.unknown());
+        let b = unit.function_class();
+        unit.require(b, &[adds_here], &[t, t], t);
+        unit.require(b, &[muls_here], &[t, t], t);
+        unit.function_of(b, &[t], b_of_t);
         unit.solve();
-        let requirements = [(add, vec![t, t], t), (mul, vec![t, t], t)];
-        unit.export_requiring(&[t], b_of_t, &requirements).unwrap()
+        unit.export(b, |class| {
+            if class == adds_here {
+                Some(add)
+            } else if class == muls_here {
+                Some(mul)
+            } else {
+                None
+            }
+        })
+        .unwrap()
     };
     let mut unit = Typing::default();
     let adds = [Scalar::U8, Scalar::I32].map(|of| {
@@ -1036,4 +1067,71 @@ fn a_casting_that_nothing_tells_apart_is_refused() {
 
     assert_eq!(refusals, [Refusal::Ambiguous]);
     assert_eq!(applied, None);
+}
+
+// -- What a function requires goes with it from graph to graph ----------------------
+
+#[test]
+fn what_was_left_in_a_function_is_carried_with_it_and_made_hold_where_it_is_applied() {
+    // In one unit, with its own `add` for `u8`: `let f = |x, y| add(x, y);`
+    // and `let ap = |h, v| h(v);`
+    let interner = Interner::new();
+    let add_name = QualifiedRef::root(interner.intern("add"));
+    let (f, ap) = {
+        let mut unit = Typing::default();
+        let adds = [
+            add_of(&mut unit, Scalar::U8),
+            add_of(&mut unit, Scalar::I32),
+        ];
+        let f = lambda_of(&mut unit, &adds);
+        let (h, v) = (unit.variable(), unit.variable());
+        let ap = unit.function_class();
+        let given = unit.apply_in(ap, &[h], &[v]);
+        unit.function_of(ap, &[h, v], given);
+        unit.solve();
+        (
+            unit.export(f, |class| adds.contains(&class).then_some(add_name))
+                .unwrap(),
+            unit.export(ap, |_| None).unwrap(),
+        )
+    };
+    // The call of `add` that `f` left is carried by the name of what it
+    // calls, and the call of its parameter that `ap` left as a call of a
+    // variable.
+    assert!(matches!(
+        f.requires.as_slice(),
+        [Required::Call { callee: Callee::Named(name), .. }] if *name == add_name
+    ));
+    assert!(matches!(
+        ap.requires.as_slice(),
+        [Required::Call {
+            callee: Callee::Is(Shape::Variable(_)),
+            ..
+        }]
+    ));
+
+    // In another, where `add` is for `str` and for `i32`: `f(a, b)` with
+    // `a: i32`, and `ap(to_str, c)` with `c: u8`.
+    let mut unit = Typing::default();
+    let adds = [
+        add_of(&mut unit, Scalar::Str),
+        add_of(&mut unit, Scalar::I32),
+    ];
+    let f = unit.import(&f, |_| adds.to_vec()).function;
+    let ap = unit.import(&ap, |_| Vec::new()).function;
+    let (a, b) = (scalar(&mut unit, Scalar::I32), unit.unknown());
+    let of_ab = unit.apply(&[f], &[a, b]);
+    let (u8_ty, str_ty) = (
+        scalar(&mut unit, Scalar::U8),
+        scalar(&mut unit, Scalar::Str),
+    );
+    let to_str = unit.function(&[u8_ty], str_ty);
+    let c = scalar(&mut unit, Scalar::U8);
+    let of_c = unit.apply(&[ap], &[to_str, c]);
+
+    unit.solve();
+
+    assert_eq!(is(&mut unit, of_ab), Some(Scalar::I32));
+    assert_eq!(is(&mut unit, b), Some(Scalar::I32));
+    assert_eq!(is(&mut unit, of_c), Some(Scalar::Str));
 }
