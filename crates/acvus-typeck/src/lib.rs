@@ -4,8 +4,9 @@
 //! between the classes. It knows no type system: what an id is made as, and
 //! what a class is, is said by whatever implements [`TypeModel`].
 //!
-//! [`type_model`] holds the types of Acvus, which the type system that is
-//! put on the solver is made of.
+//! [`type_model`] is the type system of Acvus that is put on the solver:
+//! [`type_model::Types`], and under it the constructors Acvus types are made
+//! with.
 
 mod graph;
 mod model;

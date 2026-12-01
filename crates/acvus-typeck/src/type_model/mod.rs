@@ -1,25 +1,57 @@
-//! The algebra of the Acvus type system: its constructors and their order,
-//! the domains of what has no value yet, and what those name (sets of names,
-//! lexical scopes, brands).
+//! The type system of Acvus, as the solver is given it: [`Types`].
 //!
-//! Nothing here says what a class of the solver is or how one is solved: that
-//! is a [`crate::TypeModel`], and it is built on this.
+//! The solver knows classes, the bounds between them and their parts, and
+//! asks three things. This says each of them, and nothing of it is a
+//! construct of the language:
+//!
+//! - **A signature is a query and then its result** ([`Generalize`]). It is
+//!   of what is above its class: it says what it waits for there, and what
+//!   that came to once it is there. A candidate that is declared waits for
+//!   nothing and is a result from the start.
+//! - **An instance is a query and then its result** ([`Instantiate`]). It is
+//!   given the results below it and says what holds, as a stack of
+//!   [`Axiom`]s on the classes it makes one.
+//! - **A quotient is what is in a class as one type** ([`Quotient`]), by what
+//!   was said of it. What does not hold is not left out and stops nothing:
+//!   the class is refused, with every constructor that met in it and each
+//!   thing that did not hold.
+//!
+//! Whoever builds the graph draws a use as
+//!
+//! ```text
+//! instance  <<  signature  <  what the use is of
+//! ```
+//!
+//! and the instance names what the use gives. An identity, a join, an
+//! adjustment, a call and a place held to its scope are each a
+//! [`Mapping`]; a lambda is a candidate that waits; a coercion and a casting
+//! are a candidate applied where they are written; a brand and never are
+//! constructors.
+//!
+//! Under it is the algebra: the constructors and their order ([`Exact`],
+//! [`Indexed`]), what is known of a class that has no value yet
+//! ([`TypeDomain`]), and what those name ([`Context`]).
 
+mod axiom;
 mod context;
+mod decide;
 mod domain;
 mod exact;
 mod generalize;
 mod indexed;
 mod instantiate;
+mod quotient;
 mod types;
 
+pub use axiom::Axiom;
 pub use context::{BrandId, Context, NameSetId, ScopeId};
 pub use domain::{IntRange, TypeDomain};
 pub use exact::{Exact, Scalar};
 pub use generalize::{Answer, Candidate, Demand, Generalize, OpenCall};
 pub use indexed::{Indexed, Mutability};
-pub use instantiate::{Advanced, Axiom, Instantiate, Mapped, Mapping};
-pub use types::{Constructor, Quotient, Refusal, Types};
+pub use instantiate::{Advanced, Instantiate, Mapped, Mapping};
+pub use quotient::{Constructor, Quotient, Refusal};
+pub use types::Types;
 
 /// Why two constructors have no least upper bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
