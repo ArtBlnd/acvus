@@ -326,15 +326,17 @@ impl TypeModel for Toy {
     /// the bounds they are declared with and the bounds that the uses in its
     /// body keep of them: those are with its instances. Anything else is
     /// only itself.
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         _so_far: Signature,
         instances: I,
+        _: A,
         read: &mut R,
         _stage: Stage,
         (): &mut (),
     ) -> Generalized<Signature>
     where
         I: Iterator<Item = &'g Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Toy>,
     {
         let class = read.class();

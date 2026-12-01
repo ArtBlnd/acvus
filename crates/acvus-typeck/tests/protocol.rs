@@ -101,15 +101,17 @@ impl TypeModel for Probe {
         }
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         _: u32,
         _: I,
+        _: A,
         read: &mut R,
         _: Stage,
         asked: &mut Asked,
     ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Probe as TypeModel>::Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Probe>,
     {
         asked.generalized += 1;
@@ -305,15 +307,17 @@ impl TypeModel for Joining {
         }
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         _: u32,
         _: I,
+        _: A,
         read: &mut R,
         _: Stage,
         _: &mut Joined,
     ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Joining as TypeModel>::Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Joining>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -428,9 +432,17 @@ impl TypeModel for Reading {
         }
     }
 
-    fn generalize<'g, I, R>(_: u32, _: I, read: &mut R, _: Stage, _: &mut Reads) -> Generalized<u32>
+    fn generalize<'g, I, A, R>(
+        _: u32,
+        _: I,
+        _: A,
+        read: &mut R,
+        _: Stage,
+        _: &mut Reads,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Reading as TypeModel>::Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Reading>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -526,15 +538,17 @@ impl TypeModel for Crossing {
         }
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         _: u32,
         _: I,
+        _: A,
         read: &mut R,
         _: Stage,
         _: &mut Crossed,
     ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Crossing as TypeModel>::Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Crossing>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -723,15 +737,17 @@ impl TypeModel for Sequenced {
         }
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         (): (),
         _: I,
+        _: A,
         read: &mut R,
         _: Stage,
         sequence: &mut Sequence,
     ) -> Generalized<()>
     where
         I: Iterator<Item = &'g ()>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Sequenced>,
     {
         sequence.asked.push(Asking::Generalize(read.class()));
@@ -943,9 +959,17 @@ impl TypeModel for Last {
         }
     }
 
-    fn generalize<'g, I, R>(_: u32, _: I, read: &mut R, _: Stage, _: &mut Lasts) -> Generalized<u32>
+    fn generalize<'g, I, A, R>(
+        _: u32,
+        _: I,
+        _: A,
+        read: &mut R,
+        _: Stage,
+        _: &mut Lasts,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Last as TypeModel>::Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Last>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -1076,9 +1100,17 @@ impl TypeModel for Paired {
         }
     }
 
-    fn generalize<'g, I, R>(_: u32, _: I, read: &mut R, _: Stage, _: &mut Pairs) -> Generalized<u32>
+    fn generalize<'g, I, A, R>(
+        _: u32,
+        _: I,
+        _: A,
+        read: &mut R,
+        _: Stage,
+        _: &mut Pairs,
+    ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g <Paired as TypeModel>::Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Paired>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -1166,15 +1198,17 @@ impl TypeModel for Given {
         }
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         _: u32,
         instances: I,
+        _: A,
         read: &mut R,
         _: Stage,
         gave: &mut Gave,
     ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g u32>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Given>,
     {
         let given = (read.class(), instances.copied().collect());
@@ -1325,15 +1359,17 @@ impl TypeModel for StagedSig {
         }
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         so_far: u32,
         _: I,
+        _: A,
         read: &mut R,
         stage: Stage,
         ctx: &mut StagedSigs,
     ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g ()>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, StagedSig>,
     {
         ctx.generalized.push((read.class(), stage, so_far));
@@ -1525,15 +1561,17 @@ impl TypeModel for LastPriority {
         }
     }
 
-    fn generalize<'g, I, R>(
+    fn generalize<'g, I, A, R>(
         so_far: u32,
         _: I,
+        _: A,
         read: &mut R,
         stage: Stage,
         state: &mut LastPriorityState,
     ) -> Generalized<u32>
     where
         I: Iterator<Item = &'g ()>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, LastPriority>,
     {
         let me = read.class();
@@ -1597,4 +1635,160 @@ fn at_last_fixpoint_runs_decide_then_generalize_then_instantiate_with_re_solving
             LastEvent::Instantiate(forced_inst, Stage::AtLastFixpoint, None, 0),
         ]
     );
+}
+
+/// A type system in which a signature is of what is above its class: it is
+/// ready once as many of the classes above have a quotient as it was given
+/// to wait for.
+struct Above;
+
+#[derive(Default)]
+struct Aboves {
+    /// Each time `generalize` was asked: the stage, the classes above it was
+    /// given, and the quotients those had, both in the order of the classes.
+    asked: Vec<(Stage, Vec<ClassId>, Vec<Option<u32>>)>,
+    /// How many times `instantiate` was asked.
+    instantiated: usize,
+}
+
+impl TypeModel for Above {
+    type Domain = ();
+    type Quotient = u32;
+    /// How many of the classes above are to have a quotient before it is
+    /// ready: written when the graph is built, and never found out later.
+    type Signature = usize;
+    type Instance = ();
+    type WhereClause = u32;
+    type Context = Aboves;
+
+    fn decide<'g, N>(nodes: N, said: Option<u32>, _: Stage, _: &mut Aboves) -> Option<Decided<u32>>
+    where
+        N: Iterator<Item = Held<'g, Above>>,
+    {
+        sum(nodes, said)
+    }
+
+    fn instantiate<'g, S, R>(
+        (): (),
+        _: S,
+        _: &[ClassId],
+        _: &mut R,
+        _: Stage,
+        aboves: &mut Aboves,
+    ) -> Instantiated<Above>
+    where
+        S: Iterator<Item = (ClassId, &'g usize)>,
+        R: Read<'g, Above>,
+    {
+        aboves.instantiated += 1;
+        Instantiated::Ready {
+            so_far: (),
+            where_clauses: Vec::new(),
+        }
+    }
+
+    fn generalize<'g, I, A, R>(
+        waits_for: usize,
+        _: I,
+        above: A,
+        read: &mut R,
+        stage: Stage,
+        aboves: &mut Aboves,
+    ) -> Generalized<usize>
+    where
+        I: Iterator<Item = &'g ()>,
+        A: Iterator<Item = ClassId>,
+        R: Read<'g, Above>,
+    {
+        let mut classes: Vec<ClassId> = above.collect();
+        classes.sort_by_key(|class| read.quotient(*class).map(|(quotient, _)| *quotient));
+        let quotients: Vec<Option<u32>> = classes
+            .iter()
+            .map(|class| read.quotient(*class).map(|(quotient, _)| *quotient))
+            .collect();
+        let decided = quotients.iter().flatten().count();
+        aboves.asked.push((stage, classes, quotients));
+        if decided >= waits_for {
+            Generalized::Ready(waits_for)
+        } else {
+            Generalized::Pending(waits_for)
+        }
+    }
+}
+
+/// `generalize` is given the classes its class was put below, as
+/// `instantiate` is given what is below: each once, whatever was made one
+/// with it since.
+#[test]
+fn generalize_is_given_the_classes_above_its_class() {
+    let (mut solver, mut aboves) = (Solver::<Above>::default(), Aboves::default());
+    let lower = solver.domain(());
+    let [one, two] = [1, 2].map(|value| solver.value(value, Vec::new()));
+    let also_two = solver.domain(());
+    solver.signature(lower, 2);
+    solver.flow(lower, one);
+    solver.flow(lower, two);
+    solver.flow(lower, also_two);
+    solver.same(two, also_two);
+
+    solver.solve(&mut aboves);
+
+    let (_, classes, quotients) = aboves.asked.last().expect("it was asked");
+    let names = [solver.find(one), solver.find(two)];
+    assert_eq!(classes.as_slice(), names.as_slice());
+    assert_eq!(quotients.as_slice(), [Some(1), Some(2)]);
+}
+
+/// A signature that waits for what is above is asked again each time a class
+/// above gets its quotient, as an instance is each time a class below gets
+/// its signature: here long after the last fixpoint it was asked at. What is
+/// above it in turn is instantiated only then.
+#[test]
+fn a_signature_that_waits_is_asked_again_when_a_class_above_gets_its_quotient() {
+    let (mut solver, mut aboves) = (Solver::<Above>::default(), Aboves::default());
+    let [lower, hole, user] = [(); 3].map(|()| solver.domain(()));
+    solver.signature(lower, 1);
+    solver.flow(lower, hole);
+    solver.instance(user, ());
+    solver.flow(lower, user);
+    solver.solve(&mut aboves);
+    let stages: Vec<Stage> = aboves.asked.iter().map(|(stage, _, _)| *stage).collect();
+    assert_eq!(
+        stages,
+        [Stage::Infer, Stage::Fixpoint, Stage::AtLastFixpoint],
+        "once in each stage, and not ready"
+    );
+    assert_eq!(
+        aboves.instantiated, 0,
+        "what is above has nothing to be instantiated from"
+    );
+
+    let value = solver.value(5, Vec::new());
+    solver.same(hole, value);
+    solver.solve(&mut aboves);
+
+    let (stage, _, quotients) = aboves.asked.last().expect("it was asked");
+    assert_eq!(aboves.asked.len(), 4, "once more");
+    assert_eq!(*stage, Stage::Infer);
+    assert!(quotients.contains(&Some(5)));
+    assert_eq!(aboves.instantiated, 1);
+}
+
+/// A signature that is ready is never asked again, whatever becomes of what
+/// is above its class: how far it waits was written when the graph was built.
+#[test]
+fn a_signature_that_is_ready_is_not_asked_again_when_a_class_above_gets_its_quotient() {
+    let (mut solver, mut aboves) = (Solver::<Above>::default(), Aboves::default());
+    let [lower, hole] = [(); 2].map(|()| solver.domain(()));
+    solver.signature(lower, 0);
+    solver.flow(lower, hole);
+    solver.solve(&mut aboves);
+    assert_eq!(aboves.asked.len(), 1);
+    assert_eq!(aboves.asked[0].2, [None]);
+
+    let value = solver.value(5, Vec::new());
+    solver.same(hole, value);
+    solver.solve(&mut aboves);
+
+    assert_eq!(aboves.asked.len(), 1);
 }

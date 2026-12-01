@@ -186,7 +186,7 @@ where
     ///
     /// If `can_generalize()` (`unsigned_below == 0 && pending_instances.is_empty()`)
     /// does not hold, moves `sig` to `Blocked` and returns `None`. Otherwise
-    /// invokes `generalize`: returns `Some(signature)` on [`Generalized::Ready`]
+    /// invokes `generalize`, giving it the classes above `sig`'s class: returns `Some(signature)` on [`Generalized::Ready`]
     /// (to be committed via [`Solver::commit_signature`]), or records watched
     /// reads and returns `None` on [`Generalized::Pending`].
     pub(super) fn try_ask_generalize(
@@ -221,6 +221,10 @@ where
 
         let so_far = generalizations.get_mut(sig).checkout();
 
+        // The twin of the signatures an instance is given of what is below: the
+        // classes above, each by its name.
+        let above: Vec<ClassId> = graph.above(class).iter().copied().collect();
+
         // A pending generalization always watches its own class in addition to any class it reads.
         let mut reads = HashSet::from([class]);
         let mut view = View {
@@ -236,7 +240,7 @@ where
             .iter()
             .map(|&id| instances.get(id).ready_so_far());
 
-        match M::generalize(so_far, ready, &mut view, stage, context) {
+        match M::generalize(so_far, ready, above.into_iter(), &mut view, stage, context) {
             Generalized::Ready(signature) => {
                 generalizations.get_mut(sig).finish_ready_consumed();
                 classes.of_mut(class).finish_generalization(sig);

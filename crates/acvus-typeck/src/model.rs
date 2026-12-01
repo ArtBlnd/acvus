@@ -162,27 +162,43 @@ where
 
     /// Advances the signature of a class.
     ///
+    /// It is the twin of [`TypeModel::instantiate`], and differs from it in
+    /// one thing: `instantiate` is of what is below its class, and this of
+    /// what is above. `instantiate` is given the signature of every class
+    /// below and is asked again each time one of them has its signature;
+    /// this is given the classes `above`, each by its name, and is asked
+    /// again each time one of them gets its quotient.
+    ///
     /// `so_far` is the signature as the class was given it via
     /// [`Solver::signature`](crate::Solver::signature), or as this last handed
     /// it back in [`Generalized::Pending`]. `instances` are those of the
-    /// class, each as it was handed back: all of them are ready. It is asked
-    /// only when every class below the class has a ready signature and every
-    /// instance of the class is ready.
+    /// class, each as it was handed back: all of them are ready. `above` are
+    /// the classes the class was put below, each once and as the class it
+    /// now is, in no order. It is asked only when every class below the class
+    /// has a ready signature and every instance of the class is ready.
     ///
-    /// Until it returns [`Generalized::Ready`], it is asked again whenever its
-    /// class or a class it read when it was last asked changes, once more in
-    /// [`Stage::Fixpoint`], and once more in [`Stage::AtLastFixpoint`]. Once
-    /// it returns [`Generalized::Ready`], that signature is permanent for
-    /// good and is not asked again.
-    fn generalize<'g, I, R>(
+    /// Until it returns [`Generalized::Ready`], it is asked again whenever a
+    /// class above its class gets its quotient, whenever its class or a class
+    /// it read when it was last asked changes, once more in
+    /// [`Stage::Fixpoint`], and once more in [`Stage::AtLastFixpoint`].
+    ///
+    /// Once it returns [`Generalized::Ready`], that signature is permanent
+    /// for good and it is never asked again, whatever becomes of what is
+    /// above. So how far it is to wait for what is above is not something it
+    /// can find out later: it is written in the signature the class is given
+    /// when the graph is built, and that is what keeps what the classes above
+    /// are instantiated from from ever changing under them.
+    fn generalize<'g, I, A, R>(
         so_far: Self::Signature,
         instances: I,
+        above: A,
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
     ) -> Generalized<Self::Signature>
     where
         I: Iterator<Item = &'g Self::Instance>,
+        A: Iterator<Item = ClassId>,
         R: Read<'g, Self>,
         Self: 'g;
 }

@@ -152,8 +152,10 @@ where
     /// [`TypeModel::generalize`] is invoked once every class below this class
     /// has a ready signature and every instance of this class is ready, and
     /// re-invoked with its returned [`Generalized::Pending`](crate::Generalized::Pending)
-    /// state whenever a watched class changes or at fixpoint stages until it
-    /// returns [`Generalized::Ready`](crate::Generalized::Ready).
+    /// state whenever a class above this class gets its quotient, whenever a
+    /// watched class changes, or at fixpoint stages, until it returns
+    /// [`Generalized::Ready`](crate::Generalized::Ready). After that it is
+    /// never invoked again, whatever happens above.
     pub fn signature(&mut self, id: ClassId, signature: M::Signature) {
         let class = self.graph.find(id);
         let sig = self.generalizations.add(class, signature);
@@ -352,6 +354,7 @@ where
         self.classes.commit_quotient(class, id);
 
         self.wake_readers(class);
+        self.notify_upper_decided(class);
         for same in parts {
             for other in same.rest {
                 self.union(same.first, other);
@@ -365,6 +368,7 @@ where
             return false;
         }
         self.wake_readers(class);
+        self.notify_upper_decided(class);
         true
     }
 
@@ -473,6 +477,17 @@ where
             .collect();
         for sig in pending {
             self.wake_task(TaskId::Generalize(sig));
+        }
+    }
+
+    /// Handles `class` having got its quotient, as the upper bound it is of
+    /// every class below it: wakes the pending generalizations of each of
+    /// those, the twin of [`Solver::notify_lower_changed`]. A generalization
+    /// that is ready is not pending, and is never asked again.
+    fn notify_upper_decided(&mut self, class: ClassId) {
+        let below: Vec<ClassId> = self.graph.below(class).iter().copied().collect();
+        for lower in below {
+            self.wake_generalizations_if_ready(lower);
         }
     }
 
@@ -816,15 +831,17 @@ mod tests {
             }
         }
 
-        fn generalize<'g, I, R>(
+        fn generalize<'g, I, A, R>(
             so_far: u32,
             instances: I,
+            _: A,
             read: &mut R,
             stage: Stage,
             counts: &mut Counts,
         ) -> Generalized<u32>
         where
             I: Iterator<Item = &'g u32>,
+            A: Iterator<Item = ClassId>,
             R: Read<'g, Counter>,
         {
             let me = read.class();
