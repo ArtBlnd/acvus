@@ -8,12 +8,18 @@
 mod context;
 mod domain;
 mod exact;
+mod generalize;
 mod indexed;
+mod instantiate;
+mod types;
 
 pub use context::{BrandId, Context, NameSetId, ScopeId};
 pub use domain::{IntRange, TypeDomain};
 pub use exact::{Exact, Scalar};
+pub use generalize::{Answer, Candidate, Demand, Generalize, OpenCall};
 pub use indexed::{Indexed, Mutability};
+pub use instantiate::{Advanced, Axiom, Instantiate, Mapped, Mapping};
+pub use types::{Constructor, Quotient, Refusal, Types};
 
 /// Why two constructors have no least upper bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
