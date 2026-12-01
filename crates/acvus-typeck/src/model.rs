@@ -68,11 +68,14 @@ use crate::graph::ClassId;
 /// # What ends solving
 ///
 /// The solver asks again only after something has changed, and every change
-/// but two happens a number of times that the graph bounds. The two are the
-/// type system's: an instance asks for ids, and says where clauses. So
-/// solving ends where each instance, over all the times it is asked, asks
-/// for finitely many ids and says finitely many where clauses. Nothing
-/// checks that.
+/// but one happens a number of times that the graph bounds. The one is the
+/// type system's: an instance says where clauses. So solving ends where each
+/// instance, over all the times it is asked, says finitely many where
+/// clauses. Nothing checks that.
+///
+/// Nothing that is asked adds to the graph: the ids and the bounds are those
+/// the graph was built with. What is asked reads the graph, and says which
+/// classes are one and what holds of each.
 pub trait TypeModel
 where
     Self: Sized,
@@ -147,8 +150,7 @@ where
     /// `so_far` is the instance as the class was given it, or as this last
     /// handed it back. `signatures` are those of the classes below the
     /// class, each with the class it is the signature of: it is not asked
-    /// until every one of them has its signature. `holes` are the ids that
-    /// were added for it, in the order it asked for them.
+    /// until every one of them has its signature.
     ///
     /// Until it is ready it is asked again whenever its class, or a class it
     /// read when it was last asked, has changed, once more in
@@ -158,7 +160,6 @@ where
     fn instantiate<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
-        holes: &[ClassId],
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
@@ -328,10 +329,6 @@ where
     /// It is not made yet: the function is asked again.
     Pending {
         so_far: M::Instance,
-        /// Ids to be added for the instance, each made with this domain.
-        /// They are handed over the next time it is asked, which is at
-        /// once.
-        holes: Vec<M::Domain>,
         where_clauses: Vec<(Same, M::WhereClause)>,
     },
 }

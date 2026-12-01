@@ -87,7 +87,6 @@ name = "acvus-frontend"
 version = "0.1.0"
 dependencies = [
  "acvus-ast",
- "acvus-mir",
  "acvus-typeck",
  "acvus-utils",
 ]

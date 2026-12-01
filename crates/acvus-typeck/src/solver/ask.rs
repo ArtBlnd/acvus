@@ -16,8 +16,6 @@ where
 {
     /// Whether the instance finished (`Instantiated::Ready`).
     pub(super) is_ready: bool,
-    /// Domains for fresh hole ids requested by a pending instance.
-    pub(super) holes: Vec<M::Domain>,
     /// Equivalence + where-clause constraints emitted by the instance.
     pub(super) where_clauses: Vec<(Same, M::WhereClause)>,
 }
@@ -28,7 +26,7 @@ where
 {
     /// Whether applying this answer mutates solver state.
     pub(super) fn has_effect(&self) -> bool {
-        self.is_ready || !self.holes.is_empty() || !self.where_clauses.is_empty()
+        self.is_ready || !self.where_clauses.is_empty()
     }
 }
 
@@ -135,7 +133,7 @@ where
             ..
         } = self;
 
-        let InstanceData { so_far, holes } = instances.get_mut(inst).checkout();
+        let InstanceData { so_far } = instances.get_mut(inst).checkout();
 
         // An instance always watches its own class in addition to any class it reads.
         let mut reads = HashSet::from([class]);
@@ -156,7 +154,7 @@ where
             reads: &mut reads,
         };
 
-        let result = M::instantiate(so_far, signatures, &holes, &mut view, stage, context);
+        let result = M::instantiate(so_far, signatures, &mut view, stage, context);
 
         match result {
             Instantiated::Ready {
@@ -165,22 +163,20 @@ where
             } => {
                 instances
                     .get_mut(inst)
-                    .finish_ready_with(InstanceData { so_far, holes });
+                    .finish_ready_with(InstanceData { so_far });
                 classes.of_mut(class).finish_instance(inst);
                 Answer {
                     is_ready: true,
-                    holes: Vec::new(),
                     where_clauses,
                 }
             }
             Instantiated::Pending {
                 so_far,
-                holes: wanted,
                 where_clauses,
             } => {
                 let next_fixpoint = instances
                     .get_mut(inst)
-                    .finish_pending(InstanceData { so_far, holes }, stage);
+                    .finish_pending(InstanceData { so_far }, stage);
                 if let Some(fixpoint) = next_fixpoint {
                     worklist.push_resting_instance(fixpoint, inst);
                 }
@@ -192,7 +188,6 @@ where
                 }
                 Answer {
                     is_ready: false,
-                    holes: wanted,
                     where_clauses,
                 }
             }
@@ -279,9 +274,9 @@ where
         }
     }
 
-    /// Applies an instance's [`Answer`]: allocates requested holes, merges and
-    /// decides each where clause, and wakes either generalizations (if ready)
-    /// or the instance itself (if it requested holes).
+    /// Applies an instance's [`Answer`]: merges and decides each where clause,
+    /// and wakes generalizations if the instance is ready. Nothing is added
+    /// to the graph for an instance.
     pub(super) fn apply_instance(
         &mut self,
         inst: InstanceId,
@@ -290,15 +285,9 @@ where
     ) {
         let Answer {
             is_ready,
-            holes,
             where_clauses,
         } = answer;
 
-        let requested_holes = !holes.is_empty();
-        for domain in holes {
-            let hole = self.add(Node::Domain(domain));
-            self.instances.get_mut(inst).add_hole(hole);
-        }
         for (same, where_clause) in where_clauses {
             for other in same.rest {
                 self.union(same.first, other);
@@ -310,8 +299,6 @@ where
         if is_ready {
             let class = self.graph.find(self.instances.get(inst).class());
             self.wake_generalizations_if_ready(class);
-        } else if requested_holes {
-            self.wake_task(TaskId::Instance(inst));
         }
     }
 }

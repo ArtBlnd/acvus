@@ -17,7 +17,7 @@ The lang items are Rust's, but for two:
 - `clone<T>(&T) -> T`, `eq<T>(&T, &T) -> bool`.
 - `default<T>() -> T`: the value a type starts from, as Rust's `Default`. `Option`'s is `None`; `Result` has none.
 - `cmp<T>(&T, &T) -> i64`, answering `-1`, `0` or `1`.
-- `add`, `sub`, `mul`, `div`, `rem`: `<T, O>(&T, &T) -> O`, and `neg<T, O>(&T) -> O`; the impl chooses `O`.
+- `add`, `sub`, `mul`, `div`, `rem`: `<T, O>(T, T) -> O`, and `neg<T, O>(T) -> O`; the impl chooses `O`. They take their operands by value, so an impl may consume them, as a concatenation reuses the buffer of its left operand.
 - `display<T>(&T, out: &mut String)`, appending to `out`.
 - `as_slice<C, T>(&C) -> &[T]`, `as_slice_mut<C, T>(&mut C) -> &mut [T]`, `as_str<S>(&S) -> &str`: the views.
 - `unwrap<W, T>(W) -> T`, at `Option<T>` and `Result<T, E>`. Its meaning is the language's, since both types are primitive: `Some(x)` and `Ok(x)` give `x`, and `None` and `Err(_)` trap.

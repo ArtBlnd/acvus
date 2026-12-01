@@ -48,13 +48,13 @@
 //! # Termination
 //!
 //! A task is re-asked only after a monotonic change (two classes merged, a
-//! quotient committed, a signature committed, an instance completed, or holes
-//! added for an instance), or once per fixpoint stage (`Fixpoint`, then
-//! `AtLastFixpoint`). Two classes merge fewer times than there are ids; a class
-//! is decided at most once per added id, merge, or where clause; and each
-//! `Solver::signature` commits at most once. Solving therefore terminates
-//! whenever every instance requests finitely many holes and emits finitely
-//! many where clauses across all calls (see [`TypeModel`]).
+//! quotient committed, a signature committed, or an instance completed), or
+//! once per fixpoint stage (`Fixpoint`, then `AtLastFixpoint`). Two classes
+//! merge fewer times than there are ids; a class is decided at most once per
+//! added id, merge, or where clause; and each `Solver::signature` commits at
+//! most once. Solving therefore terminates whenever every instance emits
+//! finitely many where clauses across all calls (see [`TypeModel`]). Nothing
+//! that is asked adds an id or a bound to the graph.
 
 mod ask;
 mod class;
@@ -813,7 +813,6 @@ mod tests {
         fn instantiate<'g, S, R>(
             so_far: u32,
             signatures: S,
-            _: &[ClassId],
             read: &mut R,
             stage: Stage,
             counts: &mut Counts,
@@ -830,7 +829,6 @@ mod tests {
             if is_never || (is_late && stage == Stage::Infer) {
                 return Instantiated::Pending {
                     so_far,
-                    holes: Vec::new(),
                     where_clauses: Vec::new(),
                 };
             }

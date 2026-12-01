@@ -13,7 +13,7 @@
 //! | `InFlight` | `Ready` | — | `Ready` |
 //! | `InFlight` | `Pending` | `Infer` / `Fixpoint` / `AtLastFixpoint` | `Resting(Next)` / `Resting(Last)` / `Stalled` |
 //! | `Blocked` | precondition newly holds | gate holds | `Queued` |
-//! | `Resting(_)` / `Stalled` | watched class changed, holes added, or lower/instance changed | gate holds / fails | `Queued` / `Blocked` |
+//! | `Resting(_)` / `Stalled` | watched class changed, or lower/instance changed | gate holds / fails | `Queued` / `Blocked` |
 //! | `Ready` (instance only) | lower bounds changed | `unsigned_below == 0` / `> 0` | `Queued` / `Blocked` |
 //!
 //! Gate conditions:
@@ -84,7 +84,6 @@ pub(super) enum Phase {
 /// Payload owned by an instance between [`crate::TypeModel::instantiate`] calls.
 pub(super) struct InstanceData<I> {
     pub(super) so_far: I,
-    pub(super) holes: Vec<ClassId>,
 }
 
 /// Encapsulated task record shared by [`Instances`] and [`Generalizations`].
@@ -130,12 +129,6 @@ impl<P> Task<P> {
     pub(super) fn payload(&self) -> &P {
         self.payload
             .as_ref()
-            .expect("task in this phase holds a payload")
-    }
-
-    pub(super) fn payload_mut(&mut self) -> &mut P {
-        self.payload
-            .as_mut()
             .expect("task in this phase holds a payload")
     }
 
@@ -231,14 +224,6 @@ impl<I> Task<InstanceData<I>> {
         debug_assert_eq!(self.phase, Phase::Ready, "instance must be ready");
         &self.payload().so_far
     }
-
-    pub(super) fn add_hole(&mut self, hole: ClassId) {
-        debug_assert!(
-            !matches!(self.phase, Phase::InFlight | Phase::Ready),
-            "only a pending instance requests holes"
-        );
-        self.payload_mut().holes.push(hole);
-    }
 }
 
 /// Arena of all instances belonging to a solver.
@@ -255,13 +240,7 @@ impl<I> Default for Instances<I> {
 impl<I> Instances<I> {
     pub(super) fn add(&mut self, class: ClassId, so_far: I) -> InstanceId {
         let id = InstanceId(self.all.len());
-        self.all.push(Task::new(
-            class,
-            InstanceData {
-                so_far,
-                holes: Vec::new(),
-            },
-        ));
+        self.all.push(Task::new(class, InstanceData { so_far }));
         id
     }
 
@@ -324,7 +303,6 @@ mod tests {
     fn instance_transitions_preserve_payload_and_reuse_id() {
         let mut graph = Graph::default();
         let class = graph.add();
-        let hole = graph.add();
         let mut instances = Instances::default();
         let id = instances.add(class, 10u32);
 
@@ -340,22 +318,19 @@ mod tests {
         );
         assert_eq!(inst.phase(), Phase::Resting(Fixpoint::Next));
 
-        inst.add_hole(hole);
         assert!(inst.set_queued());
         assert!(!inst.set_queued());
 
         let data = inst.checkout();
         assert_eq!(data.so_far, 15);
-        assert_eq!(data.holes, [hole]);
         inst.finish_ready_with(data);
         assert_eq!(inst.phase(), Phase::Ready);
         assert_eq!(*inst.ready_so_far(), 15);
 
-        // Restarting reuses the same InstanceId and preserves so_far + holes.
+        // Restarting reuses the same InstanceId and preserves so_far.
         assert!(inst.set_queued());
         let data = inst.checkout();
         assert_eq!(data.so_far, 15);
-        assert_eq!(data.holes, [hole]);
     }
 
     #[test]
