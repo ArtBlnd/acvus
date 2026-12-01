@@ -319,15 +319,10 @@ impl<S> ClassTable<S> {
         self.rings.iter(self.classes.of(class).members.head())
     }
 
-    /// Replaces the members of `class` with `quotient`. Returns whether the
-    /// class had no quotient before.
-    #[must_use]
-    pub(super) fn commit_quotient(&mut self, class: ClassId, quotient: ClassId) -> bool {
+    pub(super) fn commit_quotient(&mut self, class: ClassId, quotient: ClassId) {
         let state = self.classes.of_mut(class);
-        let is_first = state.members.quotient().is_none();
         state.members.commit_quotient(&mut self.rings, quotient);
         state.decide_state = DecideState::Idle;
-        is_first
     }
 
     /// Updates `unsigned_below` counts and merges `from`'s [`ClassState`] into `into`.

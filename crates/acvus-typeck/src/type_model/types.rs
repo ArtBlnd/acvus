@@ -53,11 +53,9 @@ impl TypeModel for Types {
         S: Iterator<Item = (ClassId, &'g Generalize)>,
         R: Read<'g, Types>,
     {
-        // The solver hands an instance no ids: none is given, and none that
-        // it asks for is made.
-        let Advanced { so_far, said, .. } = so_far.advance(signatures, &[], read, stage, context);
+        let Advanced { so_far, said } = so_far.advance(signatures, read, stage, context);
         match so_far {
-            Instantiate::Result { .. } | Instantiate::Open { .. } => Instantiated::Ready {
+            Instantiate::Result { .. } => Instantiated::Ready {
                 so_far,
                 where_clauses: said,
             },
@@ -70,7 +68,7 @@ impl TypeModel for Types {
 
     fn generalize<'g, I, A, R>(
         so_far: Generalize,
-        instances: I,
+        _: I,
         _: A,
         read: &mut R,
         stage: Stage,
@@ -81,7 +79,7 @@ impl TypeModel for Types {
         A: Iterator<Item = ClassId>,
         R: Read<'g, Types>,
     {
-        match so_far.advance(instances, read, stage) {
+        match so_far.advance(read, stage) {
             result @ Generalize::Result { .. } => Generalized::Ready(result),
             query @ Generalize::Query { .. } => Generalized::Pending(query),
         }

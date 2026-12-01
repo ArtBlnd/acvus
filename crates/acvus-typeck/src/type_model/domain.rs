@@ -133,8 +133,9 @@ impl TypeDomain {
     /// the other is. Two integer literals are an integer that both may be,
     /// and two float literals a float. An integer literal and a float
     /// literal are nothing together, and neither are two integer literals
-    /// that no one type can be. A hole is what a literal with it is, and two
-    /// holes are nothing together: two generics are not said to be one.
+    /// that no one type can be. Of a hole with a literal, what is known is
+    /// the literal, and two holes are nothing together: two generics are not
+    /// said to be one.
     pub fn join(self, other: TypeDomain) -> Option<TypeDomain> {
         match (self, other) {
             (TypeDomain::Any, known) | (known, TypeDomain::Any) => Some(known),

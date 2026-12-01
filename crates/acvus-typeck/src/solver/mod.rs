@@ -181,6 +181,9 @@ where
 
         self.mark_cycle_root(upper);
         self.notify_lower_changed(upper);
+        // A class is asked with all that is below it: also where what is
+        // below it was decided before it was put there.
+        self.queue_decide_once_below_is_decided(upper);
     }
 
     // -- Reading a graph -----------------------------------------------------
@@ -351,13 +354,11 @@ where
             linked.is_some_and(|(merged, ())| merged.into == class),
             "fresh quotient node has degree 0, so class keeps its representative"
         );
-        let is_first = self.classes.commit_quotient(class, id);
+        self.classes.commit_quotient(class, id);
 
         self.wake_readers(class);
         self.notify_upper_decided(class);
-        if is_first {
-            self.queue_decide_above(class);
-        }
+        self.queue_decide_above(class);
         for same in parts {
             for other in same.rest {
                 self.union(same.first, other);

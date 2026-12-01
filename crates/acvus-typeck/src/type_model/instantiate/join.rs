@@ -44,14 +44,17 @@ where
     let lower = Stack::of(read, below);
     let depth = ends.iter().map(Stack::depth).min().unwrap_or(0);
 
-    // Each end deeper than the shallowest is dereferenced down to it.
-    let derefs: Vec<Axiom> = ends
-        .iter()
-        .flat_map(|stack| {
-            let end = stack.at(0).expect("a stack has a first id");
-            std::iter::repeat_n(Axiom::Deref(end), stack.depth() - depth)
-        })
-        .collect();
+    // Each end deeper than the shallowest is dereferenced down to it, from
+    // each of its references to the next.
+    let mut derefs: Vec<Axiom> = Vec::new();
+    for stack in &ends {
+        for place in 0..stack.depth() - depth {
+            derefs.push(Axiom::Deref {
+                from: stack.at(place).expect("within the depth of the end"),
+                to: stack.at(place + 1).expect("within the depth of the end"),
+            });
+        }
+    }
 
     let mut said = Said::new();
     let mut ids = vec![below];
@@ -82,7 +85,10 @@ where
         let is_fixed = met == Some(Mutability::Mut);
         let inner = meet(read, context, referents, is_fixed, &mut said);
         let mut holds = derefs.clone();
-        holds.push(Axiom::Join(inner));
+        holds.push(Axiom::Join {
+            met: ids.clone(),
+            refers_to: inner,
+        });
         let same = Same::of(ids).expect("the lower end is among them");
         said.push((same, holds));
     }
@@ -140,7 +146,7 @@ where
             Some(constructor) => valued.push((constructor, parts)),
         }
     }
-    let same = Same::of(ids).expect("something meets");
+    let same = Same::of(ids.iter().copied()).expect("something meets");
     if is_fixed || valued.len() < 2 {
         said.push((same, Vec::new()));
         return first;
@@ -153,7 +159,11 @@ where
     if let Some(met) = mutabilities.and_then(|all| all.into_iter().reduce(Mutability::join)) {
         let referents = valued.iter().map(|(_, parts)| parts[0]).collect();
         let inner = meet(read, context, referents, met == Mutability::Mut, said);
-        said.push((same, vec![Axiom::Join(inner)]));
+        let holds = Axiom::Join {
+            met: ids,
+            refers_to: inner,
+        };
+        said.push((same, vec![holds]));
         return first;
     }
 
@@ -166,7 +176,7 @@ where
             meet(read, context, group, false, said);
         }
     }
-    said.push((same, vec![Axiom::Meet]));
+    said.push((same, vec![Axiom::Meet { met: ids }]));
     first
 }
 

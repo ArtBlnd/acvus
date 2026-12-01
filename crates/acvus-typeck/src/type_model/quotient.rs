@@ -1,6 +1,6 @@
 //! What a class is: one type, or the failure of what is in it to be one.
 
-use super::{Axiom, BrandId, Constraint, Exact, Indexed, Mutability, ScopeId, TypeDomain};
+use super::{Axiom, BrandId, Exact, Indexed, Mutability, ScopeId, TypeDomain};
 use crate::ClassId;
 
 /// What a type is made with.
@@ -33,10 +33,23 @@ impl Constructor {
     }
 }
 
-/// What a class is: one type, or the failure of what is in it to be one.
+/// What a generic is bound by. Each bound is of the generic itself: a class
+/// says that the generic is that class.
 ///
-/// A function is a type like any other: `Fn` of its parameters and its
-/// result, with what it requires. It is instantiated only where it is used.
+/// The bounds of a set are in the order of their priority, the first before
+/// the others.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Bound {
+    /// The generic is this class.
+    Class(ClassId),
+    /// All of these hold.
+    And(Vec<Bound>),
+    /// One of these holds.
+    Or(Vec<Bound>),
+}
+
+/// What a class is: one type, a generic, or the failure of what is in it to
+/// be one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Quotient {
     /// The one type the class is, and what made its ids that type: the
@@ -45,11 +58,14 @@ pub enum Quotient {
     Type {
         constructor: Constructor,
         by: Vec<Axiom>,
-        /// What the type requires where it is used, and of which holes: it
-        /// is said of a function, and is empty of anything else. Types that
-        /// meet keep what each of them requires.
-        requires: Where,
     },
+    /// The class is a generic: a hole that was decided. It is no type that is
+    /// below it: it is itself, and what is below it is what it is bound by.
+    ///
+    /// It has no value, as a metavariable has none, and `domain` is what is
+    /// known of it: a hole, or a literal that was in the class with the
+    /// hole. Whatever it is instantiated to is of that domain.
+    Generic { domain: TypeDomain, bound: Bound },
     /// The class is not one type. Nothing that came into it is left out:
     /// every constructor that met in it, every axiom said of it, and each
     /// thing that did not hold of it, once. What is refused stays refused,
@@ -61,46 +77,25 @@ pub enum Quotient {
     },
 }
 
-/// What a function requires where it is applied: its `where` clauses, and the
-/// holes they and its parameters and its result are of.
-///
-/// The holes are every class of the function that had no value and was
-/// nothing but holes when the function was made. Each application has a copy
-/// of each, and of nothing else: what else has no value is written outside
-/// the function, and is one for every application. They are said once, and
-/// not found out again by whoever applies the function.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Where {
-    pub holes: Vec<ClassId>,
-    pub constraints: Vec<Constraint>,
-}
-
 impl Quotient {
     /// A class that is not one type, for `refusals`: `met` are the
-    /// constructors that met in it, and nothing was said of it.
-    pub(super) fn refused(refusals: Vec<Refusal>, met: Vec<Constructor>) -> Self {
-        Quotient::Refused {
-            refusals,
-            met,
-            by: Vec::new(),
-        }
-    }
-
-    /// What the type requires where it is used: nothing, of what is no
-    /// function.
-    pub fn requires(&self) -> Option<&Where> {
-        match self {
-            Quotient::Type { requires, .. } => Some(requires),
-            Quotient::Refused { .. } => None,
-        }
+    /// constructors that met in it, and `by` what was said of it.
+    pub(super) fn refused(refusals: Vec<Refusal>, met: Vec<Constructor>, by: Vec<Axiom>) -> Self {
+        Quotient::Refused { refusals, met, by }
     }
 
     /// The constructor of the type the class is, where it is one.
     pub fn constructor(&self) -> Option<Constructor> {
         match self {
             Quotient::Type { constructor, .. } => Some(*constructor),
-            Quotient::Refused { .. } => None,
+            Quotient::Generic { .. } | Quotient::Refused { .. } => None,
         }
+    }
+
+    /// Whether the class is never: the empty type, which adds nothing to
+    /// what it meets and binds nothing.
+    pub fn is_never(&self) -> bool {
+        self.constructor() == Some(Constructor::Never)
     }
 
     /// Every constructor that came into the class: the one it is, or all
@@ -108,6 +103,7 @@ impl Quotient {
     pub fn met(&self) -> &[Constructor] {
         match self {
             Quotient::Type { constructor, .. } => std::slice::from_ref(constructor),
+            Quotient::Generic { .. } => &[],
             Quotient::Refused { met, .. } => met,
         }
     }
@@ -116,13 +112,14 @@ impl Quotient {
     pub fn by(&self) -> &[Axiom] {
         match self {
             Quotient::Type { by, .. } | Quotient::Refused { by, .. } => by,
+            Quotient::Generic { .. } => &[],
         }
     }
 
     /// What did not hold of the class: nothing, where it is one type.
     pub fn refusals(&self) -> &[Refusal] {
         match self {
-            Quotient::Type { .. } => &[],
+            Quotient::Type { .. } | Quotient::Generic { .. } => &[],
             Quotient::Refused { refusals, .. } => refusals,
         }
     }
@@ -136,11 +133,6 @@ pub enum Refusal {
     Mismatch(Vec<Constructor>),
     /// A join was said of the class, and these among it are no references.
     NotAReference(Vec<Constructor>),
-    /// What is above said the class is `wanted`, and these were in it.
-    NotWanted {
-        wanted: Constructor,
-        found: Vec<Constructor>,
-    },
     /// A literal is in the class, and cannot be `constructor`.
     Literal {
         literal: TypeDomain,
@@ -148,11 +140,6 @@ pub enum Refusal {
     },
     /// An integer literal and a float literal are in the class.
     Literals,
-    /// Everything known of the arguments speaks against every function.
-    NoCandidate,
-    /// Everything of the arguments is known, and more than one function
-    /// takes them.
-    Ambiguous,
     /// A place of `scope` has come to hold `brand`, which is made in a scope
     /// that `scope` is not within.
     Escapes { brand: BrandId, scope: ScopeId },
@@ -163,7 +150,6 @@ impl From<Constructor> for Quotient {
         Quotient::Type {
             constructor,
             by: Vec::new(),
-            requires: Where::default(),
         }
     }
 }

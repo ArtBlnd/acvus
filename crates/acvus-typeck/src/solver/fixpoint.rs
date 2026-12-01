@@ -42,17 +42,18 @@ where
     /// another.
     ///
     /// A class waits for the classes below it; and a class that is held up
-    /// with nothing below it (no quotient, and no instance or signature of
-    /// its own still to answer) waits for the classes above it that have no
-    /// quotient, as they wait for it. Classes that wait for one another are
+    /// (no quotient, and no instance or signature of its own still to
+    /// answer) with every class below it decided waits for the classes above
+    /// it that have no quotient, as they wait for it: inferring has stopped,
+    /// so it was asked with all that is below it, and had nothing to answer. Classes that wait for one another are
     /// one type, and none of them is decided before the others: so they are
     /// one class. A class that has a signature is in no group: what is above
     /// it is instantiated from it, and waits for it in that way.
     ///
     /// Only searches from classes whose lower bounds changed since the last
     /// check (`cycle_roots`), and from what was made one here: a class that
-    /// was made of a group may have nothing below it, and then waits for
-    /// what is above it.
+    /// was made of a group may have nothing undecided below it, and then
+    /// waits for what is above it.
     pub(super) fn merge_cycles(&mut self) -> bool {
         let mut roots = Vec::new();
         for id in self.worklist.take_cycle_roots() {

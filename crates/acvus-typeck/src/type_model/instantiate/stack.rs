@@ -66,6 +66,6 @@ impl Stack {
             && !is_literal(read, self.end)
             && read
                 .quotient(self.end)
-                .is_none_or(|(value, _)| value.constructor() == Some(Constructor::Never))
+                .is_none_or(|(value, _)| value.is_never())
     }
 }

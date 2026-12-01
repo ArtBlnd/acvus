@@ -34,15 +34,31 @@ where
                 upper.depth().saturating_sub(lower.depth()),
             )
         };
-        let steps: Vec<Axiom> = std::iter::repeat_n(Axiom::Deref(below), taken_off)
-            .chain(std::iter::repeat_n(Axiom::Autoref(below), put_on))
-            .chain([Axiom::Adjustment])
-            .collect();
+        let lower_at = |place| lower.at(place).expect("within the depth of the lower end");
+        let upper_at = |place| upper.at(place).expect("within the depth of the upper end");
+        // Each step leads from one id to the next: down the references of
+        // the lower end, or up those of the upper end from where the lower
+        // end is one class with it.
+        let mut steps: Vec<Axiom> = Vec::with_capacity(taken_off + put_on + 1);
+        for place in 0..taken_off {
+            steps.push(Axiom::Deref {
+                from: lower_at(place),
+                to: lower_at(place + 1),
+            });
+        }
+        let mut from = below;
+        for place in (0..put_on).rev() {
+            let to = upper_at(place);
+            steps.push(Axiom::Autoref { from, to });
+            from = to;
+        }
+        steps.push(Axiom::Adjustment {
+            from: below,
+            to: *target,
+        });
         let same = Same {
-            first: lower
-                .at(taken_off)
-                .expect("within the depth of the lower end"),
-            rest: vec![upper.at(put_on).expect("within the depth of the upper end")],
+            first: lower_at(taken_off),
+            rest: vec![upper_at(put_on)],
         };
         // The two are one class as they are, and then the upper end is what
         // the steps made of the lower.

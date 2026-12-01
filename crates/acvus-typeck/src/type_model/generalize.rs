@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::{Constructor, Instantiate, Quotient, TypeDomain};
+use super::{Constructor, Quotient, TypeDomain};
 use crate::{ClassId, Node, Read, Stage, TypeModel};
 
 /// The signature of a class.
@@ -25,9 +25,6 @@ pub enum Generalize {
 pub enum Demand {
     /// The class, followed part by part until its structure ends.
     UntilStructuralEnds(ClassId),
-    /// What the instance of this class came to: the signature of a use. What
-    /// the use is written in is above it, and is given this.
-    Use,
 }
 
 /// What one [`Demand`] came to.
@@ -39,105 +36,6 @@ pub enum Answer {
     /// have no value yet; and where the structure was followed to the last
     /// fixpoint, at anything that has none.
     StructuralEnd(Vec<ClassId>),
-    /// What a use came to: what it left, or nothing where it is done.
-    Use { left: Vec<Constraint> },
-}
-
-/// What a use makes hold of the classes it names: a `where` clause.
-///
-/// A use is this from where it is written to where it holds. Where it is
-/// written it is made hold, or it is left, for want of what a hole is.
-/// What a function requires is one that is left from the start. A function
-/// keeps the ones that were left in it, and whoever applies the function
-/// makes each hold of its own copies, by what makes it hold anywhere.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Constraint {
-    /// `below` is one type with each of `above`, as it is.
-    Identity { below: ClassId, above: Vec<ClassId> },
-    /// `below` is what `above` meet at.
-    Join { below: ClassId, above: Vec<ClassId> },
-    /// `below` is brought to the type of `above`, by references taken off it
-    /// or put on it.
-    Adjustment { below: ClassId, above: Vec<ClassId> },
-    /// One of `callees` takes `arguments` and gives `result`: `T(..) -> ..`.
-    ///
-    /// A callee is a class, and what it is, is read when the constraint is
-    /// made hold: so this holds of what is not known to be a function yet,
-    /// and of a hole. More than one callee is an overloaded name.
-    Call {
-        callees: Vec<ClassId>,
-        arguments: Vec<ClassId>,
-        result: ClassId,
-    },
-}
-
-impl Constraint {
-    /// The classes it names: what it holds of.
-    pub fn names(&self) -> Vec<ClassId> {
-        match self {
-            Constraint::Identity { below, above }
-            | Constraint::Join { below, above }
-            | Constraint::Adjustment { below, above } => {
-                let mut names = vec![*below];
-                names.extend(above.iter().copied());
-                names
-            }
-            Constraint::Call {
-                callees,
-                arguments,
-                result,
-            } => {
-                let mut names = callees.clone();
-                names.extend(arguments.iter().copied());
-                names.push(*result);
-                names
-            }
-        }
-    }
-
-    /// The same, of other classes: each class it names as `to` gives it.
-    pub fn of<F>(&self, mut to: F) -> Self
-    where
-        F: FnMut(ClassId) -> ClassId,
-    {
-        let mut each = |ids: &[ClassId]| -> Vec<ClassId> { ids.iter().map(|id| to(*id)).collect() };
-        match self {
-            Constraint::Identity { below, above } => {
-                let above = each(above);
-                Constraint::Identity {
-                    below: each(&[*below])[0],
-                    above,
-                }
-            }
-            Constraint::Join { below, above } => {
-                let above = each(above);
-                Constraint::Join {
-                    below: each(&[*below])[0],
-                    above,
-                }
-            }
-            Constraint::Adjustment { below, above } => {
-                let above = each(above);
-                Constraint::Adjustment {
-                    below: each(&[*below])[0],
-                    above,
-                }
-            }
-            Constraint::Call {
-                callees,
-                arguments,
-                result,
-            } => {
-                let callees = each(callees);
-                let arguments = each(arguments);
-                Constraint::Call {
-                    callees,
-                    arguments,
-                    result: each(&[*result])[0],
-                }
-            }
-        }
-    }
 }
 
 impl Generalize {
@@ -151,25 +49,14 @@ impl Generalize {
     /// structure ends there. Every
     /// demand is followed, also once one was found unmet: what was read on the
     /// way is what this is asked again for.
-    ///
-    /// `instances` are those of the class the signature is of: what they
-    /// left is what the signature of a use says.
-    pub fn advance<'g, M, I, R>(self, instances: I, read: &mut R, stage: Stage) -> Self
+    pub fn advance<'g, M, R>(self, read: &mut R, stage: Stage) -> Self
     where
         M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
-        I: Iterator<Item = &'g Instantiate>,
         R: Read<'g, M>,
     {
         let Generalize::Query { demands } = self else {
             return self;
         };
-        let left: Vec<Constraint> = instances
-            .filter_map(|instance| match instance {
-                Instantiate::Open { open, .. } => Some(open.iter().cloned()),
-                Instantiate::Query { .. } | Instantiate::Result { .. } => None,
-            })
-            .flatten()
-            .collect();
         let is_last = stage == Stage::AtLastFixpoint;
         let mut results = Vec::with_capacity(demands.len());
         for demand in &demands {
@@ -177,7 +64,6 @@ impl Generalize {
                 Demand::UntilStructuralEnds(start) => {
                     structure(read, *start, is_last).map(Answer::StructuralEnd)
                 }
-                Demand::Use => Some(Answer::Use { left: left.clone() }),
             });
         }
         match results.into_iter().collect::<Option<Vec<Answer>>>() {

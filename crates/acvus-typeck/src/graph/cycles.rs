@@ -9,10 +9,10 @@ use super::bounds::Bounds;
 /// group of two classes or more of which every one waits for every other, by
 /// way of classes for which `open` holds. `from` are names.
 ///
-/// A class waits for the classes below it. A class that nothing is below
-/// and for which `is_held_up` holds has nothing to be decided from: it waits
-/// for the classes above it for which `is_undecided` holds, which wait for
-/// it.
+/// A class waits for the classes below it. A class for which `is_held_up`
+/// holds, and below which no class is for which `is_undecided` holds, has
+/// nothing more to be decided from: it waits for the classes above it for
+/// which `is_undecided` holds, which wait for it.
 ///
 /// The groups are the strongly connected components of that waiting, found
 /// with Tarjan's algorithm, which goes through each class it reaches and
@@ -35,10 +35,12 @@ where
     H: Fn(ClassId) -> bool,
 {
     // What `class` waits for: the classes below it, or those above it where
-    // none is below it. With them, whether they are the ones above.
+    // nothing more is to come from below. With them, whether they are the
+    // ones above.
     let waited_for = |class: ClassId| {
         let below = bounds.below(class);
-        if below.is_empty() && is_held_up(class) {
+        let is_all_below_decided = below.iter().all(|lower| !is_undecided(*lower));
+        if is_all_below_decided && is_held_up(class) {
             (bounds.above(class).iter(), true)
         } else {
             (below.iter(), false)
@@ -257,6 +259,24 @@ mod tests {
         ));
         // `c` has its quotient: nothing waits for what is above.
         assert!(found(&|_| true, &|class| class != c).is_empty());
+    }
+
+    /// `a` is below `b`, which is below `c`. `a` has its quotient, and `b`
+    /// and `c` have none: nothing more comes to `b` from below, so it waits
+    /// for `c`, which waits for it.
+    #[test]
+    fn a_class_whose_lower_bounds_are_all_decided_is_a_group_with_the_undecided_class_above_it() {
+        let (mut bounds, [a, b, c]) = classes();
+        for (lower, class) in [(a, b), (b, c)] {
+            bounds.put_below(lower, class);
+        }
+        let found: Vec<HashSet<ClassId>> =
+            waiting_for_one_another(&bounds, [c], |_| true, |_| true, |class| class != a)
+                .into_iter()
+                .map(|group| group.into_iter().collect())
+                .collect();
+
+        assert!(are_groups(&found, &[&[b, c]]));
     }
 
     #[test]
