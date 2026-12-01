@@ -318,6 +318,7 @@ impl Typing {
         self.instantiate(
             class,
             Mapping::Call {
+                among: candidates.to_vec(),
                 arguments: arguments.to_vec(),
                 result,
                 copies,

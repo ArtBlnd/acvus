@@ -394,3 +394,114 @@ fn what_a_candidate_requires_says_nothing_of_its_variable_though_one_candidate_b
     );
     assert_eq!(made[2].1, ["NoCandidate"]);
 }
+
+#[test]
+fn everything_a_candidate_requires_is_to_hold_and_each_choice_is_read_by_what_it_chose_among() {
+    // `struct B<T> where fn add(T, T) -> T, fn mul(T, T) -> T { x: T }`
+    // `add` for `u8` and for `i32`; `mul` for `u8` alone
+    let interner = Interner::new();
+    let (add, mul) = (
+        QualifiedRef::root(interner.intern("add")),
+        QualifiedRef::root(interner.intern("mul")),
+    );
+    let b = {
+        let mut unit = Typing::default();
+        let t = unit.variable();
+        let name = QualifiedRef::root(interner.intern("B"));
+        let b_of_t = unit.value(Exact::Struct(name), vec![t]);
+        unit.solve();
+        let requirements = [(add, vec![t, t], t), (mul, vec![t, t], t)];
+        unit.export_requiring(&[t], b_of_t, &requirements).unwrap()
+    };
+    let mut unit = Typing::default();
+    let adds = [Scalar::U8, Scalar::I32].map(|of| {
+        unit.import(&add_in_its_own_graph(of), |_| Vec::new())
+            .candidate
+    });
+    let muls = [unit
+        .import(&add_in_its_own_graph(Scalar::U8), |_| Vec::new())
+        .candidate];
+    let b = unit.import(&b, |name| {
+        if name == add {
+            adds.to_vec()
+        } else {
+            muls.to_vec()
+        }
+    });
+    let (u8_x, i32_x) = (
+        scalar(&mut unit, Scalar::U8),
+        scalar(&mut unit, Scalar::I32),
+    );
+    let (of_u8, of_i32) = (
+        unit.apply(&[b.candidate], &[u8_x]),
+        unit.apply(&[b.candidate], &[i32_x]),
+    );
+
+    unit.solve();
+
+    // `B { x: 1u8 }`: both hold. Both give `T`, so both are read at the one
+    // class this application has for `T`, and are told apart by what each
+    // chose among.
+    let of_b = unit.applied(of_u8).expect("`B` was applied");
+    let t_here = unit.in_application(&of_b, b.requirements[0]);
+    assert_eq!(t_here, unit.in_application(&of_b, b.requirements[1]));
+    let chosen: Vec<ClassId> = unit
+        .applied_all(t_here)
+        .into_iter()
+        .map(|applied| applied.candidate)
+        .collect();
+    assert_eq!(chosen.len(), 2);
+    assert!(chosen.contains(&adds[0]) && chosen.contains(&muls[0]));
+    assert_eq!(is(&mut unit, u8_x), Some(Scalar::U8));
+
+    // `B { x: 3i32 }`: there is an `add`, and no `mul`. One that does not
+    // hold is enough.
+    let (value, _) = unit.quotient(i32_x).expect("it is refused");
+    assert_eq!(value.refusals(), [Refusal::NoCandidate]);
+    // What was applied is read all the same: `B` was chosen, and what it
+    // requires is what did not hold.
+    assert_eq!(
+        unit.applied(of_i32).map(|of_b| of_b.candidate),
+        Some(b.candidate)
+    );
+}
+
+#[test]
+fn each_call_written_in_a_candidate_chooses_among_its_own() {
+    // `add(u8, u8)`, `add(i32, i32)`;  `mul(u8, u8)`, `mul(i32, i32)`;
+    // `let f = |x, y| mul(add(x, y), y);  f(a, b)` with `a: u8`
+    let mut typing = Typing::default();
+    let adds = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let muls = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let (x, y) = (typing.variable(), typing.variable());
+    let f = typing.candidate_class();
+    let sum = typing.apply_in(f, &adds, &[x, y]);
+    let product = typing.apply_in(f, &muls, &[sum, y]);
+    typing.candidate_of(f, &[x, y], product);
+    let (a, b) = (scalar(&mut typing, Scalar::U8), typing.unknown());
+    let of_ab = typing.apply(&[f], &[a, b]);
+
+    typing.solve();
+
+    assert_eq!(is(&mut typing, of_ab), Some(Scalar::U8));
+    assert_eq!(is(&mut typing, b), Some(Scalar::U8));
+    let of_f = typing.applied(of_ab).expect("the lambda was applied");
+    let (sum_here, product_here) = (
+        typing.in_application(&of_f, sum),
+        typing.in_application(&of_f, product),
+    );
+    assert_eq!(
+        typing.applied(sum_here).map(|add| add.candidate),
+        Some(adds[0])
+    );
+    assert_eq!(
+        typing.applied(product_here).map(|mul| mul.candidate),
+        Some(muls[0])
+    );
+}

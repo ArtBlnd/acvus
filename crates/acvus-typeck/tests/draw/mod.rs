@@ -175,6 +175,7 @@ fn applied(
         class,
         Instantiate::Query {
             demands: vec![Mapping::Call {
+                among: candidates.to_vec(),
                 arguments: arguments.to_vec(),
                 result,
                 copies,

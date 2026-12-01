@@ -62,6 +62,11 @@ pub enum Mapping {
     /// call is written in what is itself a candidate, and so they are of
     /// that candidate.
     Call {
+        /// The classes whose signatures it may choose among: one of them is
+        /// applied. They are below the class of this instance, where what
+        /// other calls of the class choose among is too; each call is of its
+        /// own.
+        among: Vec<ClassId>,
         arguments: Vec<ClassId>,
         result: ClassId,
         copies: TypeDomain,
@@ -144,11 +149,13 @@ impl Instantiate {
             .collect();
         answered.sort_by_key(|(class, _)| class.index());
         let mut above: Vec<ClassId> = Vec::new();
-        let mut candidates: Vec<&Candidate> = Vec::new();
-        for answer in answered.iter().flat_map(|(_, results)| results.iter()) {
-            match answer {
-                Answer::StructuralEnd(through) => above.extend(through.first()),
-                Answer::Candidate(candidate) => candidates.push(candidate),
+        let mut candidates: Vec<(ClassId, &Candidate)> = Vec::new();
+        for (class, results) in &answered {
+            for answer in *results {
+                match answer {
+                    Answer::StructuralEnd(through) => above.extend(through.first()),
+                    Answer::Candidate(candidate) => candidates.push((*class, candidate)),
+                }
             }
         }
 
@@ -172,16 +179,28 @@ impl Instantiate {
                 }
                 Mapping::Scope { place, scope } => within(*place, *scope, read, context, &mut said),
                 Mapping::Call {
+                    among,
                     arguments,
                     result,
                     copies: made_as,
                     chosen,
                 } => {
                     copies.made_as = *made_as;
+                    // What this call may choose among, of all that is below
+                    // the class: every call of the class has its own.
+                    let mut own = Vec::with_capacity(among.len());
+                    for id in among {
+                        own.push(read.find(*id));
+                    }
+                    let own: Vec<&Candidate> = candidates
+                        .iter()
+                        .filter(|(class, _)| own.contains(class))
+                        .map(|(_, candidate)| *candidate)
+                        .collect();
                     call(
                         arguments,
                         *result,
-                        &candidates,
+                        &own,
                         *chosen,
                         &mut copies,
                         read,
