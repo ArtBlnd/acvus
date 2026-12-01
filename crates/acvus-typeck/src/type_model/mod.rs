@@ -29,7 +29,9 @@
 //! constructors.
 //!
 //! [`Typing`] is what whoever lowers a program draws with and reads from:
-//! one operation for each of those, at no higher a level.
+//! one operation for each of those, at no higher a level. One graph is one
+//! unit that is solved by itself; what one unit lets another apply goes from
+//! graph to graph as an [`Exported`] candidate, which names no class.
 //!
 //! Under it is the algebra: the constructors and their order ([`Exact`],
 //! [`Indexed`]), what is known of a class that has no value yet
@@ -40,6 +42,7 @@ mod context;
 mod decide;
 mod domain;
 mod exact;
+mod exported;
 mod generalize;
 mod indexed;
 mod instantiate;
@@ -51,6 +54,7 @@ pub use axiom::Axiom;
 pub use context::{BrandId, Context, NameSetId, ScopeId};
 pub use domain::{IntRange, TypeDomain};
 pub use exact::{Exact, Scalar};
+pub use exported::{Exported, NotExported, Shape};
 pub use generalize::{Answer, Candidate, Demand, Generalize, OpenCall};
 pub use indexed::{Indexed, Mutability};
 pub use instantiate::{Advanced, Instantiate, Mapped, Mapping};

@@ -2,7 +2,8 @@
 
 use acvus_typeck::ClassId;
 use acvus_typeck::type_model::{
-    Axiom, Constructor, Exact, Indexed, IntRange, Mutability, Refusal, Scalar, ScopeId, Typing,
+    Axiom, Constructor, Exact, Indexed, IntRange, Mutability, NotExported, Refusal, Scalar,
+    ScopeId, Shape, Typing,
 };
 use acvus_utils::Interner;
 
@@ -195,4 +196,101 @@ fn objects_enums_brands_and_scopes_are_drawn_and_what_is_refused_is_read() {
             .any(|met| matches!(met, Constructor::Indexed(Indexed::Object(_)))),
         "what met in it is kept"
     );
+}
+
+// -- From one graph to another ---------------------------------------------------
+
+#[test]
+fn a_candidate_of_one_graph_is_applied_in_another() {
+    // In one unit: `get(&mut T) -> T`, and `wrap(u8) -> {a: u8}`.
+    let interner = Interner::new();
+    let (get, wrap) = {
+        let mut unit = Typing::default();
+        let t = unit.variable();
+        let parameter = unit.value(Indexed::Ref(Mutability::Mut), vec![t]);
+        let (from, a) = (scalar(&mut unit, Scalar::U8), scalar(&mut unit, Scalar::U8));
+        let wrapped = unit.object([(interner.intern("a"), a)]);
+        unit.solve();
+        (
+            unit.export(&[parameter], t).unwrap(),
+            unit.export(&[from], wrapped).unwrap(),
+        )
+    };
+    assert_eq!(
+        get.parameters,
+        [Shape::Ref(Mutability::Mut, Box::new(Shape::Variable(0)))]
+    );
+    assert_eq!(get.result, Shape::Variable(0));
+
+    // In another: `get(s)` with `s: &mut str`, and `wrap(1)`.
+    let mut unit = Typing::default();
+    let (get, wrap) = (unit.import(&get), unit.import(&wrap));
+    let str_ty = scalar(&mut unit, Scalar::Str);
+    let s = unit.value(Indexed::Ref(Mutability::Mut), vec![str_ty]);
+    let one = literal(&mut unit);
+    let (got, wrapped) = (unit.apply(&[get], &[s]), unit.apply(&[wrap], &[one]));
+
+    unit.solve();
+
+    assert_eq!(is(&mut unit, got), Some(Scalar::Str));
+    assert_eq!(
+        is(&mut unit, one),
+        Some(Scalar::U8),
+        "the literal is what `wrap` takes"
+    );
+    let (value, parts) = unit.quotient(wrapped).expect("it has its type");
+    assert!(matches!(
+        value.constructor(),
+        Some(Constructor::Indexed(Indexed::Object(_)))
+    ));
+    let a = parts[0];
+    assert_eq!(is(&mut unit, a), Some(Scalar::U8));
+}
+
+#[test]
+fn what_a_unit_found_out_by_solving_is_what_it_exports() {
+    // In one unit: `add(u8, u8)`, `add(i32, i32)`;  `let f = |x| add(x, 1);`
+    let exported = {
+        let mut unit = Typing::default();
+        let adds = [
+            add_of(&mut unit, Scalar::U8),
+            add_of(&mut unit, Scalar::I32),
+        ];
+        let (x, one) = (unit.variable(), literal(&mut unit));
+        let f = unit.candidate_class();
+        let sum = unit.apply_in(f, &adds, &[x, one]);
+        unit.candidate_of(f, &[x], sum);
+        unit.solve();
+        unit.export(&[x], sum).unwrap()
+    };
+    let i32_ty = Shape::Exact(Exact::Scalar(Scalar::I32), Vec::new());
+    assert_eq!(exported.parameters, std::slice::from_ref(&i32_ty));
+    assert_eq!(exported.result, i32_ty);
+
+    // In another: `f(c)`.
+    let mut unit = Typing::default();
+    let f = unit.import(&exported);
+    let c = unit.unknown();
+    let of_c = unit.apply(&[f], &[c]);
+
+    unit.solve();
+
+    assert_eq!(is(&mut unit, c), Some(Scalar::I32));
+    assert_eq!(is(&mut unit, of_c), Some(Scalar::I32));
+}
+
+#[test]
+fn a_brand_and_what_is_refused_are_not_exported() {
+    let mut unit = Typing::default();
+    unit.scope(ScopeId(0), None);
+    let (b, _) = unit.brand(ScopeId(0));
+    let (u8_ty, str_ty) = (
+        scalar(&mut unit, Scalar::U8),
+        scalar(&mut unit, Scalar::Str),
+    );
+    unit.same(u8_ty, str_ty);
+    unit.solve();
+
+    assert_eq!(unit.export(&[], b), Err(NotExported::Brand(b)));
+    assert_eq!(unit.export(&[u8_ty], b), Err(NotExported::Refused(u8_ty)));
 }
