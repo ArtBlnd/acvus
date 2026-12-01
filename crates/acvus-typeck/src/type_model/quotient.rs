@@ -133,6 +133,9 @@ pub enum Refusal {
     Mismatch(Vec<Constructor>),
     /// A join was said of the class, and these among it are no references.
     NotAReference(Vec<Constructor>),
+    /// No candidate of the call that gives the class is a function that
+    /// takes its arguments.
+    NoCandidate,
     /// A literal is in the class, and cannot be `constructor`.
     Literal {
         literal: TypeDomain,

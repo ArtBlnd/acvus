@@ -166,7 +166,9 @@ impl Typing {
     }
 
     /// One of `callees` applied to `arguments`: the class of what it gives.
-    /// The callees are the candidates of the call, each a function.
+    /// The callees are the candidates of the call, each a function, in the
+    /// order of their priority: the first that takes the arguments is
+    /// applied.
     pub fn apply(&mut self, callees: &[ClassId], arguments: &[ClassId]) -> ClassId {
         let result = self.variable();
         let call = Mapping::Call {

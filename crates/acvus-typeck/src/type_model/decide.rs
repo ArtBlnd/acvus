@@ -45,8 +45,10 @@ struct Said {
     is_asked_to_default: bool,
     /// What does not hold of the class.
     refusals: Vec<Refusal>,
-    /// The steps that say what was done to an id, and what it met as. They
-    /// are kept in the quotient of the class.
+    /// The classes the class was said to be the type of.
+    eq: Vec<ClassId>,
+    /// The steps that say what was done to an id, what it met as, and what
+    /// it was said to be. They are kept in the quotient of the class.
     kept: Vec<Axiom>,
 }
 
@@ -59,6 +61,10 @@ impl Said {
                 | Axiom::Autoref { .. }
                 | Axiom::Adjustment { .. }
                 | Axiom::Meet { .. } => said.kept.push(step.clone()),
+                Axiom::Eq(other) => {
+                    said.eq.push(*other);
+                    said.kept.push(step.clone());
+                }
                 Axiom::Join { refers_to, .. } => {
                     said.refers_to = Some(*refers_to);
                     said.kept.push(step.clone());
@@ -174,7 +180,8 @@ where
 ///   said does not hold of it, the class is refused;
 /// - where it has types, it is what they are together: the reference they
 ///   meet at where a join was said of it, and otherwise the one type they
-///   are;
+///   are. The type of a class it was said to be is one of them, without its
+///   parts: those stay the other class's;
 /// - where it has none, it is what is known of it by default where a use
 ///   that waits for it said so, and otherwise nothing is said.
 ///
@@ -203,7 +210,15 @@ where
     if is_hole(nodes) {
         return None;
     }
-    let types = types_of(nodes, read)?;
+    let mut types = types_of(nodes, read)?;
+    for other in &said.eq {
+        let said_to_be = read
+            .quotient(*other)
+            .and_then(|(quotient, _)| quotient.constructor());
+        if let Some(constructor) = said_to_be {
+            types.push((constructor, &[]));
+        }
+    }
 
     let mut refusals = said.refusals;
     for (constructor, _) in &types {

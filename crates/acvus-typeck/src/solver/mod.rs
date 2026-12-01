@@ -214,9 +214,9 @@ where
             let changed = self.merge_cycles()
                 || self.ask_tasks_at_fixpoint(context)
                 || self.decide_at_fixpoint(context)
-                || self.decide_at_last_fixpoint(context)
                 || self.generalize_at_last_fixpoint(context)
-                || self.instantiate_at_last_fixpoint(context);
+                || self.instantiate_at_last_fixpoint(context)
+                || self.decide_at_last_fixpoint(context);
             if !changed {
                 break;
             }

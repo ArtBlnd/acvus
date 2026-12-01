@@ -7,15 +7,18 @@
 //!    and commit ready signatures.
 //! 3. [`Solver::decide_at_fixpoint`]: snapshot-decide all valueless classes
 //!    waiting for [`Stage::Fixpoint`], then commit the resulting quotients.
-//! 4. [`Solver::decide_at_last_fixpoint`]: snapshot-decide all remaining
-//!    valueless classes at [`Stage::AtLastFixpoint`] (e.g., defaulting to `!`)
-//!    and re-solve before forcing generalizations or instances.
-//! 5. [`Solver::generalize_at_last_fixpoint`]: once `decide` has nothing left,
-//!    snapshot-ask all generalizations resting for [`Stage::AtLastFixpoint`],
-//!    commit ready signatures, and re-solve before forcing instances.
-//! 6. [`Solver::instantiate_at_last_fixpoint`]: once neither `decide` nor
-//!    `generalize` has work left, snapshot-ask all instances resting for
-//!    [`Stage::AtLastFixpoint`] and apply their answers.
+//! 4. [`Solver::generalize_at_last_fixpoint`]: snapshot-ask all
+//!    generalizations resting for [`Stage::AtLastFixpoint`], commit ready
+//!    signatures, and re-solve before forcing instances.
+//! 5. [`Solver::instantiate_at_last_fixpoint`]: once `generalize` has nothing
+//!    left, snapshot-ask all instances resting for [`Stage::AtLastFixpoint`],
+//!    apply their answers, and re-solve before a class takes its default.
+//! 6. [`Solver::decide_at_last_fixpoint`]: once neither `generalize` nor
+//!    `instantiate` has work left, snapshot-decide all remaining valueless
+//!    classes at [`Stage::AtLastFixpoint`] (e.g., defaulting a literal). So a
+//!    class takes a default only when no signature and no instance is left
+//!    that could still say what it is; what that changes is inferred from,
+//!    and then the generalizations are asked first again.
 
 use std::collections::HashSet;
 
@@ -113,9 +116,11 @@ where
         changed
     }
 
-    /// Priority 1 at [`Stage::AtLastFixpoint`]: asks [`TypeModel::decide`] for
-    /// all remaining valueless classes against one snapshot graph and commits
-    /// any resulting quotients so inference re-runs before generalizations.
+    /// Priority 3 at [`Stage::AtLastFixpoint`]: once neither `generalize` nor
+    /// `instantiate` has work left, asks [`TypeModel::decide`] for all
+    /// remaining valueless classes against one snapshot graph and commits any
+    /// resulting quotients, so inference re-runs and the generalizations are
+    /// asked first again.
     pub(super) fn decide_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let decisions = self.collect_last_fixpoint_decisions(context);
         let changed = !decisions.is_empty();
@@ -123,10 +128,10 @@ where
         changed
     }
 
-    /// Priority 2 at [`Stage::AtLastFixpoint`]: once `decide` has nothing left,
-    /// asks all generalizations resting for [`Stage::AtLastFixpoint`] against
-    /// one snapshot graph and commits ready signatures so inference re-runs
-    /// before instances are forced.
+    /// Priority 1 at [`Stage::AtLastFixpoint`]: asks all generalizations
+    /// resting for [`Stage::AtLastFixpoint`] against one snapshot graph and
+    /// commits ready signatures so inference re-runs before instances are
+    /// forced.
     pub(super) fn generalize_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let signatures = self.collect_resting_generalizations(Fixpoint::Last, context);
         let changed = !signatures.is_empty();
@@ -134,9 +139,10 @@ where
         changed
     }
 
-    /// Priority 3 at [`Stage::AtLastFixpoint`]: once neither `decide` nor
-    /// `generalize` has work left, asks all instances resting for
-    /// [`Stage::AtLastFixpoint`] against one snapshot graph and applies them.
+    /// Priority 2 at [`Stage::AtLastFixpoint`]: once `generalize` has nothing
+    /// left, asks all instances resting for [`Stage::AtLastFixpoint`] against
+    /// one snapshot graph and applies them, so inference re-runs before a
+    /// class takes its default.
     pub(super) fn instantiate_at_last_fixpoint(&mut self, context: &mut M::Context) -> bool {
         let instances = self.collect_resting_instances(Fixpoint::Last, context);
         self.apply_instance_answers(instances, context)

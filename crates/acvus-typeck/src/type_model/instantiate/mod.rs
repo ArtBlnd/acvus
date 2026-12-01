@@ -6,12 +6,14 @@
 //! [`scope`] are what the others say.
 
 mod adjustment;
+mod call;
 mod join;
 mod scope;
 mod stack;
 mod wait;
 
 use self::adjustment::adjustment;
+use self::call::call;
 use self::join::join;
 use self::scope::within;
 use self::stack::Stack;
@@ -49,7 +51,8 @@ pub enum Mapping {
     /// waited for, until its references are all there.
     Adjustment(ClassId),
     /// One of the upper ends, each a function, takes `arguments` and gives
-    /// `result`. The upper ends are its candidates.
+    /// `result`. The upper ends are its candidates, in the order of their
+    /// priority.
     Call {
         arguments: Vec<ClassId>,
         result: ClassId,
@@ -141,9 +144,9 @@ impl Instantiate {
                 {
                     Made::Waiting
                 }
-                // The candidates are there: `above`. Which of them takes the
-                // arguments is not made yet.
-                Mapping::Call { .. } => Made::Waiting,
+                Mapping::Call { arguments, result } => {
+                    call(&above, arguments, *result, read, depth, &mut said)
+                }
                 Mapping::Identity(below) => done(identity(*below, &above), &mut said),
                 Mapping::Join(below) => done(join(*below, &above, read, context), &mut said),
                 Mapping::Adjustment(below) => {

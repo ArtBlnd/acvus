@@ -27,6 +27,9 @@ pub enum Axiom {
     /// `from` was adjusted to `to`: by the steps before this that lead from
     /// the one to the other, or as it is where there is none.
     Adjustment { from: ClassId, to: ClassId },
+    /// The class is the type this class is. The two are not made one class:
+    /// what is said is read from the other, which stays as it is.
+    Eq(ClassId),
     /// A literal that is of the class takes its default: a use waits for
     /// what the class is, and nothing is left to infer that could say it.
     Default,
