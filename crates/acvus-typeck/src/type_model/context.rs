@@ -1,20 +1,12 @@
-//! Append-only tables and immutable declaration tables named by values of the
-//! Acvus type system.
+//! What the constructors and domains of the Acvus type system name: sets of
+//! names, lexical scopes, and brands.
 
 use std::collections::HashMap;
 
 use acvus_utils::{Astr, LocalFactory, LocalVec};
 
-use super::{Applied, Candidate, CastingTable, ErrorRecord, OpenConstraint, Step, TypeError};
-use crate::Stage;
-
 acvus_utils::declare_unordered_local_id!(pub NameSetId);
 acvus_utils::declare_unordered_local_id!(pub BrandId);
-acvus_utils::declare_unordered_local_id!(pub SigId);
-acvus_utils::declare_unordered_local_id!(pub OpenId);
-acvus_utils::declare_unordered_local_id!(pub AdjustmentId);
-acvus_utils::declare_unordered_local_id!(pub AppliedId);
-acvus_utils::declare_unordered_local_id!(pub ErrorId);
 
 /// A lexical scope of the program, named by whoever builds the graph.
 ///
@@ -37,60 +29,29 @@ struct ScopeEntry {
 
 /// The tables whose entries the values of the Acvus type system name.
 ///
-/// Every mutable table is strictly append-only (entries are added and never
-/// modified), and [`CastingTable`] is immutable for the lifetime of solving.
+/// Every table is strictly append-only: entries are added and never modified.
 pub struct Context {
-    castings: CastingTable,
     name_sets: LocalVec<NameSetId, Box<[Astr]>>,
     name_set_ids: HashMap<Box<[Astr]>, NameSetId>,
     /// Each scope that was declared, with the scope it is directly within.
     scopes: HashMap<ScopeId, ScopeEntry>,
     brands: LocalVec<BrandId, ScopeId>,
-    signatures: LocalVec<SigId, Box<[Candidate]>>,
-    /// What each vertex whose instance was made with constraints open holds
-    /// open.
-    open: LocalVec<OpenId, Box<[OpenConstraint]>>,
-    adjustments: LocalVec<AdjustmentId, Box<[Step]>>,
-    adjustment_ids: HashMap<Box<[Step]>, AdjustmentId>,
-    applied: LocalVec<AppliedId, Applied>,
-    errors: LocalVec<ErrorId, ErrorRecord>,
 }
 
 impl Default for Context {
     fn default() -> Self {
-        Self::with_castings(CastingTable::default())
-    }
-}
-
-impl Context {
-    /// Creates a new context with an immutable [`CastingTable`].
-    pub fn with_castings(castings: CastingTable) -> Self {
         Self {
-            castings,
             name_sets: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
             name_set_ids: HashMap::new(),
             scopes: HashMap::new(),
             brands: LocalFactory::new()
                 .build_vec(|| unreachable!("the factory has allocated no id")),
-            signatures: LocalFactory::new()
-                .build_vec(|| unreachable!("the factory has allocated no id")),
-            open: LocalFactory::new().build_vec(|| unreachable!("the factory has allocated no id")),
-            adjustments: LocalFactory::new()
-                .build_vec(|| unreachable!("the factory has allocated no id")),
-            adjustment_ids: HashMap::new(),
-            applied: LocalFactory::new()
-                .build_vec(|| unreachable!("the factory has allocated no id")),
-            errors: LocalFactory::new()
-                .build_vec(|| unreachable!("the factory has allocated no id")),
         }
     }
+}
 
-    /// The immutable casting table for this solving session.
-    pub fn castings(&self) -> &CastingTable {
-        &self.castings
-    }
-
+impl Context {
     // -- Name sets -----------------------------------------------------------
 
     pub fn name_set<I>(&mut self, names: I) -> NameSetId
@@ -221,89 +182,6 @@ impl Context {
 
     pub fn brand_scope(&self, brand: BrandId) -> ScopeId {
         self.brands[brand]
-    }
-
-    // -- Signatures ----------------------------------------------------------
-
-    /// Stores a candidate signature set (single declaration, overload set, or
-    /// generalized lambda) and returns its `Copy` [`SigId`].
-    pub fn add_candidates<I>(&mut self, candidates: I) -> SigId
-    where
-        I: IntoIterator<Item = Candidate>,
-    {
-        self.signatures.push(candidates.into_iter().collect())
-    }
-
-    /// The candidates belonging to `id`.
-    pub fn candidates(&self, id: SigId) -> &[Candidate] {
-        &self.signatures[id]
-    }
-
-    /// Stores what a vertex holds open, for its signature to name.
-    pub fn add_open<I>(&mut self, constraints: I) -> OpenId
-    where
-        I: IntoIterator<Item = OpenConstraint>,
-    {
-        self.open.push(constraints.into_iter().collect())
-    }
-
-    /// What the vertex whose signature names `id` holds open.
-    pub fn open(&self, id: OpenId) -> &[OpenConstraint] {
-        &self.open[id]
-    }
-
-    // -- Adjustments, applications, and errors -------------------------------
-
-    pub fn intern_adjustment<I>(&mut self, steps: I) -> AdjustmentId
-    where
-        I: IntoIterator<Item = Step>,
-    {
-        let steps: Box<[Step]> = steps.into_iter().collect();
-        if let Some(id) = self.adjustment_ids.get(&steps) {
-            return *id;
-        }
-        let id = self.adjustments.push(steps.clone());
-        self.adjustment_ids.insert(steps, id);
-        id
-    }
-
-    pub fn adjustment(&self, id: AdjustmentId) -> &[Step] {
-        &self.adjustments[id]
-    }
-
-    pub fn record_applied(&mut self, applied: Applied) -> AppliedId {
-        self.applied.push(applied)
-    }
-
-    pub fn applied(&self, id: AppliedId) -> &Applied {
-        &self.applied[id]
-    }
-
-    pub fn record_error(&mut self, stage: Stage, kind: TypeError) -> ErrorId {
-        self.errors.push(ErrorRecord { stage, kind })
-    }
-
-    pub fn merge_errors(&mut self, stage: Stage, errors: &[ErrorId]) -> ErrorId {
-        let mut flat: Vec<ErrorId> = Vec::new();
-        let mut stack: Vec<ErrorId> = errors.to_vec();
-        while let Some(id) = stack.pop() {
-            match &self.errors[id].kind {
-                TypeError::Merged(children) => stack.extend(children.iter().copied()),
-                _ => {
-                    if !flat.contains(&id) {
-                        flat.push(id);
-                    }
-                }
-            }
-        }
-        match flat.as_slice() {
-            [only] => *only,
-            _ => self.record_error(stage, TypeError::Merged(flat.into())),
-        }
-    }
-
-    pub fn error(&self, id: ErrorId) -> &ErrorRecord {
-        &self.errors[id]
     }
 }
 

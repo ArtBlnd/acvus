@@ -86,6 +86,18 @@ impl Indexed {
         }
     }
 
+    /// Whether the structure of a type goes on through this constructor.
+    /// It does through every one of these: each is what two types that meet
+    /// may differ in.
+    pub fn is_structural(self) -> bool {
+        match self {
+            Indexed::Ref(_)
+            | Indexed::Object(_)
+            | Indexed::Enum(..)
+            | Indexed::ErrorVariants(_) => true,
+        }
+    }
+
     /// The name set indexing this constructor, if it is indexed by names.
     pub fn name_set(self) -> Option<NameSetId> {
         match self {

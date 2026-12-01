@@ -110,6 +110,25 @@ impl Exact {
         }
     }
 
+    /// Whether the structure of a type goes on through this constructor:
+    /// whether two types of it that meet may still differ in their parts.
+    /// Where it does not, the structure of a type ends.
+    pub fn is_structural(self) -> bool {
+        match self {
+            Exact::Tuple(_)
+            | Exact::Array(_)
+            | Exact::Slice
+            | Exact::Option
+            | Exact::Result
+            | Exact::Error => true,
+            Exact::Scalar(_)
+            | Exact::Fn(_)
+            | Exact::Struct(_)
+            | Exact::Extern(_)
+            | Exact::Brand(_) => false,
+        }
+    }
+
     /// The expected number of child parts for this constructor, when fixed by
     /// the constructor itself. `Struct` and `Extern` have arities fixed by
     /// their declarations, not by the constructor alone.
