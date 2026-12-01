@@ -28,6 +28,9 @@
 //! are a candidate applied where they are written; a brand and never are
 //! constructors.
 //!
+//! [`Typing`] is what whoever lowers a program draws with and reads from:
+//! one operation for each of those, at no higher a level.
+//!
 //! Under it is the algebra: the constructors and their order ([`Exact`],
 //! [`Indexed`]), what is known of a class that has no value yet
 //! ([`TypeDomain`]), and what those name ([`Context`]).
@@ -42,6 +45,7 @@ mod indexed;
 mod instantiate;
 mod quotient;
 mod types;
+mod typing;
 
 pub use axiom::Axiom;
 pub use context::{BrandId, Context, NameSetId, ScopeId};
@@ -52,6 +56,7 @@ pub use indexed::{Indexed, Mutability};
 pub use instantiate::{Advanced, Instantiate, Mapped, Mapping};
 pub use quotient::{Constructor, Quotient, Refusal};
 pub use types::Types;
+pub use typing::{Applied, Typing};
 
 /// Why two constructors have no least upper bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

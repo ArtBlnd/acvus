@@ -1,0 +1,343 @@
+//! The types of one program: what whoever lowers it draws, and reads.
+//!
+//! This says nothing of the language. It has one operation for each thing
+//! the model has, and each draws that thing as the solver is to have it:
+//! which class a signature is of and what it is below, which class an
+//! instance is of and what is below it. What an `if`, a method call or a
+//! lambda is drawn with is for whoever lowers them to say.
+//!
+//! Once it is solved, everything is read from the quotient of an id: the type
+//! it is and its parts, what was done to an end for it to be of the class,
+//! what did not hold, and, at what a call gave, which candidate was applied
+//! and with which classes for its variables.
+
+use acvus_utils::{Astr, QualifiedRef};
+
+use super::{
+    Answer, Axiom, BrandId, Candidate, Constructor, Context, Demand, Exact, Generalize, Indexed,
+    Instantiate, IntRange, Mapping, NameSetId, Quotient, ScopeId, TypeDomain, Types,
+};
+use crate::{ClassId, Solver};
+
+/// The graph of the types of one program, and what its types name.
+#[derive(Default)]
+pub struct Typing {
+    pub(super) solver: Solver<Types>,
+    pub(super) context: Context,
+}
+
+/// What a call applied, as [`Typing::applied`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// The class whose signature was applied.
+    pub candidate: ClassId,
+    /// Each variable of that candidate, with the class this application has
+    /// in its place.
+    pub copies: Vec<(ClassId, ClassId)>,
+}
+
+impl Typing {
+    // -- What has a type from the start -----------------------------------------
+
+    /// A type that is written: `constructor` of `parts`.
+    pub fn value<C>(&mut self, constructor: C, parts: Vec<ClassId>) -> ClassId
+    where
+        C: Into<Quotient>,
+    {
+        self.solver.value(constructor.into(), parts)
+    }
+
+    /// `!`, where what is written never comes to be a value.
+    pub fn never(&mut self) -> ClassId {
+        self.value(Constructor::Never, Vec::new())
+    }
+
+    /// The object of `fields`.
+    pub fn object<I>(&mut self, fields: I) -> ClassId
+    where
+        I: IntoIterator<Item = (Astr, ClassId)>,
+    {
+        let (set, parts) = self.named(fields);
+        self.value(Indexed::Object(set), parts)
+    }
+
+    /// The enum `name`, as far as it may be one of `variants`.
+    pub fn variants<I>(&mut self, name: QualifiedRef, variants: I) -> ClassId
+    where
+        I: IntoIterator<Item = (Astr, ClassId)>,
+    {
+        let (set, parts) = self.named(variants);
+        self.value(Indexed::Enum(name, set), parts)
+    }
+
+    /// The error that may be one of `variants`.
+    pub fn error_variants<I>(&mut self, variants: I) -> ClassId
+    where
+        I: IntoIterator<Item = (Astr, ClassId)>,
+    {
+        let (set, parts) = self.named(variants);
+        self.value(Indexed::ErrorVariants(set), parts)
+    }
+
+    /// A brand that is made in `scope`: a type of its own.
+    pub fn brand(&mut self, scope: ScopeId) -> (ClassId, BrandId) {
+        let brand = self.context.fresh_brand(scope);
+        (self.value(Exact::Brand(brand), Vec::new()), brand)
+    }
+
+    /// The set of the names of `parts`, and the parts in the order of the
+    /// set.
+    fn named<I>(&mut self, parts: I) -> (NameSetId, Vec<ClassId>)
+    where
+        I: IntoIterator<Item = (Astr, ClassId)>,
+    {
+        let parts: Vec<(Astr, ClassId)> = parts.into_iter().collect();
+        let set = self.context.name_set(parts.iter().map(|(name, _)| *name));
+        let ordered = self
+            .context
+            .names(set)
+            .iter()
+            .filter_map(|name| parts.iter().find(|(own, _)| own == name))
+            .map(|(_, class)| *class)
+            .collect();
+        (set, ordered)
+    }
+
+    // -- What has no type yet -----------------------------------------------------
+
+    /// Something of which nothing is known yet.
+    pub fn unknown(&mut self) -> ClassId {
+        self.solver.domain(TypeDomain::Any)
+    }
+
+    /// An integer literal without a suffix, which may be any of `range`.
+    pub fn integer(&mut self, range: IntRange) -> ClassId {
+        self.solver.domain(TypeDomain::Integer(range))
+    }
+
+    /// A float literal without a suffix.
+    pub fn float(&mut self) -> ClassId {
+        self.solver.domain(TypeDomain::Float)
+    }
+
+    /// A variable of a candidate: what may be left open for good.
+    pub fn variable(&mut self) -> ClassId {
+        self.solver.domain(TypeDomain::Hole)
+    }
+
+    /// Says that `a` and `b` are one class, as they are.
+    pub fn same(&mut self, a: ClassId, b: ClassId) {
+        self.solver.same(a, b);
+    }
+
+    // -- Scopes -------------------------------------------------------------------
+
+    /// Says that `scope` is directly within `parent`, or within none.
+    pub fn scope(&mut self, scope: ScopeId, parent: Option<ScopeId>) {
+        self.context.declare_scope(scope, parent);
+    }
+
+    /// Holds `place` to `scope`: it comes to hold no brand that is made in a
+    /// scope `scope` is not within.
+    pub fn within(&mut self, place: ClassId, scope: ScopeId) {
+        let instance = self.unknown();
+        self.instantiate(instance, Mapping::Scope { place, scope });
+    }
+
+    // -- A use: `instance << signature < above`, the instance naming `below` ------
+
+    /// `below` is one type with `above`, as it is.
+    pub fn identity(&mut self, below: ClassId, above: ClassId) {
+        self.used(&[above], Mapping::Identity(below));
+    }
+
+    /// `below` is what `above` meet at.
+    pub fn join(&mut self, below: ClassId, above: &[ClassId]) {
+        self.used(above, Mapping::Join(below));
+    }
+
+    /// `below` is brought to the type of `above`, by references taken off it
+    /// or put on it.
+    pub fn adjust(&mut self, below: ClassId, above: ClassId) {
+        self.used(&[above], Mapping::Adjustment(below));
+    }
+
+    /// An instance that makes `mapping` of the structure of `above`: its
+    /// signature waits for that structure, and is below what it waits for.
+    fn used(&mut self, above: &[ClassId], mapping: Mapping) {
+        let signature = self.unknown();
+        self.solver.signature(
+            signature,
+            Generalize::Query {
+                demands: above
+                    .iter()
+                    .map(|class| Demand::UntilStructuralEnds(*class))
+                    .collect(),
+            },
+        );
+        for class in above {
+            self.solver.flow(signature, *class);
+        }
+        let instance = self.unknown();
+        self.instantiate(instance, mapping);
+        self.solver.flow(signature, instance);
+    }
+
+    fn instantiate(&mut self, class: ClassId, mapping: Mapping) {
+        self.solver.instance(
+            class,
+            Instantiate::Query {
+                demands: vec![mapping],
+            },
+        );
+    }
+
+    // -- Candidates, and their application ----------------------------------------
+
+    /// Something that may be applied and waits for nothing: what is declared
+    /// with its types written. One of `parameters` and `result` that has no
+    /// value is a variable of it.
+    pub fn candidate(&mut self, parameters: &[ClassId], result: ClassId) -> ClassId {
+        let class = self.unknown();
+        let candidate = Candidate {
+            signature: class,
+            parameters: parameters.to_vec(),
+            result,
+            open: Vec::new(),
+        };
+        self.solver.signature(
+            class,
+            Generalize::Result {
+                results: vec![Answer::Candidate(candidate)],
+            },
+        );
+        self.below(class, parameters, result);
+        class
+    }
+
+    /// The class of a candidate whose types are found out by solving what is
+    /// written in it. What is applied in it is an instance of this class
+    /// ([`Typing::apply_in`]); what it is, is said once that is drawn
+    /// ([`Typing::candidate_of`]).
+    pub fn candidate_class(&mut self) -> ClassId {
+        self.unknown()
+    }
+
+    /// Says what the candidate `class` is. It waits for the structure of
+    /// `parameters` and `result`, and so for what is written in it.
+    pub fn candidate_of(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
+        let candidate = Demand::Candidate {
+            parameters: parameters.to_vec(),
+            result,
+        };
+        self.solver.signature(
+            class,
+            Generalize::Query {
+                demands: vec![candidate],
+            },
+        );
+        self.below(class, parameters, result);
+    }
+
+    /// A candidate is below the classes it names.
+    fn below(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
+        for upper in parameters.iter().chain([&result]) {
+            self.solver.flow(class, *upper);
+        }
+    }
+
+    /// One of `candidates` applied to `arguments`, written in no candidate:
+    /// the class of what it gives.
+    pub fn apply(&mut self, candidates: &[ClassId], arguments: &[ClassId]) -> ClassId {
+        let (instance, result) = (self.unknown(), self.unknown());
+        self.applied_in(instance, candidates, arguments, result, TypeDomain::Any);
+        result
+    }
+
+    /// One of `candidates` applied to `arguments`, written in the candidate
+    /// `within`: the class of what it gives. What it gives and what it copies
+    /// are of that candidate, and so are holes.
+    pub fn apply_in(
+        &mut self,
+        within: ClassId,
+        candidates: &[ClassId],
+        arguments: &[ClassId],
+    ) -> ClassId {
+        let result = self.variable();
+        self.applied_in(within, candidates, arguments, result, TypeDomain::Hole);
+        result
+    }
+
+    fn applied_in(
+        &mut self,
+        class: ClassId,
+        candidates: &[ClassId],
+        arguments: &[ClassId],
+        result: ClassId,
+        copies: TypeDomain,
+    ) {
+        self.instantiate(
+            class,
+            Mapping::Call {
+                arguments: arguments.to_vec(),
+                result,
+                copies,
+            },
+        );
+        for candidate in candidates {
+            self.solver.flow(*candidate, class);
+        }
+    }
+
+    // -- Solving, and reading -------------------------------------------------------
+
+    /// Solves what is drawn. More may be drawn after, and solved again.
+    pub fn solve(&mut self) {
+        self.solver.solve(&mut self.context);
+    }
+
+    /// The name of the class `id` is of.
+    pub fn find(&mut self, id: ClassId) -> ClassId {
+        self.solver.find(id)
+    }
+
+    /// What `id` is and its parts, if anything says: the type, or what was
+    /// refused.
+    pub fn quotient(&mut self, id: ClassId) -> Option<(&Quotient, &[ClassId])> {
+        self.solver.quotient(id)
+    }
+
+    /// What the call that gave `at` applied: none, if it was not chosen.
+    pub fn applied(&mut self, at: ClassId) -> Option<Applied> {
+        let (value, _) = self.solver.quotient(at)?;
+        value.by().iter().find_map(|step| match step {
+            Axiom::Applied {
+                at: of,
+                candidate,
+                copies,
+            } if *of == at => Some(Applied {
+                candidate: *candidate,
+                copies: copies.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// The class an application has in the place of `id`, which is written in
+    /// the candidate it applied: `id` itself, where it is no variable of that
+    /// candidate, and so is one for every application.
+    pub fn in_application(&mut self, applied: &Applied, id: ClassId) -> ClassId {
+        let class = self.solver.find(id);
+        for (variable, copy) in &applied.copies {
+            if self.solver.find(*variable) == class {
+                return *copy;
+            }
+        }
+        id
+    }
+
+    /// What the constructors and domains of the graph name.
+    pub fn context(&self) -> &Context {
+        &self.context
+    }
+}
