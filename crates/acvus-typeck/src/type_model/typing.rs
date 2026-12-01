@@ -14,8 +14,8 @@
 use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
-    Axiom, BrandId, Constructor, Context, Demand, Exact, Generalize, Indexed, Instantiate,
-    IntRange, Mapping, NameSetId, Quotient, ScopeId, TypeDomain, Types,
+    Axiom, BrandId, Context, Demand, Exact, Generalize, Indexed, Instantiate, IntRange, Mapping,
+    NameSetId, Quotient, ScopeId, TypeDomain, Types,
 };
 use crate::{ClassId, Solver};
 
@@ -47,9 +47,11 @@ impl Typing {
         self.solver.value(constructor.into(), parts)
     }
 
-    /// `!`, where what is written never comes to be a value.
+    /// `!`, where what is written never comes to be a value. It adds nothing
+    /// to what it is made one class with, and is never where it is made one
+    /// with nothing else.
     pub fn never(&mut self) -> ClassId {
-        self.value(Constructor::Never, Vec::new())
+        self.solver.domain(TypeDomain::Never)
     }
 
     /// The object of `fields`.

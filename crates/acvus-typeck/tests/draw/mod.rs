@@ -28,7 +28,7 @@ pub fn place(solver: &mut Solver<Types>, scope: ScopeId) -> ClassId {
 
 /// `!`, where what is written never comes to be a value.
 pub fn never(solver: &mut Solver<Types>) -> ClassId {
-    solver.value(Constructor::Never.into(), Vec::new())
+    solver.domain(TypeDomain::Never)
 }
 
 /// A brand, as a type that is made where it is written.

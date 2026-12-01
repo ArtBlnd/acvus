@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::wait::{Depth, Lowered, lower, unknown_among, unknown_within};
+use super::wait::{Depth, Lowered, is_never, lower, unknown_among, unknown_within};
 use super::{Made, Mapped, Said};
 use crate::type_model::{
     Axiom, Constraint, Constructor, Context, Exact, Refusal, TypeDomain, Types,
@@ -366,8 +366,13 @@ impl<'h> Copies<'h> {
     /// The next class. Where it was not given yet, `instead` stands in:
     /// nothing that names it is said.
     fn fresh(&mut self, instead: ClassId) -> ClassId {
+        self.fresh_as(instead, self.made_as)
+    }
+
+    /// The next class, made as `domain`.
+    fn fresh_as(&mut self, instead: ClassId, domain: TypeDomain) -> ClassId {
         let class = self.given.get(self.needed.len()).copied();
-        self.needed.push(self.made_as);
+        self.needed.push(domain);
         class.unwrap_or(instead)
     }
 
@@ -377,7 +382,8 @@ impl<'h> Copies<'h> {
     where
         R: Read<'g, Types>,
     {
-        let Some((value, parts)) = read.quotient(pattern) else {
+        let valued = read.quotient(pattern).filter(|_| !is_never(read, pattern));
+        let Some((value, parts)) = valued else {
             let same = Same {
                 first: target,
                 rest: vec![self.copy(read, pattern, said)],
@@ -424,13 +430,17 @@ impl<'h> Copies<'h> {
     ///
     /// A variable has a copy, one for each application however often the
     /// function names it. What has a value has a copy that is said to be
-    /// that value, of copies in turn. What has no value and is no variable
-    /// is written outside the function, and is itself: it is one for every
-    /// application.
+    /// that value, of copies in turn. What is never has a copy that is
+    /// never, and adds as little to what it is made one class with. What
+    /// else has no value and is no variable is written outside the function,
+    /// and is itself: it is one for every application.
     fn copy<'g, R>(&mut self, read: &mut R, pattern: ClassId, said: &mut Said) -> ClassId
     where
         R: Read<'g, Types>,
     {
+        if is_never(read, pattern) {
+            return self.fresh_as(pattern, TypeDomain::Never);
+        }
         if read.quotient(pattern).is_some() {
             let copy = self.fresh(pattern);
             self.impose(read, pattern, copy, said);

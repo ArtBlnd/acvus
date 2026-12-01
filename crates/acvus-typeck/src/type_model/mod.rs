@@ -28,8 +28,8 @@
 //! A lambda and a declared function are the same; a coercion and a casting
 //! are a function applied where they are written; functions that meet are
 //! met as any two types are, and keep what each requires; a `where` clause
-//! is a constraint that is left from the start; a brand and never are
-//! constructors.
+//! is a constraint that is left from the start; a brand is a constructor;
+//! and never is the empty type, which adds nothing to the class it is of.
 //!
 //! [`Typing`] is what whoever lowers a program draws with and reads from:
 //! one operation for each of those, at no higher a level. One graph is one

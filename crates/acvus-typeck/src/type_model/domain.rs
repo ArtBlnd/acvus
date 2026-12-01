@@ -118,4 +118,31 @@ pub enum TypeDomain {
     Integer(IntRange),
     /// Unsuffixed floating-point literal (`f32` or `f64`).
     Float,
+    /// What never comes to be a value: where a `return` or the like is
+    /// written. It is the empty type, and adds nothing to a class: a class it
+    /// is of is what anything else in the class makes it, as though this
+    /// were not there. A class nothing else is in is never.
+    Never,
+}
+
+impl TypeDomain {
+    /// Whether this is a literal. Which type it is, is still to come; but
+    /// its structure is not: it is a scalar, so it is no reference and has
+    /// no parts.
+    pub fn is_literal(self) -> bool {
+        match self {
+            TypeDomain::Integer(_) | TypeDomain::Float => true,
+            TypeDomain::Any | TypeDomain::Hole | TypeDomain::Never => false,
+        }
+    }
+
+    /// Whether no structure is to come of this by itself: a literal is a
+    /// scalar whichever, and never is nothing. What waits for references and
+    /// parts does not wait for it.
+    pub fn is_structureless(self) -> bool {
+        match self {
+            TypeDomain::Integer(_) | TypeDomain::Float | TypeDomain::Never => true,
+            TypeDomain::Any | TypeDomain::Hole => false,
+        }
+    }
 }

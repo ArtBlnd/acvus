@@ -188,6 +188,22 @@ fn a_part_without_a_value_is_waited_for_until_the_last_fixpoint_and_ends_the_str
 }
 
 #[test]
+fn the_structure_ends_at_a_literal_though_it_has_no_value_yet() {
+    // `&0`: which type the literal is, is still to come; that it is a scalar
+    // is not
+    let (mut solver, mut answers) = (Solver::<Waiting>::default(), Answers::new());
+    let zero = solver.domain(TypeDomain::Float);
+    let outer = reference(&mut solver, Mutability::Shared, zero);
+    waiting_for(&mut solver, outer);
+
+    solver.solve(&mut answers);
+
+    let expected = [outer, zero].map(|id| solver.find(id));
+    assert_eq!(through(&mut solver, &answers), Some(expected.to_vec()));
+    assert_eq!(answers.len(), 1, "it was ready when it was first asked");
+}
+
+#[test]
 fn a_signature_that_is_ready_is_what_it_was_whatever_comes_above_later() {
     // `&&mut u8`, and later its class is made one with another
     let (mut solver, mut answers) = (Solver::<Waiting>::default(), Answers::new());

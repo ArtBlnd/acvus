@@ -8,8 +8,9 @@ use crate::ClassId;
 pub enum Constructor {
     Exact(Exact),
     Indexed(Indexed),
-    /// `!`, the type of what never comes to be a value. It is below every
-    /// type: in a class with anything else, the class is that.
+    /// `!`, the type of what never comes to be a value: what a class is that
+    /// nothing but never is in. It is the empty type, and adds nothing to a
+    /// class: with anything else, the class is that.
     Never,
 }
 

@@ -3,8 +3,8 @@
 
 use std::collections::HashSet;
 
-use super::{Constructor, Instantiate, Quotient};
-use crate::{ClassId, Read, Stage, TypeModel};
+use super::{Constructor, Instantiate, Quotient, TypeDomain};
+use crate::{ClassId, Node, Read, Stage, TypeModel};
 
 /// The signature of a class.
 ///
@@ -35,8 +35,9 @@ pub enum Demand {
 pub enum Answer {
     /// The ids the structure went through, each class once: the id that was
     /// asked of first, then each part after what it is a part of, the parts of
-    /// one value in their order. Where the structure was followed to the last
-    /// fixpoint, it may end at what has no value.
+    /// one value in their order. It may end at a literal or at never, which
+    /// have no value yet; and where the structure was followed to the last
+    /// fixpoint, at anything that has none.
     StructuralEnd(Vec<ClassId>),
     /// What a use came to: what it left, or nothing where it is done.
     Use { left: Vec<Constraint> },
@@ -143,8 +144,11 @@ impl Generalize {
     /// Brings a query as far as the values that are there let it: the result,
     /// if every demand is met, and the query as it was if one is not.
     ///
-    /// A class that has no value is waited for. At the last fixpoint nothing
-    /// is left that may give it one, and the structure ends there. Every
+    /// A class that has no value is waited for, but for a literal and for
+    /// never: which type a literal is, is still to come, and its structure
+    /// is not; and nothing is to come of never. At the last
+    /// fixpoint nothing is left that may give a class a value, and the
+    /// structure ends there. Every
     /// demand is followed, also once one was found unmet: what was read on the
     /// way is what this is asked again for.
     ///
@@ -152,7 +156,7 @@ impl Generalize {
     /// left is what the signature of a use says.
     pub fn advance<'g, M, I, R>(self, instances: I, read: &mut R, stage: Stage) -> Self
     where
-        M: TypeModel<Quotient = Quotient> + 'g,
+        M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
         I: Iterator<Item = &'g Instantiate>,
         R: Read<'g, M>,
     {
@@ -187,7 +191,7 @@ impl Generalize {
 /// on the way is there, or if `is_last`.
 fn structure<'g, M, R>(read: &mut R, start: ClassId, is_last: bool) -> Option<Vec<ClassId>>
 where
-    M: TypeModel<Quotient = Quotient> + 'g,
+    M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
     R: Read<'g, M>,
 {
     let mut through = Vec::new();
@@ -202,7 +206,11 @@ where
         }
         through.push(id);
         let Some((value, parts)) = read.quotient(id) else {
-            is_all_there = false;
+            // A literal is a scalar, whichever, and never is nothing: the
+            // structure ends at either.
+            is_all_there &= read
+                .nodes(id)
+                .any(|held| matches!(held.node, Node::Domain(domain) if domain.is_structureless()));
             continue;
         };
         if value.constructor().is_some_and(Constructor::is_structural) {

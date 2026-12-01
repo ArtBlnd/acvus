@@ -14,7 +14,7 @@ mod draw;
 
 use acvus_typeck::type_model::{Mutability, Scalar, Types};
 use acvus_typeck::{ClassId, Solver};
-use draw::{axioms, hole, identity, join, read, references, scalar, solve};
+use draw::{axioms, hole, identity, join, literal, read, references, scalar, solve};
 
 use Mutability::{Mut, Shared};
 
@@ -266,4 +266,73 @@ fn a_lower_end_that_is_written_takes_part_as_far_as_it_is_written() {
 
     assert_eq!(read(&mut solver, x), format!("&{U8}"));
     assert_eq!(read(&mut solver, t_of_x), U8);
+}
+
+// -- A literal among the ends ----------------------------------------------------------
+//
+// Which type a literal is, is still to come, but it is a scalar whichever:
+// it has no references. So it is not waited for, and is met as it is.
+
+#[test]
+fn a_literal_and_a_type_meet_at_the_type_in_either_order() {
+    // `if c { 1u8 } else { 0 }`, and `if c { 0 } else { 1u8 }`
+    for is_literal_first in [false, true] {
+        let mut solver = Solver::<Types>::default();
+        let (written, zero) = (scalar(&mut solver, Scalar::U8), literal(&mut solver));
+        let x = hole(&mut solver);
+        let ends = if is_literal_first {
+            [zero, written]
+        } else {
+            [written, zero]
+        };
+        join(&mut solver, x, &ends);
+
+        solve(&mut solver);
+
+        assert_eq!(read(&mut solver, x), U8);
+        assert_eq!(read(&mut solver, zero), U8, "the literal is what it met");
+    }
+}
+
+#[test]
+fn a_literal_that_meets_a_type_it_cannot_be_is_refused() {
+    // `if c { "s" } else { 0 }`
+    let mut solver = Solver::<Types>::default();
+    let (written, zero) = (scalar(&mut solver, Scalar::Str), literal(&mut solver));
+    let x = hole(&mut solver);
+    join(&mut solver, x, &[written, zero]);
+
+    solve(&mut solver);
+
+    assert_eq!(read(&mut solver, x), r#"refused["Literal"]"#);
+}
+
+#[test]
+fn literals_that_meet_nothing_else_take_their_default_together() {
+    // `if c { 1 } else { 0 }`
+    let mut solver = Solver::<Types>::default();
+    let (one, zero) = (literal(&mut solver), literal(&mut solver));
+    let x = hole(&mut solver);
+    join(&mut solver, x, &[one, zero]);
+
+    solve(&mut solver);
+
+    assert_eq!(read(&mut solver, x), "Exact(Scalar(I32))");
+    assert_eq!(solver.find(one), solver.find(zero));
+}
+
+#[test]
+fn a_reference_is_taken_off_an_end_that_meets_a_literal() {
+    // `if c { &a } else { 0 }` with `a: u8`: a literal has no references
+    let mut solver = Solver::<Types>::default();
+    let u8_ty = scalar(&mut solver, Scalar::U8);
+    let referring = references(&mut solver, &[Shared], u8_ty)[0];
+    let zero = literal(&mut solver);
+    let x = hole(&mut solver);
+    join(&mut solver, x, &[referring, zero]);
+
+    solve(&mut solver);
+
+    assert_eq!(read(&mut solver, x), U8);
+    assert_eq!(axioms(&mut solver, x, &[referring, zero]), ["Deref(0)"]);
 }

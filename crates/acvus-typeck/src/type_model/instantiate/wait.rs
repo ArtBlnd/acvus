@@ -15,7 +15,7 @@
 use std::collections::HashSet;
 
 use super::Said;
-use crate::type_model::{Axiom, TypeDomain, Types};
+use crate::type_model::{Axiom, Constructor, TypeDomain, Types};
 use crate::{ClassId, Node, Read, Same, Stage};
 
 /// How far down waiting may go.
@@ -108,6 +108,27 @@ where
     unknown
 }
 
+/// The classes among `ids` of which structure may still come: they have no
+/// value, and are neither a literal nor never. A literal is a scalar,
+/// whichever it comes to be, and never is nothing: what waits for references
+/// and parts waits for neither, and so does not make a literal take its
+/// default before it has met what it is used with.
+pub(super) fn unstructured_among<'g, R>(read: &mut R, ids: &[ClassId]) -> Vec<ClassId>
+where
+    R: Read<'g, Types>,
+{
+    let mut unstructured = Vec::new();
+    for id in ids {
+        let is_structureless = read
+            .nodes(*id)
+            .any(|held| matches!(held.node, Node::Domain(domain) if domain.is_structureless()));
+        if read.quotient(*id).is_none() && !is_structureless {
+            unstructured.push(*id);
+        }
+    }
+    unstructured
+}
+
 /// The classes among and within `ids` that have no value: what is still to
 /// come of the types `ids` are.
 pub(super) fn unknown_within<'g, R>(read: &mut R, ids: &[ClassId]) -> Vec<ClassId>
@@ -161,15 +182,26 @@ where
 }
 
 /// Whether `id` has no value and a literal is of its class.
-fn is_literal<'g, R>(read: &mut R, id: ClassId) -> bool
+pub(super) fn is_literal<'g, R>(read: &mut R, id: ClassId) -> bool
 where
     R: Read<'g, Types>,
 {
     read.quotient(id).is_none()
-        && read.nodes(id).any(|held| {
-            matches!(
-                held.node,
-                Node::Domain(TypeDomain::Integer(_) | TypeDomain::Float)
-            )
-        })
+        && read
+            .nodes(id)
+            .any(|held| matches!(held.node, Node::Domain(domain) if domain.is_literal()))
+}
+
+/// Whether `id` is never: it was found to be, or it has no value and never
+/// is of its class, so that it is unless something else comes into it.
+pub(super) fn is_never<'g, R>(read: &mut R, id: ClassId) -> bool
+where
+    R: Read<'g, Types>,
+{
+    match read.quotient(id) {
+        Some((value, _)) => value.constructor() == Some(Constructor::Never),
+        None => read
+            .nodes(id)
+            .any(|held| matches!(held.node, Node::Domain(TypeDomain::Never))),
+    }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::wait::is_literal;
 use crate::type_model::{Constructor, Mutability, Types};
 use crate::{ClassId, Read};
 
@@ -54,13 +55,15 @@ impl Stack {
             .map(|(_, mutability)| *mutability)
     }
 
-    /// Whether nothing is known of the type at all: it has no value, or it
-    /// is never, which is whatever it meets.
+    /// Whether it is not known how many references the type has: it has no
+    /// value, or it is never, which is whatever it meets. A literal is
+    /// known to have none.
     pub(super) fn is_unknown<'g, R>(&self, read: &mut R) -> bool
     where
         R: Read<'g, Types>,
     {
         self.depth() == 0
+            && !is_literal(read, self.end)
             && read
                 .quotient(self.end)
                 .is_none_or(|(value, _)| value.constructor() == Some(Constructor::Never))

@@ -18,7 +18,8 @@ use self::join::join;
 use self::scope::within;
 use self::stack::Stack;
 use self::wait::{
-    Depth, Lowered, is_variable, lower, unknown_among, unknown_within, variables_within,
+    Depth, Lowered, is_never, is_variable, lower, unknown_within, unstructured_among,
+    variables_within,
 };
 use super::{
     Answer, Axiom, Constraint, Context, Generalize, Refusal, ScopeId, TypeDomain, Types, Where,
@@ -326,7 +327,7 @@ impl Mapping {
 ///
 /// What its parameters and its result are is waited for, as far as it is no
 /// variable. A variable is not waited for: the uses that could say what one
-/// is have answered. The variables of the function are said here, once: every
+/// is have answered. Nor is what is never: nothing is to come of it. The variables of the function are said here, once: every
 /// class of it that has no value and is nothing but holes.
 fn function<'g, R>(
     parameters: &[ClassId],
@@ -343,7 +344,7 @@ where
     of_it.push(result);
     let mut unknown = Vec::new();
     for id in unknown_within(read, &of_it) {
-        if !is_variable(read, id) {
+        if !is_variable(read, id) && !is_never(read, id) {
             unknown.push(id);
         }
     }
@@ -381,6 +382,11 @@ where
 /// far down as `above_depth`: where a signature has waited for them already,
 /// nothing more is to come of them. Everything else is waited for as far
 /// down as `depth`.
+///
+/// What those three wait for is structure: the references of an end. A
+/// literal has none whichever type it takes, and never is nothing: neither
+/// is waited for. Each is made one class with what it is used with, and what
+/// that class is, is for `decide` to say.
 #[allow(clippy::too_many_arguments)]
 fn discharge<'g, R>(
     constraint: &Constraint,
@@ -409,7 +415,7 @@ where
         | Constraint::Adjustment { below, above } => (*below, above.as_slice()),
     };
     let left = || Made::Open(vec![constraint.clone()]);
-    let unknown = unknown_among(read, above);
+    let unknown = unstructured_among(read, above);
     match lower(read, &unknown, above_depth, said) {
         Lowered::Wait => return Made::Waiting,
         Lowered::Open => return left(),
@@ -421,7 +427,7 @@ where
         Constraint::Adjustment { .. } => {
             // The references of the lower end are waited for too.
             let end = Stack::of(read, below).end;
-            let unknown = unknown_among(read, &[end]);
+            let unknown = unstructured_among(read, &[end]);
             match lower(read, &unknown, depth, said) {
                 Lowered::Wait => Made::Waiting,
                 Lowered::Open => left(),

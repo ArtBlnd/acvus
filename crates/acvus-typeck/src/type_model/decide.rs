@@ -18,14 +18,16 @@ use crate::{ClassId, Decided, Held, Node, Same, Stage};
 /// - Otherwise its values are one constructor and it is that, their
 ///   parts one class place by place.
 ///
-/// Never is whatever else is in the class, and the class is never where
-/// nothing else is.
+/// Never is the empty type: it adds nothing to a class. A class it is of is
+/// what anything else in the class makes it, as though never were not
+/// there; and a class nothing else is in is never.
 ///
-/// A class without a value is none yet, and stays as it is, but for one
-/// rule: a literal that nothing has given a type takes its default. It
-/// does where a use that waits for it says so, and at the last fixpoint. A
-/// class that is nothing but holes is passed over, however often it is
-/// asked about.
+/// A class without a value is none yet, and stays as it is, but for two
+/// rules. A literal that nothing has given a type takes its default: it
+/// does where a use that waits for it says so, and at the last fixpoint. And
+/// a class that nothing but never is in is never: that nothing else is in
+/// it, is known at the last fixpoint. A class that is nothing but holes is
+/// passed over, however often it is asked about.
 ///
 /// What does not hold is not left out and stops nothing: the class is
 /// refused, with each thing that did not hold of it. Its parts are then
@@ -52,8 +54,12 @@ where
     // them requires.
     let mut requires = Where::default();
     let mut has_never = false;
+    // Whether the class was found to be never before: it has been through a
+    // last fixpoint.
+    let mut was_never = false;
     for held in nodes {
         match held.node {
+            Node::Domain(TypeDomain::Never) => has_never = true,
             Node::Domain(domain) => domains.push(*domain),
             Node::Value(Quotient::Type {
                 constructor: Constructor::Never,
@@ -61,6 +67,7 @@ where
                 ..
             }) => {
                 has_never = true;
+                was_never = true;
                 by.extend(said_before.iter().cloned());
             }
             Node::Value(Quotient::Type {
@@ -201,12 +208,17 @@ where
         // Nothing but never, if that, is in the class. A literal that is of
         // it is what the class is, and takes its default once a use that
         // waits for it says so, or once nothing at all is left to say what
-        // it is: a use that is not asked yet may still be what says it.
-        let is_defaulting = is_asked_to_default || stage == Stage::AtLastFixpoint;
+        // it is: a use that is not asked yet may still be what says it. And
+        // only then is it known that nothing but never is in the class.
+        //
+        // A class that was found to be never has been there once: what
+        // comes into it after is decided as it comes.
+        let is_last = stage == Stage::AtLastFixpoint || was_never;
+        let is_defaulting = is_asked_to_default || is_last;
         match default(&domains) {
             Ok(Some(_)) | Err(_) if !is_defaulting => return None,
             Ok(Some(scalar)) => Some((Constructor::Exact(Exact::Scalar(scalar)), Vec::new())),
-            Ok(None) if has_never => Some((Constructor::Never, Vec::new())),
+            Ok(None) if has_never && is_last => Some((Constructor::Never, Vec::new())),
             Ok(None) => return None,
             Err(refusal) => {
                 refusals.push(refusal);
@@ -266,7 +278,7 @@ fn default(domains: &[TypeDomain]) -> Result<Option<Scalar>, Refusal> {
                 integers = Some(integers.map_or(range, |all| all.intersect(range)));
             }
             TypeDomain::Float => is_float = true,
-            TypeDomain::Any | TypeDomain::Hole => {}
+            TypeDomain::Any | TypeDomain::Hole | TypeDomain::Never => {}
         }
     }
     match (integers, is_float) {
@@ -343,7 +355,7 @@ fn unaccepted(domains: &[TypeDomain], constructor: Constructor) -> impl Iterator
             (TypeDomain::Float, Constructor::Exact(Exact::Scalar(scalar))) => !scalar.is_float(),
             (TypeDomain::Integer(_) | TypeDomain::Float, Constructor::Never) => false,
             (TypeDomain::Integer(_) | TypeDomain::Float, _) => true,
-            (TypeDomain::Any | TypeDomain::Hole, _) => false,
+            (TypeDomain::Any | TypeDomain::Hole | TypeDomain::Never, _) => false,
         })
         .map(move |literal| Refusal::Literal {
             literal: *literal,

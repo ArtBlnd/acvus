@@ -12,7 +12,7 @@ mod draw;
 
 use acvus_typeck::Solver;
 use acvus_typeck::type_model::{Mutability, Scalar, Types};
-use draw::{adjust, axioms, hole, identity, read, references, scalar, solve};
+use draw::{adjust, axioms, hole, identity, literal, read, references, scalar, solve};
 
 use Mutability::{Mut, Shared};
 
@@ -189,4 +189,52 @@ fn what_is_adjusted_does_not_depend_on_the_run() {
     let results: Vec<_> = (0..50).map(|_| adjusted(&[Shared, Mut], &[Mut])).collect();
 
     assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+// -- A literal that is adjusted ---------------------------------------------------------
+//
+// Which type a literal is, is still to come, but it is a scalar whichever:
+// it has no references. So it is not waited for, and is adjusted as it is.
+
+#[test]
+fn a_literal_is_the_type_of_where_it_goes() {
+    // `let x = {y: 1u8}; x.y = 0;`: `0` to `d: u8`
+    let mut solver = Solver::<Types>::default();
+    let (zero, d) = (literal(&mut solver), written(&mut solver, &[]));
+    adjust(&mut solver, zero, d);
+
+    solve(&mut solver);
+
+    assert_eq!(read(&mut solver, zero), U8);
+    assert_eq!(read(&mut solver, d), U8);
+}
+
+#[test]
+fn a_reference_is_put_on_a_literal_as_on_any_value() {
+    // `0` to `d: &u8`
+    let mut solver = Solver::<Types>::default();
+    let (zero, d) = (literal(&mut solver), written(&mut solver, &[Shared]));
+    adjust(&mut solver, zero, d);
+
+    solve(&mut solver);
+
+    assert_eq!(
+        read(&mut solver, zero),
+        U8,
+        "the literal is what is referred to"
+    );
+    assert_eq!(read(&mut solver, d), format!("&{U8}"));
+    assert_eq!(axioms(&mut solver, d, &[zero]), ["Autoref(0)"]);
+}
+
+#[test]
+fn a_literal_that_goes_where_nothing_is_known_takes_its_default() {
+    // `let x = 0;`
+    let mut solver = Solver::<Types>::default();
+    let (zero, d) = (literal(&mut solver), hole(&mut solver));
+    adjust(&mut solver, zero, d);
+
+    solve(&mut solver);
+
+    assert_eq!(read(&mut solver, d), "Exact(Scalar(I32))");
 }
