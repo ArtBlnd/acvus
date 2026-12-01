@@ -1,12 +1,13 @@
 //! A call: one of the candidates below is applied.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+use super::wait::{Depth, Lowered, lower, unknown_among, unknown_within};
 use super::{Made, Mapped, Said};
 use crate::type_model::{
-    Axiom, Candidate, Chosen, Constructor, OpenCall, Refusal, TypeDomain, Types,
+    Axiom, Candidate, Constructor, Context, Mapping, Open, OpenCall, Refusal, TypeDomain, Types,
 };
-use crate::{ClassId, Node, Read, Same};
+use crate::{ClassId, Read, Same};
 
 /// Applies one of `candidates` to `arguments`, if it can be told which, and
 /// says what that candidate says of them.
@@ -22,22 +23,20 @@ use crate::{ClassId, Node, Read, Same};
 /// the calls that were left open where it was written, and they are chosen
 /// here in turn, of the copies of this instance.
 ///
-/// A call that is chosen by whoever applies the candidate it is written in
-/// is not chosen here while it waits for a variable, though one candidate be
-/// all there is: it is left open with every candidate, and is chosen where
-/// the variable has a copy.
-///
 /// Where everything known speaks against every candidate, or where all is
-/// known and more than one takes it, the result is refused.
+/// known and more than one takes it, `blamed` is refused: what this call
+/// gives, or, of a call that was brought, what the application that brought
+/// it gives.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn call<'g, R>(
     arguments: &[ClassId],
     result: ClassId,
     candidates: &[&Candidate],
-    chosen_where: Chosen,
+    blamed: ClassId,
     copies: &mut Copies<'_>,
     read: &mut R,
-    is_last: bool,
+    depth: Depth,
+    context: &Context,
     said: &mut Said,
 ) -> Made
 where
@@ -48,32 +47,20 @@ where
         .copied()
         .filter(|candidate| candidate.parameters.len() == arguments.len())
         .collect();
-    if chosen_where == Chosen::ByApplication {
-        let mut waits_for_a_variable = false;
-        let mut is_all_there = true;
-        for id in arguments.iter().chain([&result]) {
-            waits_for_a_variable |= is_variable(read, *id);
-            is_all_there &= read.quotient(*id).is_some();
-        }
-        if waits_for_a_variable && is_last {
-            return Made::Open(vec![OpenCall {
-                arguments: arguments.to_vec(),
-                result,
-                candidates: of_the_arity.into_iter().cloned().collect(),
-                chosen: chosen_where,
-            }]);
-        }
-        // What is required says nothing of what its arguments are: it is
-        // held to them once they are there, and decides none of them.
-        if !is_all_there {
-            return Made::Waiting;
-        }
-    }
+    let left_open = |among: &[&Candidate]| {
+        Made::Open(vec![Open::Call(OpenCall {
+            arguments: arguments.to_vec(),
+            result,
+            candidates: among.iter().map(|candidate| (*candidate).clone()).collect(),
+        })])
+    };
+
+    // One of the candidates: the one that nothing known of the arguments and
+    // of what the call gives speaks against.
     let chosen = match of_the_arity.as_slice() {
         [] => return Made::Waiting,
-        // What is required is held to what is known, though one candidate be
-        // all there is: that one takes the arguments, or none does.
-        [only] if chosen_where == Chosen::Here => *only,
+        // The only one is the one, whatever is known.
+        [only] => *only,
         several => {
             let mut fitting = Vec::with_capacity(several.len());
             for candidate in several {
@@ -86,32 +73,39 @@ where
                 }
             }
             match fitting.as_slice() {
-                [] => return refuse(result, Refusal::NoCandidate, said),
+                [] => return refuse(result, blamed, Refusal::NoCandidate, said),
                 [one] => *one,
                 _ => {
-                    // The arguments are known, and what the call gives is, or
-                    // nothing is left that may say it: nothing more is to come
-                    // that could tell the candidates apart.
-                    let mut is_all_known = is_last || is_known(read, result);
-                    for argument in arguments {
-                        is_all_known &= is_known(read, *argument);
-                    }
-                    if is_all_known {
-                        return refuse(result, Refusal::Ambiguous, said);
-                    }
-                    let mut waits_for_a_hole = false;
+                    // What is refused among them speaks against nothing, and
+                    // so tells nothing apart: nothing is said of the call. One
+                    // refusal is not many.
+                    let mut is_any_refused = false;
                     for id in arguments.iter().chain([&result]) {
-                        waits_for_a_hole |= is_variable(read, *id);
+                        is_any_refused |= read
+                            .quotient(*id)
+                            .is_some_and(|(value, _)| value.constructor().is_none());
                     }
-                    if !(is_last && waits_for_a_hole) {
-                        return Made::Waiting;
+                    if is_any_refused {
+                        return Made::Done(Mapped {
+                            below: result,
+                            above: Vec::new(),
+                            axiom: Vec::new(),
+                        });
                     }
-                    return Made::Open(vec![OpenCall {
-                        arguments: arguments.to_vec(),
-                        result,
-                        candidates: fitting.into_iter().cloned().collect(),
-                        chosen: chosen_where,
-                    }]);
+                    // More than one is left. What is still to come of the
+                    // arguments may tell them apart, and so may what the call
+                    // gives, while anything is to come of that.
+                    let unknown_arguments = unknown_within(read, arguments);
+                    let mut unknown = unknown_arguments.clone();
+                    unknown.extend(unknown_among(read, &[result]));
+                    return match lower(read, &unknown, depth, said) {
+                        Lowered::Wait => Made::Waiting,
+                        _ if unknown_arguments.is_empty() => {
+                            refuse(result, blamed, Refusal::Ambiguous, said)
+                        }
+                        Lowered::Open => left_open(&fitting),
+                        Lowered::AsItIs => Made::Waiting,
+                    };
                 }
             }
         }
@@ -119,19 +113,44 @@ where
 
     // The candidate as this instance has it: each of its variables is a class
     // of this instance alone, and of this application of the candidate.
-    let outer = copies.begin();
+    let outer = copies.begin(read, chosen);
     for (parameter, argument) in chosen.parameters.iter().zip(arguments) {
         copies.impose(read, *parameter, *argument, said);
     }
     copies.impose(read, chosen.result, result, said);
-    let mut brought = Vec::with_capacity(chosen.open.len());
-    for call in &chosen.open {
-        let mut arguments = Vec::with_capacity(call.arguments.len());
-        for argument in &call.arguments {
-            arguments.push(copies.copy(read, *argument, said));
-        }
-        let result = copies.copy(read, call.result, said);
-        brought.push((arguments, result, &call.candidates, call.chosen));
+    // What the candidate brought: each use that was left open where it was
+    // written, as it is of the copies of this application.
+    let mut brought: Vec<Open> = Vec::with_capacity(chosen.open.len());
+    for left in &chosen.open {
+        brought.push(match left {
+            Open::Call(call) => {
+                let mut arguments = Vec::with_capacity(call.arguments.len());
+                for argument in &call.arguments {
+                    arguments.push(copies.here(read, *argument));
+                }
+                Open::Call(OpenCall {
+                    arguments,
+                    result: copies.here(read, call.result),
+                    candidates: call.candidates.clone(),
+                })
+            }
+            Open::Ends { mapping, above } => {
+                let mut copied = Vec::with_capacity(above.len());
+                for end in above {
+                    copied.push(copies.here(read, *end));
+                }
+                let mapping = match mapping {
+                    Mapping::Identity(below) => Mapping::Identity(copies.here(read, *below)),
+                    Mapping::Join(below) => Mapping::Join(copies.here(read, *below)),
+                    Mapping::Adjustment(below) => Mapping::Adjustment(copies.here(read, *below)),
+                    other => other.clone(),
+                };
+                Open::Ends {
+                    mapping,
+                    above: copied,
+                }
+            }
+        });
     }
     let applied = Axiom::Applied {
         at: result,
@@ -140,23 +159,34 @@ where
     };
     copies.end(outer);
 
+    // Each is made here as it would have been where it was written, had the
+    // variables been what they are here.
     let mut open = Vec::new();
     let mut is_waiting = false;
-    for (arguments, result, among, chosen_where) in brought {
-        let among: Vec<&Candidate> = among.iter().collect();
-        match call(
-            &arguments,
-            result,
-            &among,
-            chosen_where,
-            copies,
-            read,
-            is_last,
-            said,
-        ) {
+    for left in brought {
+        let made = match left {
+            Open::Call(left) => {
+                let among: Vec<&Candidate> = left.candidates.iter().collect();
+                call(
+                    &left.arguments,
+                    left.result,
+                    &among,
+                    blamed,
+                    copies,
+                    read,
+                    depth,
+                    context,
+                    said,
+                )
+            }
+            Open::Ends { mapping, above } => {
+                super::of_ends(&mapping, &above, depth, depth, read, context, said)
+            }
+        };
+        match made {
             Made::Done(_) => {}
             Made::Waiting => is_waiting = true,
-            Made::Open(calls) => open.extend(calls),
+            Made::Open(left) => open.extend(left),
         }
     }
     if is_waiting {
@@ -175,49 +205,16 @@ where
     })
 }
 
-/// Says that what a call gives is refused.
-fn refuse(result: ClassId, refusal: Refusal, said: &mut Said) -> Made {
-    said.push((Same::from(result), vec![Axiom::Refuse(refusal.clone())]));
+/// Says that a call is refused, of `blamed`: what the call gives, or what the
+/// application that brought the call gives. What a candidate requires and
+/// does not hold is wrong of the use that applied the candidate.
+fn refuse(result: ClassId, blamed: ClassId, refusal: Refusal, said: &mut Said) -> Made {
+    said.push((Same::from(blamed), vec![Axiom::Refuse(refusal.clone())]));
     Made::Done(Mapped {
         below: result,
         above: Vec::new(),
         axiom: vec![Axiom::Refuse(refusal)],
     })
-}
-
-/// Whether everything of the type `id` is has its value: nothing that comes
-/// later says more of it.
-fn is_known<'g, R>(read: &mut R, id: ClassId) -> bool
-where
-    R: Read<'g, Types>,
-{
-    let mut seen = HashSet::new();
-    let mut next = vec![id];
-    while let Some(id) = next.pop() {
-        if !seen.insert(read.find(id)) {
-            continue;
-        }
-        let Some((_, parts)) = read.quotient(id) else {
-            return false;
-        };
-        next.extend(parts);
-    }
-    true
-}
-
-/// Whether `id` is a variable: it has no value, and its class is nothing
-/// but holes. Nothing but an instance, of its own copy, ever decides it.
-///
-/// A hole that has come to be one class with anything else is no variable:
-/// it is what that is, where that is.
-fn is_variable<'g, R>(read: &mut R, id: ClassId) -> bool
-where
-    R: Read<'g, Types>,
-{
-    read.quotient(id).is_none()
-        && read
-            .nodes(id)
-            .all(|held| matches!(held.node, Node::Domain(TypeDomain::Hole)))
 }
 
 /// Whether nothing that is known of `actual` speaks against its being what
@@ -259,8 +256,16 @@ pub(super) struct Copies<'h> {
     needed: Vec<TypeDomain>,
     /// The copy of each variable of the candidate that is being applied.
     of_variable: HashMap<ClassId, ClassId>,
+    /// The variables of the candidate that is being applied, as it says.
+    variables: Vec<ClassId>,
     /// What a class that is asked for is made as.
     pub(super) made_as: TypeDomain,
+}
+
+/// What [`Copies`] had of the application around the one that is begun.
+struct Outer {
+    of_variable: HashMap<ClassId, ClassId>,
+    variables: Vec<ClassId>,
 }
 
 impl<'h> Copies<'h> {
@@ -269,18 +274,30 @@ impl<'h> Copies<'h> {
             given,
             needed: Vec::new(),
             of_variable: HashMap::new(),
+            variables: Vec::new(),
             made_as: TypeDomain::Any,
         }
     }
 
     /// A candidate is applied: its variables are its own. What is handed
     /// back is for [`Copies::end`].
-    fn begin(&mut self) -> HashMap<ClassId, ClassId> {
-        std::mem::take(&mut self.of_variable)
+    fn begin<'g, R>(&mut self, read: &mut R, candidate: &Candidate) -> Outer
+    where
+        R: Read<'g, Types>,
+    {
+        let mut variables = Vec::with_capacity(candidate.variables.len());
+        for variable in &candidate.variables {
+            variables.push(read.find(*variable));
+        }
+        Outer {
+            of_variable: std::mem::take(&mut self.of_variable),
+            variables: std::mem::replace(&mut self.variables, variables),
+        }
     }
 
-    fn end(&mut self, outer: HashMap<ClassId, ClassId>) {
-        self.of_variable = outer;
+    fn end(&mut self, outer: Outer) {
+        self.of_variable = outer.of_variable;
+        self.variables = outer.variables;
     }
 
     /// Each variable of the candidate that is being applied, with its copy:
@@ -337,6 +354,26 @@ impl<'h> Copies<'h> {
         said.push((Same::from(target), vec![holds]));
     }
 
+    /// The class a use that the candidate brought names by `id`, in this
+    /// application: the copy of a variable, and anything else itself. What a
+    /// use names is what it is of, not a pattern of it: what is no variable
+    /// is one for every application, and is not copied.
+    fn here<'g, R>(&mut self, read: &mut R, id: ClassId) -> ClassId
+    where
+        R: Read<'g, Types>,
+    {
+        let class = read.find(id);
+        if !self.variables.contains(&class) {
+            return id;
+        }
+        if let Some(copy) = self.of_variable.get(&class) {
+            return *copy;
+        }
+        let copy = self.fresh(id);
+        self.of_variable.insert(class, copy);
+        copy
+    }
+
     /// A class that is what `pattern` is, for this application.
     ///
     /// A variable has a copy, one for each application however often the
@@ -353,10 +390,12 @@ impl<'h> Copies<'h> {
             self.impose(read, pattern, copy, said);
             return copy;
         }
-        if !is_variable(read, pattern) {
+        // What is a variable is what the candidate says is one: it is not
+        // found out again here, where the graph has gone on.
+        let class = read.find(pattern);
+        if !self.variables.contains(&class) {
             return pattern;
         }
-        let class = read.find(pattern);
         if let Some(copy) = self.of_variable.get(&class) {
             return *copy;
         }

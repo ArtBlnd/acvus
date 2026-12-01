@@ -10,13 +10,16 @@ mod call;
 mod join;
 mod scope;
 mod stack;
+mod wait;
 
 use self::adjustment::adjustment;
 use self::call::{Copies, call};
 use self::join::join;
 use self::scope::within;
+use self::stack::Stack;
+use self::wait::{Depth, Lowered, lower, unknown_among};
 use super::{
-    Answer, Axiom, Candidate, Chosen, Context, Generalize, OpenCall, ScopeId, TypeDomain, Types,
+    Answer, Axiom, Candidate, Context, Generalize, Open, OpenCall, ScopeId, TypeDomain, Types,
 };
 use crate::{ClassId, Read, Same, Stage};
 
@@ -32,16 +35,18 @@ pub enum Instantiate {
     /// What each demand was made into, in the order of the demands.
     Result { results: Vec<Mapped> },
     /// What is to be made, of which a part cannot be made here and never
-    /// will be: calls that wait for a hole. They are left to whoever is
+    /// will be: uses that wait for a variable. They are left to whoever is
     /// instantiated from the signature of this class.
     Open {
         demands: Vec<Mapping>,
-        open: Vec<OpenCall>,
+        open: Vec<Open>,
     },
 }
 
-/// One thing an instance is to make. Each names the lower end; the upper ends
-/// are what the signatures below asked of.
+/// One thing an instance is to make.
+///
+/// A use is a class of its own: what is below it is what this one use is
+/// instantiated from, and nothing of another use. It names its lower end.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Mapping {
     /// The lower end is one type with the upper ends, as it is. Nothing of
@@ -62,22 +67,30 @@ pub enum Mapping {
     /// call is written in what is itself a candidate, and so they are of
     /// that candidate.
     Call {
-        /// The classes whose signatures it may choose among: one of them is
-        /// applied. They are below the class of this instance, where what
-        /// other calls of the class choose among is too; each call is of its
-        /// own.
-        among: Vec<ClassId>,
         arguments: Vec<ClassId>,
         result: ClassId,
         copies: TypeDomain,
-        /// Where it is chosen: here, or by whoever applies the candidate it
-        /// is written in.
-        chosen: Chosen,
     },
     /// The place is of this scope, and holds no brand that is made in a
     /// scope the place is not within. The place is watched for as long as
     /// something of its type is still to come.
     Scope { place: ClassId, scope: ScopeId },
+    /// What the candidate this is written in requires of its variables: that
+    /// one of the candidates below takes `arguments` and gives `result`. A
+    /// `where` clause is this.
+    ///
+    /// It is not a call that is made where it is written: it says nothing of
+    /// what the variables are. It is left open from the start, with the
+    /// candidates below, and each application of the candidate it is written
+    /// in makes it as any call that was left open.
+    Require {
+        arguments: Vec<ClassId>,
+        result: ClassId,
+    },
+    /// What the uses below left open is left open here: the instance of a
+    /// candidate, which is above everything that is written in it. The
+    /// signature of the candidate is made from this.
+    Collect,
 }
 
 /// What one [`Mapping`] was made into: `below` is what `above` come to by
@@ -104,7 +117,7 @@ pub(super) enum Made {
     /// It waits for what is not there yet.
     Waiting,
     /// It waits for what will never be there: these are left open.
-    Open(Vec<OpenCall>),
+    Open(Vec<Open>),
 }
 
 impl Instantiate {
@@ -149,17 +162,17 @@ impl Instantiate {
             .collect();
         answered.sort_by_key(|(class, _)| class.index());
         let mut above: Vec<ClassId> = Vec::new();
-        let mut candidates: Vec<(ClassId, &Candidate)> = Vec::new();
-        for (class, results) in &answered {
-            for answer in *results {
-                match answer {
-                    Answer::StructuralEnd(through) => above.extend(through.first()),
-                    Answer::Candidate(candidate) => candidates.push((*class, candidate)),
-                }
+        let mut candidates: Vec<&Candidate> = Vec::new();
+        let mut left_open_below: Vec<Open> = Vec::new();
+        for answer in answered.iter().flat_map(|(_, results)| results.iter()) {
+            match answer {
+                Answer::StructuralEnd(through) => above.extend(through.first()),
+                Answer::Candidate(candidate) => candidates.push(candidate),
+                Answer::Use { open } => left_open_below.extend(open.iter().cloned()),
             }
         }
 
-        let is_last = stage == Stage::AtLastFixpoint;
+        let depth = Depth::of(stage);
         let mut copies = Copies::new(holes);
         let mut results = Vec::with_capacity(demands.len());
         let mut open = Vec::new();
@@ -172,39 +185,41 @@ impl Instantiate {
                 {
                     Made::Waiting
                 }
-                Mapping::Identity(below) => done(Some(identity(*below, &above)), &mut said),
-                Mapping::Join(below) => done(Some(join(*below, &above, read, context)), &mut said),
-                Mapping::Adjustment(below) => {
-                    done(adjustment(*below, &above, read, is_last), &mut said)
+                // The signature below waited for the upper ends: nothing
+                // more is to come of them.
+                Mapping::Identity(_) | Mapping::Join(_) | Mapping::Adjustment(_) => {
+                    of_ends(demand, &above, Depth::Last, depth, read, context, &mut said)
                 }
                 Mapping::Scope { place, scope } => within(*place, *scope, read, context, &mut said),
+                Mapping::Collect if left_open_below.is_empty() => Made::Done(Mapped {
+                    below: read.class(),
+                    above: Vec::new(),
+                    axiom: Vec::new(),
+                }),
+                Mapping::Collect => Made::Open(left_open_below.clone()),
+                Mapping::Require { arguments, result } => Made::Open(vec![Open::Call(OpenCall {
+                    arguments: arguments.clone(),
+                    result: *result,
+                    candidates: candidates
+                        .iter()
+                        .map(|candidate| (*candidate).clone())
+                        .collect(),
+                })]),
                 Mapping::Call {
-                    among,
                     arguments,
                     result,
                     copies: made_as,
-                    chosen,
                 } => {
                     copies.made_as = *made_as;
-                    // What this call may choose among, of all that is below
-                    // the class: every call of the class has its own.
-                    let mut own = Vec::with_capacity(among.len());
-                    for id in among {
-                        own.push(read.find(*id));
-                    }
-                    let own: Vec<&Candidate> = candidates
-                        .iter()
-                        .filter(|(class, _)| own.contains(class))
-                        .map(|(_, candidate)| *candidate)
-                        .collect();
                     call(
                         arguments,
                         *result,
-                        &own,
-                        *chosen,
+                        &candidates,
+                        *result,
                         &mut copies,
                         read,
-                        is_last,
+                        depth,
+                        context,
                         &mut said,
                     )
                 }
@@ -236,6 +251,71 @@ impl Instantiate {
             so_far,
             holes: Vec::new(),
             said,
+        }
+    }
+}
+
+impl Mapping {
+    /// The lower end an identity, a join or an adjustment names.
+    pub fn lower_end(&self) -> Option<ClassId> {
+        match self {
+            Mapping::Identity(below) | Mapping::Join(below) | Mapping::Adjustment(below) => {
+                Some(*below)
+            }
+            Mapping::Call { .. }
+            | Mapping::Scope { .. }
+            | Mapping::Collect
+            | Mapping::Require { .. } => None,
+        }
+    }
+}
+
+/// Makes an identity, a join or an adjustment of `above`, the upper ends.
+///
+/// It waits for the upper ends, as far down as `above_depth`: where a
+/// signature has waited for them already, nothing more is to come of them.
+/// An adjustment waits for the references of its lower end too.
+fn of_ends<'g, R>(
+    mapping: &Mapping,
+    above: &[ClassId],
+    above_depth: Depth,
+    depth: Depth,
+    read: &mut R,
+    context: &Context,
+    said: &mut Said,
+) -> Made
+where
+    R: Read<'g, Types>,
+{
+    let left_open = || {
+        Made::Open(vec![Open::Ends {
+            mapping: mapping.clone(),
+            above: above.to_vec(),
+        }])
+    };
+    let unknown = unknown_among(read, above);
+    match lower(read, &unknown, above_depth, said) {
+        Lowered::Wait => return Made::Waiting,
+        Lowered::Open => return left_open(),
+        Lowered::AsItIs => {}
+    }
+    match mapping {
+        Mapping::Identity(below) => done(Some(identity(*below, above)), said),
+        Mapping::Join(below) => done(Some(join(*below, above, read, context)), said),
+        Mapping::Adjustment(below) => {
+            let end = Stack::of(read, *below).end;
+            let unknown = unknown_among(read, &[end]);
+            match lower(read, &unknown, depth, said) {
+                Lowered::Wait => Made::Waiting,
+                Lowered::Open => left_open(),
+                Lowered::AsItIs => done(Some(adjustment(*below, above, read)), said),
+            }
+        }
+        Mapping::Call { .. }
+        | Mapping::Scope { .. }
+        | Mapping::Collect
+        | Mapping::Require { .. } => {
+            unreachable!("a use of ends is an identity, a join or an adjustment")
         }
     }
 }

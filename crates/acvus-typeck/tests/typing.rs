@@ -350,8 +350,10 @@ fn made_of_a(adds: &[Scalar]) -> Vec<(Option<Scalar>, Vec<String>, Option<usize>
     xs.iter()
         .zip(made)
         .map(|(x, made)| {
+            // What a requirement finds wrong is wrong of the use: it is read
+            // at what the application gave.
             let refused: Vec<String> = unit
-                .quotient(*x)
+                .quotient(made)
                 .map(|(value, _)| value.refusals().iter().map(|r| format!("{r:?}")).collect())
                 .unwrap_or_default();
             // What was chosen for the requirement is read where this
@@ -373,7 +375,11 @@ fn what_a_candidate_requires_is_chosen_by_each_application_of_it() {
 
     assert_eq!(made[0], (Some(Scalar::U8), Vec::new(), Some(0)));
     assert_eq!(made[1], (Some(Scalar::I32), Vec::new(), Some(1)));
-    assert_eq!(made[2], (None, vec!["NoCandidate".to_string()], None));
+    assert_eq!(
+        made[2],
+        (Some(Scalar::Str), vec!["NoCandidate".to_string()], None),
+        "the argument is what it was: the use is what is refused"
+    );
     assert_eq!(
         made[3],
         (Some(Scalar::I32), Vec::new(), Some(1)),
@@ -383,16 +389,23 @@ fn what_a_candidate_requires_is_chosen_by_each_application_of_it() {
 
 #[test]
 fn what_a_candidate_requires_says_nothing_of_its_variable_though_one_candidate_be_all_there_is() {
-    // `add` for `u8` alone: `A` is of any `T` still, and `T` is held to `add` where it is known
+    // `add` for `u8` alone: `A` is of any `T` still. Each application makes
+    // the requirement as it makes any call, and the only candidate of a call
+    // says what its arguments are: so an argument that is not `u8` is what
+    // is refused, as it is of any call of the one `add`.
     let made = made_of_a(&[Scalar::U8]);
 
     assert_eq!(made[0], (Some(Scalar::U8), Vec::new(), Some(0)));
+    for of_another_type in [&made[1], &made[2]] {
+        let (x, refused_of_the_use, _) = of_another_type;
+        assert_eq!(*x, None, "the argument is refused");
+        assert!(refused_of_the_use.is_empty());
+    }
     assert_eq!(
-        made[1].1,
-        ["NoCandidate"],
-        "an `A` of `3i32` is refused for want of an `add`"
+        made[3],
+        (Some(Scalar::U8), Vec::new(), Some(0)),
+        "and a literal is what the one `add` takes"
     );
-    assert_eq!(made[2].1, ["NoCandidate"]);
 }
 
 #[test]
@@ -454,12 +467,16 @@ fn everything_a_candidate_requires_is_to_hold_and_each_choice_is_read_by_what_it
     assert!(chosen.contains(&adds[0]) && chosen.contains(&muls[0]));
     assert_eq!(is(&mut unit, u8_x), Some(Scalar::U8));
 
-    // `B { x: 3i32 }`: there is an `add`, and no `mul`. One that does not
-    // hold is enough.
+    // `B { x: 3i32 }`: there is an `add` for it, and the one `mul` takes
+    // `u8`. One that does not hold is enough, and it is said once: the `add`
+    // says nothing more of what is refused.
     let (value, _) = unit.quotient(i32_x).expect("it is refused");
-    assert_eq!(value.refusals(), [Refusal::NoCandidate]);
-    // What was applied is read all the same: `B` was chosen, and what it
-    // requires is what did not hold.
+    assert!(matches!(value.refusals(), [Refusal::NotWanted { .. }]));
+    assert!(
+        unit.quotient(of_i32)
+            .is_some_and(|(value, _)| value.refusals().is_empty())
+    );
+    // What was applied is read all the same: `B` was chosen.
     assert_eq!(
         unit.applied(of_i32).map(|of_b| of_b.candidate),
         Some(b.candidate)
@@ -503,5 +520,224 @@ fn each_call_written_in_a_candidate_chooses_among_its_own() {
     assert_eq!(
         typing.applied(product_here).map(|mul| mul.candidate),
         Some(muls[0])
+    );
+}
+
+// -- Any use that waits for a variable is made by each application ------------------
+
+fn reference(typing: &mut Typing, mutability: Mutability, of: ClassId) -> ClassId {
+    typing.value(Indexed::Ref(mutability), vec![of])
+}
+
+/// `&` or `&mut` of `u8`, as it reads: the mutability, if it is that.
+fn reference_to_u8(typing: &mut Typing, id: ClassId) -> Option<Mutability> {
+    let (value, parts) = typing.quotient(id)?;
+    let mutability = value.constructor()?.as_reference()?;
+    let refers_to = parts[0];
+    (is(typing, refers_to) == Some(Scalar::U8)).then_some(mutability)
+}
+
+#[test]
+fn a_join_written_in_a_candidate_is_made_by_each_application() {
+    // `let f = |y| if c { y } else { &x };  f(&mut a);  f(&b)`
+    let mut typing = Typing::default();
+    let x = scalar(&mut typing, Scalar::U8);
+    let borrowed = reference(&mut typing, Mutability::Shared, x);
+    let (y, met) = (typing.variable(), typing.variable());
+    let f = typing.candidate_class();
+    typing.join_in(f, met, &[y, borrowed]);
+    typing.candidate_of(f, &[y], met);
+    let (a, b) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::U8),
+    );
+    let (of_a, of_b) = (
+        reference(&mut typing, Mutability::Mut, a),
+        reference(&mut typing, Mutability::Shared, b),
+    );
+    let (first, second) = (typing.apply(&[f], &[of_a]), typing.apply(&[f], &[of_b]));
+
+    typing.solve();
+
+    assert_eq!(
+        reference_to_u8(&mut typing, first),
+        Some(Mutability::Shared)
+    );
+    assert_eq!(
+        reference_to_u8(&mut typing, second),
+        Some(Mutability::Shared)
+    );
+    assert!(
+        typing.quotient(y).is_none(),
+        "the parameter is a variable still"
+    );
+    assert!(
+        typing.quotient(met).is_none(),
+        "and nothing met where it was written"
+    );
+}
+
+#[test]
+fn an_adjustment_written_in_a_candidate_is_made_by_each_application() {
+    // `let f = |x| { let d: &mut u8 = <x, adjusted>; };  f(a);  f(b)`
+    // with `a: u8` and `b: &&mut u8`
+    let mut typing = Typing::default();
+    let under = scalar(&mut typing, Scalar::U8);
+    let d = reference(&mut typing, Mutability::Mut, under);
+    let x = typing.variable();
+    let f = typing.candidate_class();
+    typing.adjust_in(f, x, d);
+    let unit = scalar(&mut typing, Scalar::Unit);
+    typing.candidate_of(f, &[x], unit);
+    let a = scalar(&mut typing, Scalar::U8);
+    let inner = scalar(&mut typing, Scalar::U8);
+    let unique = reference(&mut typing, Mutability::Mut, inner);
+    let b = reference(&mut typing, Mutability::Shared, unique);
+    let (of_a, of_b) = (typing.apply(&[f], &[a]), typing.apply(&[f], &[b]));
+
+    typing.solve();
+
+    // What was done to `x` is read where it went, by what `x` is in each
+    // application.
+    let (x_of_a, x_of_b) = (
+        typing
+            .applied(of_a)
+            .map(|applied| typing.in_application(&applied, x)),
+        typing
+            .applied(of_b)
+            .map(|applied| typing.in_application(&applied, x)),
+    );
+    let said = typing.quotient(d).expect("it has its type").0.by().to_vec();
+    assert!(said.contains(&Axiom::Autoref(x_of_a.expect("`f` was applied to `a`"))));
+    assert!(said.contains(&Axiom::Deref(x_of_b.expect("`f` was applied to `b`"))));
+    assert_eq!(is(&mut typing, a), Some(Scalar::U8), "`a` is what it was");
+    assert!(
+        typing.quotient(x).is_none(),
+        "the parameter is a variable still"
+    );
+}
+
+#[test]
+fn what_a_candidate_puts_in_a_place_outside_is_put_there_by_each_application() {
+    // `let last;  let f = |y| { last = y; };  f(1u8);  f("s")`
+    let mut typing = Typing::default();
+    let last = typing.unknown();
+    let y = typing.variable();
+    let f = typing.candidate_class();
+    typing.identity_in(f, last, y);
+    let unit = scalar(&mut typing, Scalar::Unit);
+    typing.candidate_of(f, &[y], unit);
+    let (a, b) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::Str),
+    );
+    typing.apply(&[f], &[a]);
+    typing.apply(&[f], &[b]);
+
+    typing.solve();
+
+    let (value, _) = typing.quotient(last).expect("two types were put in it");
+    assert!(matches!(value.refusals(), [Refusal::Mismatch(_)]));
+    assert!(
+        typing.quotient(y).is_none(),
+        "the parameter is a variable still"
+    );
+}
+
+// -- Candidates that meet ----------------------------------------------------------
+
+/// `|x, y| op(x, y)` over `ops`: the lambda.
+fn lambda_of(typing: &mut Typing, ops: &[ClassId]) -> ClassId {
+    let (x, y) = (typing.variable(), typing.variable());
+    let f = typing.candidate_class();
+    let given = typing.apply_in(f, ops, &[x, y]);
+    typing.candidate_of(f, &[x, y], given);
+    f
+}
+
+/// What two candidates meet at: a candidate that requires each of them of the
+/// same parameters and the same result. No type of one is met with a type of
+/// the other: what meets is what they require.
+fn met(typing: &mut Typing, candidates: &[ClassId]) -> ClassId {
+    let (p, q, r) = (typing.variable(), typing.variable(), typing.variable());
+    let both = typing.candidate_class();
+    for candidate in candidates {
+        typing.require(both, &[*candidate], &[p, q], r);
+    }
+    typing.candidate_of(both, &[p, q], r);
+    both
+}
+
+#[test]
+fn candidates_that_meet_are_a_candidate_that_requires_each_of_them() {
+    // `add` and `mul`, each for `u8` and for `i32`;
+    // `let f = if c { |x, y| add(x, y) } else { |x, y| mul(x, y) };  f(a, b)` with `a: u8`
+    let mut typing = Typing::default();
+    let adds = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let muls = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let (adding, multiplying) = (lambda_of(&mut typing, &adds), lambda_of(&mut typing, &muls));
+    let f = met(&mut typing, &[adding, multiplying]);
+    let (a, b) = (scalar(&mut typing, Scalar::U8), typing.unknown());
+    let of_ab = typing.apply(&[f], &[a, b]);
+
+    typing.solve();
+
+    assert_eq!(is(&mut typing, of_ab), Some(Scalar::U8));
+    assert_eq!(is(&mut typing, b), Some(Scalar::U8));
+    // Each of the two was applied, to the same arguments, and each chose for
+    // itself: what a call of the two does is read of either.
+    let applied: Vec<ClassId> = typing
+        .applied_all(of_ab)
+        .into_iter()
+        .map(|applied| applied.candidate)
+        .collect();
+    assert!(applied.contains(&f));
+    let of_f = typing.applied(of_ab).expect("the two were applied as one");
+    let chosen_within: Vec<ClassId> = of_f
+        .copies
+        .iter()
+        .flat_map(|(_, copy)| typing.applied_all(*copy))
+        .map(|applied| applied.candidate)
+        .collect();
+    assert!(chosen_within.contains(&adding) && chosen_within.contains(&multiplying));
+}
+
+#[test]
+fn candidates_that_meet_give_one_type_or_none() {
+    // `add(u8, u8) -> u8`, `add(i32, i32) -> i32`;  `same(u8, u8) -> str`, `same(i32, i32) -> str`;
+    // `let f = if c { |x, y| add(x, y) } else { |x, y| same(x, y) };  f(a, b)` with `a: u8`
+    let mut typing = Typing::default();
+    let adds = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let sames = [Scalar::U8, Scalar::I32].map(|of| {
+        let (ty, str_ty) = (scalar(&mut typing, of), scalar(&mut typing, Scalar::Str));
+        typing.candidate(&[ty, ty], str_ty)
+    });
+    let (adding, comparing) = (
+        lambda_of(&mut typing, &adds),
+        lambda_of(&mut typing, &sames),
+    );
+    let f = met(&mut typing, &[adding, comparing]);
+    let (a, b) = (scalar(&mut typing, Scalar::U8), typing.unknown());
+    let of_ab = typing.apply(&[f], &[a, b]);
+
+    typing.solve();
+
+    // What the two give is one class: it is not met, it is the same or it is
+    // refused.
+    let (value, _) = typing.quotient(of_ab).expect("the two give two types");
+    assert!(!value.refusals().is_empty());
+    assert_eq!(
+        is(&mut typing, b),
+        Some(Scalar::U8),
+        "the arguments are decided all the same"
     );
 }

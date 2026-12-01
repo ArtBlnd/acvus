@@ -22,9 +22,10 @@ use crate::{ClassId, Decided, Held, Node, Same, Stage};
 /// nothing else is.
 ///
 /// A class without a value is none yet, and stays as it is, but for one
-/// rule: once nothing is left to infer, a literal that nothing has given
-/// a type takes its default. A class that is nothing but holes is passed
-/// over, however often it is asked about.
+/// rule: a literal that nothing has given a type takes its default. It
+/// does where a use that waits for it says so, and at the last fixpoint. A
+/// class that is nothing but holes is passed over, however often it is
+/// asked about.
 ///
 /// What does not hold is not left out and stops nothing: the class is
 /// refused, with each thing that did not hold of it. Its parts are then
@@ -84,6 +85,7 @@ where
     let mut by_upper = None;
     let mut met_at = None;
     let mut is_meeting = false;
+    let mut is_asked_to_default = false;
     for step in &said {
         match step {
             Axiom::Refuse(refusal) => refusals.push(refusal.clone()),
@@ -92,6 +94,7 @@ where
             }
             Axiom::Join(refers_to) => met_at = Some(*refers_to),
             Axiom::Meet => is_meeting = true,
+            Axiom::Default => is_asked_to_default = true,
             Axiom::Deref(_) | Axiom::Autoref(_) | Axiom::Adjustment | Axiom::Applied { .. } => {}
         }
     }
@@ -167,10 +170,13 @@ where
     } else if is_refused {
         None
     } else {
-        // Nothing but never, if that, is in the class. A literal that
-        // is of it is waited for, and is what the class is.
+        // Nothing but never, if that, is in the class. A literal that is of
+        // it is what the class is, and takes its default once a use that
+        // waits for it says so, or once nothing at all is left to say what
+        // it is: a use that is not asked yet may still be what says it.
+        let is_defaulting = is_asked_to_default || stage == Stage::AtLastFixpoint;
         match default(&domains) {
-            Ok(Some(_)) | Err(_) if stage == Stage::Infer => return None,
+            Ok(Some(_)) | Err(_) if !is_defaulting => return None,
             Ok(Some(scalar)) => Some((Constructor::Exact(Exact::Scalar(scalar)), Vec::new())),
             Ok(None) if has_never => Some((Constructor::Never, Vec::new())),
             Ok(None) => return None,
@@ -245,7 +251,9 @@ fn is_kept(step: &Axiom) -> bool {
         | Axiom::Join(_)
         | Axiom::Meet
         | Axiom::Applied { .. } => true,
-        Axiom::Adjustment | Axiom::DecideByUpper { .. } | Axiom::Refuse(_) => false,
+        Axiom::Adjustment | Axiom::DecideByUpper { .. } | Axiom::Default | Axiom::Refuse(_) => {
+            false
+        }
     }
 }
 

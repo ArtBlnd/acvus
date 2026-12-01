@@ -3,9 +3,8 @@
 #![allow(dead_code)]
 
 use acvus_typeck::type_model::{
-    Answer, Axiom, BrandId, Candidate, Chosen, Constructor, Context, Demand, Exact, Generalize,
-    Indexed, Instantiate, IntRange, Mapping, Mutability, Refusal, Scalar, ScopeId, TypeDomain,
-    Types,
+    Axiom, BrandId, Constructor, Context, Demand, Exact, Generalize, Indexed, Instantiate,
+    IntRange, Mapping, Mutability, Refusal, Scalar, ScopeId, TypeDomain, Types,
 };
 use acvus_typeck::{ClassId, Solver};
 
@@ -73,16 +72,49 @@ pub fn variable(solver: &mut Solver<Types>) -> ClassId {
     solver.domain(TypeDomain::Hole)
 }
 
-/// `instance << signature < above`, the instance naming its lower end in
-/// `mapping`.
-///
-/// The lower end is not put below the instance: what an instance is
-/// instantiated from is the signature, and the solver asks an instance only
-/// once every class below it has a signature of its own.
-fn instance(solver: &mut Solver<Types>, above: &[ClassId], mapping: Mapping) {
-    let signature = hole(solver);
+/// A use: a class of its own whose instance is to make `mapping` of the
+/// signatures of `from`. Written in the lambda `within`, it has a signature
+/// that says what it came to, and is below the lambda.
+fn used(
+    solver: &mut Solver<Types>,
+    within: Option<ClassId>,
+    from: &[ClassId],
+    mapping: Mapping,
+) -> ClassId {
+    let class = hole(solver);
+    solver.instance(
+        class,
+        Instantiate::Query {
+            demands: vec![mapping],
+        },
+    );
+    for lower in from {
+        solver.flow(*lower, class);
+    }
+    if let Some(candidate) = within {
+        solver.signature(
+            class,
+            Generalize::Query {
+                demands: vec![Demand::Use],
+            },
+        );
+        solver.flow(class, candidate);
+    }
+    class
+}
+
+/// A use that makes `mapping` of the structure of `above`: it is instantiated
+/// from a signature that waits for that structure, and is below what it waits
+/// for. The lower end is named by `mapping`, and is not put below the use.
+fn used_of(
+    solver: &mut Solver<Types>,
+    within: Option<ClassId>,
+    above: &[ClassId],
+    mapping: Mapping,
+) {
+    let waits = hole(solver);
     solver.signature(
-        signature,
+        waits,
         Generalize::Query {
             demands: above
                 .iter()
@@ -91,60 +123,51 @@ fn instance(solver: &mut Solver<Types>, above: &[ClassId], mapping: Mapping) {
         },
     );
     for class in above {
-        solver.flow(signature, *class);
+        solver.flow(waits, *class);
     }
-    let instance = hole(solver);
-    solver.instance(
-        instance,
-        Instantiate::Query {
-            demands: vec![mapping],
-        },
-    );
-    solver.flow(signature, instance);
+    used(solver, within, &[waits], mapping);
 }
 
 pub fn identity(solver: &mut Solver<Types>, below: ClassId, above: ClassId) {
-    instance(solver, &[above], Mapping::Identity(below));
+    used_of(solver, None, &[above], Mapping::Identity(below));
+}
+
+/// An identity written in the lambda `within`.
+pub fn identity_in(solver: &mut Solver<Types>, within: ClassId, below: ClassId, above: ClassId) {
+    used_of(solver, Some(within), &[above], Mapping::Identity(below));
 }
 
 pub fn join(solver: &mut Solver<Types>, below: ClassId, above: &[ClassId]) {
-    instance(solver, above, Mapping::Join(below));
+    used_of(solver, None, above, Mapping::Join(below));
 }
 
 pub fn adjust(solver: &mut Solver<Types>, below: ClassId, above: ClassId) {
-    instance(solver, &[above], Mapping::Adjustment(below));
+    used_of(solver, None, &[above], Mapping::Adjustment(below));
 }
 
-/// Something that is declared and may be applied: a candidate, ready from
-/// the start, below what it names.
+/// Something that is declared and may be applied: a candidate with nothing
+/// written in it.
 pub fn declared(solver: &mut Solver<Types>, parameters: &[ClassId], result: ClassId) -> ClassId {
-    let class = hole(solver);
-    let candidate = Candidate {
-        signature: class,
-        parameters: parameters.to_vec(),
-        result,
-        open: Vec::new(),
-    };
-    solver.signature(
-        class,
-        Generalize::Result {
-            results: vec![Answer::Candidate(candidate)],
-        },
-    );
-    for upper in parameters.iter().chain([&result]) {
-        solver.flow(class, *upper);
-    }
+    let class = body(solver);
+    lambda(solver, class, parameters, result);
     class
 }
 
-/// A lambda before anything is said of it. What is called in its body is an
-/// instance of this class.
+/// A lambda before anything is said of it. What is written in it is below
+/// this class, and its instance is given what that left open.
 pub fn body(solver: &mut Solver<Types>) -> ClassId {
-    hole(solver)
+    let class = hole(solver);
+    solver.instance(
+        class,
+        Instantiate::Query {
+            demands: vec![Mapping::Collect],
+        },
+    );
+    class
 }
 
 /// Says what the lambda `class` is: `|parameters| .. result`. It is a
-/// candidate whose types are found out by solving what is written in it.
+/// candidate, below what it names.
 pub fn lambda(solver: &mut Solver<Types>, class: ClassId, parameters: &[ClassId], result: ClassId) {
     let candidate = Demand::Candidate {
         parameters: parameters.to_vec(),
@@ -161,33 +184,6 @@ pub fn lambda(solver: &mut Solver<Types>, class: ClassId, parameters: &[ClassId]
     }
 }
 
-/// An instance of `class` that applies one of `candidates` to `arguments`
-/// and gives `result`, its copies made as `copies`.
-fn applied(
-    solver: &mut Solver<Types>,
-    class: ClassId,
-    candidates: &[ClassId],
-    arguments: &[ClassId],
-    result: ClassId,
-    copies: TypeDomain,
-) {
-    solver.instance(
-        class,
-        Instantiate::Query {
-            demands: vec![Mapping::Call {
-                among: candidates.to_vec(),
-                arguments: arguments.to_vec(),
-                result,
-                copies,
-                chosen: Chosen::Here,
-            }],
-        },
-    );
-    for candidate in candidates {
-        solver.flow(*candidate, class);
-    }
-}
-
 /// One of `candidates` applied to `arguments`, written in the lambda `within`:
 /// the class of what it gives. What it gives and what it copies are of the
 /// lambda: holes.
@@ -198,28 +194,24 @@ pub fn call_in(
     arguments: &[ClassId],
 ) -> ClassId {
     let result = variable(solver);
-    applied(
-        solver,
-        within,
-        candidates,
-        arguments,
+    let call = Mapping::Call {
+        arguments: arguments.to_vec(),
         result,
-        TypeDomain::Hole,
-    );
+        copies: TypeDomain::Hole,
+    };
+    used(solver, Some(within), candidates, call);
     result
 }
 
 /// One of `candidates` applied to `arguments`, written in no lambda.
 pub fn call(solver: &mut Solver<Types>, candidates: &[ClassId], arguments: &[ClassId]) -> ClassId {
-    let (instance, result) = (hole(solver), hole(solver));
-    applied(
-        solver,
-        instance,
-        candidates,
-        arguments,
+    let result = hole(solver);
+    let call = Mapping::Call {
+        arguments: arguments.to_vec(),
         result,
-        TypeDomain::Any,
-    );
+        copies: TypeDomain::Any,
+    };
+    used(solver, None, candidates, call);
     result
 }
 
@@ -285,6 +277,7 @@ pub fn axioms(solver: &mut Solver<Types>, id: ClassId, ends: &[ClassId]) -> Vec<
             Axiom::Adjustment => "Adjustment".to_string(),
             Axiom::DecideByUpper { .. } => "DecideByUpper".to_string(),
             Axiom::Refuse(_) => "Refuse".to_string(),
+            Axiom::Default => "Default".to_string(),
             Axiom::Applied { .. } => "Applied".to_string(),
         })
         .collect();

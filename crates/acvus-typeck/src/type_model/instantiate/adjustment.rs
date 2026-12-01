@@ -5,8 +5,8 @@ use super::{Mapped, Said};
 use crate::type_model::{Axiom, Types};
 use crate::{ClassId, Read, Same};
 
-/// Brings `below` to the type of each upper end, if the references of
-/// `below` are all there, or if `is_last` and so they are not waited for.
+/// Brings `below` to the type of each upper end, as far as its references are
+/// there: whoever asks has waited for them.
 ///
 /// The references of the two are counted. Where `below` has more, they are
 /// taken off it; where it has fewer, they are put on it; and what is then as
@@ -16,20 +16,11 @@ use crate::{ClassId, Read, Same};
 ///
 /// An end of which nothing is known is adjusted by nothing: the two are one
 /// class.
-pub(super) fn adjustment<'g, R>(
-    below: ClassId,
-    above: &[ClassId],
-    read: &mut R,
-    is_last: bool,
-) -> Option<(Mapped, Said)>
+pub(super) fn adjustment<'g, R>(below: ClassId, above: &[ClassId], read: &mut R) -> (Mapped, Said)
 where
     R: Read<'g, Types>,
 {
     let lower = Stack::of(read, below);
-    let is_lower_open = lower.is_open(read);
-    if is_lower_open && !is_last {
-        return None;
-    }
     let mut axiom = Vec::new();
     let mut said: Said = Vec::with_capacity(above.len() * 2);
     for target in above {
@@ -64,5 +55,5 @@ where
         above: above.to_vec(),
         axiom,
     };
-    Some((mapped, said))
+    (mapped, said)
 }

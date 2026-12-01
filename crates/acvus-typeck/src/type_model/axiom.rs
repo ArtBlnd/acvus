@@ -27,6 +27,9 @@ pub enum Axiom {
         constructor: Constructor,
         parts: Vec<ClassId>,
     },
+    /// A literal that is of the class takes its default: a use waits for
+    /// what the class is, and nothing is left to infer that could say it.
+    Default,
     /// This does not hold of the class, as an instance found.
     Refuse(Refusal),
     /// The class is what an application gave: `at` is the id of what it

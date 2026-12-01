@@ -3,8 +3,8 @@
 
 use std::collections::HashSet;
 
-use super::{Constructor, Instantiate, Quotient};
-use crate::{ClassId, Read, Stage, TypeModel};
+use super::{Constructor, Instantiate, Mapping, Quotient, TypeDomain};
+use crate::{ClassId, Node, Read, Stage, TypeModel};
 
 /// The signature of a class.
 ///
@@ -29,11 +29,17 @@ pub enum Demand {
     /// The class, followed part by part until its structure ends.
     UntilStructuralEnds(ClassId),
     /// A candidate whose types are still being found out: each of them,
-    /// followed until its structure ends.
+    /// followed until its structure ends. A variable among them is not
+    /// waited for: what is written in the candidate is an instance of its
+    /// class, and the signature is not asked for while one of those is to
+    /// say what a variable is.
     Candidate {
         parameters: Vec<ClassId>,
         result: ClassId,
     },
+    /// What the instance of this class came to: the signature of a use. What
+    /// the use is written in is above it, and is given this.
+    Use,
 }
 
 /// What one [`Demand`] came to.
@@ -46,6 +52,8 @@ pub enum Answer {
     StructuralEnd(Vec<ClassId>),
     /// Something that may be applied.
     Candidate(Candidate),
+    /// What a use came to: what it left open, or nothing where it is done.
+    Use { open: Vec<Open> },
 }
 
 /// Something that may be applied: the classes its parameters and its result
@@ -58,11 +66,51 @@ pub struct Candidate {
     pub signature: ClassId,
     pub parameters: Vec<ClassId>,
     pub result: ClassId,
+    /// The variables of the candidate: every class of it that had no value
+    /// and was nothing but holes when the signature was made. Each
+    /// application has a copy of each, and of nothing else: what else has no
+    /// value is written outside the candidate, and is one for every
+    /// application. It is said here once, and not found out again by whoever
+    /// applies the candidate.
+    pub variables: Vec<ClassId>,
     /// What could not be chosen where the candidate was written, for want of
     /// what its variables are. Whoever applies the candidate chooses it, of
     /// its own copies: once these hold there, all that the candidate asks of
     /// its variables holds.
-    pub open: Vec<OpenCall>,
+    pub open: Vec<Open>,
+}
+
+/// A use that was left open where it was written, for want of what a variable
+/// is: what it was to make, as whoever applies the candidate is to make it of
+/// its own copies. Any use is left open in the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    /// A call, with what it may choose among.
+    Call(OpenCall),
+    /// An identity, a join or an adjustment: `mapping` names its lower end,
+    /// and `above` are its upper ends.
+    Ends {
+        mapping: Mapping,
+        above: Vec<ClassId>,
+    },
+}
+
+impl Open {
+    /// The classes the use names: what it is of.
+    pub fn names(&self) -> Vec<ClassId> {
+        match self {
+            Open::Call(call) => {
+                let mut names = call.arguments.clone();
+                names.push(call.result);
+                names
+            }
+            Open::Ends { mapping, above } => {
+                let mut names: Vec<ClassId> = mapping.lower_end().into_iter().collect();
+                names.extend(above.iter().copied());
+                names
+            }
+        }
+    }
 }
 
 /// A call that was left open, with what it may choose among.
@@ -71,22 +119,6 @@ pub struct OpenCall {
     pub arguments: Vec<ClassId>,
     pub result: ClassId,
     pub candidates: Vec<Candidate>,
-    /// Where it is chosen. It is what it was where the call was written,
-    /// however far the call is brought.
-    pub chosen: Chosen,
-}
-
-/// Where a call is chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Chosen {
-    /// Where it is written, as soon as it can be told: a candidate that is
-    /// the only one is the one, whatever is known of the arguments.
-    Here,
-    /// By whoever applies the candidate it is written in, while it waits for
-    /// a variable of that candidate: it is what the candidate requires of
-    /// its variables, and says nothing of what they are. A `where` clause
-    /// is this.
-    ByApplication,
 }
 
 impl Generalize {
@@ -102,14 +134,14 @@ impl Generalize {
     /// left open goes with a candidate the signature is of.
     pub fn advance<'g, M, I, R>(self, instances: I, read: &mut R, stage: Stage) -> Self
     where
-        M: TypeModel<Quotient = Quotient> + 'g,
+        M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
         I: Iterator<Item = &'g Instantiate>,
         R: Read<'g, M>,
     {
         let Generalize::Query { demands } = self else {
             return self;
         };
-        let open: Vec<OpenCall> = instances
+        let open: Vec<Open> = instances
             .filter_map(|instance| match instance {
                 Instantiate::Open { open, .. } => Some(open.iter().cloned()),
                 Instantiate::Query { .. } | Instantiate::Result { .. } => None,
@@ -131,38 +163,85 @@ impl Generalize {
 impl Demand {
     /// What the demand has come to, if every value it goes through is there,
     /// or if `is_last` and so none is waited for.
-    fn follow<'g, M, R>(&self, read: &mut R, is_last: bool, open: &[OpenCall]) -> Option<Answer>
+    fn follow<'g, M, R>(&self, read: &mut R, is_last: bool, open: &[Open]) -> Option<Answer>
     where
-        M: TypeModel<Quotient = Quotient> + 'g,
+        M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
         R: Read<'g, M>,
     {
         match self {
             Demand::UntilStructuralEnds(start) => {
-                structure(read, *start, is_last).map(Answer::StructuralEnd)
+                structure(read, *start, is_last, false).map(Answer::StructuralEnd)
             }
             Demand::Candidate { parameters, result } => {
                 let mut is_all_there = true;
                 for start in parameters.iter().chain([result]) {
-                    is_all_there &= structure(read, *start, is_last).is_some();
+                    is_all_there &= structure(read, *start, is_last, true).is_some();
                 }
-                is_all_there.then(|| {
-                    Answer::Candidate(Candidate {
-                        signature: read.class(),
-                        parameters: parameters.clone(),
-                        result: *result,
-                        open: open.to_vec(),
-                    })
-                })
+                if !is_all_there {
+                    return None;
+                }
+                let mut of_it: Vec<ClassId> = parameters.clone();
+                of_it.push(*result);
+                for left in open {
+                    of_it.extend(left.names());
+                }
+                Some(Answer::Candidate(Candidate {
+                    signature: read.class(),
+                    parameters: parameters.clone(),
+                    result: *result,
+                    variables: variables(read, &of_it),
+                    open: open.to_vec(),
+                }))
             }
+            Demand::Use => Some(Answer::Use {
+                open: open.to_vec(),
+            }),
         }
     }
 }
 
+/// The classes among and within `of_it` that have no value and are nothing
+/// but holes, each once, in the order they are come to.
+fn variables<'g, M, R>(read: &mut R, of_it: &[ClassId]) -> Vec<ClassId>
+where
+    M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
+    R: Read<'g, M>,
+{
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next: Vec<ClassId> = of_it.iter().rev().copied().collect();
+    while let Some(id) = next.pop() {
+        let class = read.find(id);
+        if !seen.insert(class) {
+            continue;
+        }
+        let Some((_, parts)) = read.quotient(id) else {
+            let is_nothing_but_holes = read
+                .nodes(id)
+                .all(|held| matches!(held.node, Node::Domain(TypeDomain::Hole)));
+            if is_nothing_but_holes {
+                found.push(class);
+            }
+            continue;
+        };
+        next.extend(parts.iter().rev().copied());
+    }
+    found
+}
+
 /// The ids the structure that begins at `start` goes through, if every value
 /// on the way is there, or if `is_last`.
-fn structure<'g, M, R>(read: &mut R, start: ClassId, is_last: bool) -> Option<Vec<ClassId>>
+///
+/// A class that is nothing but holes is there too, where `is_open_at_variables`:
+/// it is a variable, and nothing is to come of it.
+fn structure<'g, M, R>(
+    read: &mut R,
+    start: ClassId,
+    is_last: bool,
+    is_open_at_variables: bool,
+) -> Option<Vec<ClassId>>
 where
-    M: TypeModel<Quotient = Quotient> + 'g,
+    M: TypeModel<Quotient = Quotient, Domain = TypeDomain> + 'g,
     R: Read<'g, M>,
 {
     let mut through = Vec::new();
@@ -177,7 +256,11 @@ where
         }
         through.push(id);
         let Some((value, parts)) = read.quotient(id) else {
-            is_all_there = false;
+            let is_variable = is_open_at_variables
+                && read
+                    .nodes(id)
+                    .all(|held| matches!(held.node, Node::Domain(TypeDomain::Hole)));
+            is_all_there &= is_variable;
             continue;
         };
         if value.constructor().is_some_and(Constructor::is_structural) {

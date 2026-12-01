@@ -54,14 +54,6 @@ impl Stack {
             .map(|(_, mutability)| *mutability)
     }
 
-    /// Whether nothing is known of what the references refer to.
-    pub(super) fn is_open<'g, R>(&self, read: &mut R) -> bool
-    where
-        R: Read<'g, Types>,
-    {
-        read.quotient(self.end).is_none()
-    }
-
     /// Whether nothing is known of the type at all: it has no value, or it
     /// is never, which is whatever it meets.
     pub(super) fn is_unknown<'g, R>(&self, read: &mut R) -> bool

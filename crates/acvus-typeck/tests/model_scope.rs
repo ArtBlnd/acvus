@@ -14,8 +14,8 @@ mod draw;
 use acvus_typeck::type_model::{BrandId, Context, Mutability, Refusal, Scalar, ScopeId, Types};
 use acvus_typeck::{ClassId, Solver};
 use draw::{
-    body, brand, call, call_in, declared, identity, lambda, place, read, reference, refusals,
-    scalar, variable,
+    body, brand, call, call_in, declared, identity, identity_in, lambda, place, read, reference,
+    refusals, scalar, variable,
 };
 
 const ROOT: ScopeId = ScopeId(0);
@@ -163,7 +163,7 @@ fn a_brand_a_lambda_puts_in_a_place_outside_does_not_get_there() {
     let outer = place(&mut solver, ROOT);
     let x = variable(&mut solver);
     let f = body(&mut solver);
-    identity(&mut solver, outer, x);
+    identity_in(&mut solver, f, outer, x);
     lambda(&mut solver, f, &[x], x);
     let (b, made) = branded(&mut solver, &mut context, BLOCK);
     call(&mut solver, &[f], &[b]);

@@ -14,8 +14,8 @@
 use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
-    Answer, Axiom, BrandId, Candidate, Chosen, Constructor, Context, Demand, Exact, Generalize,
-    Indexed, Instantiate, IntRange, Mapping, NameSetId, Quotient, ScopeId, TypeDomain, Types,
+    Axiom, BrandId, Constructor, Context, Demand, Exact, Generalize, Indexed, Instantiate,
+    IntRange, Mapping, NameSetId, Quotient, ScopeId, TypeDomain, Types,
 };
 use crate::{ClassId, Solver};
 
@@ -140,34 +140,55 @@ impl Typing {
     /// Holds `place` to `scope`: it comes to hold no brand that is made in a
     /// scope `scope` is not within.
     pub fn within(&mut self, place: ClassId, scope: ScopeId) {
-        let instance = self.unknown();
-        self.instantiate(instance, Mapping::Scope { place, scope });
+        self.used(None, &[], Mapping::Scope { place, scope });
     }
 
-    // -- A use: `instance << signature < above`, the instance naming `below` ------
+    // -- A use ----------------------------------------------------------------------
+    //
+    // A use is a class of its own. Below it is what it is instantiated from,
+    // and nothing of any other use. Where it is written in a candidate, it
+    // has a signature that says what it came to, and is below the candidate:
+    // so the candidate is not made before the use has answered, and is given
+    // what the use left open.
 
     /// `below` is one type with `above`, as it is.
     pub fn identity(&mut self, below: ClassId, above: ClassId) {
-        self.used(&[above], Mapping::Identity(below));
+        self.used_of(None, &[above], Mapping::Identity(below));
     }
 
     /// `below` is what `above` meet at.
     pub fn join(&mut self, below: ClassId, above: &[ClassId]) {
-        self.used(above, Mapping::Join(below));
+        self.used_of(None, above, Mapping::Join(below));
     }
 
     /// `below` is brought to the type of `above`, by references taken off it
     /// or put on it.
     pub fn adjust(&mut self, below: ClassId, above: ClassId) {
-        self.used(&[above], Mapping::Adjustment(below));
+        self.used_of(None, &[above], Mapping::Adjustment(below));
     }
 
-    /// An instance that makes `mapping` of the structure of `above`: its
-    /// signature waits for that structure, and is below what it waits for.
-    fn used(&mut self, above: &[ClassId], mapping: Mapping) {
-        let signature = self.unknown();
+    /// As [`Typing::identity`], written in the candidate `within`.
+    pub fn identity_in(&mut self, within: ClassId, below: ClassId, above: ClassId) {
+        self.used_of(Some(within), &[above], Mapping::Identity(below));
+    }
+
+    /// As [`Typing::join`], written in the candidate `within`.
+    pub fn join_in(&mut self, within: ClassId, below: ClassId, above: &[ClassId]) {
+        self.used_of(Some(within), above, Mapping::Join(below));
+    }
+
+    /// As [`Typing::adjust`], written in the candidate `within`.
+    pub fn adjust_in(&mut self, within: ClassId, below: ClassId, above: ClassId) {
+        self.used_of(Some(within), &[above], Mapping::Adjustment(below));
+    }
+
+    /// A use that makes `mapping` of the structure of `above`: it is
+    /// instantiated from a signature that waits for that structure, and is
+    /// below what it waits for.
+    fn used_of(&mut self, within: Option<ClassId>, above: &[ClassId], mapping: Mapping) {
+        let waits = self.unknown();
         self.solver.signature(
-            signature,
+            waits,
             Generalize::Query {
                 demands: above
                     .iter()
@@ -176,55 +197,66 @@ impl Typing {
             },
         );
         for class in above {
-            self.solver.flow(signature, *class);
+            self.solver.flow(waits, *class);
         }
-        let instance = self.unknown();
-        self.instantiate(instance, mapping);
-        self.solver.flow(signature, instance);
+        self.used(within, &[waits], mapping);
     }
 
-    fn instantiate(&mut self, class: ClassId, mapping: Mapping) {
+    /// A use: a class whose instance is to make `mapping` of the signatures
+    /// of `from`, written in the candidate `within` or in none.
+    fn used(&mut self, within: Option<ClassId>, from: &[ClassId], mapping: Mapping) -> ClassId {
+        let class = self.unknown();
         self.solver.instance(
             class,
             Instantiate::Query {
                 demands: vec![mapping],
             },
         );
+        for lower in from {
+            self.solver.flow(*lower, class);
+        }
+        if let Some(candidate) = within {
+            self.solver.signature(
+                class,
+                Generalize::Query {
+                    demands: vec![Demand::Use],
+                },
+            );
+            self.solver.flow(class, candidate);
+        }
+        class
     }
 
     // -- Candidates, and their application ----------------------------------------
 
-    /// Something that may be applied and waits for nothing: what is declared
-    /// with its types written. One of `parameters` and `result` that has no
-    /// value is a variable of it.
+    /// Something that may be applied, with nothing written in it: what is
+    /// declared with its types written. One of `parameters` and `result`
+    /// that is a [`Typing::variable`] is a variable of it.
     pub fn candidate(&mut self, parameters: &[ClassId], result: ClassId) -> ClassId {
-        let class = self.unknown();
-        let candidate = Candidate {
-            signature: class,
-            parameters: parameters.to_vec(),
-            result,
-            open: Vec::new(),
-        };
-        self.solver.signature(
-            class,
-            Generalize::Result {
-                results: vec![Answer::Candidate(candidate)],
-            },
-        );
-        self.below(class, parameters, result);
+        let class = self.candidate_class();
+        self.candidate_of(class, parameters, result);
         class
     }
 
-    /// The class of a candidate whose types are found out by solving what is
-    /// written in it. What is applied in it is an instance of this class
-    /// ([`Typing::apply_in`]); what it is, is said once that is drawn
+    /// The class of a candidate that things are written in. Each of them is
+    /// drawn with this class as what it is written in ([`Typing::apply_in`],
+    /// [`Typing::require`], [`Typing::identity_in`] and the like), and what
+    /// the candidate is, is said once that is drawn
     /// ([`Typing::candidate_of`]).
     pub fn candidate_class(&mut self) -> ClassId {
-        self.unknown()
+        let class = self.unknown();
+        self.solver.instance(
+            class,
+            Instantiate::Query {
+                demands: vec![Mapping::Collect],
+            },
+        );
+        class
     }
 
-    /// Says what the candidate `class` is. It waits for the structure of
-    /// `parameters` and `result`, and so for what is written in it.
+    /// Says what the candidate `class` is. It waits for what is written in
+    /// it, and for the structure of `parameters` and `result` as far as that
+    /// is no variable.
     pub fn candidate_of(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
         let candidate = Demand::Candidate {
             parameters: parameters.to_vec(),
@@ -236,11 +268,7 @@ impl Typing {
                 demands: vec![candidate],
             },
         );
-        self.below(class, parameters, result);
-    }
-
-    /// A candidate is below the classes it names.
-    fn below(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
+        // A candidate is below the classes it names.
         for upper in parameters.iter().chain([&result]) {
             self.solver.flow(class, *upper);
         }
@@ -249,15 +277,13 @@ impl Typing {
     /// One of `candidates` applied to `arguments`, written in no candidate:
     /// the class of what it gives.
     pub fn apply(&mut self, candidates: &[ClassId], arguments: &[ClassId]) -> ClassId {
-        let (instance, result) = (self.unknown(), self.unknown());
-        self.applied_in(
-            instance,
-            candidates,
-            arguments,
+        let result = self.unknown();
+        let call = Mapping::Call {
+            arguments: arguments.to_vec(),
             result,
-            TypeDomain::Any,
-            Chosen::Here,
-        );
+            copies: TypeDomain::Any,
+        };
+        self.used(None, candidates, call);
         result
     }
 
@@ -271,14 +297,12 @@ impl Typing {
         arguments: &[ClassId],
     ) -> ClassId {
         let result = self.variable();
-        self.applied_in(
-            within,
-            candidates,
-            arguments,
+        let call = Mapping::Call {
+            arguments: arguments.to_vec(),
             result,
-            TypeDomain::Hole,
-            Chosen::Here,
-        );
+            copies: TypeDomain::Hole,
+        };
+        self.used(Some(within), candidates, call);
         result
     }
 
@@ -286,9 +310,9 @@ impl Typing {
     /// `candidates` takes `arguments` and gives `result`. A `where` clause is
     /// this.
     ///
-    /// It says nothing of what the variables are: while it waits for one, it
-    /// is not chosen here, though one candidate be all there is. It goes
-    /// with the candidate, and whoever applies that chooses it.
+    /// It is not made where it is written, and so says nothing of what the
+    /// variables are. It goes with the candidate, and each application makes
+    /// it of its own copies, as it makes any call.
     pub fn require(
         &mut self,
         within: ClassId,
@@ -296,38 +320,11 @@ impl Typing {
         arguments: &[ClassId],
         result: ClassId,
     ) {
-        self.applied_in(
-            within,
-            candidates,
-            arguments,
+        let required = Mapping::Require {
+            arguments: arguments.to_vec(),
             result,
-            TypeDomain::Hole,
-            Chosen::ByApplication,
-        );
-    }
-
-    fn applied_in(
-        &mut self,
-        class: ClassId,
-        candidates: &[ClassId],
-        arguments: &[ClassId],
-        result: ClassId,
-        copies: TypeDomain,
-        chosen: Chosen,
-    ) {
-        self.instantiate(
-            class,
-            Mapping::Call {
-                among: candidates.to_vec(),
-                arguments: arguments.to_vec(),
-                result,
-                copies,
-                chosen,
-            },
-        );
-        for candidate in candidates {
-            self.solver.flow(*candidate, class);
-        }
+        };
+        self.used(Some(within), candidates, required);
     }
 
     // -- Solving, and reading -------------------------------------------------------
