@@ -227,104 +227,102 @@ impl Typing {
         class
     }
 
-    // -- Candidates, and their application ----------------------------------------
+    // -- Functions, and their application ----------------------------------------
+    //
+    // A function is a type like any other: the quotient of its class is `Fn`
+    // of its parameters and its result, with what it requires. So it is
+    // stored, passed and met as any value is, and a call names the classes it
+    // may call: what they are is read when the call is made.
 
-    /// Something that may be applied, with nothing written in it: what is
-    /// declared with its types written. One of `parameters` and `result`
-    /// that is a [`Typing::variable`] is a variable of it.
+    /// A function with nothing written in it: what is declared with its
+    /// types written. One of `parameters` and `result` that is a
+    /// [`Typing::variable`] is a variable of it.
     pub fn candidate(&mut self, parameters: &[ClassId], result: ClassId) -> ClassId {
         let class = self.candidate_class();
         self.candidate_of(class, parameters, result);
         class
     }
 
-    /// The class of a candidate that things are written in. Each of them is
+    /// The class of a function that things are written in. Each of them is
     /// drawn with this class as what it is written in ([`Typing::apply_in`],
     /// [`Typing::require`], [`Typing::identity_in`] and the like), and what
-    /// the candidate is, is said once that is drawn
+    /// the function is, is said once that is drawn
     /// ([`Typing::candidate_of`]).
     pub fn candidate_class(&mut self) -> ClassId {
-        let class = self.unknown();
+        self.unknown()
+    }
+
+    /// Says what the function `class` is: `|parameters| .. result`. It is
+    /// that once what is written in it has answered, and it requires what
+    /// that left.
+    pub fn candidate_of(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
         self.solver.instance(
             class,
             Instantiate::Query {
-                demands: vec![Mapping::Collect],
+                demands: vec![Mapping::Function {
+                    parameters: parameters.to_vec(),
+                    result,
+                }],
             },
         );
-        class
     }
 
-    /// Says what the candidate `class` is. It waits for what is written in
-    /// it, and for the structure of `parameters` and `result` as far as that
-    /// is no variable.
-    pub fn candidate_of(&mut self, class: ClassId, parameters: &[ClassId], result: ClassId) {
-        let candidate = Demand::Candidate {
-            parameters: parameters.to_vec(),
-            result,
-        };
-        self.solver.signature(
-            class,
-            Generalize::Query {
-                demands: vec![candidate],
-            },
-        );
-        // A candidate is below the classes it names.
-        for upper in parameters.iter().chain([&result]) {
-            self.solver.flow(class, *upper);
-        }
-    }
-
-    /// One of `candidates` applied to `arguments`, written in no candidate:
-    /// the class of what it gives.
-    pub fn apply(&mut self, candidates: &[ClassId], arguments: &[ClassId]) -> ClassId {
+    /// One of `callees` applied to `arguments`, written in no function: the
+    /// class of what it gives. A callee is any class: a function that is
+    /// declared, a lambda, or a value that is one.
+    pub fn apply(&mut self, callees: &[ClassId], arguments: &[ClassId]) -> ClassId {
         let result = self.unknown();
         let call = Mapping::Call {
+            callees: callees.to_vec(),
             arguments: arguments.to_vec(),
             result,
             copies: TypeDomain::Any,
         };
-        self.used(None, candidates, call);
+        self.used(None, &[], call);
         result
     }
 
-    /// One of `candidates` applied to `arguments`, written in the candidate
+    /// One of `callees` applied to `arguments`, written in the function
     /// `within`: the class of what it gives. What it gives and what it copies
-    /// are of that candidate, and so are holes.
+    /// are of that function, and so are holes. A callee may be a variable of
+    /// the function: the call is then what the function requires of it.
     pub fn apply_in(
         &mut self,
         within: ClassId,
-        candidates: &[ClassId],
+        callees: &[ClassId],
         arguments: &[ClassId],
     ) -> ClassId {
         let result = self.variable();
         let call = Mapping::Call {
+            callees: callees.to_vec(),
             arguments: arguments.to_vec(),
             result,
             copies: TypeDomain::Hole,
         };
-        self.used(Some(within), candidates, call);
+        self.used(Some(within), &[], call);
         result
     }
 
-    /// What the candidate `within` requires of its variables: that one of
-    /// `candidates` takes `arguments` and gives `result`. A `where` clause is
-    /// this.
+    /// What the function `within` requires of its variables: that one of
+    /// `callees` takes `arguments` and gives `result`. A `where` clause is
+    /// this, and so is `T(..) -> ..` of a variable `T`.
     ///
     /// It is not made where it is written, and so says nothing of what the
-    /// variables are. It goes with the candidate, and each application makes
+    /// variables are. It stays with the function, and each application makes
     /// it of its own copies, as it makes any call.
     pub fn require(
         &mut self,
         within: ClassId,
-        candidates: &[ClassId],
+        callees: &[ClassId],
         arguments: &[ClassId],
         result: ClassId,
     ) {
         let required = Mapping::Require {
+            callees: callees.to_vec(),
             arguments: arguments.to_vec(),
             result,
         };
-        self.used(Some(within), candidates, required);
+        self.used(Some(within), &[], required);
     }
 
     // -- Solving, and reading -------------------------------------------------------

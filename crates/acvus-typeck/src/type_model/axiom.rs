@@ -1,6 +1,6 @@
 //! What is said of a class: the steps that make it the type it is.
 
-use super::{Constructor, Refusal};
+use super::{Constructor, Refusal, Where};
 use crate::ClassId;
 
 /// One step of what makes a class the type it is where its ids are not that
@@ -26,6 +26,13 @@ pub enum Axiom {
     DecideByUpper {
         constructor: Constructor,
         parts: Vec<ClassId>,
+    },
+    /// The class is this function: `Fn` of `parameters` giving `result`,
+    /// with what it requires.
+    Function {
+        parameters: Vec<ClassId>,
+        result: ClassId,
+        requires: Where,
     },
     /// A literal that is of the class takes its default: a use waits for
     /// what the class is, and nothing is left to infer that could say it.

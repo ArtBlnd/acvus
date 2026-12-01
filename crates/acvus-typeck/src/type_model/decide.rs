@@ -2,7 +2,7 @@
 
 use super::{
     Axiom, Constructor, Context, Exact, Indexed, IntRange, Mutability, Quotient, Refusal, Scalar,
-    TypeDomain, Types,
+    TypeDomain, Types, Where,
 };
 use crate::{ClassId, Decided, Held, Node, Same, Stage};
 
@@ -48,6 +48,9 @@ where
     let mut by: Vec<Axiom> = Vec::new();
     let mut refusals: Vec<Refusal> = Vec::new();
     let mut was_refused = false;
+    // What the types of the class require: types that meet keep what each of
+    // them requires.
+    let mut requires = Where::default();
     let mut has_never = false;
     for held in nodes {
         match held.node {
@@ -55,6 +58,7 @@ where
             Node::Value(Quotient::Type {
                 constructor: Constructor::Never,
                 by: said_before,
+                ..
             }) => {
                 has_never = true;
                 by.extend(said_before.iter().cloned());
@@ -62,9 +66,16 @@ where
             Node::Value(Quotient::Type {
                 constructor,
                 by: said_before,
+                requires: required_before,
             }) => {
                 types.push((*constructor, held.parts));
                 by.extend(said_before.iter().cloned());
+                requires
+                    .variables
+                    .extend(required_before.variables.iter().copied());
+                requires
+                    .constraints
+                    .extend(required_before.constraints.iter().cloned());
             }
             Node::Value(Quotient::Refused {
                 refusals: before,
@@ -90,7 +101,24 @@ where
         match step {
             Axiom::Refuse(refusal) => refusals.push(refusal.clone()),
             Axiom::DecideByUpper { constructor, parts } => {
-                by_upper = Some((*constructor, parts));
+                by_upper = Some((*constructor, parts.clone()));
+            }
+            // A function is `Fn` of its parameters and its result, with
+            // what it requires.
+            Axiom::Function {
+                parameters,
+                result,
+                requires: required,
+            } => {
+                let mut parts = parameters.clone();
+                parts.push(*result);
+                by_upper = Some((Constructor::Exact(Exact::Fn(parameters.len())), parts));
+                requires
+                    .variables
+                    .extend(required.variables.iter().copied());
+                requires
+                    .constraints
+                    .extend(required.constraints.iter().cloned());
             }
             Axiom::Join(refers_to) => met_at = Some(*refers_to),
             Axiom::Meet => is_meeting = true,
@@ -202,7 +230,14 @@ where
         });
     };
     Some(Decided {
-        quotient: Quotient::Type { constructor, by },
+        quotient: Quotient::Type {
+            constructor,
+            by,
+            requires: Where {
+                variables: once(requires.variables),
+                constraints: once(requires.constraints),
+            },
+        },
         parts,
     })
 }
@@ -251,9 +286,11 @@ fn is_kept(step: &Axiom) -> bool {
         | Axiom::Join(_)
         | Axiom::Meet
         | Axiom::Applied { .. } => true,
-        Axiom::Adjustment | Axiom::DecideByUpper { .. } | Axiom::Default | Axiom::Refuse(_) => {
-            false
-        }
+        Axiom::Adjustment
+        | Axiom::DecideByUpper { .. }
+        | Axiom::Function { .. }
+        | Axiom::Default
+        | Axiom::Refuse(_) => false,
     }
 }
 

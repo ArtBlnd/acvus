@@ -741,3 +741,238 @@ fn candidates_that_meet_give_one_type_or_none() {
         "the arguments are decided all the same"
     );
 }
+
+// -- A function that is a value ------------------------------------------------------
+//
+// Nothing of the model is of this. A function that is a value is a type like
+// any other, `Fn` of its parameters and its result, and two things are drawn
+// with what is there already:
+//
+// - a candidate that is used as a value is applied, to classes that are the
+//   parameters of that value, giving the class that is its result;
+// - a value that is called is said to be the `Fn` of its arguments and of
+//   what the call gives.
+
+/// The candidate `candidate` as a value, `Fn` of `arity` parameters: the
+/// value, and what the application that makes it gives.
+fn as_a_value(typing: &mut Typing, candidate: ClassId, arity: usize) -> (ClassId, ClassId) {
+    let parameters: Vec<ClassId> = (0..arity).map(|_| typing.unknown()).collect();
+    let result = typing.apply(&[candidate], &parameters);
+    let mut parts = parameters;
+    parts.push(result);
+    (typing.value(Exact::Fn(arity), parts), result)
+}
+
+#[test]
+fn a_parameter_that_is_called_is_a_function_of_what_it_is_called_with() {
+    // `let ap = |h, v| h(v);  ap(|x| x, a);  ap(to_str, b)`
+    // with `to_str(u8) -> str`, and `a`, `b` of `u8`
+    let mut typing = Typing::default();
+    let (h, v) = (typing.variable(), typing.variable());
+    let ap = typing.candidate_class();
+    let given = typing.variable();
+    let called_as = typing.value(Exact::Fn(1), vec![v, given]);
+    typing.identity_in(ap, h, called_as);
+    typing.candidate_of(ap, &[h, v], given);
+
+    let x = typing.variable();
+    let id = typing.candidate(&[x], x);
+    let (u8_ty, str_ty) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::Str),
+    );
+    let to_str = typing.candidate(&[u8_ty], str_ty);
+    let (id_value, to_str_value) = (
+        as_a_value(&mut typing, id, 1).0,
+        as_a_value(&mut typing, to_str, 1).0,
+    );
+    let (a, b) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::U8),
+    );
+    let (of_id, of_to_str) = (
+        typing.apply(&[ap], &[id_value, a]),
+        typing.apply(&[ap], &[to_str_value, b]),
+    );
+
+    typing.solve();
+
+    assert_eq!(is(&mut typing, of_id), Some(Scalar::U8));
+    assert_eq!(is(&mut typing, of_to_str), Some(Scalar::Str));
+    assert!(
+        typing.quotient(v).is_none(),
+        "`ap` is of any argument still"
+    );
+}
+
+#[test]
+fn a_lambda_that_is_given_as_an_argument_is_used_at_the_type_it_is_taken_as() {
+    // `add` for `u8` and for `i32`;  `take(Fn(u8, u8) -> u8)`;
+    // `let f = |x, y| add(x, y);  take(f);  f(c, d)` with `c: i32`
+    let mut typing = Typing::default();
+    let adds = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let f = lambda_of(&mut typing, &adds);
+    let taken: Vec<ClassId> = (0..3).map(|_| scalar(&mut typing, Scalar::U8)).collect();
+    let taken_as = typing.value(Exact::Fn(2), taken);
+    let unit = scalar(&mut typing, Scalar::Unit);
+    let take = typing.candidate(&[taken_as], unit);
+
+    let (f_value, given_by_the_value) = as_a_value(&mut typing, f, 2);
+    typing.apply(&[take], &[f_value]);
+    let (c, d) = (scalar(&mut typing, Scalar::I32), typing.unknown());
+    let of_cd = typing.apply(&[f], &[c, d]);
+
+    typing.solve();
+
+    // As the value `take` is given, `f` is of `u8`, and which `add` that is
+    // was chosen by that use of it alone.
+    assert_eq!(is(&mut typing, given_by_the_value), Some(Scalar::U8));
+    let of_f = typing
+        .applied(given_by_the_value)
+        .expect("`f` was applied for the value");
+    assert_eq!(of_f.candidate, f);
+    let chosen: Vec<ClassId> = of_f
+        .copies
+        .iter()
+        .flat_map(|(_, copy)| typing.applied_all(*copy))
+        .map(|applied| applied.candidate)
+        .collect();
+    assert_eq!(chosen, [adds[0]]);
+    // Called elsewhere, it is of what it is called with.
+    assert_eq!(is(&mut typing, of_cd), Some(Scalar::I32));
+    assert_eq!(is(&mut typing, d), Some(Scalar::I32));
+}
+
+#[test]
+fn a_function_value_that_is_not_what_is_taken_is_refused() {
+    // `take(Fn(u8) -> u8)`;  `take(to_str)` with `to_str(u8) -> str`
+    let mut typing = Typing::default();
+    let taken: Vec<ClassId> = (0..2).map(|_| scalar(&mut typing, Scalar::U8)).collect();
+    let taken_as = typing.value(Exact::Fn(1), taken);
+    let unit = scalar(&mut typing, Scalar::Unit);
+    let take = typing.candidate(&[taken_as], unit);
+    let (u8_ty, str_ty) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::Str),
+    );
+    let to_str = typing.candidate(&[u8_ty], str_ty);
+    let (to_str_value, given) = as_a_value(&mut typing, to_str, 1);
+    typing.apply(&[take], &[to_str_value]);
+
+    typing.solve();
+
+    let (value, _) = typing.quotient(given).expect("it gives two types");
+    assert!(!value.refusals().is_empty());
+}
+
+// -- A function is a type value ---------------------------------------------------
+//
+// The quotient of a function's class is `Fn` of its parameters and its result,
+// with what it requires. It is instantiated only where it is used: so it
+// keeps all it is wherever it goes as a value.
+
+#[test]
+fn a_function_in_a_variable_is_used_at_each_type_it_is_called_with() {
+    // `let f = |x| x;  let g = f;  g(a);  g(b)` with `a: u8`, `b: str`
+    let mut typing = Typing::default();
+    let x = typing.variable();
+    let f = typing.candidate(&[x], x);
+    let g = typing.unknown();
+    typing.identity(g, f);
+    let (a, b) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::Str),
+    );
+    let (of_a, of_b) = (typing.apply(&[g], &[a]), typing.apply(&[g], &[b]));
+
+    typing.solve();
+
+    assert_eq!(is(&mut typing, of_a), Some(Scalar::U8));
+    assert_eq!(is(&mut typing, of_b), Some(Scalar::Str));
+    assert_eq!(
+        typing.find(g),
+        typing.find(f),
+        "the variable is the function"
+    );
+}
+
+#[test]
+fn a_parameter_that_is_called_is_what_the_function_requires_of_it() {
+    // `let both = |h, a, b| (h(a), h(b));  both(|x| x, c, d)` with `c: u8`, `d: str`
+    let mut typing = Typing::default();
+    let (h, a, b) = (typing.variable(), typing.variable(), typing.variable());
+    let both = typing.candidate_class();
+    let (of_a, of_b) = (
+        typing.apply_in(both, &[h], &[a]),
+        typing.apply_in(both, &[h], &[b]),
+    );
+    typing.candidate_of(both, &[h, a, b], of_a);
+    let x = typing.variable();
+    let id = typing.candidate(&[x], x);
+    let (c, d) = (
+        scalar(&mut typing, Scalar::U8),
+        scalar(&mut typing, Scalar::Str),
+    );
+    let first = typing.apply(&[both], &[id, c, d]);
+
+    typing.solve();
+
+    // `h` is given as it is, and is used at two types in the one
+    // application: nothing made it one type on the way in.
+    assert_eq!(is(&mut typing, first), Some(Scalar::U8));
+    let applied = typing.applied(first).expect("it was applied");
+    let second = typing.in_application(&applied, of_b);
+    assert_eq!(is(&mut typing, second), Some(Scalar::Str));
+    assert!(
+        typing.quotient(h).is_none(),
+        "the parameter is a variable still"
+    );
+}
+
+#[test]
+fn functions_that_meet_are_one_function_that_requires_what_each_does() {
+    // `add` and `mul`, each for `u8` and for `i32`;
+    // `let f = if c { |x, y| add(x, y) } else { |x, y| mul(x, y) };  f(a, b)` with `a: u8`
+    let mut typing = Typing::default();
+    let adds = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let muls = [
+        add_of(&mut typing, Scalar::U8),
+        add_of(&mut typing, Scalar::I32),
+    ];
+    let (adding, multiplying) = (lambda_of(&mut typing, &adds), lambda_of(&mut typing, &muls));
+    let f = typing.unknown();
+    typing.join(f, &[adding, multiplying]);
+    let (a, b) = (scalar(&mut typing, Scalar::U8), typing.unknown());
+    let of_ab = typing.apply(&[f], &[a, b]);
+
+    typing.solve();
+
+    assert_eq!(is(&mut typing, of_ab), Some(Scalar::U8));
+    assert_eq!(is(&mut typing, b), Some(Scalar::U8));
+    // No type of one was met with a type of the other: the function they are
+    // together keeps what each requires, and the one call chose for both.
+    let (value, _) = typing.quotient(f).expect("it is a function");
+    let required = value
+        .requires()
+        .expect("it is no refusal")
+        .constraints
+        .len();
+    assert_eq!(
+        required, 2,
+        "the `add` of the one and the `mul` of the other"
+    );
+    let applied = typing.applied(of_ab).expect("it was applied");
+    let chosen: Vec<ClassId> = applied
+        .copies
+        .iter()
+        .flat_map(|(_, copy)| typing.applied_all(*copy))
+        .map(|applied| applied.candidate)
+        .collect();
+    assert!(chosen.contains(&adds[0]) && chosen.contains(&muls[0]));
+}

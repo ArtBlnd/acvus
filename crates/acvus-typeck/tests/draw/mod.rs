@@ -145,7 +145,7 @@ pub fn adjust(solver: &mut Solver<Types>, below: ClassId, above: ClassId) {
     used_of(solver, None, &[above], Mapping::Adjustment(below));
 }
 
-/// Something that is declared and may be applied: a candidate with nothing
+/// Something that is declared and may be applied: a function with nothing
 /// written in it.
 pub fn declared(solver: &mut Solver<Types>, parameters: &[ClassId], result: ClassId) -> ClassId {
     let class = body(solver);
@@ -154,64 +154,55 @@ pub fn declared(solver: &mut Solver<Types>, parameters: &[ClassId], result: Clas
 }
 
 /// A lambda before anything is said of it. What is written in it is below
-/// this class, and its instance is given what that left open.
+/// this class.
 pub fn body(solver: &mut Solver<Types>) -> ClassId {
-    let class = hole(solver);
+    hole(solver)
+}
+
+/// Says what the lambda `class` is: `|parameters| .. result`. Its class comes
+/// to be that function, which requires what was left in it.
+pub fn lambda(solver: &mut Solver<Types>, class: ClassId, parameters: &[ClassId], result: ClassId) {
     solver.instance(
         class,
         Instantiate::Query {
-            demands: vec![Mapping::Collect],
+            demands: vec![Mapping::Function {
+                parameters: parameters.to_vec(),
+                result,
+            }],
         },
     );
-    class
 }
 
-/// Says what the lambda `class` is: `|parameters| .. result`. It is a
-/// candidate, below what it names.
-pub fn lambda(solver: &mut Solver<Types>, class: ClassId, parameters: &[ClassId], result: ClassId) {
-    let candidate = Demand::Candidate {
-        parameters: parameters.to_vec(),
-        result,
-    };
-    solver.signature(
-        class,
-        Generalize::Query {
-            demands: vec![candidate],
-        },
-    );
-    for upper in parameters.iter().chain([&result]) {
-        solver.flow(class, *upper);
-    }
-}
-
-/// One of `candidates` applied to `arguments`, written in the lambda `within`:
+/// One of `callees` applied to `arguments`, written in the lambda `within`:
 /// the class of what it gives. What it gives and what it copies are of the
 /// lambda: holes.
 pub fn call_in(
     solver: &mut Solver<Types>,
     within: ClassId,
-    candidates: &[ClassId],
+    callees: &[ClassId],
     arguments: &[ClassId],
 ) -> ClassId {
     let result = variable(solver);
     let call = Mapping::Call {
+        callees: callees.to_vec(),
         arguments: arguments.to_vec(),
         result,
         copies: TypeDomain::Hole,
     };
-    used(solver, Some(within), candidates, call);
+    used(solver, Some(within), &[], call);
     result
 }
 
-/// One of `candidates` applied to `arguments`, written in no lambda.
-pub fn call(solver: &mut Solver<Types>, candidates: &[ClassId], arguments: &[ClassId]) -> ClassId {
+/// One of `callees` applied to `arguments`, written in no lambda.
+pub fn call(solver: &mut Solver<Types>, callees: &[ClassId], arguments: &[ClassId]) -> ClassId {
     let result = hole(solver);
     let call = Mapping::Call {
+        callees: callees.to_vec(),
         arguments: arguments.to_vec(),
         result,
         copies: TypeDomain::Any,
     };
-    used(solver, None, candidates, call);
+    used(solver, None, &[], call);
     result
 }
 
@@ -278,6 +269,7 @@ pub fn axioms(solver: &mut Solver<Types>, id: ClassId, ends: &[ClassId]) -> Vec<
             Axiom::DecideByUpper { .. } => "DecideByUpper".to_string(),
             Axiom::Refuse(_) => "Refuse".to_string(),
             Axiom::Default => "Default".to_string(),
+            Axiom::Function { .. } => "Function".to_string(),
             Axiom::Applied { .. } => "Applied".to_string(),
         })
         .collect();

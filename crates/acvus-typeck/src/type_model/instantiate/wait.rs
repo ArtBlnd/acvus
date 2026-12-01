@@ -130,6 +130,21 @@ where
     unknown
 }
 
+/// The classes among and within `ids` that are variables, each once, in the
+/// order they are come to.
+pub(super) fn variables_within<'g, R>(read: &mut R, ids: &[ClassId]) -> Vec<ClassId>
+where
+    R: Read<'g, Types>,
+{
+    let mut found = Vec::new();
+    for id in unknown_within(read, ids) {
+        if is_variable(read, id) {
+            found.push(read.find(id));
+        }
+    }
+    found
+}
+
 /// Whether `id` is a variable: it has no value, and its class is nothing
 /// but holes. Nothing but an instance, of its own copy, ever decides it.
 ///

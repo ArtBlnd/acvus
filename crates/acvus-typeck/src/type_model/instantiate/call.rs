@@ -1,29 +1,43 @@
-//! A call: one of the candidates below is applied.
+//! A call: one of the functions it names is applied.
 
 use std::collections::HashMap;
 
 use super::wait::{Depth, Lowered, lower, unknown_among, unknown_within};
 use super::{Made, Mapped, Said};
 use crate::type_model::{
-    Axiom, Candidate, Constraint, Constructor, Context, Refusal, TypeDomain, Types,
+    Axiom, Constraint, Constructor, Context, Exact, Refusal, TypeDomain, Types,
 };
 use crate::{ClassId, Read, Same};
 
-/// Applies one of `candidates` to `arguments`, if it can be told which, and
-/// says what that candidate says of them.
+/// A function a call may apply, as the class it is of reads: the classes its
+/// parameters and its result are, its variables, and what it requires.
+struct Candidate {
+    /// The class the function is.
+    signature: ClassId,
+    parameters: Vec<ClassId>,
+    result: ClassId,
+    variables: Vec<ClassId>,
+    open: Vec<Constraint>,
+}
+
+/// Applies one of `callees` to `arguments`, if it can be told which, and
+/// says what that function says of them.
 ///
-/// A candidate that is the only one is the one: what it says of the arguments
+/// What a callee is, is read from its class: a function is a type like any
+/// other, and is instantiated only here, where it is used. A callee that is
+/// not known yet is waited for, and a call of a variable is left: it is what
+/// the function it is written in requires of that variable.
+///
+/// A function that is the only one is the one: what it says of the arguments
 /// holds whether or not anything is known of them. Among several, the one is
 /// that which nothing known of the arguments and the result speaks against;
 /// while that is more than one, the arguments are waited for. A literal among
 /// them takes its default in time, and then this is asked again.
 ///
-/// Where what is waited for is a hole, nothing here will ever tell: at the
-/// last fixpoint the call is left open. A candidate that is applied brings
-/// the calls that were left open where it was written, and they are chosen
-/// here in turn, of the copies of this instance.
+/// A function that is applied brings what it requires, and each of those is
+/// made hold here in turn, of the copies of this application.
 ///
-/// Where everything known speaks against every candidate, or where all is
+/// Where everything known speaks against every function, or where all is
 /// known and more than one takes it, `blamed` is refused: what this call
 /// gives, or, of a call that was brought, what the application that brought
 /// it gives.
@@ -31,7 +45,7 @@ use crate::{ClassId, Read, Same};
 pub(super) fn call<'g, R>(
     arguments: &[ClassId],
     result: ClassId,
-    candidates: &[&Candidate],
+    callees: &[ClassId],
     blamed: ClassId,
     copies: &mut Copies<'_>,
     read: &mut R,
@@ -42,23 +56,55 @@ pub(super) fn call<'g, R>(
 where
     R: Read<'g, Types>,
 {
-    let of_the_arity: Vec<&Candidate> = candidates
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.parameters.len() == arguments.len())
-        .collect();
-    let left_open = |among: &[&Candidate]| {
+    let left_open = |callees: &[ClassId]| {
         Made::Open(vec![Constraint::Call {
+            callees: callees.to_vec(),
             arguments: arguments.to_vec(),
             result,
-            candidates: among.iter().map(|candidate| (*candidate).clone()).collect(),
         }])
     };
+
+    // What each callee is: a function of as many parameters as there are
+    // arguments, something else, or nothing yet.
+    let mut functions: Vec<Candidate> = Vec::with_capacity(callees.len());
+    let mut unknown = Vec::new();
+    for callee in callees {
+        let Some((value, parts)) = read.quotient(*callee) else {
+            unknown.push(*callee);
+            continue;
+        };
+        let Some(constructor) = value.constructor() else {
+            // What is refused is called to no effect: one refusal is not many.
+            return Made::Done(Mapped {
+                below: result,
+                above: Vec::new(),
+                axiom: Vec::new(),
+            });
+        };
+        let arity = arguments.len();
+        if constructor != Constructor::Exact(Exact::Fn(arity)) || parts.len() != arity + 1 {
+            continue;
+        }
+        let requires = value.requires().cloned().unwrap_or_default();
+        functions.push(Candidate {
+            signature: *callee,
+            parameters: parts[..arity].to_vec(),
+            result: parts[arity],
+            variables: requires.variables,
+            open: requires.constraints,
+        });
+    }
+    match lower(read, &unknown, depth, said) {
+        Lowered::AsItIs if unknown.is_empty() => {}
+        Lowered::Wait | Lowered::AsItIs => return Made::Waiting,
+        Lowered::Open => return left_open(callees),
+    }
+    let of_the_arity: Vec<&Candidate> = functions.iter().collect();
 
     // One of the candidates: the one that nothing known of the arguments and
     // of what the call gives speaks against.
     let chosen = match of_the_arity.as_slice() {
-        [] => return Made::Waiting,
+        [] => return refuse(result, blamed, Refusal::NoCandidate, said),
         // The only one is the one, whatever is known.
         [only] => *only,
         several => {
@@ -103,7 +149,13 @@ where
                         _ if unknown_arguments.is_empty() => {
                             refuse(result, blamed, Refusal::Ambiguous, said)
                         }
-                        Lowered::Open => left_open(&fitting),
+                        Lowered::Open => {
+                            let among: Vec<ClassId> = fitting
+                                .iter()
+                                .map(|candidate| candidate.signature)
+                                .collect();
+                            left_open(&among)
+                        }
                         Lowered::AsItIs => Made::Waiting,
                     };
                 }

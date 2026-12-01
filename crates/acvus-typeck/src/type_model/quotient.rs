@@ -1,6 +1,7 @@
 //! What a class is: one type, or the failure of what is in it to be one.
 
-use super::{Axiom, BrandId, Exact, Indexed, Mutability, ScopeId, TypeDomain};
+use super::{Axiom, BrandId, Constraint, Exact, Indexed, Mutability, ScopeId, TypeDomain};
+use crate::ClassId;
 
 /// What a type is made with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,6 +33,9 @@ impl Constructor {
 }
 
 /// What a class is: one type, or the failure of what is in it to be one.
+///
+/// A function is a type like any other: `Fn` of its parameters and its
+/// result, with what it requires. It is instantiated only where it is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Quotient {
     /// The one type the class is, and what made its ids that type: the
@@ -40,6 +44,10 @@ pub enum Quotient {
     Type {
         constructor: Constructor,
         by: Vec<Axiom>,
+        /// What the type requires where it is used, and of which variables:
+        /// it is said of a function, and is empty of anything else. Types
+        /// that meet keep what each of them requires.
+        requires: Where,
     },
     /// The class is not one type. Nothing that came into it is left out:
     /// every constructor that met in it, every axiom said of it, and each
@@ -52,7 +60,30 @@ pub enum Quotient {
     },
 }
 
+/// What a function requires where it is applied: its `where` clauses, and the
+/// variables they and its parameters and its result are of.
+///
+/// The variables are every class of the function that had no value and was
+/// nothing but holes when the function was made. Each application has a copy
+/// of each, and of nothing else: what else has no value is written outside
+/// the function, and is one for every application. They are said once, and
+/// not found out again by whoever applies the function.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Where {
+    pub variables: Vec<ClassId>,
+    pub constraints: Vec<Constraint>,
+}
+
 impl Quotient {
+    /// What the type requires where it is used: nothing, of what is no
+    /// function.
+    pub fn requires(&self) -> Option<&Where> {
+        match self {
+            Quotient::Type { requires, .. } => Some(requires),
+            Quotient::Refused { .. } => None,
+        }
+    }
+
     /// The constructor of the type the class is, where it is one.
     pub fn constructor(&self) -> Option<Constructor> {
         match self {
@@ -121,6 +152,7 @@ impl From<Constructor> for Quotient {
         Quotient::Type {
             constructor,
             by: Vec::new(),
+            requires: Where::default(),
         }
     }
 }

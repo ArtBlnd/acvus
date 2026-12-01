@@ -17,10 +17,10 @@ use self::call::{Copies, call};
 use self::join::join;
 use self::scope::within;
 use self::stack::Stack;
-use self::wait::{Depth, Lowered, lower, unknown_among};
-use super::{
-    Answer, Axiom, Candidate, Constraint, Context, Generalize, ScopeId, TypeDomain, Types,
+use self::wait::{
+    Depth, Lowered, is_variable, lower, unknown_among, unknown_within, variables_within,
 };
+use super::{Answer, Axiom, Constraint, Context, Generalize, ScopeId, TypeDomain, Types, Where};
 use crate::{ClassId, Read, Same, Stage};
 
 /// The instance of a class.
@@ -59,14 +59,15 @@ pub enum Mapping {
     /// references off it or putting references on it. The lower end is
     /// waited for, until its references are all there.
     Adjustment(ClassId),
-    /// One of the candidates below is applied to the arguments, and the
-    /// arguments and the result are what that candidate says. The arguments
-    /// are waited for while more than one candidate may still be the one.
+    /// One of `callees` is applied to the arguments, and the arguments and
+    /// the result are what that function says. What the callees are is
+    /// waited for, and so are the arguments while more than one of the
+    /// callees may still be the one.
     ///
     /// `copies` is what the classes it asks for are made as: holes where the
-    /// call is written in what is itself a candidate, and so they are of
-    /// that candidate.
+    /// call is written in a function, and so they are of that function.
     Call {
+        callees: Vec<ClassId>,
         arguments: Vec<ClassId>,
         result: ClassId,
         copies: TypeDomain,
@@ -75,22 +76,30 @@ pub enum Mapping {
     /// scope the place is not within. The place is watched for as long as
     /// something of its type is still to come.
     Scope { place: ClassId, scope: ScopeId },
-    /// What the candidate this is written in requires of its variables: that
-    /// one of the candidates below takes `arguments` and gives `result`. A
-    /// `where` clause is this.
+    /// The class is a function: `Fn` of `parameters` giving `result`, which
+    /// requires what the uses written in it left. Those uses are below the
+    /// class, so this is asked once each of them has answered.
+    ///
+    /// A function that is declared and a lambda are both this. It is said
+    /// once the types of its parameters and of its result are there, as far
+    /// as they are no variables.
+    Function {
+        parameters: Vec<ClassId>,
+        result: ClassId,
+    },
+    /// What the function this is written in requires of its variables: that
+    /// one of `callees` takes `arguments` and gives `result`. A `where`
+    /// clause is this.
     ///
     /// It is not a call that is made where it is written: it says nothing of
-    /// what the variables are. It is left open from the start, with the
-    /// candidates below, and each application of the candidate it is written
-    /// in makes it as any call that was left open.
+    /// what the variables are. It is left from the start, and each
+    /// application of the function it is written in makes it hold as it
+    /// makes any call.
     Require {
+        callees: Vec<ClassId>,
         arguments: Vec<ClassId>,
         result: ClassId,
     },
-    /// What the uses below left open is left open here: the instance of a
-    /// candidate, which is above everything that is written in it. The
-    /// signature of the candidate is made from this.
-    Collect,
 }
 
 /// What one [`Mapping`] was made into: `below` is what `above` come to by
@@ -162,13 +171,11 @@ impl Instantiate {
             .collect();
         answered.sort_by_key(|(class, _)| class.index());
         let mut above: Vec<ClassId> = Vec::new();
-        let mut candidates: Vec<&Candidate> = Vec::new();
-        let mut left_open_below: Vec<Constraint> = Vec::new();
+        let mut left_below: Vec<Constraint> = Vec::new();
         for answer in answered.iter().flat_map(|(_, results)| results.iter()) {
             match answer {
                 Answer::StructuralEnd(through) => above.extend(through.first()),
-                Answer::Candidate(candidate) => candidates.push(candidate),
-                Answer::Use { open } => left_open_below.extend(open.iter().cloned()),
+                Answer::Use { left } => left_below.extend(left.iter().cloned()),
             }
         }
 
@@ -181,12 +188,9 @@ impl Instantiate {
         for demand in &demands {
             let made = match demand {
                 Mapping::Scope { place, scope } => within(*place, *scope, read, context, &mut said),
-                Mapping::Collect if left_open_below.is_empty() => Made::Done(Mapped {
-                    below: read.class(),
-                    above: Vec::new(),
-                    axiom: Vec::new(),
-                }),
-                Mapping::Collect => Made::Open(left_open_below.clone()),
+                Mapping::Function { parameters, result } => {
+                    function(parameters, *result, &left_below, depth, read, &mut said)
+                }
                 Mapping::Identity(_) | Mapping::Join(_) | Mapping::Adjustment(_)
                     if above.is_empty() =>
                 {
@@ -194,11 +198,11 @@ impl Instantiate {
                 }
                 // It is left from the start: it says nothing of what the
                 // variables are.
-                Mapping::Require { .. } => Made::Open(vec![demand.constraint(&above, &candidates)]),
+                Mapping::Require { .. } => Made::Open(vec![demand.constraint(&above)]),
                 // The signature below waited for the upper ends: nothing
                 // more is to come of them.
                 Mapping::Identity(_) | Mapping::Join(_) | Mapping::Adjustment(_) => {
-                    let constraint = demand.constraint(&above, &candidates);
+                    let constraint = demand.constraint(&above);
                     discharge(
                         &constraint,
                         Depth::Last,
@@ -214,7 +218,7 @@ impl Instantiate {
                     copies: made_as, ..
                 } => {
                     copies.made_as = *made_as;
-                    let constraint = demand.constraint(&above, &candidates);
+                    let constraint = demand.constraint(&above);
                     discharge(
                         &constraint,
                         depth,
@@ -259,13 +263,12 @@ impl Instantiate {
 }
 
 impl Mapping {
-    /// What the use makes hold, of what the signatures below it gave:
-    /// `above`, the upper ends they waited for, and `candidates`.
+    /// What the use makes hold, of `above`, the upper ends the signature
+    /// below it waited for.
     ///
     /// # Panics
-    /// Of what makes nothing hold between classes: a scope, or what a
-    /// candidate collects.
-    fn constraint(&self, above: &[ClassId], candidates: &[&Candidate]) -> Constraint {
+    /// Of what makes nothing hold between classes: a scope, or a function.
+    fn constraint(&self, above: &[ClassId]) -> Constraint {
         let above = above.to_vec();
         match self {
             Mapping::Identity(below) => Constraint::Identity {
@@ -281,21 +284,75 @@ impl Mapping {
                 above,
             },
             Mapping::Call {
-                arguments, result, ..
+                callees,
+                arguments,
+                result,
+                ..
             }
-            | Mapping::Require { arguments, result } => Constraint::Call {
+            | Mapping::Require {
+                callees,
+                arguments,
+                result,
+            } => Constraint::Call {
+                callees: callees.clone(),
                 arguments: arguments.clone(),
                 result: *result,
-                candidates: candidates
-                    .iter()
-                    .map(|candidate| (*candidate).clone())
-                    .collect(),
             },
-            Mapping::Scope { .. } | Mapping::Collect => {
+            Mapping::Scope { .. } | Mapping::Function { .. } => {
                 unreachable!("it makes nothing hold between classes")
             }
         }
     }
+}
+
+/// Says that the class asked about is the function of `parameters` giving
+/// `result`, which requires `left`: what the uses written in it left.
+///
+/// What its parameters and its result are is waited for, as far as it is no
+/// variable. A variable is not waited for: the uses that could say what one
+/// is have answered. The variables of the function are said here, once: every
+/// class of it that has no value and is nothing but holes.
+fn function<'g, R>(
+    parameters: &[ClassId],
+    result: ClassId,
+    left: &[Constraint],
+    depth: Depth,
+    read: &mut R,
+    said: &mut Said,
+) -> Made
+where
+    R: Read<'g, Types>,
+{
+    let mut of_it = parameters.to_vec();
+    of_it.push(result);
+    let mut unknown = Vec::new();
+    for id in unknown_within(read, &of_it) {
+        if !is_variable(read, id) {
+            unknown.push(id);
+        }
+    }
+    if lower(read, &unknown, depth, said) == Lowered::Wait {
+        return Made::Waiting;
+    }
+    for constraint in left {
+        of_it.extend(constraint.names());
+    }
+    let requires = Where {
+        variables: variables_within(read, &of_it),
+        constraints: left.to_vec(),
+    };
+    let function = Axiom::Function {
+        parameters: parameters.to_vec(),
+        result,
+        requires,
+    };
+    let class = read.class();
+    said.push((Same::from(class), vec![function.clone()]));
+    Made::Done(Mapped {
+        below: class,
+        above: Vec::new(),
+        axiom: vec![function],
+    })
 }
 
 /// Makes `constraint` hold, if what it waits for is there; leaves it, if what
@@ -325,15 +382,14 @@ where
 {
     let (below, above) = match constraint {
         Constraint::Call {
+            callees,
             arguments,
             result,
-            candidates,
         } => {
-            let among: Vec<&Candidate> = candidates.iter().collect();
             return call(
                 arguments,
                 *result,
-                &among,
+                callees,
                 blamed.unwrap_or(*result),
                 copies,
                 read,
