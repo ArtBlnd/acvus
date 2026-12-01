@@ -16,6 +16,13 @@
 //! - [`Solver::try_ask_instance`] checks `all_below_signed()`.
 //! - [`Solver::try_ask_generalize`] checks `can_generalize()`.
 //!
+//! # What is below a class
+//!
+//! A class that is below another is a lower bound of that one's value, or
+//! what that one is instantiated from: a class a signature is of is the
+//! second, and any other the first. [`below`] says which, in one place, and
+//! whatever goes through the lower bounds of a value asks it.
+//!
 //! # Signatures and merging
 //!
 //! Signatures are attached explicitly via [`Solver::signature`] (symmetric to
@@ -57,6 +64,7 @@
 //! that is asked adds an id or a bound to the graph.
 
 mod ask;
+mod below;
 mod class;
 mod fixpoint;
 mod members;
@@ -166,6 +174,9 @@ where
         } else {
             self.generalizations.get_mut(sig).set_blocked();
         }
+        // The class is read as what a signature is of from now on: a class
+        // above it may thereby have every lower bound of its value decided.
+        self.queue_decide_above(class);
     }
 
     /// Records a directed lower-bound edge from `lower` to `upper`.
@@ -412,16 +423,13 @@ where
     }
 
     /// Queues `class` for `decide` in `Infer` if it has no quotient, has a
-    /// lower bound, and every lower bound of it has its quotient.
+    /// lower bound of its value, and every one of those has its quotient.
     fn queue_decide_once_below_is_decided(&mut self, class: ClassId) {
         if self.classes.of(class).members().quotient().is_some() {
             return;
         }
-        let below = self.graph.below(class);
-        let is_every_lower_decided = below
-            .iter()
-            .all(|lower| self.classes.of(*lower).members().quotient().is_some());
-        if below.is_empty() || !is_every_lower_decided {
+        let below = self.below(class);
+        if !below.has_value() || !below.is_every_value_decided() {
             return;
         }
         if self.classes.of_mut(class).queue_decide() {

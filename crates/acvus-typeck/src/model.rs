@@ -367,6 +367,9 @@ where
     fn nodes(&mut self, id: ClassId) -> impl Iterator<Item = Held<'g, M>> + use<'g, Self, M>;
 
     /// The lower bounds of the class of `id`: every class that was put
-    /// below it, each once and as the class it now is, in no order.
+    /// below it, each once and as the class it now is, in no order, but for
+    /// those a signature is of. A class a signature is of is made of what is
+    /// above it: what it is below reads it through [`TypeModel::instantiate`],
+    /// which is given its signature, and not as a lower bound.
     fn below(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'g, Self, M>;
 }

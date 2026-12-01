@@ -96,6 +96,12 @@ impl<S> ClassState<S> {
         &self.signatures
     }
 
+    /// Whether a signature is of this class: one it has, or one that is
+    /// still to answer. Such a class is made of what is above it.
+    pub(super) fn is_generalized(&self) -> bool {
+        !self.signatures.is_empty() || !self.pending_generalizations.is_empty()
+    }
+
     pub(super) fn all_below_signed(&self) -> bool {
         self.unsigned_below == 0
     }

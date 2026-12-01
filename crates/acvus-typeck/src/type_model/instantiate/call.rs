@@ -181,7 +181,10 @@ impl Argument {
         }
         match literal {
             Some(literal) => Argument::Literal(literal),
-            None if read.nodes(id).any(|held| matches!(held.node, Node::Domain(TypeDomain::Never))) => {
+            None if read
+                .nodes(id)
+                .any(|held| matches!(held.node, Node::Domain(TypeDomain::Never))) =>
+            {
                 Argument::Anything
             }
             None => Argument::Unknown,

@@ -231,8 +231,13 @@ impl TypeModel for Toy {
                 }
             }
             if !instance.is_return_said {
-                instance.is_return_said =
-                    is_at(read, &mut instance.met, *returned, *result, &mut where_clauses);
+                instance.is_return_said = is_at(
+                    read,
+                    &mut instance.met,
+                    *returned,
+                    *result,
+                    &mut where_clauses,
+                );
                 waits |= !instance.is_return_said;
             }
             if !instance.are_bounds_taken {
@@ -513,12 +518,7 @@ enum Flow {
 /// thing. Into a class that has no value, a `&mut` and a `&` flow together
 /// as a `&` to the one thing both refer to.
 /// Anything else is one type with the class, or fails to be.
-fn flow<'g, R>(
-    read: &mut R,
-    me: ClassId,
-    below: &[ClassId],
-    stage: Stage,
-) -> Flow
+fn flow<'g, R>(read: &mut R, me: ClassId, below: &[ClassId], stage: Stage) -> Flow
 where
     R: Read<'g, Toy>,
 {

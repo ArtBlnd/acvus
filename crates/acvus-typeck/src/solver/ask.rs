@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use super::below::Below;
 use super::class::ClassTable;
 use super::task::{GeneralizeId, InstanceData, InstanceId, TaskId};
 use super::{Solver, node_value};
@@ -37,8 +38,9 @@ where
     /// Decides `class` in [`Stage::Infer`], optionally with `where_clause`.
     /// Returns whether a new quotient was committed.
     ///
-    /// Without a where clause and without a lower bound, a singleton value
-    /// commits directly without invoking [`TypeModel::decide`], and a class
+    /// Without a where clause and without a lower bound of its value, a
+    /// singleton value commits directly without invoking
+    /// [`TypeModel::decide`], and a class
     /// that needs no decision (valueless or already solely its own quotient)
     /// is skipped. A class that has a lower bound is asked with it; where it
     /// has no value and that comes to nothing, it is asked again at the next
@@ -49,7 +51,7 @@ where
         where_clause: Option<M::WhereClause>,
         context: &mut M::Context,
     ) -> bool {
-        if where_clause.is_none() && self.graph.below(class).is_empty() {
+        if where_clause.is_none() && !self.below(class).has_value() {
             if !self.classes.of(class).members().needs_decide() {
                 return false;
             }
@@ -353,6 +355,6 @@ where
 
     fn below(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'v, 'g, M> {
         let class = self.find(id);
-        self.graph.still().below(class).iter().copied()
+        Below::new(self.classes, self.graph.still().below(class)).values()
     }
 }

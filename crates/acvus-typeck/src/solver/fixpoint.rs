@@ -46,12 +46,13 @@ where
     ///
     /// A class waits for the classes below it; and a class that is held up
     /// (no quotient, and no instance or signature of its own still to
-    /// answer) with every class below it decided waits for the classes above
-    /// it that have no quotient, as they wait for it: inferring has stopped,
-    /// so it was asked with all that is below it, and had nothing to answer. Classes that wait for one another are
-    /// one type, and none of them is decided before the others: so they are
-    /// one class. A class that has a signature is in no group: what is above
-    /// it is instantiated from it, and waits for it in that way.
+    /// answer) with every lower bound of its value decided waits for the
+    /// undecided values above it, as they wait for it: inferring has
+    /// stopped, so it was asked with all that is below it, and had nothing
+    /// to answer. Classes that wait for one another are one type, and none
+    /// of them is decided before the others: so they are one class. A class
+    /// that has a signature is in no group: what is above it is instantiated
+    /// from it, and waits for it in that way.
     ///
     /// Only searches from classes whose lower bounds changed since the last
     /// check (`cycle_roots`), and from what was made one here: a class that
@@ -72,7 +73,7 @@ where
                 roots,
                 |class| !self.classes.of(class).has_signature(),
                 |class| self.classes.of(class).is_held_up(),
-                |class| self.classes.of(class).members().quotient().is_none(),
+                |class| self.classes.is_undecided_value(class),
             );
             roots = Vec::with_capacity(groups.len());
             for group in groups {
@@ -219,10 +220,13 @@ where
                     held_up.push(*class);
                     continue;
                 }
-                let was_waiting = self.classes.of_mut(*class).take_fixpoint_decide(Fixpoint::Next);
+                let was_waiting = self
+                    .classes
+                    .of_mut(*class)
+                    .take_fixpoint_decide(Fixpoint::Next);
                 debug_assert!(was_waiting, "a class that waits is at the fixpoint");
                 let has_above = !self.graph.above(*class).is_empty();
-                if self.graph.below(*class).is_empty() {
+                if !self.below(*class).has_value() {
                     if !has_above {
                         self.schedule_decide_at_last(*class);
                     }
@@ -254,12 +258,12 @@ where
         decisions
     }
 
-    /// Whether a lower bound of `class` is still to be asked at this
-    /// fixpoint, or was decided at it and has not got its quotient yet.
+    /// Whether a lower bound of the value of `class` is still to be asked at
+    /// this fixpoint, or was decided at it and has not got its quotient yet.
     fn is_below_still_to_be_asked(&self, class: ClassId, decided: &HashSet<ClassId>) -> bool {
-        self.graph.below(class).iter().any(|lower| {
-            decided.contains(lower)
-                || self.classes.of(*lower).decide_state() == DecideState::AtFixpoint
+        self.below(class).values().any(|lower| {
+            decided.contains(&lower)
+                || self.classes.of(lower).decide_state() == DecideState::AtFixpoint
         })
     }
 
@@ -272,7 +276,11 @@ where
         let mut decisions = Vec::new();
         for id in self.worklist.take_valueless(Fixpoint::Last) {
             let class = self.graph.find(id);
-            if !self.classes.of_mut(class).take_fixpoint_decide(Fixpoint::Last) {
+            if !self
+                .classes
+                .of_mut(class)
+                .take_fixpoint_decide(Fixpoint::Last)
+            {
                 continue;
             }
             if let Some(decided) = self.ask_decide(class, None, Stage::AtLastFixpoint, context) {
