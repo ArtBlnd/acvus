@@ -71,6 +71,22 @@ pub struct OpenCall {
     pub arguments: Vec<ClassId>,
     pub result: ClassId,
     pub candidates: Vec<Candidate>,
+    /// Where it is chosen. It is what it was where the call was written,
+    /// however far the call is brought.
+    pub chosen: Chosen,
+}
+
+/// Where a call is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Chosen {
+    /// Where it is written, as soon as it can be told: a candidate that is
+    /// the only one is the one, whatever is known of the arguments.
+    Here,
+    /// By whoever applies the candidate it is written in, while it waits for
+    /// a variable of that candidate: it is what the candidate requires of
+    /// its variables, and says nothing of what they are. A `where` clause
+    /// is this.
+    ByApplication,
 }
 
 impl Generalize {

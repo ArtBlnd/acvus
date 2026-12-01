@@ -3,8 +3,9 @@
 #![allow(dead_code)]
 
 use acvus_typeck::type_model::{
-    Answer, Axiom, BrandId, Candidate, Constructor, Context, Demand, Exact, Generalize, Indexed,
-    Instantiate, IntRange, Mapping, Mutability, Refusal, Scalar, ScopeId, TypeDomain, Types,
+    Answer, Axiom, BrandId, Candidate, Chosen, Constructor, Context, Demand, Exact, Generalize,
+    Indexed, Instantiate, IntRange, Mapping, Mutability, Refusal, Scalar, ScopeId, TypeDomain,
+    Types,
 };
 use acvus_typeck::{ClassId, Solver};
 
@@ -177,6 +178,7 @@ fn applied(
                 arguments: arguments.to_vec(),
                 result,
                 copies,
+                chosen: Chosen::Here,
             }],
         },
     );

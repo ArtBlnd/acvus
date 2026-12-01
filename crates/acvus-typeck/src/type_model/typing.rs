@@ -14,8 +14,8 @@
 use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
-    Answer, Axiom, BrandId, Candidate, Constructor, Context, Demand, Exact, Generalize, Indexed,
-    Instantiate, IntRange, Mapping, NameSetId, Quotient, ScopeId, TypeDomain, Types,
+    Answer, Axiom, BrandId, Candidate, Chosen, Constructor, Context, Demand, Exact, Generalize,
+    Indexed, Instantiate, IntRange, Mapping, NameSetId, Quotient, ScopeId, TypeDomain, Types,
 };
 use crate::{ClassId, Solver};
 
@@ -250,7 +250,14 @@ impl Typing {
     /// the class of what it gives.
     pub fn apply(&mut self, candidates: &[ClassId], arguments: &[ClassId]) -> ClassId {
         let (instance, result) = (self.unknown(), self.unknown());
-        self.applied_in(instance, candidates, arguments, result, TypeDomain::Any);
+        self.applied_in(
+            instance,
+            candidates,
+            arguments,
+            result,
+            TypeDomain::Any,
+            Chosen::Here,
+        );
         result
     }
 
@@ -264,8 +271,39 @@ impl Typing {
         arguments: &[ClassId],
     ) -> ClassId {
         let result = self.variable();
-        self.applied_in(within, candidates, arguments, result, TypeDomain::Hole);
+        self.applied_in(
+            within,
+            candidates,
+            arguments,
+            result,
+            TypeDomain::Hole,
+            Chosen::Here,
+        );
         result
+    }
+
+    /// What the candidate `within` requires of its variables: that one of
+    /// `candidates` takes `arguments` and gives `result`. A `where` clause is
+    /// this.
+    ///
+    /// It says nothing of what the variables are: while it waits for one, it
+    /// is not chosen here, though one candidate be all there is. It goes
+    /// with the candidate, and whoever applies that chooses it.
+    pub fn require(
+        &mut self,
+        within: ClassId,
+        candidates: &[ClassId],
+        arguments: &[ClassId],
+        result: ClassId,
+    ) {
+        self.applied_in(
+            within,
+            candidates,
+            arguments,
+            result,
+            TypeDomain::Hole,
+            Chosen::ByApplication,
+        );
     }
 
     fn applied_in(
@@ -275,6 +313,7 @@ impl Typing {
         arguments: &[ClassId],
         result: ClassId,
         copies: TypeDomain,
+        chosen: Chosen,
     ) {
         self.instantiate(
             class,
@@ -282,6 +321,7 @@ impl Typing {
                 arguments: arguments.to_vec(),
                 result,
                 copies,
+                chosen,
             },
         );
         for candidate in candidates {
@@ -308,19 +348,34 @@ impl Typing {
     }
 
     /// What the call that gave `at` applied: none, if it was not chosen.
+    ///
+    /// Where more than one call gave `at`, as two requirements that give one
+    /// variable do, this is the first of them: [`Typing::applied_all`] has
+    /// each.
     pub fn applied(&mut self, at: ClassId) -> Option<Applied> {
-        let (value, _) = self.solver.quotient(at)?;
-        value.by().iter().find_map(|step| match step {
-            Axiom::Applied {
-                at: of,
-                candidate,
-                copies,
-            } if *of == at => Some(Applied {
-                candidate: *candidate,
-                copies: copies.clone(),
-            }),
-            _ => None,
-        })
+        self.applied_all(at).into_iter().next()
+    }
+
+    /// What each call that gave `at` applied, in the order they were chosen.
+    pub fn applied_all(&mut self, at: ClassId) -> Vec<Applied> {
+        let Some((value, _)) = self.solver.quotient(at) else {
+            return Vec::new();
+        };
+        value
+            .by()
+            .iter()
+            .filter_map(|step| match step {
+                Axiom::Applied {
+                    at: of,
+                    candidate,
+                    copies,
+                } if *of == at => Some(Applied {
+                    candidate: *candidate,
+                    copies: copies.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The class an application has in the place of `id`, which is written in

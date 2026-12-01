@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{Made, Mapped, Said};
-use crate::type_model::{Axiom, Candidate, Constructor, OpenCall, Refusal, TypeDomain, Types};
+use crate::type_model::{
+    Axiom, Candidate, Chosen, Constructor, OpenCall, Refusal, TypeDomain, Types,
+};
 use crate::{ClassId, Node, Read, Same};
 
 /// Applies one of `candidates` to `arguments`, if it can be told which, and
@@ -20,12 +22,19 @@ use crate::{ClassId, Node, Read, Same};
 /// the calls that were left open where it was written, and they are chosen
 /// here in turn, of the copies of this instance.
 ///
+/// A call that is chosen by whoever applies the candidate it is written in
+/// is not chosen here while it waits for a variable, though one candidate be
+/// all there is: it is left open with every candidate, and is chosen where
+/// the variable has a copy.
+///
 /// Where everything known speaks against every candidate, or where all is
 /// known and more than one takes it, the result is refused.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn call<'g, R>(
     arguments: &[ClassId],
     result: ClassId,
     candidates: &[&Candidate],
+    chosen_where: Chosen,
     copies: &mut Copies<'_>,
     read: &mut R,
     is_last: bool,
@@ -39,9 +48,32 @@ where
         .copied()
         .filter(|candidate| candidate.parameters.len() == arguments.len())
         .collect();
+    if chosen_where == Chosen::ByApplication {
+        let mut waits_for_a_variable = false;
+        let mut is_all_there = true;
+        for id in arguments.iter().chain([&result]) {
+            waits_for_a_variable |= is_variable(read, *id);
+            is_all_there &= read.quotient(*id).is_some();
+        }
+        if waits_for_a_variable && is_last {
+            return Made::Open(vec![OpenCall {
+                arguments: arguments.to_vec(),
+                result,
+                candidates: of_the_arity.into_iter().cloned().collect(),
+                chosen: chosen_where,
+            }]);
+        }
+        // What is required says nothing of what its arguments are: it is
+        // held to them once they are there, and decides none of them.
+        if !is_all_there {
+            return Made::Waiting;
+        }
+    }
     let chosen = match of_the_arity.as_slice() {
         [] => return Made::Waiting,
-        [only] => *only,
+        // What is required is held to what is known, though one candidate be
+        // all there is: that one takes the arguments, or none does.
+        [only] if chosen_where == Chosen::Here => *only,
         several => {
             let mut fitting = Vec::with_capacity(several.len());
             for candidate in several {
@@ -78,6 +110,7 @@ where
                         arguments: arguments.to_vec(),
                         result,
                         candidates: fitting.into_iter().cloned().collect(),
+                        chosen: chosen_where,
                     }]);
                 }
             }
@@ -98,7 +131,7 @@ where
             arguments.push(copies.copy(read, *argument, said));
         }
         let result = copies.copy(read, call.result, said);
-        brought.push((arguments, result, &call.candidates));
+        brought.push((arguments, result, &call.candidates, call.chosen));
     }
     let applied = Axiom::Applied {
         at: result,
@@ -109,9 +142,18 @@ where
 
     let mut open = Vec::new();
     let mut is_waiting = false;
-    for (arguments, result, among) in brought {
+    for (arguments, result, among, chosen_where) in brought {
         let among: Vec<&Candidate> = among.iter().collect();
-        match call(&arguments, result, &among, copies, read, is_last, said) {
+        match call(
+            &arguments,
+            result,
+            &among,
+            chosen_where,
+            copies,
+            read,
+            is_last,
+            said,
+        ) {
             Made::Done(_) => {}
             Made::Waiting => is_waiting = true,
             Made::Open(calls) => open.extend(calls),

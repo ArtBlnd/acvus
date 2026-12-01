@@ -18,6 +18,20 @@ use crate::ClassId;
 pub struct Exported {
     pub parameters: Vec<Shape>,
     pub result: Shape,
+    /// What the candidate requires of its variables: its `where` clauses.
+    pub requirements: Vec<Required>,
+}
+
+/// One thing a candidate requires of its variables: that something of this
+/// name takes `arguments` and gives `result`.
+///
+/// What is of that name is not carried: it is whatever the graph the
+/// candidate is drawn in has by it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Required {
+    pub name: QualifiedRef,
+    pub arguments: Vec<Shape>,
+    pub result: Shape,
 }
 
 /// A type that names no class of any graph.
@@ -31,6 +45,20 @@ pub enum Shape {
     Object(Vec<(Astr, Shape)>),
     Enum(QualifiedRef, Vec<(Astr, Shape)>),
     ErrorVariants(Vec<(Astr, Shape)>),
+}
+
+/// A candidate that was drawn from what another graph exported: the classes
+/// it is here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    /// The class whose signature the candidate is: what is applied.
+    pub candidate: ClassId,
+    pub parameters: Vec<ClassId>,
+    pub result: ClassId,
+    /// What each requirement gives, in their order. What an application
+    /// chose for a requirement is read at the class that application has in
+    /// the place of this one.
+    pub requirements: Vec<ClassId>,
 }
 
 /// Why a candidate is not carried to another graph.
@@ -47,9 +75,8 @@ impl Typing {
     /// have it. It is read as the graph has it now: export what is solved.
     ///
     /// A class of it that has no value is a variable of what is exported,
-    /// whatever it was made as. A candidate that brings calls that were left
-    /// open where it was written is not what this carries: those are of its
-    /// own graph.
+    /// whatever it was made as: a graph that is solved down to its variables
+    /// is solved.
     ///
     /// # Errors
     /// A class of it is refused, or is a brand.
@@ -58,13 +85,44 @@ impl Typing {
         parameters: &[ClassId],
         result: ClassId,
     ) -> Result<Exported, NotExported> {
+        self.export_requiring(parameters, result, &[])
+    }
+
+    /// As [`Typing::export`], of a candidate that requires each of
+    /// `requirements` of its variables: the name of what is required, its
+    /// arguments, and what it gives.
+    ///
+    /// # Errors
+    /// A class of it is refused, or is a brand.
+    pub fn export_requiring(
+        &mut self,
+        parameters: &[ClassId],
+        result: ClassId,
+        requirements: &[(QualifiedRef, Vec<ClassId>, ClassId)],
+    ) -> Result<Exported, NotExported> {
         let mut variables = HashMap::new();
         let parameters = parameters
             .iter()
             .map(|parameter| self.shape(*parameter, &mut variables))
             .collect::<Result<Vec<Shape>, NotExported>>()?;
         let result = self.shape(result, &mut variables)?;
-        Ok(Exported { parameters, result })
+        let mut required = Vec::with_capacity(requirements.len());
+        for (name, arguments, gives) in requirements {
+            let arguments = arguments
+                .iter()
+                .map(|argument| self.shape(*argument, &mut variables))
+                .collect::<Result<Vec<Shape>, NotExported>>()?;
+            required.push(Required {
+                name: *name,
+                arguments,
+                result: self.shape(*gives, &mut variables)?,
+            });
+        }
+        Ok(Exported {
+            parameters,
+            result,
+            requirements: required,
+        })
     }
 
     fn shape(
@@ -103,9 +161,14 @@ impl Typing {
         })
     }
 
-    /// Draws `exported` here as a candidate that is declared: the class of
-    /// its signature, to be applied as any other.
-    pub fn import(&mut self, exported: &Exported) -> ClassId {
+    /// Draws `exported` here as a candidate, to be applied as any other.
+    ///
+    /// `named` gives the candidates this graph has by a name, for what
+    /// `exported` requires: whoever applies it chooses among those.
+    pub fn import<F>(&mut self, exported: &Exported, mut named: F) -> Imported
+    where
+        F: FnMut(QualifiedRef) -> Vec<ClassId>,
+    {
         let mut variables = HashMap::new();
         let parameters: Vec<ClassId> = exported
             .parameters
@@ -113,7 +176,34 @@ impl Typing {
             .map(|parameter| self.drawn(parameter, &mut variables))
             .collect();
         let result = self.drawn(&exported.result, &mut variables);
-        self.candidate(&parameters, result)
+        if exported.requirements.is_empty() {
+            return Imported {
+                candidate: self.candidate(&parameters, result),
+                parameters,
+                result,
+                requirements: Vec::new(),
+            };
+        }
+        let candidate = self.candidate_class();
+        let mut requirements = Vec::with_capacity(exported.requirements.len());
+        for required in &exported.requirements {
+            let arguments: Vec<ClassId> = required
+                .arguments
+                .iter()
+                .map(|argument| self.drawn(argument, &mut variables))
+                .collect();
+            let gives = self.drawn(&required.result, &mut variables);
+            let candidates = named(required.name);
+            self.require(candidate, &candidates, &arguments, gives);
+            requirements.push(gives);
+        }
+        self.candidate_of(candidate, &parameters, result);
+        Imported {
+            candidate,
+            parameters,
+            result,
+            requirements,
+        }
     }
 
     fn drawn(&mut self, shape: &Shape, variables: &mut HashMap<usize, ClassId>) -> ClassId {

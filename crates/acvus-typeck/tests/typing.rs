@@ -2,10 +2,10 @@
 
 use acvus_typeck::ClassId;
 use acvus_typeck::type_model::{
-    Axiom, Constructor, Exact, Indexed, IntRange, Mutability, NotExported, Refusal, Scalar,
-    ScopeId, Shape, Typing,
+    Axiom, Constructor, Exact, Exported, Indexed, IntRange, Mutability, NotExported, Refusal,
+    Scalar, ScopeId, Shape, Typing,
 };
-use acvus_utils::Interner;
+use acvus_utils::{Interner, QualifiedRef};
 
 fn scalar(typing: &mut Typing, scalar: Scalar) -> ClassId {
     typing.value(Exact::Scalar(scalar), Vec::new())
@@ -224,7 +224,10 @@ fn a_candidate_of_one_graph_is_applied_in_another() {
 
     // In another: `get(s)` with `s: &mut str`, and `wrap(1)`.
     let mut unit = Typing::default();
-    let (get, wrap) = (unit.import(&get), unit.import(&wrap));
+    let (get, wrap) = (
+        unit.import(&get, |_| Vec::new()).candidate,
+        unit.import(&wrap, |_| Vec::new()).candidate,
+    );
     let str_ty = scalar(&mut unit, Scalar::Str);
     let s = unit.value(Indexed::Ref(Mutability::Mut), vec![str_ty]);
     let one = literal(&mut unit);
@@ -269,7 +272,7 @@ fn what_a_unit_found_out_by_solving_is_what_it_exports() {
 
     // In another: `f(c)`.
     let mut unit = Typing::default();
-    let f = unit.import(&exported);
+    let f = unit.import(&exported, |_| Vec::new()).candidate;
     let c = unit.unknown();
     let of_c = unit.apply(&[f], &[c]);
 
@@ -293,4 +296,101 @@ fn a_brand_and_what_is_refused_are_not_exported() {
 
     assert_eq!(unit.export(&[], b), Err(NotExported::Brand(b)));
     assert_eq!(unit.export(&[u8_ty], b), Err(NotExported::Refused(u8_ty)));
+}
+
+// -- What a candidate requires of its variables ------------------------------------
+
+/// `struct A<T> where fn add(T, T) -> T { x: T }`, in a graph of its own:
+/// what it lets another graph apply.
+fn struct_a(interner: &Interner) -> Exported {
+    let mut unit = Typing::default();
+    let t = unit.variable();
+    let a = QualifiedRef::root(interner.intern("A"));
+    let a_of_t = unit.value(Exact::Struct(a), vec![t]);
+    unit.solve();
+    let add = QualifiedRef::root(interner.intern("add"));
+    unit.export_requiring(&[t], a_of_t, &[(add, vec![t, t], t)])
+        .unwrap()
+}
+
+/// `fn add(of, of) -> of`, in a graph of its own.
+fn add_in_its_own_graph(of: Scalar) -> Exported {
+    let mut unit = Typing::default();
+    let ty = scalar(&mut unit, of);
+    unit.solve();
+    unit.export(&[ty, ty], ty).unwrap()
+}
+
+/// A graph that has `A` and each of `adds`, and `A { x }` for each of the
+/// four: `1u8`, `3i32`, `"s"` and `1`. What each `x` is, what each gives, and
+/// which `add` each chose, as its place among `adds`.
+fn made_of_a(adds: &[Scalar]) -> Vec<(Option<Scalar>, Vec<String>, Option<usize>)> {
+    let interner = Interner::new();
+    let (a, adds): (Exported, Vec<Exported>) = (
+        struct_a(&interner),
+        adds.iter().map(|of| add_in_its_own_graph(*of)).collect(),
+    );
+    let mut unit = Typing::default();
+    let adds: Vec<ClassId> = adds
+        .iter()
+        .map(|add| unit.import(add, |_| Vec::new()).candidate)
+        .collect();
+    let a = unit.import(&a, |_| adds.clone());
+    let (a, sum) = (a.candidate, a.requirements[0]);
+    let xs = [
+        scalar(&mut unit, Scalar::U8),
+        scalar(&mut unit, Scalar::I32),
+        scalar(&mut unit, Scalar::Str),
+        literal(&mut unit),
+    ];
+    let made = xs.map(|x| unit.apply(&[a], &[x]));
+
+    unit.solve();
+
+    xs.iter()
+        .zip(made)
+        .map(|(x, made)| {
+            let refused: Vec<String> = unit
+                .quotient(*x)
+                .map(|(value, _)| value.refusals().iter().map(|r| format!("{r:?}")).collect())
+                .unwrap_or_default();
+            // What was chosen for the requirement is read where this
+            // application has what the requirement gives.
+            let add = unit
+                .applied(made)
+                .map(|of_a| unit.in_application(&of_a, sum))
+                .and_then(|sum_here| unit.applied(sum_here))
+                .and_then(|add| adds.iter().position(|class| *class == add.candidate));
+            (is(&mut unit, *x), refused, add)
+        })
+        .collect()
+}
+
+#[test]
+fn what_a_candidate_requires_is_chosen_by_each_application_of_it() {
+    // `add` for `u8` and for `i32`
+    let made = made_of_a(&[Scalar::U8, Scalar::I32]);
+
+    assert_eq!(made[0], (Some(Scalar::U8), Vec::new(), Some(0)));
+    assert_eq!(made[1], (Some(Scalar::I32), Vec::new(), Some(1)));
+    assert_eq!(made[2], (None, vec!["NoCandidate".to_string()], None));
+    assert_eq!(
+        made[3],
+        (Some(Scalar::I32), Vec::new(), Some(1)),
+        "the literal took its default"
+    );
+}
+
+#[test]
+fn what_a_candidate_requires_says_nothing_of_its_variable_though_one_candidate_be_all_there_is() {
+    // `add` for `u8` alone: `A` is of any `T` still, and `T` is held to `add` where it is known
+    let made = made_of_a(&[Scalar::U8]);
+
+    assert_eq!(made[0], (Some(Scalar::U8), Vec::new(), Some(0)));
+    assert_eq!(
+        made[1].1,
+        ["NoCandidate"],
+        "an `A` of `3i32` is refused for want of an `add`"
+    );
+    assert_eq!(made[2].1, ["NoCandidate"]);
 }

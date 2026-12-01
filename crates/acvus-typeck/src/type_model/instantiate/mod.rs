@@ -15,7 +15,9 @@ use self::adjustment::adjustment;
 use self::call::{Copies, call};
 use self::join::join;
 use self::scope::within;
-use super::{Answer, Axiom, Candidate, Context, Generalize, OpenCall, ScopeId, TypeDomain, Types};
+use super::{
+    Answer, Axiom, Candidate, Chosen, Context, Generalize, OpenCall, ScopeId, TypeDomain, Types,
+};
 use crate::{ClassId, Read, Same, Stage};
 
 /// The instance of a class.
@@ -63,6 +65,9 @@ pub enum Mapping {
         arguments: Vec<ClassId>,
         result: ClassId,
         copies: TypeDomain,
+        /// Where it is chosen: here, or by whoever applies the candidate it
+        /// is written in.
+        chosen: Chosen,
     },
     /// The place is of this scope, and holds no brand that is made in a
     /// scope the place is not within. The place is watched for as long as
@@ -170,12 +175,14 @@ impl Instantiate {
                     arguments,
                     result,
                     copies: made_as,
+                    chosen,
                 } => {
                     copies.made_as = *made_as;
                     call(
                         arguments,
                         *result,
                         &candidates,
+                        *chosen,
                         &mut copies,
                         read,
                         is_last,
