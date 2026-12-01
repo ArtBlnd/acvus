@@ -7,7 +7,8 @@
 use std::collections::HashSet;
 
 use acvus_typeck::{
-    ClassId, Decided, Generalized, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
+    ClassId, Decided, Generalized, Held, Instantiated, Node, Read, ReadAbove, Same, Solver, Stage,
+    TypeModel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,21 +312,18 @@ impl TypeModel for Toy {
     /// the bounds they are declared with and the bounds that the uses in its
     /// body keep of them: those are with its instances. Anything else is
     /// only itself.
-    fn generalize<'g, I, A, R>(
+    fn generalize<'g, R>(
         _so_far: Signature,
-        instances: I,
-        _: A,
         read: &mut R,
         _stage: Stage,
         (): &mut (),
     ) -> Generalized<Signature>
     where
-        I: Iterator<Item = &'g Instance>,
-        A: Iterator<Item = ClassId>,
-        R: Read<'g, Toy>,
+        R: ReadAbove<'g, Toy>,
     {
         let class = read.class();
-        let kept: Vec<(Bound, ClassId)> = instances
+        let kept: Vec<(Bound, ClassId)> = read
+            .instances(class)
             .flat_map(|instance| instance.bounds.iter().copied())
             .collect();
         let Some((Ty::Fn, function)) = quotient(read, class) else {

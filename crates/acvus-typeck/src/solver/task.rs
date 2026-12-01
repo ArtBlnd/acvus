@@ -126,12 +126,6 @@ impl<P> Task<P> {
         matches!(self.phase, Phase::Resting(_) | Phase::Stalled)
     }
 
-    pub(super) fn payload(&self) -> &P {
-        self.payload
-            .as_ref()
-            .expect("task in this phase holds a payload")
-    }
-
     pub(super) fn take_reads(&mut self) -> Vec<ClassId> {
         mem::take(&mut self.reads)
     }
@@ -220,9 +214,10 @@ impl<P> Task<P> {
 }
 
 impl<I> Task<InstanceData<I>> {
-    pub(super) fn ready_so_far(&self) -> &I {
-        debug_assert_eq!(self.phase, Phase::Ready, "instance must be ready");
-        &self.payload().so_far
+    /// The instance as far as it has come, unless it is being asked right
+    /// now.
+    pub(super) fn so_far(&self) -> Option<&I> {
+        self.payload.as_ref().map(|data| &data.so_far)
     }
 }
 
@@ -325,7 +320,7 @@ mod tests {
         assert_eq!(data.so_far, 15);
         inst.finish_ready_with(data);
         assert_eq!(inst.phase(), Phase::Ready);
-        assert_eq!(*inst.ready_so_far(), 15);
+        assert_eq!(inst.so_far(), Some(&15));
 
         // Restarting reuses the same InstanceId and preserves so_far.
         assert!(inst.set_queued());

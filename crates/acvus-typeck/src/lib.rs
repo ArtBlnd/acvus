@@ -14,5 +14,8 @@ mod solver;
 pub mod type_model;
 
 pub use graph::ClassId;
-pub use model::{Decided, Generalized, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
+pub use model::{
+    Decided, Generalized, Held, Instantiated, Node, Read, ReadAbove, ReadBelow, Same, Stage,
+    TypeModel,
+};
 pub use solver::Solver;

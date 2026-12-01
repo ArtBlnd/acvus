@@ -2,7 +2,8 @@
 //! back, and how often.
 
 use acvus_typeck::{
-    ClassId, Decided, Generalized, Held, Instantiated, Node, Read, Same, Solver, Stage, TypeModel,
+    ClassId, Decided, Generalized, Held, Instantiated, Node, Read, ReadAbove, Same, Solver, Stage,
+    TypeModel,
 };
 
 /// A type system that says nothing of types, and keeps what it was asked.
@@ -95,17 +96,8 @@ impl TypeModel for Probe {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        _: u32,
-        _: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        asked: &mut Asked,
-    ) -> Generalized<u32>
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, asked: &mut Asked) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g <Probe as TypeModel>::Instance>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Probe>,
     {
         asked.generalized += 1;
@@ -307,17 +299,8 @@ impl TypeModel for Joining {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        _: u32,
-        _: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        _: &mut Joined,
-    ) -> Generalized<u32>
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Joined) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g <Joining as TypeModel>::Instance>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Joining>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -437,17 +420,8 @@ impl TypeModel for Reading {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        _: u32,
-        _: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        _: &mut Reads,
-    ) -> Generalized<u32>
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Reads) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g <Reading as TypeModel>::Instance>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Reading>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -548,17 +522,8 @@ impl TypeModel for Crossing {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        _: u32,
-        _: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        _: &mut Crossed,
-    ) -> Generalized<u32>
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Crossed) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g <Crossing as TypeModel>::Instance>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Crossing>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -747,17 +712,8 @@ impl TypeModel for Sequenced {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        (): (),
-        _: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        sequence: &mut Sequence,
-    ) -> Generalized<()>
+    fn generalize<'g, R>((): (), read: &mut R, _: Stage, sequence: &mut Sequence) -> Generalized<()>
     where
-        I: Iterator<Item = &'g ()>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Sequenced>,
     {
         sequence.asked.push(Asking::Generalize(read.class()));
@@ -974,17 +930,8 @@ impl TypeModel for Last {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        _: u32,
-        _: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        _: &mut Lasts,
-    ) -> Generalized<u32>
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Lasts) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g <Last as TypeModel>::Instance>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Last>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -1116,17 +1063,8 @@ impl TypeModel for Paired {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        _: u32,
-        _: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        _: &mut Pairs,
-    ) -> Generalized<u32>
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, _: &mut Pairs) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g <Paired as TypeModel>::Instance>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Paired>,
     {
         Generalized::Ready(quotient_as_signature(read))
@@ -1220,20 +1158,12 @@ impl TypeModel for Given {
         }
     }
 
-    fn generalize<'g, I, A, R>(
-        _: u32,
-        instances: I,
-        _: A,
-        read: &mut R,
-        _: Stage,
-        gave: &mut Gave,
-    ) -> Generalized<u32>
+    fn generalize<'g, R>(_: u32, read: &mut R, _: Stage, gave: &mut Gave) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g u32>,
-        A: Iterator<Item = ClassId>,
-        R: Read<'g, Given>,
+        R: ReadAbove<'g, Given>,
     {
-        let given = (read.class(), instances.copied().collect());
+        let class = read.class();
+        let given = (class, read.instances(class).copied().collect());
         gave.generalized.push(given);
         Generalized::Ready(quotient_as_signature(read))
     }
@@ -1307,9 +1237,9 @@ fn a_class_that_was_given_no_signature_is_not_generalized() {
 }
 
 /// The signature of a class is made of what its instances came to:
-/// `generalize` is given them, each as it was handed back.
+/// `generalize` reads them, each as it was handed back.
 #[test]
-fn generalize_is_given_the_instances_of_its_class_as_they_were_handed_back() {
+fn generalize_reads_the_instances_of_its_class_as_they_were_handed_back() {
     let (mut solver, mut gave) = (Solver::<Given>::default(), Gave::default());
     let lower = solver.value(1, Vec::new());
     let [middle, upper] = [(); 2].map(|()| solver.domain(()));
@@ -1382,17 +1312,13 @@ impl TypeModel for StagedSig {
         }
     }
 
-    fn generalize<'g, I, A, R>(
+    fn generalize<'g, R>(
         so_far: u32,
-        _: I,
-        _: A,
         read: &mut R,
         stage: Stage,
         ctx: &mut StagedSigs,
     ) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g ()>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, StagedSig>,
     {
         ctx.generalized.push((read.class(), stage, so_far));
@@ -1584,17 +1510,13 @@ impl TypeModel for LastPriority {
         }
     }
 
-    fn generalize<'g, I, A, R>(
+    fn generalize<'g, R>(
         so_far: u32,
-        _: I,
-        _: A,
         read: &mut R,
         stage: Stage,
         state: &mut LastPriorityState,
     ) -> Generalized<u32>
     where
-        I: Iterator<Item = &'g ()>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, LastPriority>,
     {
         let me = read.class();
@@ -1672,6 +1594,9 @@ struct Aboves {
     asked: Vec<(Stage, Vec<ClassId>, Vec<Option<u32>>)>,
     /// How many times `instantiate` was asked.
     instantiated: usize,
+    /// Each time `generalize` was asked: how many instances it read of the
+    /// classes above.
+    instances_above: Vec<usize>,
 }
 
 impl TypeModel for Above {
@@ -1716,26 +1641,28 @@ impl TypeModel for Above {
         }
     }
 
-    fn generalize<'g, I, A, R>(
+    fn generalize<'g, R>(
         waits_for: usize,
-        _: I,
-        above: A,
         read: &mut R,
         stage: Stage,
         aboves: &mut Aboves,
     ) -> Generalized<usize>
     where
-        I: Iterator<Item = &'g ()>,
-        A: Iterator<Item = ClassId>,
-        R: Read<'g, Above>,
+        R: ReadAbove<'g, Above>,
     {
-        let mut classes: Vec<ClassId> = above.collect();
+        let class = read.class();
+        let mut classes: Vec<ClassId> = read.above(class).collect();
         classes.sort_by_key(|class| read.quotient(*class).map(|(quotient, _)| *quotient));
         let quotients: Vec<Option<u32>> = classes
             .iter()
             .map(|class| read.quotient(*class).map(|(quotient, _)| *quotient))
             .collect();
         let decided = quotients.iter().flatten().count();
+        let mut instances_above = 0;
+        for class in &classes {
+            instances_above += read.instances(*class).count();
+        }
+        aboves.instances_above.push(instances_above);
         aboves.asked.push((stage, classes, quotients));
         if decided >= waits_for {
             Generalized::Ready(waits_for)
@@ -1745,11 +1672,10 @@ impl TypeModel for Above {
     }
 }
 
-/// `generalize` is given the classes its class was put below, as
-/// `instantiate` is given what is below: each once, whatever was made one
-/// with it since.
+/// `generalize` reads the classes its class was put below, as `decide` reads
+/// what is below: each once, whatever was made one with it since.
 #[test]
-fn generalize_is_given_the_classes_above_its_class() {
+fn generalize_reads_the_classes_above_its_class() {
     let (mut solver, mut aboves) = (Solver::<Above>::default(), Aboves::default());
     let lower = solver.domain(());
     let [one, two] = [1, 2].map(|value| solver.value(value, Vec::new()));
@@ -1766,6 +1692,25 @@ fn generalize_is_given_the_classes_above_its_class() {
     let names = [solver.find(one), solver.find(two)];
     assert_eq!(classes.as_slice(), names.as_slice());
     assert_eq!(quotients.as_slice(), [Some(1), Some(2)]);
+}
+
+/// `generalize` reads the instances of the classes above its class, each as
+/// far as it has come: here two that wait for the signature it is asked
+/// for, on one class above, and none on the other.
+#[test]
+fn generalize_reads_the_instances_of_the_classes_above_its_class() {
+    let (mut solver, mut aboves) = (Solver::<Above>::default(), Aboves::default());
+    let [lower, bare, user] = [(); 3].map(|()| solver.domain(()));
+    solver.signature(lower, 1);
+    solver.flow(lower, bare);
+    solver.instance(user, ());
+    solver.instance(user, ());
+    solver.flow(lower, user);
+
+    solver.solve(&mut aboves);
+
+    assert_eq!(aboves.instances_above.first(), Some(&2));
+    assert_eq!(aboves.instantiated, 0, "they still wait for the signature");
 }
 
 /// A signature that waits for what is above is asked again each time a class

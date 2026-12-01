@@ -62,20 +62,16 @@ impl TypeModel for Waiting {
         }
     }
 
-    fn generalize<'g, I, A, R>(
+    fn generalize<'g, R>(
         so_far: Generalize,
-        _: I,
-        _: A,
         read: &mut R,
         stage: Stage,
         answers: &mut Answers,
     ) -> Generalized<Generalize>
     where
-        I: Iterator<Item = &'g ()>,
-        A: Iterator<Item = ClassId>,
         R: Read<'g, Waiting>,
     {
-        let answer = so_far.advance(std::iter::empty(), read, stage);
+        let answer = so_far.advance(read, stage);
         answers.push((stage, answer.clone()));
         match answer {
             Generalize::Result { .. } => Generalized::Ready(answer),

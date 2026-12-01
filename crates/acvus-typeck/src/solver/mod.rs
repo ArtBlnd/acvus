@@ -805,7 +805,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Generalized, Held, Instantiated, Read, Stage};
+    use crate::model::{Generalized, Held, Instantiated, Read, ReadAbove, Stage};
 
     /// Minimal model tracking generalization and instantiation calls.
     struct Counter;
@@ -883,18 +883,14 @@ mod tests {
             }
         }
 
-        fn generalize<'g, I, A, R>(
+        fn generalize<'g, R>(
             so_far: u32,
-            instances: I,
-            _: A,
             read: &mut R,
             stage: Stage,
             counts: &mut Counts,
         ) -> Generalized<u32>
         where
-            I: Iterator<Item = &'g u32>,
-            A: Iterator<Item = ClassId>,
-            R: Read<'g, Counter>,
+            R: ReadAbove<'g, Counter>,
         {
             let me = read.class();
             counts.generalized.push((me, stage, so_far));
@@ -906,7 +902,7 @@ mod tests {
             if is_never || (is_late && stage == Stage::Infer) {
                 return Generalized::Pending(so_far + 1);
             }
-            Generalized::Ready(so_far + instances.sum::<u32>())
+            Generalized::Ready(so_far + read.instances(me).sum::<u32>())
         }
     }
 

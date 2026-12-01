@@ -121,8 +121,8 @@ where
     /// ids that have come into it since were made as: each id of a class is
     /// given once, and after that the quotient stands for it.
     /// The lower bounds of the class are not handed to it: `read` answers
-    /// which classes are below which ([`Read::below`]), of the class and of
-    /// every class that is read, and what each of those is.
+    /// which classes are below which ([`ReadBelow::below`]), of the class
+    /// and of every class that is read, and what each of those is.
     /// `where_clause` is what [`TypeModel::instantiate`] said holds of the
     /// class, when that is why it is asked.
     ///
@@ -139,7 +139,7 @@ where
     ) -> Option<Decided<Self::Quotient>>
     where
         N: Iterator<Item = Held<'g, Self>>,
-        R: Read<'g, Self>,
+        R: ReadBelow<'g, Self>,
         Self: 'g;
 
     /// Brings the instance a class is of what is below it further.
@@ -163,7 +163,7 @@ where
     ) -> Instantiated<Self>
     where
         S: Iterator<Item = (ClassId, &'g Self::Signature)>,
-        R: Read<'g, Self>,
+        R: ReadBelow<'g, Self>,
         Self: 'g;
 
     /// Advances the signature of a class.
@@ -172,16 +172,20 @@ where
     /// one thing: `instantiate` is of what is below its class, and this of
     /// what is above. `instantiate` is given the signature of every class
     /// below and is asked again each time one of them has its signature;
-    /// this is given the classes `above`, each by its name, and is asked
-    /// again each time one of them gets its quotient.
+    /// this reads the classes above ([`ReadAbove::above`]), of its class and
+    /// of every class that is read, and is asked again each time one above
+    /// its class gets its quotient. The instances of a class are read with
+    /// it ([`ReadAbove::instances`]): those of its own class, and those of a
+    /// class above. It is given
+    /// no way to what is below, as [`TypeModel::decide`] and `instantiate`
+    /// are given none to what is above.
     ///
     /// `so_far` is the signature as the class was given it via
     /// [`Solver::signature`](crate::Solver::signature), or as this last handed
-    /// it back in [`Generalized::Pending`]. `instances` are those of the
-    /// class, each as it was handed back: all of them are ready. `above` are
-    /// the classes the class was put below, each once and as the class it
-    /// now is, in no order. It is asked only when every class below the class
-    /// has a ready signature and every instance of the class is ready.
+    /// it back in [`Generalized::Pending`]. It is asked only when every class
+    /// below the class has a ready signature and every instance of the class
+    /// is ready: those are read as any others are
+    /// ([`ReadAbove::instances`]), each as it was handed back.
     ///
     /// Until it returns [`Generalized::Ready`], it is asked again whenever a
     /// class above its class gets its quotient, whenever its class or a class
@@ -194,18 +198,14 @@ where
     /// can find out later: it is written in the signature the class is given
     /// when the graph is built, and that is what keeps what the classes above
     /// are instantiated from from ever changing under them.
-    fn generalize<'g, I, A, R>(
+    fn generalize<'g, R>(
         so_far: Self::Signature,
-        instances: I,
-        above: A,
         read: &mut R,
         stage: Stage,
         context: &mut Self::Context,
     ) -> Generalized<Self::Signature>
     where
-        I: Iterator<Item = &'g Self::Instance>,
-        A: Iterator<Item = ClassId>,
-        R: Read<'g, Self>,
+        R: ReadAbove<'g, Self>,
         Self: 'g;
 }
 
@@ -341,6 +341,10 @@ pub enum Generalized<S> {
 
 /// A graph, to be read for one answer.
 ///
+/// This is what every answer reads. What is below a class and what is above
+/// it are read through [`ReadBelow`] and [`ReadAbove`], and an answer is
+/// given one of the two: which, is what it is of.
+///
 /// Whatever is read is recorded, and what was read is what the answer
 /// depends on, with the class that is asked about: an instance that is not
 /// ready is asked again when one of those classes has changed. What it read
@@ -365,11 +369,39 @@ where
     /// What [`TypeModel::decide`] would be given of the class of `id`: its
     /// quotient, if it has one, and what has come into it since.
     fn nodes(&mut self, id: ClassId) -> impl Iterator<Item = Held<'g, M>> + use<'g, Self, M>;
+}
 
+/// A graph as [`TypeModel::decide`] and [`TypeModel::instantiate`] read it:
+/// they are of what is below a class, and read downward.
+pub trait ReadBelow<'g, M>: Read<'g, M>
+where
+    M: TypeModel + 'g,
+{
     /// The lower bounds of the class of `id`: every class that was put
     /// below it, each once and as the class it now is, in no order, but for
     /// those a signature is of. A class a signature is of is made of what is
     /// above it: what it is below reads it through [`TypeModel::instantiate`],
     /// which is given its signature, and not as a lower bound.
     fn below(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'g, Self, M>;
+}
+
+/// A graph as [`TypeModel::generalize`] reads it: it is of what is above a
+/// class, and reads upward.
+pub trait ReadAbove<'g, M>: Read<'g, M>
+where
+    M: TypeModel + 'g,
+{
+    /// The classes above the class of `id`: every class it was put below,
+    /// each once and as the class it now is, in no order.
+    fn above(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'g, Self, M>;
+
+    /// The instances of the class of `id`, in no order, each as far as it
+    /// has come: as the class was given it, or as
+    /// [`TypeModel::instantiate`] last handed it back, whether it is ready
+    /// or not. They are what the class is still to be made of, and what it
+    /// was made of.
+    fn instances(
+        &mut self,
+        id: ClassId,
+    ) -> impl Iterator<Item = &'g M::Instance> + use<'g, Self, M>;
 }

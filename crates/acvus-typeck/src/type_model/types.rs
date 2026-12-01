@@ -2,7 +2,9 @@
 
 use super::decide::decide;
 use super::{Advanced, Axiom, Context, Generalize, Instantiate, Quotient, TypeDomain};
-use crate::{ClassId, Decided, Generalized, Held, Instantiated, Read, Stage, TypeModel};
+use crate::{
+    ClassId, Decided, Generalized, Held, Instantiated, ReadAbove, ReadBelow, Stage, TypeModel,
+};
 
 /// The Acvus type system.
 ///
@@ -37,7 +39,7 @@ impl TypeModel for Types {
     ) -> Option<Decided<Quotient>>
     where
         N: Iterator<Item = Held<'g, Types>>,
-        R: Read<'g, Types>,
+        R: ReadBelow<'g, Types>,
     {
         decide(nodes, said, read, stage, context)
     }
@@ -51,7 +53,7 @@ impl TypeModel for Types {
     ) -> Instantiated<Types>
     where
         S: Iterator<Item = (ClassId, &'g Generalize)>,
-        R: Read<'g, Types>,
+        R: ReadBelow<'g, Types>,
     {
         let Advanced { so_far, said } = so_far.advance(signatures, read, stage, context);
         match so_far {
@@ -66,18 +68,14 @@ impl TypeModel for Types {
         }
     }
 
-    fn generalize<'g, I, A, R>(
+    fn generalize<'g, R>(
         so_far: Generalize,
-        _: I,
-        _: A,
         read: &mut R,
         stage: Stage,
         _: &mut Context,
     ) -> Generalized<Generalize>
     where
-        I: Iterator<Item = &'g Instantiate>,
-        A: Iterator<Item = ClassId>,
-        R: Read<'g, Types>,
+        R: ReadAbove<'g, Types>,
     {
         match so_far.advance(read, stage) {
             result @ Generalize::Result { .. } => Generalized::Ready(result),

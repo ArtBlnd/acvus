@@ -5,10 +5,13 @@ use std::collections::HashSet;
 
 use super::below::Below;
 use super::class::ClassTable;
-use super::task::{GeneralizeId, InstanceData, InstanceId, TaskId};
+use super::task::{GeneralizeId, InstanceData, InstanceId, Instances, TaskId};
 use super::{Solver, node_value};
 use crate::graph::{ClassId, Reader};
-use crate::model::{Decided, Generalized, Held, Instantiated, Node, Read, Same, Stage, TypeModel};
+use crate::model::{
+    Decided, Generalized, Held, Instantiated, Node, Read, ReadAbove, ReadBelow, Same, Stage,
+    TypeModel,
+};
 
 /// Result returned by [`Solver::try_ask_instance`], ready to be applied to the graph.
 pub(super) struct Answer<M>
@@ -84,6 +87,7 @@ where
             graph,
             nodes,
             classes,
+            instances,
             ..
         } = self;
         let reader = graph.read();
@@ -101,6 +105,7 @@ where
             graph: reader,
             nodes,
             classes,
+            instances: &*instances,
             reads: &mut reads,
         };
         M::decide(members, where_clause, &mut view, stage, context)
@@ -158,6 +163,7 @@ where
             graph: reader,
             nodes: nodes.as_slice(),
             classes: classes_ref,
+            instances: &*instances,
             reads: &mut reads,
         };
 
@@ -205,7 +211,7 @@ where
     ///
     /// If `can_generalize()` (every class below is signed and no instance is pending)
     /// does not hold, moves `sig` to `Blocked` and returns `None`. Otherwise
-    /// invokes `generalize`, giving it the classes above `sig`'s class: returns `Some(signature)` on [`Generalized::Ready`]
+    /// invokes `generalize`: returns `Some(signature)` on [`Generalized::Ready`]
     /// (to be committed via [`Solver::commit_signature`]), or records watched
     /// reads and returns `None` on [`Generalized::Pending`].
     pub(super) fn try_ask_generalize(
@@ -240,10 +246,6 @@ where
 
         let so_far = generalizations.get_mut(sig).checkout();
 
-        // The twin of the signatures an instance is given of what is below: the
-        // classes above, each by its name.
-        let above: Vec<ClassId> = graph.above(class).iter().copied().collect();
-
         // A pending generalization always watches its own class in addition to any class it reads.
         let mut reads = HashSet::from([class]);
         let mut view = View {
@@ -251,15 +253,10 @@ where
             graph: graph.read(),
             nodes: nodes.as_slice(),
             classes: &*classes,
+            instances: &*instances,
             reads: &mut reads,
         };
-        let ready = classes
-            .of(class)
-            .ready_instances()
-            .iter()
-            .map(|&id| instances.get(id).ready_so_far());
-
-        match M::generalize(so_far, ready, above.into_iter(), &mut view, stage, context) {
+        match M::generalize(so_far, &mut view, stage, context) {
             Generalized::Ready(signature) => {
                 generalizations.get_mut(sig).finish_ready_consumed();
                 classes.of_mut(class).finish_generalization(sig);
@@ -310,7 +307,9 @@ where
     }
 }
 
-/// Read-only view of the solver graph passed to `instantiate` and `generalize`.
+/// Read-only view of the solver graph passed to `decide`, `instantiate` and
+/// `generalize`. It reads both ways: which way an answer may read is in the
+/// bound [`TypeModel`] gives it.
 struct View<'v, 'g, M>
 where
     M: TypeModel,
@@ -319,6 +318,7 @@ where
     graph: Reader<'g>,
     nodes: &'g [Node<M>],
     classes: &'g ClassTable<M::Signature>,
+    instances: &'g Instances<M::Instance>,
     /// Classes read during this call (each canonicalized via `find`).
     reads: &'v mut HashSet<ClassId>,
 }
@@ -352,9 +352,34 @@ where
             parts: still.parts(id),
         })
     }
+}
 
+impl<'v, 'g, M> ReadBelow<'g, M> for View<'v, 'g, M>
+where
+    M: TypeModel,
+{
     fn below(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'v, 'g, M> {
         let class = self.find(id);
         Below::new(self.classes, class, self.graph.still().below(class)).values()
+    }
+}
+
+impl<'v, 'g, M> ReadAbove<'g, M> for View<'v, 'g, M>
+where
+    M: TypeModel,
+{
+    fn above(&mut self, id: ClassId) -> impl Iterator<Item = ClassId> + use<'v, 'g, M> {
+        let class = self.find(id);
+        self.graph.still().above(class).iter().copied()
+    }
+
+    fn instances(&mut self, id: ClassId) -> impl Iterator<Item = &'g M::Instance> + use<'v, 'g, M> {
+        let class = self.find(id);
+        let (state, instances) = (self.classes.of(class), self.instances);
+        state
+            .pending_instances()
+            .iter()
+            .chain(state.ready_instances())
+            .filter_map(move |instance| instances.get(*instance).so_far())
     }
 }

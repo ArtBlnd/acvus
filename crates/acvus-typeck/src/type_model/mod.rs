@@ -29,6 +29,7 @@
 //! ([`TypeDomain`]), and what those name ([`Context`]).
 
 mod axiom;
+mod clause;
 mod context;
 mod decide;
 mod domain;
@@ -41,6 +42,7 @@ mod types;
 mod typing;
 
 pub use axiom::Axiom;
+pub use clause::{Asks, Clause, Holds};
 pub use context::{BrandId, Context, NameSetId, ScopeId};
 pub use domain::{IntRange, TypeDomain};
 pub use exact::{Exact, Scalar};

@@ -219,6 +219,11 @@ impl<'g> Still<'g> {
         self.bounds.below(class)
     }
 
+    /// As [`Graph::above`].
+    pub(crate) fn above(self, class: ClassId) -> &'g HashSet<ClassId> {
+        self.bounds.above(class)
+    }
+
     /// As [`Graph::parts`].
     pub(crate) fn parts(self, id: ClassId) -> &'g [ClassId] {
         self.parts.of(id)

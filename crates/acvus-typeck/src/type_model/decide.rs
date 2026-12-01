@@ -7,7 +7,7 @@ use acvus_utils::Astr;
 use super::{
     Axiom, Bound, Constructor, Context, Indexed, Mutability, Quotient, Refusal, TypeDomain, Types,
 };
-use crate::{ClassId, Decided, Held, Node, Read, Same, Stage};
+use crate::{ClassId, Decided, Held, Node, ReadBelow, Same, Stage};
 
 /// The quotient of the class that is asked about.
 ///
@@ -23,7 +23,7 @@ pub(super) fn decide<'g, N, R>(
 ) -> Option<Decided<Quotient>>
 where
     N: Iterator<Item = Held<'g, Types>>,
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     let nodes: Vec<Held<'g, Types>> = nodes.collect();
     let said = Said::of(&said.unwrap_or_default());
@@ -101,7 +101,7 @@ fn at_infer<'g, R>(
     context: &mut Context,
 ) -> Option<Decided<Quotient>>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     by_what_is_known(nodes, said, read, context)
 }
@@ -115,7 +115,7 @@ fn at_fixpoint<'g, R>(
     context: &mut Context,
 ) -> Option<Decided<Quotient>>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     by_what_is_known(nodes, said, read, context)
 }
@@ -132,7 +132,7 @@ fn at_last_fixpoint<'g, R>(
     context: &mut Context,
 ) -> Option<Decided<Quotient>>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     let by = kept_of(nodes, &said);
     if let Some(decided) = by_what_is_known(nodes, said, read, context) {
@@ -196,7 +196,7 @@ fn by_what_is_known<'g, R>(
     context: &mut Context,
 ) -> Option<Decided<Quotient>>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     let by = kept_of(nodes, &said);
     let class = read.class();
@@ -295,7 +295,7 @@ fn generic(domain: TypeDomain, mut below: Vec<ClassId>) -> Decided<Quotient> {
 /// `ids` without those that are never.
 fn without_never<'g, R>(ids: Vec<ClassId>, read: &mut R) -> Vec<ClassId>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     let mut kept = Vec::with_capacity(ids.len());
     for id in ids {
@@ -319,7 +319,7 @@ fn types_of<'g, R>(
     read: &mut R,
 ) -> Option<Vec<(Constructor, &'g [ClassId])>>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     let mut quotients: Vec<(&Quotient, &[ClassId])> = Vec::new();
     for held in nodes {
@@ -351,7 +351,7 @@ fn try_decide_domain_of<'g, R>(
     read: &mut R,
 ) -> Option<TypeDomain>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     let mut domains: Vec<TypeDomain> = Vec::new();
     for held in nodes {
@@ -378,7 +378,7 @@ where
 /// lower bounds, and so on down, each once.
 fn all_below<'g, R>(read: &mut R) -> Vec<ClassId>
 where
-    R: Read<'g, Types>,
+    R: ReadBelow<'g, Types>,
 {
     let mut all = Vec::new();
     let mut seen = HashSet::new();
