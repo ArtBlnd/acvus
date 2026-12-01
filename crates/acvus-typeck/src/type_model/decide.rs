@@ -92,10 +92,16 @@ where
             }
             Axiom::Join(refers_to) => met_at = Some(*refers_to),
             Axiom::Meet => is_meeting = true,
-            Axiom::Deref(_) | Axiom::Autoref(_) | Axiom::Adjustment => {}
+            Axiom::Deref(_) | Axiom::Autoref(_) | Axiom::Adjustment | Axiom::Applied { .. } => {}
         }
     }
-    by.extend(said.iter().filter(|step| is_kept(step)).cloned());
+    for step in said.iter().filter(|step| is_kept(step)) {
+        // An application is said once, however often its instance is asked.
+        if matches!(step, Axiom::Applied { .. }) && by.contains(step) {
+            continue;
+        }
+        by.push(step.clone());
+    }
 
     // The type the class is by that, and its parts, if it is one.
     let found = || once(types.iter().map(|(constructor, _)| *constructor).collect());
@@ -234,7 +240,11 @@ fn default(domains: &[TypeDomain]) -> Result<Option<Scalar>, Refusal> {
 /// where it says what was done to an id for it to be of the class.
 fn is_kept(step: &Axiom) -> bool {
     match step {
-        Axiom::Deref(_) | Axiom::Autoref(_) | Axiom::Join(_) | Axiom::Meet => true,
+        Axiom::Deref(_)
+        | Axiom::Autoref(_)
+        | Axiom::Join(_)
+        | Axiom::Meet
+        | Axiom::Applied { .. } => true,
         Axiom::Adjustment | Axiom::DecideByUpper { .. } | Axiom::Refuse(_) => false,
     }
 }

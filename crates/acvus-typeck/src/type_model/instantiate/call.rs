@@ -100,6 +100,11 @@ where
         let result = copies.copy(read, call.result, said);
         brought.push((arguments, result, &call.candidates));
     }
+    let applied = Axiom::Applied {
+        at: result,
+        candidate: chosen.signature,
+        copies: copies.made(),
+    };
     copies.end(outer);
 
     let mut open = Vec::new();
@@ -118,10 +123,13 @@ where
     if !open.is_empty() {
         return Made::Open(open);
     }
+    // Said once all of it is chosen: what was applied here, and with which
+    // classes for its variables.
+    said.push((Same::from(result), vec![applied.clone()]));
     Made::Done(Mapped {
         below: result,
-        above: chosen.parameters.clone(),
-        axiom: Vec::new(),
+        above: vec![chosen.signature],
+        axiom: vec![applied],
     })
 }
 
@@ -231,6 +239,18 @@ impl<'h> Copies<'h> {
 
     fn end(&mut self, outer: HashMap<ClassId, ClassId>) {
         self.of_variable = outer;
+    }
+
+    /// Each variable of the candidate that is being applied, with its copy:
+    /// in an order of their own, as they are kept in none.
+    fn made(&self) -> Vec<(ClassId, ClassId)> {
+        let mut made: Vec<(ClassId, ClassId)> = self
+            .of_variable
+            .iter()
+            .map(|(variable, copy)| (*variable, *copy))
+            .collect();
+        made.sort_by_key(|(variable, _)| variable.index());
+        made
     }
 
     /// What is to be asked for: the classes that were needed and not given.

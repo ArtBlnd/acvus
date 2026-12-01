@@ -53,6 +53,9 @@ pub enum Answer {
 /// and each instance has its own copy of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
+    /// The class whose signature the candidate is: what it is known by to
+    /// whoever reads which candidate was applied.
+    pub signature: ClassId,
     pub parameters: Vec<ClassId>,
     pub result: ClassId,
     /// What could not be chosen where the candidate was written, for want of
@@ -128,6 +131,7 @@ impl Demand {
                 }
                 is_all_there.then(|| {
                     Answer::Candidate(Candidate {
+                        signature: read.class(),
                         parameters: parameters.clone(),
                         result: *result,
                         open: open.to_vec(),

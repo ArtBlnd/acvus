@@ -29,4 +29,15 @@ pub enum Axiom {
     },
     /// This does not hold of the class, as an instance found.
     Refuse(Refusal),
+    /// The class is what an application gave: `at` is the id of what it
+    /// gave, `candidate` the class whose signature was applied, and `copies`
+    /// each variable of that candidate with the class this application has
+    /// in its place. What the candidate is here is read from those classes;
+    /// a call it brought that was left open where it was written is in turn
+    /// the application at the copy of what that call gives.
+    Applied {
+        at: ClassId,
+        candidate: ClassId,
+        copies: Vec<(ClassId, ClassId)>,
+    },
 }

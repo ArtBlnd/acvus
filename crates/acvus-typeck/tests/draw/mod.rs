@@ -119,6 +119,7 @@ pub fn adjust(solver: &mut Solver<Types>, below: ClassId, above: ClassId) {
 pub fn declared(solver: &mut Solver<Types>, parameters: &[ClassId], result: ClassId) -> ClassId {
     let class = hole(solver);
     let candidate = Candidate {
+        signature: class,
         parameters: parameters.to_vec(),
         result,
         open: Vec::new(),
@@ -281,6 +282,7 @@ pub fn axioms(solver: &mut Solver<Types>, id: ClassId, ends: &[ClassId]) -> Vec<
             Axiom::Adjustment => "Adjustment".to_string(),
             Axiom::DecideByUpper { .. } => "DecideByUpper".to_string(),
             Axiom::Refuse(_) => "Refuse".to_string(),
+            Axiom::Applied { .. } => "Applied".to_string(),
         })
         .collect();
     if value
