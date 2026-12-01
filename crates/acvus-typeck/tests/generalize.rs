@@ -165,8 +165,8 @@ fn every_part_of_a_structure_is_followed_in_the_order_of_the_parts() {
 fn a_part_without_a_value_is_waited_for_until_the_last_fixpoint_and_ends_the_structure_there() {
     // `&_`
     let (mut solver, mut answers) = (Solver::<Waiting>::default(), Answers::new());
-    let hole = solver.domain(TypeDomain::Any);
-    let outer = reference(&mut solver, Mutability::Shared, hole);
+    let variable = solver.domain(TypeDomain::Any);
+    let outer = reference(&mut solver, Mutability::Shared, variable);
     waiting_for(&mut solver, outer);
 
     solver.solve(&mut answers);
@@ -183,7 +183,7 @@ fn a_part_without_a_value_is_waited_for_until_the_last_fixpoint_and_ends_the_str
             (Stage::AtLastFixpoint, true)
         ]
     );
-    let expected = [outer, hole].map(|id| solver.find(id));
+    let expected = [outer, variable].map(|id| solver.find(id));
     assert_eq!(through(&mut solver, &answers), Some(expected.to_vec()));
 }
 

@@ -3,7 +3,7 @@
 //! An instance waits for what classes are. What it waits for is met in one of
 //! three ways, in an order: the class has its value; or it is a literal, and
 //! takes its default; or nothing more is to come of it, and it is taken as it
-//! is, which of a variable is to leave the use open. A way further down is
+//! is, which of a hole is to leave the use open. A way further down is
 //! taken only once nothing more is to come by the ways before it, and that is
 //! the one thing the solver says by the stage it asks in.
 //!
@@ -46,7 +46,7 @@ impl Depth {
 pub(super) enum Lowered {
     /// It is waited for.
     Wait,
-    /// Nothing more is to come of it, and it is a variable: the use is left
+    /// Nothing more is to come of it, and it is a hole: the use is left
     /// open.
     Open,
     /// Nothing is waited for, or nothing more is to come of it: the use is
@@ -81,11 +81,11 @@ where
             Lowered::Wait
         }
         Depth::Last => {
-            let mut is_any_a_variable = false;
+            let mut is_any_a_hole = false;
             for id in unknown {
-                is_any_a_variable |= is_variable(read, *id);
+                is_any_a_hole |= is_hole(read, *id);
             }
-            if is_any_a_variable {
+            if is_any_a_hole {
                 Lowered::Open
             } else {
                 Lowered::AsItIs
@@ -151,27 +151,27 @@ where
     unknown
 }
 
-/// The classes among and within `ids` that are variables, each once, in the
+/// The classes among and within `ids` that are holes, each once, in the
 /// order they are come to.
-pub(super) fn variables_within<'g, R>(read: &mut R, ids: &[ClassId]) -> Vec<ClassId>
+pub(super) fn holes_within<'g, R>(read: &mut R, ids: &[ClassId]) -> Vec<ClassId>
 where
     R: Read<'g, Types>,
 {
     let mut found = Vec::new();
     for id in unknown_within(read, ids) {
-        if is_variable(read, id) {
+        if is_hole(read, id) {
             found.push(read.find(id));
         }
     }
     found
 }
 
-/// Whether `id` is a variable: it has no value, and its class is nothing
+/// Whether `id` is a hole: it has no value, and its class is made of nothing
 /// but holes. Nothing but an instance, of its own copy, ever decides it.
 ///
-/// A hole that has come to be one class with anything else is no variable:
-/// it is what that is, where that is.
-pub(super) fn is_variable<'g, R>(read: &mut R, id: ClassId) -> bool
+/// A hole that has come to be one class with anything else is a hole no
+/// more: it is what that is, where that is.
+pub(super) fn is_hole<'g, R>(read: &mut R, id: ClassId) -> bool
 where
     R: Read<'g, Types>,
 {

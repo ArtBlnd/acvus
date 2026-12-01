@@ -93,7 +93,7 @@ fn old_rules() {
         let adds = [op2(&mut t, U8), op2(&mut t, I32)];
         let take = f1(&mut t, U8, Scalar::Unit);
         let z = lit(&mut t);
-        let (y, a) = (t.variable(), lit(&mut t));
+        let (y, a) = (t.hole(), lit(&mut t));
         let f = t.function_class();
         t.apply_in(f, &adds, &[a, a]);
         t.function_of(f, &[y], y);
@@ -110,7 +110,7 @@ fn old_rules() {
     // identity lambda applied to a literal whose result is written
     {
         let mut t = Typing::default();
-        let x = t.variable();
+        let x = t.hole();
         let f = t.function_class();
         t.function_of(f, &[x], x);
         let one = lit(&mut t);
@@ -169,7 +169,7 @@ fn old_rules() {
         let only_str = f1(&mut t, Str, Scalar::Unit);
         let take = f1(&mut t, U8, Scalar::Unit);
         let x = sc(&mut t, U8);
-        let y = t.variable();
+        let y = t.hole();
         let f = t.function_class();
         t.apply_in(f, &[only_str], &[y]);
         t.function_of(f, &[y], x);
@@ -197,7 +197,7 @@ fn old_rules() {
     {
         let mut t = Typing::default();
         let only_str = f1(&mut t, Str, Scalar::Unit);
-        let (tv, ret) = (t.variable(), sc(&mut t, U8));
+        let (tv, ret) = (t.hole(), sc(&mut t, U8));
         let chk = t.function_class();
         let unit = sc(&mut t, Scalar::Unit);
         t.require(chk, &[only_str], &[tv], unit);
@@ -246,7 +246,7 @@ fn old_rules() {
     // 28
     {
         let mut t = Typing::default();
-        let tv = t.variable();
+        let tv = t.hole();
         let id = t.function(&[tv], tv);
         let v = sc(&mut t, U8);
         let r = t.apply(&[id], &[v]);
@@ -262,8 +262,8 @@ fn old_rules() {
     // 29
     {
         let mut t = Typing::default();
-        let last = t.unknown();
-        let y = t.variable();
+        let last = t.variable();
+        let y = t.hole();
         let f = t.function_class();
         t.identity_in(f, last, y);
         let unit = sc(&mut t, Scalar::Unit);
@@ -285,7 +285,7 @@ fn old_rules() {
         let u = sc(&mut t, Scalar::Unit);
         let (p, q) = (sc(&mut t, U8), sc(&mut t, Str));
         let ks = [t.function(&[p, p], u), t.function(&[q, q], u)];
-        let (a, b, c) = (t.unknown(), t.unknown(), t.unknown());
+        let (a, b, c) = (t.variable(), t.variable(), t.variable());
         t.apply(&ks, &[b, c]);
         t.apply(&ks, &[a, b]);
         t.apply(&[f], &[a]);
@@ -326,7 +326,7 @@ fn old_rules() {
         );
         let u = sc(&mut t, Scalar::Unit);
         let (f, g) = (t.function(&[pm], u), t.function(&[ps], u));
-        let a = t.unknown();
+        let a = t.variable();
         t.apply(&[f], &[a]);
         t.apply(&[g], &[a]);
         t.solve();
@@ -349,7 +349,7 @@ fn old_rules() {
         let (b, _) = t.brand(ScopeId(1));
         let u = sc(&mut t, Scalar::Unit);
         let f = t.function(&[b], u);
-        let a = t.unknown();
+        let a = t.variable();
         t.within(a, ScopeId(0));
         t.apply(&[f], &[a]);
         t.solve();
@@ -369,10 +369,10 @@ fn old_rules() {
         let interner = Interner::new();
         let mut t = Typing::default();
         let vec = QualifiedRef::root(interner.intern("Vec"));
-        let e = t.variable();
+        let e = t.hole();
         let made = t.value(Exact::Struct(vec), vec![e]);
         let new = t.function(&[], made);
-        let e2 = t.variable();
+        let e2 = t.hole();
         let v2 = t.value(Exact::Struct(vec), vec![e2]);
         let p = rf(&mut t, Mutability::Mut, v2);
         let u = sc(&mut t, Scalar::Unit);
@@ -408,10 +408,10 @@ fn old_rules() {
                 let interner = Interner::new();
                 let mut t = Typing::default();
                 let vec = QualifiedRef::root(interner.intern("Vec"));
-                let e = t.variable();
+                let e = t.hole();
                 let made = t.value(Exact::Struct(vec), vec![e]);
                 let new = t.function(&[], made);
-                let e2 = t.variable();
+                let e2 = t.hole();
                 let v2 = t.value(Exact::Struct(vec), vec![e2]);
                 let p = rf(&mut t, Mutability::Mut, v2);
                 let u = sc(&mut t, Scalar::Unit);
@@ -448,7 +448,7 @@ fn old_rules() {
     // 63
     {
         let mut t = Typing::default();
-        let tv = t.variable();
+        let tv = t.hole();
         let id = t.function(&[tv], tv);
         let s = sc(&mut t, Str);
         let r = sc(&mut t, U8);
@@ -467,7 +467,7 @@ fn old_rules() {
         let mut t = Typing::default();
         let adds = [op2(&mut t, U8), op2(&mut t, I32)];
         let acc = lit(&mut t);
-        let y = t.variable();
+        let y = t.hole();
         let f = t.function_class();
         let sum = t.apply_in(f, &adds, &[acc, y]);
         t.identity_in(f, acc, sum);
@@ -487,7 +487,7 @@ fn old_rules() {
     {
         let mut t = Typing::default();
         let adds = [op2(&mut t, U8), op2(&mut t, I32)];
-        let (x, one) = (t.variable(), lit(&mut t));
+        let (x, one) = (t.hole(), lit(&mut t));
         let f = t.function_class();
         let sum = t.apply_in(f, &adds, &[x, one]);
         t.function_of(f, &[x], sum);

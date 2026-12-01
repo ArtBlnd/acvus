@@ -54,15 +54,15 @@ pub enum Required {
 pub enum Callee {
     /// Whatever the graph the function is drawn in has by this name.
     Named(QualifiedRef),
-    /// What this is: a variable of the function, as in `T(..) -> ..`.
+    /// What this is: a hole of the function, as in `T(..) -> ..`.
     Is(Shape),
 }
 
 /// A type that names no class of any graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
-    /// A variable of the function: the same number is the same variable.
-    Variable(usize),
+    /// A hole of the function: the same number is the same hole.
+    Hole(usize),
     Never,
     Exact(Exact, Vec<Shape>),
     Ref(Mutability, Box<Shape>),
@@ -96,7 +96,7 @@ pub enum NotExported {
     Refused(ClassId),
     /// This class of it is a brand, which is of a scope of its own graph.
     Brand(ClassId),
-    /// It requires a call of this class, which is neither a variable of the
+    /// It requires a call of this class, which is neither a hole of the
     /// function nor of a name that was given: there is nothing to carry it
     /// as.
     Unnamed(ClassId),
@@ -106,13 +106,13 @@ impl Typing {
     /// The function `function` is, as another graph is to have it. It is
     /// read as the graph has it now: export what is solved.
     ///
-    /// A class of it that has no value is a variable of what is exported,
-    /// whatever it was made as: a graph that is solved down to its variables
-    /// is solved.
+    /// A class of it that has no value is a hole of what is exported,
+    /// whatever it was made as: a graph that is solved down to its holes is
+    /// solved.
     ///
     /// `name_of` gives the name a class that the function requires a call of
     /// stands for, where it stands for one. A required call of a class that
-    /// has no name and no value is a call of a variable.
+    /// has no name and no value is a call of a hole.
     ///
     /// # Errors
     /// The class is not a function, a class of it is refused or is a brand,
@@ -135,11 +135,9 @@ impl Typing {
             return Err(not_a_function);
         }
 
-        let mut variables = HashMap::new();
+        let mut holes = HashMap::new();
         let mut shapes = |typing: &mut Self, ids: &[ClassId]| -> Result<Vec<Shape>, NotExported> {
-            ids.iter()
-                .map(|id| typing.shape(*id, &mut variables))
-                .collect()
+            ids.iter().map(|id| typing.shape(*id, &mut holes)).collect()
         };
         let parameters = shapes(self, &parts[..arity])?;
         let result = shapes(self, &parts[arity..])?.remove(0);
@@ -163,8 +161,8 @@ impl Typing {
                     arguments,
                     result,
                 } => {
-                    // One name for all it may call, or the one variable it
-                    // is a call of.
+                    // One name for all it may call, or the one hole it is a
+                    // call of.
                     let mut names: Vec<QualifiedRef> = Vec::with_capacity(callees.len());
                     let mut unnamed = Vec::new();
                     for callee in callees {
@@ -176,8 +174,8 @@ impl Typing {
                     }
                     let callee = match (names.as_slice(), unnamed.as_slice()) {
                         ([name], []) => Callee::Named(*name),
-                        ([], [variable]) if self.solver.quotient(*variable).is_none() => {
-                            Callee::Is(shapes(self, &[*variable])?.remove(0))
+                        ([], [hole]) if self.solver.quotient(*hole).is_none() => {
+                            Callee::Is(shapes(self, &[*hole])?.remove(0))
                         }
                         (_, [unnamed, ..]) => return Err(NotExported::Unnamed(*unnamed)),
                         _ => return Err(NotExported::Unnamed(callees[0])),
@@ -200,18 +198,18 @@ impl Typing {
     fn shape(
         &mut self,
         id: ClassId,
-        variables: &mut HashMap<ClassId, usize>,
+        holes: &mut HashMap<ClassId, usize>,
     ) -> Result<Shape, NotExported> {
         let class = self.solver.find(id);
         let Some((value, parts)) = self.solver.quotient(id) else {
-            let next = variables.len();
-            return Ok(Shape::Variable(*variables.entry(class).or_insert(next)));
+            let next = holes.len();
+            return Ok(Shape::Hole(*holes.entry(class).or_insert(next)));
         };
         let constructor = value.constructor().ok_or(NotExported::Refused(id))?;
         let parts = parts.to_vec();
         let mut shapes = Vec::with_capacity(parts.len());
         for part in parts {
-            shapes.push(self.shape(part, variables)?);
+            shapes.push(self.shape(part, holes)?);
         }
         let mut by_name = |typing: &Self, set| -> Vec<(Astr, Shape)> {
             let names = typing.context.names(set);
@@ -241,11 +239,11 @@ impl Typing {
     where
         F: FnMut(QualifiedRef) -> Vec<ClassId>,
     {
-        let mut variables = HashMap::new();
+        let mut holes = HashMap::new();
         let mut classes = |typing: &mut Self, shapes: &[Shape]| -> Vec<ClassId> {
             shapes
                 .iter()
-                .map(|shape| typing.drawn(shape, &mut variables))
+                .map(|shape| typing.drawn(shape, &mut holes))
                 .collect()
         };
         let parameters = classes(self, &exported.parameters);
@@ -299,20 +297,20 @@ impl Typing {
         }
     }
 
-    fn drawn(&mut self, shape: &Shape, variables: &mut HashMap<usize, ClassId>) -> ClassId {
+    fn drawn(&mut self, shape: &Shape, holes: &mut HashMap<usize, ClassId>) -> ClassId {
         let mut named = |typing: &mut Self, fields: &[(Astr, Shape)]| -> Vec<(Astr, ClassId)> {
             fields
                 .iter()
-                .map(|(name, field)| (*name, typing.drawn(field, variables)))
+                .map(|(name, field)| (*name, typing.drawn(field, holes)))
                 .collect()
         };
         match shape {
-            Shape::Variable(number) => {
-                if let Some(class) = variables.get(number) {
+            Shape::Hole(number) => {
+                if let Some(class) = holes.get(number) {
                     return *class;
                 }
-                let class = self.variable();
-                variables.insert(*number, class);
+                let class = self.hole();
+                holes.insert(*number, class);
                 class
             }
             Shape::Never => self.never(),
@@ -329,14 +327,11 @@ impl Typing {
                 self.error_variants(variants)
             }
             Shape::Ref(mutability, refers_to) => {
-                let refers_to = self.drawn(refers_to, variables);
+                let refers_to = self.drawn(refers_to, holes);
                 self.value(Indexed::Ref(*mutability), vec![refers_to])
             }
             Shape::Exact(exact, parts) => {
-                let parts = parts
-                    .iter()
-                    .map(|part| self.drawn(part, variables))
-                    .collect();
+                let parts = parts.iter().map(|part| self.drawn(part, holes)).collect();
                 self.value(*exact, parts)
             }
         }

@@ -5,7 +5,7 @@
 //!
 //! A function is a signature that is ready from the start. It holds no
 //! types: it names the classes its parameters and its result are, and is
-//! below them. One of those that has no value is a variable of it.
+//! below them. One of those that has no value is a hole of it.
 //!
 //! The instance sees the arguments as they are when it is first asked, and
 //! again once a literal among them has taken its default. A function that is
@@ -30,7 +30,7 @@ fn add_of(solver: &mut Solver<Types>, of: Scalar) -> ClassId {
 
 /// `add(T, T) -> T`
 fn add_of_any(solver: &mut Solver<Types>) -> (ClassId, ClassId) {
-    let t = variable(solver);
+    let t = hole(solver);
     (declared(solver, &[t, t], t), t)
 }
 
@@ -39,7 +39,7 @@ fn the_only_candidate_decides_the_arguments_at_once() {
     // `add(u8, u8) -> u8`;  `add(1, x)`
     let mut solver = Solver::<Types>::default();
     let add = add_of(&mut solver, Scalar::U8);
-    let (one, x) = (literal(&mut solver), hole(&mut solver));
+    let (one, x) = (literal(&mut solver), variable(&mut solver));
     let sum = call(&mut solver, &[add], &[one, x]);
 
     solve(&mut solver);
@@ -61,7 +61,7 @@ fn among_several_candidates_a_literal_takes_its_default_and_that_leaves_one() {
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (one, x) = (literal(&mut solver), hole(&mut solver));
+    let (one, x) = (literal(&mut solver), variable(&mut solver));
     let sum = call(&mut solver, &adds, &[one, x]);
 
     solve(&mut solver);
@@ -100,7 +100,7 @@ fn what_is_chosen_does_not_depend_on_the_order_the_candidates_were_declared_in()
             if run % 2 == 1 {
                 adds.reverse();
             }
-            let (one, x) = (literal(&mut solver), hole(&mut solver));
+            let (one, x) = (literal(&mut solver), variable(&mut solver));
             let sum = call(&mut solver, &adds, &[one, x]);
             solve(&mut solver);
             read(&mut solver, sum)
@@ -118,7 +118,7 @@ fn what_no_candidate_takes_the_arguments_of_is_refused() {
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (s, x) = (scalar(&mut solver, Scalar::Str), hole(&mut solver));
+    let (s, x) = (scalar(&mut solver, Scalar::Str), variable(&mut solver));
     let sum = call(&mut solver, &adds, &[s, x]);
 
     solve(&mut solver);
@@ -154,7 +154,7 @@ fn an_argument_the_only_candidate_does_not_take_is_refused_and_the_rest_is_decid
     // `add(u8, u8)`;  `add("s", x)`
     let mut solver = Solver::<Types>::default();
     let add = add_of(&mut solver, Scalar::U8);
-    let (s, x) = (scalar(&mut solver, Scalar::Str), hole(&mut solver));
+    let (s, x) = (scalar(&mut solver, Scalar::Str), variable(&mut solver));
     let sum = call(&mut solver, &[add], &[s, x]);
 
     solve(&mut solver);
@@ -182,7 +182,7 @@ fn what_is_refused_is_not_refused_again_by_what_it_is_given_to() {
         scalar(&mut solver, Scalar::U8),
     );
     let len = declared(&mut solver, &[str_ty], u8_ty);
-    let (s, x) = (scalar(&mut solver, Scalar::Str), hole(&mut solver));
+    let (s, x) = (scalar(&mut solver, Scalar::Str), variable(&mut solver));
     call(&mut solver, &[add], &[s, x]);
     let length = call(&mut solver, &[len], &[s]);
 
@@ -196,13 +196,13 @@ fn what_is_refused_is_not_refused_again_by_what_it_is_given_to() {
     assert_eq!(read(&mut solver, length), U8);
 }
 
-// -- Variables -----------------------------------------------------------------
+// -- Holes ---------------------------------------------------------------------
 
 #[test]
-fn a_variable_of_a_candidate_is_never_decided_and_each_call_has_its_own() {
+fn a_hole_of_a_candidate_is_never_decided_and_each_call_has_its_own() {
     // `id(T) -> T`;  `id(a)` with `a: u8`, `id(b)` with `b: str`
     let mut solver = Solver::<Types>::default();
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
     let id = declared(&mut solver, &[t], t);
     let (a, b) = (
         scalar(&mut solver, Scalar::U8),
@@ -219,7 +219,7 @@ fn a_variable_of_a_candidate_is_never_decided_and_each_call_has_its_own() {
 }
 
 #[test]
-fn a_variable_named_twice_is_one_type_in_one_call() {
+fn a_hole_named_twice_is_one_type_in_one_call() {
     // `add(T, T) -> T`;  `add(1, y)` with `y: u8`
     let mut solver = Solver::<Types>::default();
     let (add, _) = add_of_any(&mut solver);
@@ -233,7 +233,7 @@ fn a_variable_named_twice_is_one_type_in_one_call() {
 }
 
 #[test]
-fn the_copy_of_a_variable_takes_a_default_though_the_variable_takes_none() {
+fn the_copy_of_a_hole_takes_a_default_though_the_hole_takes_none() {
     // `add(T, T) -> T`;  `add(1, 2)`
     let mut solver = Solver::<Types>::default();
     let (add, t) = add_of_any(&mut solver);
@@ -248,7 +248,7 @@ fn the_copy_of_a_variable_takes_a_default_though_the_variable_takes_none() {
 }
 
 #[test]
-fn a_variable_named_twice_is_not_two_types() {
+fn a_hole_named_twice_is_not_two_types() {
     // `add(T, T) -> T`;  `add(a, b)` with `a: u8`, `b: str`
     let mut solver = Solver::<Types>::default();
     let (add, t) = add_of_any(&mut solver);
@@ -266,23 +266,19 @@ fn a_variable_named_twice_is_not_two_types() {
     ];
     assert_eq!(refusals(&mut solver, sum), [Refusal::Mismatch(met)]);
     assert_eq!(solver.find(a), solver.find(b));
-    assert_eq!(
-        read(&mut solver, t),
-        "_",
-        "the variable itself is what it was"
-    );
+    assert_eq!(read(&mut solver, t), "_", "the hole itself is what it was");
 }
 
 #[test]
-fn a_candidate_says_the_structure_of_its_arguments_and_names_its_variables_in_it() {
+fn a_candidate_says_the_structure_of_its_arguments_and_names_its_holes_in_it() {
     // `get(&mut T) -> T`;  `get(a)` with `a: &mut u8`, and `get(b)` with `b` unknown
     let mut solver = Solver::<Types>::default();
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
     let parameter = references(&mut solver, &[Mutability::Mut], t)[0];
     let get = declared(&mut solver, &[parameter], t);
     let u8_ty = scalar(&mut solver, Scalar::U8);
     let a = references(&mut solver, &[Mutability::Mut], u8_ty)[0];
-    let b = hole(&mut solver);
+    let b = variable(&mut solver);
     let of_a = call(&mut solver, &[get], &[a]);
     let of_b = call(&mut solver, &[get], &[b]);
 

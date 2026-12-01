@@ -18,7 +18,7 @@ const I32: &str = "Exact(Scalar(I32))";
 
 /// `(&mut T) -> &T`
 fn shared(solver: &mut Solver<Types>) -> ClassId {
-    let t = variable(solver);
+    let t = hole(solver);
     let from = references(solver, &[Mut], t)[0];
     let into = references(solver, &[Shared], t)[0];
     declared(solver, &[from], into)
@@ -70,7 +70,7 @@ fn a_casting_of_what_has_no_type_gives_it_the_type_it_casts_from() {
     // `let a;  a as &_`
     let mut solver = Solver::<Types>::default();
     let cast = shared(&mut solver);
-    let a = hole(&mut solver);
+    let a = variable(&mut solver);
     let of_a = call(&mut solver, &[cast], &[a]);
 
     solve(&mut solver);

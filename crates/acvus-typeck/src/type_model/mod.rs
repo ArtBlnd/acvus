@@ -13,7 +13,7 @@
 //!   an adjustment, or a call, which names the classes it may call. A use is
 //!   a class of its own. Its instance ([`Instantiate`]) makes the constraint
 //!   hold once what it waits for is there, and leaves it where what it waits
-//!   for is a variable: what was left in a function is what the function
+//!   for is a hole: what was left in a function is what the function
 //!   requires, and whoever applies the function makes each hold of its own
 //!   copies. A function is instantiated only where it is used.
 //! - **A signature is a query and then its result** ([`Generalize`]). It is

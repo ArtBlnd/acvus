@@ -45,9 +45,9 @@ pub enum Quotient {
     Type {
         constructor: Constructor,
         by: Vec<Axiom>,
-        /// What the type requires where it is used, and of which variables:
-        /// it is said of a function, and is empty of anything else. Types
-        /// that meet keep what each of them requires.
+        /// What the type requires where it is used, and of which holes: it
+        /// is said of a function, and is empty of anything else. Types that
+        /// meet keep what each of them requires.
         requires: Where,
     },
     /// The class is not one type. Nothing that came into it is left out:
@@ -62,16 +62,16 @@ pub enum Quotient {
 }
 
 /// What a function requires where it is applied: its `where` clauses, and the
-/// variables they and its parameters and its result are of.
+/// holes they and its parameters and its result are of.
 ///
-/// The variables are every class of the function that had no value and was
+/// The holes are every class of the function that had no value and was
 /// nothing but holes when the function was made. Each application has a copy
 /// of each, and of nothing else: what else has no value is written outside
 /// the function, and is one for every application. They are said once, and
 /// not found out again by whoever applies the function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Where {
-    pub variables: Vec<ClassId>,
+    pub holes: Vec<ClassId>,
     pub constraints: Vec<Constraint>,
 }
 

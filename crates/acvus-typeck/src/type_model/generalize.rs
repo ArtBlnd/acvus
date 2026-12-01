@@ -46,7 +46,7 @@ pub enum Answer {
 /// What a use makes hold of the classes it names: a `where` clause.
 ///
 /// A use is this from where it is written to where it holds. Where it is
-/// written it is made hold, or it is left, for want of what a variable is.
+/// written it is made hold, or it is left, for want of what a hole is.
 /// What a function requires is one that is left from the start. A function
 /// keeps the ones that were left in it, and whoever applies the function
 /// makes each hold of its own copies, by what makes it hold anywhere.
@@ -63,7 +63,7 @@ pub enum Constraint {
     ///
     /// A callee is a class, and what it is, is read when the constraint is
     /// made hold: so this holds of what is not known to be a function yet,
-    /// and of a variable. More than one callee is an overloaded name.
+    /// and of a hole. More than one callee is an overloaded name.
     Call {
         callees: Vec<ClassId>,
         arguments: Vec<ClassId>,

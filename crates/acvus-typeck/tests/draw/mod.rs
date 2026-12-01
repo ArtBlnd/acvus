@@ -15,8 +15,8 @@ pub fn solve(solver: &mut Solver<Types>) {
 /// A place of `scope`: something nothing says the type of, held to the scope
 /// it is written in.
 pub fn place(solver: &mut Solver<Types>, scope: ScopeId) -> ClassId {
-    let place = hole(solver);
-    let instance = hole(solver);
+    let place = variable(solver);
+    let instance = variable(solver);
     solver.instance(
         instance,
         Instantiate::Query {
@@ -57,8 +57,9 @@ pub fn references(solver: &mut Solver<Types>, stack: &[Mutability], end: ClassId
     ids
 }
 
-/// Something nothing says the type of.
-pub fn hole(solver: &mut Solver<Types>) -> ClassId {
+/// A metavariable: a type that is to be found out here, as that of a place
+/// or of what an expression gives.
+pub fn variable(solver: &mut Solver<Types>) -> ClassId {
     solver.domain(TypeDomain::Any)
 }
 
@@ -67,8 +68,8 @@ pub fn literal(solver: &mut Solver<Types>) -> ClassId {
     solver.domain(TypeDomain::Integer(IntRange::for_signed(1)))
 }
 
-/// A type that is left open for good: a variable of a signature.
-pub fn variable(solver: &mut Solver<Types>) -> ClassId {
+/// A hole: a type the program leaves open, as it writes one. `_`, `T`.
+pub fn hole(solver: &mut Solver<Types>) -> ClassId {
     solver.domain(TypeDomain::Hole)
 }
 
@@ -81,7 +82,7 @@ fn used(
     from: &[ClassId],
     mapping: Mapping,
 ) -> ClassId {
-    let class = hole(solver);
+    let class = variable(solver);
     solver.instance(
         class,
         Instantiate::Query {
@@ -112,7 +113,7 @@ fn used_of(
     above: &[ClassId],
     mapping: Mapping,
 ) {
-    let waits = hole(solver);
+    let waits = variable(solver);
     solver.signature(
         waits,
         Generalize::Query {
@@ -156,7 +157,7 @@ pub fn declared(solver: &mut Solver<Types>, parameters: &[ClassId], result: Clas
 /// A lambda before anything is said of it. What is written in it is below
 /// this class.
 pub fn body(solver: &mut Solver<Types>) -> ClassId {
-    hole(solver)
+    variable(solver)
 }
 
 /// Says what the lambda `class` is: `|parameters| .. result`. Its class comes
@@ -182,7 +183,7 @@ pub fn call_in(
     callees: &[ClassId],
     arguments: &[ClassId],
 ) -> ClassId {
-    let result = variable(solver);
+    let result = hole(solver);
     let call = Mapping::Call {
         callees: callees.to_vec(),
         arguments: arguments.to_vec(),
@@ -195,7 +196,7 @@ pub fn call_in(
 
 /// One of `callees` applied to `arguments`, written in no lambda.
 pub fn call(solver: &mut Solver<Types>, callees: &[ClassId], arguments: &[ClassId]) -> ClassId {
-    let result = hole(solver);
+    let result = variable(solver);
     let call = Mapping::Call {
         callees: callees.to_vec(),
         arguments: arguments.to_vec(),

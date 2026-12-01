@@ -8,8 +8,8 @@
 //! are above it, and what is written in the body is above the parameters: so
 //! the body is solved first, and a call, which is instantiated from the
 //! signature, after it. What the body leaves without a value when nothing is
-//! left to infer is a variable of the function, and each call has its own
-//! copy of it.
+//! left to infer is a hole of the function, and each call has its own copy
+//! of it.
 
 mod draw;
 
@@ -29,13 +29,13 @@ fn add_of(solver: &mut Solver<Types>, of: Scalar) -> ClassId {
 
 /// `add(T, T) -> T`
 fn add_of_any(solver: &mut Solver<Types>) -> ClassId {
-    let t = variable(solver);
+    let t = hole(solver);
     declared(solver, &[t, t], t)
 }
 
 /// `|x| add(x, 1)` over `adds`: the lambda, `x`, and `1`.
 fn adds_one(solver: &mut Solver<Types>, adds: &[ClassId]) -> (ClassId, ClassId, ClassId) {
-    let (x, one) = (variable(solver), literal(solver));
+    let (x, one) = (hole(solver), literal(solver));
     let f = body(solver);
     let sum = call_in(solver, f, adds, &[x, one]);
     lambda(solver, f, &[x], sum);
@@ -43,10 +43,10 @@ fn adds_one(solver: &mut Solver<Types>, adds: &[ClassId]) -> (ClassId, ClassId, 
 }
 
 #[test]
-fn a_parameter_nothing_in_the_body_decides_is_a_variable_and_each_call_has_its_own() {
+fn a_parameter_nothing_in_the_body_decides_is_a_hole_and_each_call_has_its_own() {
     // `let f = |x| x;  f(a);  f(b)` with `a: u8`, `b: str`
     let mut solver = Solver::<Types>::default();
-    let x = variable(&mut solver);
+    let x = hole(&mut solver);
     let f = body(&mut solver);
     lambda(&mut solver, f, &[x], x);
     let (a, b) = (
@@ -67,7 +67,7 @@ fn a_parameter_nothing_in_the_body_decides_is_a_variable_and_each_call_has_its_o
 fn what_a_call_gives_takes_its_default_after_the_lambda_is_ready() {
     // `let f = |x| x;  f(1)`
     let mut solver = Solver::<Types>::default();
-    let x = variable(&mut solver);
+    let x = hole(&mut solver);
     let f = body(&mut solver);
     lambda(&mut solver, f, &[x], x);
     let one = literal(&mut solver);
@@ -88,7 +88,7 @@ fn the_body_is_solved_first_and_a_parameter_it_decides_is_that_type() {
         add_of(&mut solver, Scalar::I32),
     ];
     let (f, x, one) = adds_one(&mut solver, &adds);
-    let c = hole(&mut solver);
+    let c = variable(&mut solver);
     let of_c = call(&mut solver, &[f], &[c]);
 
     solve(&mut solver);
@@ -131,11 +131,11 @@ fn a_parameter_the_only_candidate_decides_is_decided_at_once() {
         scalar(&mut solver, Scalar::U8),
     );
     let len = declared(&mut solver, &[str_ty], u8_ty);
-    let x = variable(&mut solver);
+    let x = hole(&mut solver);
     let f = body(&mut solver);
     let length = call_in(&mut solver, f, &[len], &[x]);
     lambda(&mut solver, f, &[x], length);
-    let a = hole(&mut solver);
+    let a = variable(&mut solver);
     let of_a = call(&mut solver, &[f], &[a]);
 
     solve(&mut solver);
@@ -151,7 +151,7 @@ fn a_parameter_that_is_one_class_with_a_literal_is_what_the_literal_is() {
     let mut solver = Solver::<Types>::default();
     let add = add_of_any(&mut solver);
     let (f, x, one) = adds_one(&mut solver, &[add]);
-    let c = hole(&mut solver);
+    let c = variable(&mut solver);
     let of_c = call(&mut solver, &[f], &[c]);
 
     solve(&mut solver);
@@ -176,17 +176,17 @@ fn a_call_is_held_to_what_the_literal_made_the_parameter() {
 }
 
 #[test]
-fn parameters_one_candidate_makes_one_type_are_one_variable() {
+fn parameters_one_candidate_makes_one_type_are_one_hole() {
     // `add(T, T) -> T`;  `let f = |x, y| add(x, y);  f(a, b);  f(c, d)`
     // with `a: u8`, `c: str`
     let mut solver = Solver::<Types>::default();
     let add = add_of_any(&mut solver);
-    let (x, y) = (variable(&mut solver), variable(&mut solver));
+    let (x, y) = (hole(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &[add], &[x, y]);
     lambda(&mut solver, f, &[x, y], sum);
-    let (a, b) = (scalar(&mut solver, Scalar::U8), hole(&mut solver));
-    let (c, d) = (scalar(&mut solver, Scalar::Str), hole(&mut solver));
+    let (a, b) = (scalar(&mut solver, Scalar::U8), variable(&mut solver));
+    let (c, d) = (scalar(&mut solver, Scalar::Str), variable(&mut solver));
     let of_ab = call(&mut solver, &[f], &[a, b]);
     let of_cd = call(&mut solver, &[f], &[c, d]);
 
@@ -209,11 +209,11 @@ fn a_variable_from_outside_is_decided_as_any_other_and_the_body_by_it() {
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (acc, y) = (literal(&mut solver), variable(&mut solver));
+    let (acc, y) = (literal(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &adds, &[acc, y]);
     lambda(&mut solver, f, &[y], sum);
-    let a = hole(&mut solver);
+    let a = variable(&mut solver);
     let of_a = call(&mut solver, &[f], &[a]);
 
     solve(&mut solver);
@@ -228,11 +228,11 @@ fn a_parameter_that_is_one_class_with_a_variable_from_outside_is_what_that_is() 
     // `add(T, T) -> T`;  `let acc = 0;  let f = |y| add(acc, y);  f(a)`
     let mut solver = Solver::<Types>::default();
     let add = add_of_any(&mut solver);
-    let (acc, y) = (literal(&mut solver), variable(&mut solver));
+    let (acc, y) = (literal(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &[add], &[acc, y]);
     lambda(&mut solver, f, &[y], sum);
-    let a = hole(&mut solver);
+    let a = variable(&mut solver);
     let of_a = call(&mut solver, &[f], &[a]);
 
     solve(&mut solver);
@@ -247,7 +247,7 @@ fn a_call_is_held_to_what_the_variable_from_outside_is() {
     // `add(T, T) -> T`;  `let acc = 0;  let f = |y| add(acc, y);  f(b)` with `b: u8`
     let mut solver = Solver::<Types>::default();
     let add = add_of_any(&mut solver);
-    let (acc, y) = (literal(&mut solver), variable(&mut solver));
+    let (acc, y) = (literal(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &[add], &[acc, y]);
     lambda(&mut solver, f, &[y], sum);
@@ -261,11 +261,11 @@ fn a_call_is_held_to_what_the_variable_from_outside_is() {
 }
 
 #[test]
-fn a_parameter_that_is_one_class_with_what_is_outside_is_no_variable() {
+fn a_parameter_that_is_one_class_with_what_is_outside_is_no_hole() {
     // `add(T, T) -> T`;  `let acc;  let f = |y| add(acc, y);  f(b)` with `b: u8`
     let mut solver = Solver::<Types>::default();
     let add = add_of_any(&mut solver);
-    let (acc, y) = (hole(&mut solver), variable(&mut solver));
+    let (acc, y) = (variable(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &[add], &[acc, y]);
     lambda(&mut solver, f, &[y], sum);
@@ -287,7 +287,7 @@ fn a_call_left_open_with_what_is_outside_decides_it_once_for_every_call() {
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (acc, y) = (hole(&mut solver), variable(&mut solver));
+    let (acc, y) = (variable(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &adds, &[acc, y]);
     lambda(&mut solver, f, &[y], sum);
@@ -298,11 +298,7 @@ fn a_call_left_open_with_what_is_outside_decides_it_once_for_every_call() {
 
     assert_eq!(read(&mut solver, of_b), U8);
     assert_eq!(read(&mut solver, acc), U8);
-    assert_eq!(
-        read(&mut solver, y),
-        "_",
-        "the parameter is a variable still"
-    );
+    assert_eq!(read(&mut solver, y), "_", "the parameter is a hole still");
 }
 
 #[test]
@@ -313,7 +309,7 @@ fn what_no_parameter_reaches_is_decided_once_where_it_stands() {
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (y, a) = (variable(&mut solver), literal(&mut solver));
+    let (y, a) = (hole(&mut solver), literal(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &adds, &[a, a]);
     lambda(&mut solver, f, &[y], y);
@@ -352,12 +348,12 @@ fn what_a_call_gives_does_not_depend_on_the_run() {
                 add_of(&mut solver, Scalar::U8),
                 add_of(&mut solver, Scalar::I32),
             ];
-            let (x, y) = (variable(&mut solver), variable(&mut solver));
+            let (x, y) = (hole(&mut solver), hole(&mut solver));
             let f = body(&mut solver);
             let sum = call_in(&mut solver, f, &adds, &[x, y]);
             lambda(&mut solver, f, &[x, y], sum);
-            let (a, b) = (scalar(&mut solver, Scalar::U8), hole(&mut solver));
-            let (one, d) = (literal(&mut solver), hole(&mut solver));
+            let (a, b) = (scalar(&mut solver, Scalar::U8), variable(&mut solver));
+            let (one, d) = (literal(&mut solver), variable(&mut solver));
             let of_ab = call(&mut solver, &[f], &[a, b]);
             let of_1d = call(&mut solver, &[f], &[one, d]);
             solve(&mut solver);
@@ -380,12 +376,12 @@ fn a_call_the_body_cannot_choose_is_chosen_by_each_call_of_the_lambda() {
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (x, y) = (variable(&mut solver), variable(&mut solver));
+    let (x, y) = (hole(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &adds, &[x, y]);
     lambda(&mut solver, f, &[x, y], sum);
-    let (a, b) = (scalar(&mut solver, Scalar::U8), hole(&mut solver));
-    let (c, d) = (hole(&mut solver), scalar(&mut solver, Scalar::I32));
+    let (a, b) = (scalar(&mut solver, Scalar::U8), variable(&mut solver));
+    let (c, d) = (variable(&mut solver), scalar(&mut solver, Scalar::I32));
     let of_ab = call(&mut solver, &[f], &[a, b]);
     let of_cd = call(&mut solver, &[f], &[c, d]);
 
@@ -407,11 +403,11 @@ fn a_call_left_open_is_chosen_once_a_literal_among_its_arguments_takes_its_defau
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (x, y) = (variable(&mut solver), variable(&mut solver));
+    let (x, y) = (hole(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &adds, &[x, y]);
     lambda(&mut solver, f, &[x, y], sum);
-    let (one, b) = (literal(&mut solver), hole(&mut solver));
+    let (one, b) = (literal(&mut solver), variable(&mut solver));
     let of_1b = call(&mut solver, &[f], &[one, b]);
 
     solve(&mut solver);
@@ -428,11 +424,11 @@ fn a_call_left_open_goes_up_through_a_lambda_that_calls_the_lambda() {
         add_of(&mut solver, Scalar::U8),
         add_of(&mut solver, Scalar::I32),
     ];
-    let (x, y) = (variable(&mut solver), variable(&mut solver));
+    let (x, y) = (hole(&mut solver), hole(&mut solver));
     let f = body(&mut solver);
     let sum = call_in(&mut solver, f, &adds, &[x, y]);
     lambda(&mut solver, f, &[x, y], sum);
-    let z = variable(&mut solver);
+    let z = hole(&mut solver);
     let g = body(&mut solver);
     let of_zz = call_in(&mut solver, g, &[f], &[z, z]);
     lambda(&mut solver, g, &[z], of_zz);

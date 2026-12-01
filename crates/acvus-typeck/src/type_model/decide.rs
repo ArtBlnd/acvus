@@ -77,9 +77,7 @@ where
             }) => {
                 types.push((*constructor, held.parts));
                 by.extend(said_before.iter().cloned());
-                requires
-                    .variables
-                    .extend(required_before.variables.iter().copied());
+                requires.holes.extend(required_before.holes.iter().copied());
                 requires
                     .constraints
                     .extend(required_before.constraints.iter().cloned());
@@ -120,9 +118,7 @@ where
                 let mut parts = parameters.clone();
                 parts.push(*result);
                 by_upper = Some((Constructor::Exact(Exact::Fn(parameters.len())), parts));
-                requires
-                    .variables
-                    .extend(required.variables.iter().copied());
+                requires.holes.extend(required.holes.iter().copied());
                 requires
                     .constraints
                     .extend(required.constraints.iter().cloned());
@@ -246,7 +242,7 @@ where
             constructor,
             by,
             requires: Where {
-                variables: once(requires.variables),
+                holes: once(requires.holes),
                 constraints: once(requires.constraints),
             },
         },

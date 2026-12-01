@@ -33,7 +33,7 @@ fn a_float_literal_nothing_gives_a_type_is_f64() {
 fn what_is_one_class_with_a_literal_takes_its_default_with_it() {
     // `let x = 1;`
     let mut solver = Solver::<Types>::default();
-    let (one, x) = (literal(&mut solver), hole(&mut solver));
+    let (one, x) = (literal(&mut solver), variable(&mut solver));
     solver.same(one, x);
 
     solve(&mut solver);
@@ -58,7 +58,7 @@ fn a_literal_that_is_given_a_type_is_that_type() {
 fn a_hole_is_passed_over() {
     // `T`
     let mut solver = Solver::<Types>::default();
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
 
     solve(&mut solver);
 
@@ -69,7 +69,7 @@ fn a_hole_is_passed_over() {
 fn a_hole_that_is_one_class_with_a_literal_is_what_the_literal_is() {
     // `T` and `1` as one class
     let mut solver = Solver::<Types>::default();
-    let (t, one) = (variable(&mut solver), literal(&mut solver));
+    let (t, one) = (hole(&mut solver), literal(&mut solver));
     solver.same(t, one);
 
     solve(&mut solver);
@@ -80,7 +80,7 @@ fn a_hole_that_is_one_class_with_a_literal_is_what_the_literal_is() {
 #[test]
 fn what_nothing_is_known_of_takes_no_default() {
     let mut solver = Solver::<Types>::default();
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
 
     solve(&mut solver);
 

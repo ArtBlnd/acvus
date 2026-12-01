@@ -41,8 +41,8 @@ pub enum Axiom {
     Refuse(Refusal),
     /// The class is what an application gave: `at` is the id of what it
     /// gave, `function` the class of the function that was applied, and `copies`
-    /// each variable of that function with the class this application has
-    /// in its place. What the function is here is read from those classes;
+    /// each hole of that function with the class this application has in
+    /// its place. What the function is here is read from those classes;
     /// a call it brought that was left open where it was written is in turn
     /// the application at the copy of what that call gives.
     Applied {

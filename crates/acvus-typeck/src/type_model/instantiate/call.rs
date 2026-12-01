@@ -10,13 +10,13 @@ use crate::type_model::{
 use crate::{ClassId, Read, Same};
 
 /// A function a call may apply, as the class it is of reads: the classes its
-/// parameters and its result are, its variables, and what it requires.
+/// parameters and its result are, its holes, and what it requires.
 struct Candidate {
     /// The class the function is.
     signature: ClassId,
     parameters: Vec<ClassId>,
     result: ClassId,
-    variables: Vec<ClassId>,
+    holes: Vec<ClassId>,
     open: Vec<Constraint>,
 }
 
@@ -25,8 +25,8 @@ struct Candidate {
 ///
 /// What a callee is, is read from its class: a function is a type like any
 /// other, and is instantiated only here, where it is used. A callee that is
-/// not known yet is waited for, and a call of a variable is left: it is what
-/// the function it is written in requires of that variable.
+/// not known yet is waited for, and a call of a hole is left: it is what the
+/// function it is written in requires of that hole.
 ///
 /// A function that is the only one is the one: what it says of the arguments
 /// holds whether or not anything is known of them. Among several, the one is
@@ -88,7 +88,7 @@ where
             signature: *callee,
             parameters: parts[..arity].to_vec(),
             result: parts[arity],
-            variables: requires.variables,
+            holes: requires.holes,
             open: requires.constraints,
         });
     }
@@ -164,8 +164,8 @@ where
         }
     };
 
-    // The function as this instance has it: each of its variables is a class
-    // of this instance alone, and of this application of the function.
+    // The function as this instance has it: each of its holes is a class of
+    // this instance alone, and of this application of the function.
     let outer = copies.begin(read, chosen);
     for (parameter, argument) in chosen.parameters.iter().zip(arguments) {
         copies.impose(read, *parameter, *argument, said);
@@ -185,7 +185,7 @@ where
     copies.end(outer);
 
     // Each is made hold here by what would have made it hold where it was
-    // written, had the variables been what they are here.
+    // written, had the holes been what they are here.
     let mut open = Vec::new();
     let mut is_waiting = false;
     for left in &brought {
@@ -207,7 +207,7 @@ where
         return Made::Open(open);
     }
     // Said once all of it is chosen: what was applied here, and with which
-    // classes for its variables.
+    // classes for its holes.
     said.push((Same::from(result), vec![applied.clone()]));
     Made::Done(Mapped {
         below: result,
@@ -227,9 +227,9 @@ struct Met {
 /// `pattern` is.
 ///
 /// What has no value speaks against nothing by itself. But it is one type,
-/// whether it is a variable of the function, of which this application has
-/// one copy, or is written outside the function: so what it is met with a
-/// second time is to be what it was met with first.
+/// whether it is a hole of the function, of which this application has one
+/// copy, or is written outside the function: so what it is met with a second
+/// time is to be what it was met with first.
 fn fits<'g, R>(read: &mut R, pattern: ClassId, actual: ClassId, met: &mut Met) -> bool
 where
     R: Read<'g, Types>,
@@ -300,18 +300,18 @@ pub(super) struct Copies<'h> {
     /// What each class that was needed so far is to be made as, in the order
     /// they were needed: the first of them are `given`.
     needed: Vec<TypeDomain>,
-    /// The copy of each variable of the function that is being applied.
-    of_variable: HashMap<ClassId, ClassId>,
-    /// The variables of the function that is being applied, as it says.
-    variables: Vec<ClassId>,
+    /// The copy of each hole of the function that is being applied.
+    of_hole: HashMap<ClassId, ClassId>,
+    /// The holes of the function that is being applied, as it says.
+    holes: Vec<ClassId>,
     /// What a class that is asked for is made as.
     pub(super) made_as: TypeDomain,
 }
 
 /// What [`Copies`] had of the application around the one that is begun.
 struct Outer {
-    of_variable: HashMap<ClassId, ClassId>,
-    variables: Vec<ClassId>,
+    of_hole: HashMap<ClassId, ClassId>,
+    holes: Vec<ClassId>,
 }
 
 impl<'h> Copies<'h> {
@@ -319,42 +319,42 @@ impl<'h> Copies<'h> {
         Self {
             given,
             needed: Vec::new(),
-            of_variable: HashMap::new(),
-            variables: Vec::new(),
+            of_hole: HashMap::new(),
+            holes: Vec::new(),
             made_as: TypeDomain::Any,
         }
     }
 
-    /// A function is applied: its variables are its own. What is handed
-    /// back is for [`Copies::end`].
+    /// A function is applied: its holes are its own. What is handed back is
+    /// for [`Copies::end`].
     fn begin<'g, R>(&mut self, read: &mut R, candidate: &Candidate) -> Outer
     where
         R: Read<'g, Types>,
     {
-        let mut variables = Vec::with_capacity(candidate.variables.len());
-        for variable in &candidate.variables {
-            variables.push(read.find(*variable));
+        let mut holes = Vec::with_capacity(candidate.holes.len());
+        for hole in &candidate.holes {
+            holes.push(read.find(*hole));
         }
         Outer {
-            of_variable: std::mem::take(&mut self.of_variable),
-            variables: std::mem::replace(&mut self.variables, variables),
+            of_hole: std::mem::take(&mut self.of_hole),
+            holes: std::mem::replace(&mut self.holes, holes),
         }
     }
 
     fn end(&mut self, outer: Outer) {
-        self.of_variable = outer.of_variable;
-        self.variables = outer.variables;
+        self.of_hole = outer.of_hole;
+        self.holes = outer.holes;
     }
 
-    /// Each variable of the function that is being applied, with its copy:
-    /// in an order of their own, as they are kept in none.
+    /// Each hole of the function that is being applied, with its copy: in
+    /// an order of their own, as they are kept in none.
     fn made(&self) -> Vec<(ClassId, ClassId)> {
         let mut made: Vec<(ClassId, ClassId)> = self
-            .of_variable
+            .of_hole
             .iter()
-            .map(|(variable, copy)| (*variable, *copy))
+            .map(|(hole, copy)| (*hole, *copy))
             .collect();
-        made.sort_by_key(|(variable, _)| variable.index());
+        made.sort_by_key(|(hole, _)| hole.index());
         made
     }
 
@@ -376,8 +376,8 @@ impl<'h> Copies<'h> {
         class.unwrap_or(instead)
     }
 
-    /// Says that `target` is what `pattern` is, with a copy for each
-    /// variable of `pattern`.
+    /// Says that `target` is what `pattern` is, with a copy for each hole
+    /// of `pattern`.
     fn impose<'g, R>(&mut self, read: &mut R, pattern: ClassId, target: ClassId, said: &mut Said)
     where
         R: Read<'g, Types>,
@@ -407,33 +407,33 @@ impl<'h> Copies<'h> {
     }
 
     /// The class a use that the function brought names by `id`, in this
-    /// application: the copy of a variable, and anything else itself. What a
-    /// use names is what it is of, not a pattern of it: what is no variable
-    /// is one for every application, and is not copied.
+    /// application: the copy of a hole, and anything else itself. What a use
+    /// names is what it is of, not a pattern of it: what is no hole is one
+    /// for every application, and is not copied.
     fn here<'g, R>(&mut self, read: &mut R, id: ClassId) -> ClassId
     where
         R: Read<'g, Types>,
     {
         let class = read.find(id);
-        if !self.variables.contains(&class) {
+        if !self.holes.contains(&class) {
             return id;
         }
-        if let Some(copy) = self.of_variable.get(&class) {
+        if let Some(copy) = self.of_hole.get(&class) {
             return *copy;
         }
         let copy = self.fresh(id);
-        self.of_variable.insert(class, copy);
+        self.of_hole.insert(class, copy);
         copy
     }
 
     /// A class that is what `pattern` is, for this application.
     ///
-    /// A variable has a copy, one for each application however often the
+    /// A hole has a copy, one for each application however often the
     /// function names it. What has a value has a copy that is said to be
     /// that value, of copies in turn. What is never has a copy that is
     /// never, and adds as little to what it is made one class with. What
-    /// else has no value and is no variable is written outside the function,
-    /// and is itself: it is one for every application.
+    /// else has no value and is no hole is written outside the function, and
+    /// is itself: it is one for every application.
     fn copy<'g, R>(&mut self, read: &mut R, pattern: ClassId, said: &mut Said) -> ClassId
     where
         R: Read<'g, Types>,
@@ -446,17 +446,17 @@ impl<'h> Copies<'h> {
             self.impose(read, pattern, copy, said);
             return copy;
         }
-        // What is a variable is what the function says is one: it is not
-        // found out again here, where the graph has gone on.
+        // What is a hole is what the function says is one: it is not found
+        // out again here, where the graph has gone on.
         let class = read.find(pattern);
-        if !self.variables.contains(&class) {
+        if !self.holes.contains(&class) {
             return pattern;
         }
-        if let Some(copy) = self.of_variable.get(&class) {
+        if let Some(copy) = self.of_hole.get(&class) {
             return *copy;
         }
         let copy = self.fresh(pattern);
-        self.of_variable.insert(class, copy);
+        self.of_hole.insert(class, copy);
         copy
     }
 }

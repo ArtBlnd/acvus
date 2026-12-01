@@ -18,8 +18,7 @@ use self::join::join;
 use self::scope::within;
 use self::stack::Stack;
 use self::wait::{
-    Depth, Lowered, is_never, is_variable, lower, unknown_within, unstructured_among,
-    variables_within,
+    Depth, Lowered, holes_within, is_hole, is_never, lower, unknown_within, unstructured_among,
 };
 use super::{
     Answer, Axiom, Constraint, Context, Generalize, Refusal, ScopeId, TypeDomain, Types, Where,
@@ -38,7 +37,7 @@ pub enum Instantiate {
     /// What each demand was made into, in the order of the demands.
     Result { results: Vec<Mapped> },
     /// What is to be made, of which a part cannot be made here and never
-    /// will be: uses that wait for a variable. They are left to whoever is
+    /// will be: uses that wait for a hole. They are left to whoever is
     /// instantiated from the signature of this class.
     Open {
         demands: Vec<Mapping>,
@@ -85,17 +84,17 @@ pub enum Mapping {
     ///
     /// A function that is declared and a lambda are both this. It is said
     /// once the types of its parameters and of its result are there, as far
-    /// as they are no variables.
+    /// as they are no holes.
     Function {
         parameters: Vec<ClassId>,
         result: ClassId,
     },
-    /// What the function this is written in requires of its variables: that
-    /// one of `callees` takes `arguments` and gives `result`. A `where`
-    /// clause is this.
+    /// What the function this is written in requires of its holes: that one
+    /// of `callees` takes `arguments` and gives `result`. A `where` clause is
+    /// this.
     ///
     /// It is not a call that is made where it is written: it says nothing of
-    /// what the variables are. It is left from the start, and each
+    /// what the holes are. It is left from the start, and each
     /// application of the function it is written in makes it hold as it
     /// makes any call.
     Require {
@@ -204,7 +203,7 @@ impl Instantiate {
                     Made::Waiting
                 }
                 // It is left from the start: it says nothing of what the
-                // variables are.
+                // holes are.
                 Mapping::Require { .. } => Made::Open(vec![demand.constraint(&above)]),
                 // The signature below waited for the upper ends: nothing
                 // more is to come of them.
@@ -326,9 +325,10 @@ impl Mapping {
 /// `result`, which requires `left`: what the uses written in it left.
 ///
 /// What its parameters and its result are is waited for, as far as it is no
-/// variable. A variable is not waited for: the uses that could say what one
-/// is have answered. Nor is what is never: nothing is to come of it. The variables of the function are said here, once: every
-/// class of it that has no value and is nothing but holes.
+/// hole. A hole is not waited for: the uses that could say what one is have
+/// answered. Nor is what is never: nothing is to come of it. The holes of the
+/// function are said here, once: every class of it that has no value and is
+/// made of nothing but holes.
 fn function<'g, R>(
     parameters: &[ClassId],
     result: ClassId,
@@ -344,7 +344,7 @@ where
     of_it.push(result);
     let mut unknown = Vec::new();
     for id in unknown_within(read, &of_it) {
-        if !is_variable(read, id) && !is_never(read, id) {
+        if !is_hole(read, id) && !is_never(read, id) {
             unknown.push(id);
         }
     }
@@ -355,7 +355,7 @@ where
         of_it.extend(constraint.names());
     }
     let requires = Where {
-        variables: variables_within(read, &of_it),
+        holes: holes_within(read, &of_it),
         constraints: left.to_vec(),
     };
     let function = Axiom::Function {
@@ -373,7 +373,7 @@ where
 }
 
 /// Makes `constraint` hold, if what it waits for is there; leaves it, if what
-/// it waits for is a variable of which nothing more is to come.
+/// it waits for is a hole of which nothing more is to come.
 ///
 /// This is the one way a constraint is made hold: where its use is written,
 /// and where a function that carries it is applied.

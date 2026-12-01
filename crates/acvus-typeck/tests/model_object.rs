@@ -11,7 +11,7 @@ mod draw;
 
 use acvus_typeck::type_model::{Exact, Mutability, Scalar, Types};
 use acvus_typeck::{ClassId, Solver};
-use draw::{Named, hole, join, references, scalar};
+use draw::{Named, join, references, scalar, variable};
 
 use Mutability::{Mut, Shared};
 
@@ -22,7 +22,7 @@ where
 {
     let (mut solver, mut named) = (Solver::<Types>::default(), Named::new());
     let ends = draw(&mut solver, &mut named);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &ends);
     named.solve(&mut solver);
     named.read(&mut solver, x)
@@ -55,7 +55,7 @@ fn a_field_both_have_is_one_type() {
         named.object(&mut solver, &[("a", one)]),
         named.object(&mut solver, &[("a", other), ("b", b)]),
     ];
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &ends);
 
     named.solve(&mut solver);
@@ -184,7 +184,7 @@ fn an_object_and_what_is_none_do_not_meet() {
 fn a_field_nothing_has_given_a_type_is_what_the_other_object_says() {
     // `{a: _}`, `{a: u8}`
     let x = met(|solver, named| {
-        let (unknown, u8_ty) = (hole(solver), scalar(solver, Scalar::U8));
+        let (unknown, u8_ty) = (variable(solver), scalar(solver, Scalar::U8));
         vec![
             named.object(solver, &[("a", unknown)]),
             named.object(solver, &[("a", u8_ty)]),

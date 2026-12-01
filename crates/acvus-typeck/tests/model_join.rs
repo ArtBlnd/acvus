@@ -14,7 +14,7 @@ mod draw;
 
 use acvus_typeck::type_model::{Mutability, Scalar, Types};
 use acvus_typeck::{ClassId, Solver};
-use draw::{axioms, hole, identity, join, literal, read, references, scalar, solve};
+use draw::{axioms, identity, join, literal, read, references, scalar, solve, variable};
 
 use Mutability::{Mut, Shared};
 
@@ -34,7 +34,7 @@ fn joined(stacks: &[&[Mutability]]) -> (String, Vec<String>) {
                 .unwrap_or(end)
         })
         .collect();
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &above);
     solve(&mut solver);
     (read(&mut solver, x), axioms(&mut solver, x, &above))
@@ -46,10 +46,10 @@ fn joined(stacks: &[&[Mutability]]) -> (String, Vec<String>) {
 fn every_reference_of_every_end_is_one_class_and_what_they_refer_to_another() {
     // `y: &&&&T`, `z: &T`, and nothing says what either `T` is
     let mut solver = Solver::<Types>::default();
-    let (t_of_y, t_of_z) = (hole(&mut solver), hole(&mut solver));
+    let (t_of_y, t_of_z) = (variable(&mut solver), variable(&mut solver));
     let y = references(&mut solver, &[Shared; 4], t_of_y);
     let z = references(&mut solver, &[Shared], t_of_z);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[y[0], z[0]]);
 
     solve(&mut solver);
@@ -87,7 +87,7 @@ fn what_the_references_refer_to_is_one_class_where_it_is_one_type() {
     );
     let y = references(&mut solver, &[Shared; 4], t_of_y);
     let z = references(&mut solver, &[Shared], t_of_z);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[y[0], z[0]]);
 
     solve(&mut solver);
@@ -100,10 +100,10 @@ fn what_the_references_refer_to_is_one_class_where_it_is_one_type() {
 fn what_one_end_refers_to_may_be_what_gives_the_other_its_type() {
     // `&&&&_`, `&u8`
     let mut solver = Solver::<Types>::default();
-    let (t_of_y, t_of_z) = (hole(&mut solver), scalar(&mut solver, Scalar::U8));
+    let (t_of_y, t_of_z) = (variable(&mut solver), scalar(&mut solver, Scalar::U8));
     let y = references(&mut solver, &[Shared; 4], t_of_y);
     let z = references(&mut solver, &[Shared], t_of_z);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[y[0], z[0]]);
 
     solve(&mut solver);
@@ -122,7 +122,7 @@ fn what_the_references_refer_to_is_to_be_one_type() {
     );
     let y = references(&mut solver, &[Shared; 4], t_of_y);
     let z = references(&mut solver, &[Shared], t_of_z);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[y[0], z[0]]);
 
     solve(&mut solver);
@@ -219,8 +219,8 @@ fn an_end_that_gets_its_value_while_solving_is_waited_for() {
     let mut solver = Solver::<Types>::default();
     let u8_ty = scalar(&mut solver, Scalar::U8);
     let y = references(&mut solver, &[Mut], u8_ty)[0];
-    let z = hole(&mut solver);
-    let x = hole(&mut solver);
+    let z = variable(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[y, z]);
     let other_u8 = scalar(&mut solver, Scalar::U8);
     let given = references(&mut solver, &[Shared], other_u8)[0];
@@ -238,8 +238,8 @@ fn an_end_nothing_gives_a_value_is_what_the_others_meet_at() {
     let mut solver = Solver::<Types>::default();
     let u8_ty = scalar(&mut solver, Scalar::U8);
     let y = references(&mut solver, &[Mut], u8_ty)[0];
-    let z = hole(&mut solver);
-    let x = hole(&mut solver);
+    let z = variable(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[y, z]);
 
     solve(&mut solver);
@@ -252,7 +252,7 @@ fn an_end_nothing_gives_a_value_is_what_the_others_meet_at() {
 fn a_lower_end_that_is_written_takes_part_as_far_as_it_is_written() {
     // `x: &_`, with `&mut u8` and `&u8` meeting in it
     let mut solver = Solver::<Types>::default();
-    let t_of_x = hole(&mut solver);
+    let t_of_x = variable(&mut solver);
     let x = references(&mut solver, &[Shared], t_of_x)[0];
     let (a, b) = (
         scalar(&mut solver, Scalar::U8),
@@ -279,7 +279,7 @@ fn a_literal_and_a_type_meet_at_the_type_in_either_order() {
     for is_literal_first in [false, true] {
         let mut solver = Solver::<Types>::default();
         let (written, zero) = (scalar(&mut solver, Scalar::U8), literal(&mut solver));
-        let x = hole(&mut solver);
+        let x = variable(&mut solver);
         let ends = if is_literal_first {
             [zero, written]
         } else {
@@ -299,7 +299,7 @@ fn a_literal_that_meets_a_type_it_cannot_be_is_refused() {
     // `if c { "s" } else { 0 }`
     let mut solver = Solver::<Types>::default();
     let (written, zero) = (scalar(&mut solver, Scalar::Str), literal(&mut solver));
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[written, zero]);
 
     solve(&mut solver);
@@ -312,7 +312,7 @@ fn literals_that_meet_nothing_else_take_their_default_together() {
     // `if c { 1 } else { 0 }`
     let mut solver = Solver::<Types>::default();
     let (one, zero) = (literal(&mut solver), literal(&mut solver));
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[one, zero]);
 
     solve(&mut solver);
@@ -328,7 +328,7 @@ fn a_reference_is_taken_off_an_end_that_meets_a_literal() {
     let u8_ty = scalar(&mut solver, Scalar::U8);
     let referring = references(&mut solver, &[Shared], u8_ty)[0];
     let zero = literal(&mut solver);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[referring, zero]);
 
     solve(&mut solver);

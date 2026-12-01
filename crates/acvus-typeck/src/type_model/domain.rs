@@ -107,12 +107,14 @@ impl IntRange {
 /// A constraint restricting which constructor a type class may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeDomain {
-    /// Something of which nothing is known yet.
+    /// A metavariable: something of which nothing is known yet, and which is
+    /// to be found out here.
     Any,
-    /// A type that may be left open for good: a variable of a signature.
-    /// While nothing else is of its class, nothing decides it, and each
-    /// instance decides its own copy. Once it is one class with what has a
-    /// type, or with a literal, it is that type as anything else is.
+    /// A hole: a type that may be left open for good, as a generic of a
+    /// signature is. While nothing else is of its class, nothing decides it,
+    /// and each instance decides its own copy. Once it is one class with
+    /// what has a type, or with a literal, it is that type as anything else
+    /// is.
     Hole,
     /// Unsuffixed integer literal restricted to representable integer scalars.
     Integer(IntRange),

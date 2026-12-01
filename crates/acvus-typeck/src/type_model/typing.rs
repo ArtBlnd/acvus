@@ -9,7 +9,7 @@
 //! Once it is solved, everything is read from the quotient of an id: the type
 //! it is and its parts, what was done to an end for it to be of the class,
 //! what did not hold, and, at what a call gave, which function was applied
-//! and with which classes for its variables.
+//! and with which classes for its holes.
 
 use acvus_utils::{Astr, QualifiedRef};
 
@@ -31,7 +31,7 @@ pub struct Typing {
 pub struct Applied {
     /// The class of the function that was applied.
     pub function: ClassId,
-    /// Each variable of that function, with the class this application has
+    /// Each hole of that function, with the class this application has
     /// in its place.
     pub copies: Vec<(ClassId, ClassId)>,
 }
@@ -107,8 +107,11 @@ impl Typing {
 
     // -- What has no type yet -----------------------------------------------------
 
-    /// Something of which nothing is known yet.
-    pub fn unknown(&mut self) -> ClassId {
+    /// A metavariable: a type that is to be found out here, as that of a
+    /// place or of what an expression gives. A use that waits for it, and
+    /// finds nothing of it once nothing more is to come, is made of it as it
+    /// is.
+    pub fn variable(&mut self) -> ClassId {
         self.solver.domain(TypeDomain::Any)
     }
 
@@ -122,14 +125,22 @@ impl Typing {
         self.solver.domain(TypeDomain::Float)
     }
 
-    /// A variable of a function: what may be left open for good.
-    pub fn variable(&mut self) -> ClassId {
+    /// A hole: a type the program leaves open, as it writes one. A parameter
+    /// without a type, `_`, `T`. Nothing here finds it out. A use that waits
+    /// for it is left to whoever applies the function it is of, and each
+    /// application has a copy of its own.
+    pub fn hole(&mut self) -> ClassId {
         self.solver.domain(TypeDomain::Hole)
     }
 
     /// Says that `a` and `b` are one class, as they are.
     pub fn same(&mut self, a: ClassId, b: ClassId) {
         self.solver.same(a, b);
+    }
+
+    /// A bound: `lower` is below `upper`, as the solver has it.
+    pub fn bound(&mut self, lower: ClassId, upper: ClassId) {
+        self.solver.flow(lower, upper);
     }
 
     // -- Scopes -------------------------------------------------------------------
@@ -188,7 +199,7 @@ impl Typing {
     /// instantiated from a signature that waits for that structure, and is
     /// below what it waits for.
     fn used_of(&mut self, within: Option<ClassId>, above: &[ClassId], mapping: Mapping) {
-        let waits = self.unknown();
+        let waits = self.variable();
         self.solver.signature(
             waits,
             Generalize::Query {
@@ -207,7 +218,7 @@ impl Typing {
     /// A use: a class whose instance is to make `mapping` of the signatures
     /// of `from`, written in the function `within` or in none.
     fn used(&mut self, within: Option<ClassId>, from: &[ClassId], mapping: Mapping) -> ClassId {
-        let class = self.unknown();
+        let class = self.variable();
         self.solver.instance(
             class,
             Instantiate::Query {
@@ -238,7 +249,7 @@ impl Typing {
 
     /// A function with nothing written in it: what is declared with its
     /// types written. One of `parameters` and `result` that is a
-    /// [`Typing::variable`] is a variable of it.
+    /// [`Typing::hole`] is a hole of it.
     pub fn function(&mut self, parameters: &[ClassId], result: ClassId) -> ClassId {
         let class = self.function_class();
         self.function_of(class, parameters, result);
@@ -251,7 +262,7 @@ impl Typing {
     /// the function is, is said once that is drawn
     /// ([`Typing::function_of`]).
     pub fn function_class(&mut self) -> ClassId {
-        self.unknown()
+        self.variable()
     }
 
     /// Says what the function `class` is: `|parameters| .. result`. It is
@@ -273,7 +284,7 @@ impl Typing {
     /// class of what it gives. A callee is any class: a function that is
     /// declared, a lambda, or a value that is one.
     pub fn apply(&mut self, callees: &[ClassId], arguments: &[ClassId]) -> ClassId {
-        let result = self.unknown();
+        let result = self.variable();
         let call = Mapping::Call {
             callees: callees.to_vec(),
             arguments: arguments.to_vec(),
@@ -286,7 +297,7 @@ impl Typing {
 
     /// One of `callees` applied to `arguments`, written in the function
     /// `within`: the class of what it gives. What it gives and what it copies
-    /// are of that function, and so are holes. A callee may be a variable of
+    /// are of that function, and so are holes. A callee may be a hole of
     /// the function: the call is then what the function requires of it.
     pub fn apply_in(
         &mut self,
@@ -294,7 +305,7 @@ impl Typing {
         callees: &[ClassId],
         arguments: &[ClassId],
     ) -> ClassId {
-        let result = self.variable();
+        let result = self.hole();
         let call = Mapping::Call {
             callees: callees.to_vec(),
             arguments: arguments.to_vec(),
@@ -305,12 +316,12 @@ impl Typing {
         result
     }
 
-    /// What the function `within` requires of its variables: that one of
+    /// What the function `within` requires of its holes: that one of
     /// `callees` takes `arguments` and gives `result`. A `where` clause is
-    /// this, and so is `T(..) -> ..` of a variable `T`.
+    /// this, and so is `T(..) -> ..` of a hole `T`.
     ///
     /// It is not made where it is written, and so says nothing of what the
-    /// variables are. It stays with the function, and each application makes
+    /// holes are. It stays with the function, and each application makes
     /// it of its own copies, as it makes any call.
     pub fn require(
         &mut self,
@@ -348,7 +359,7 @@ impl Typing {
     /// What the call that gave `at` applied: none, if it was not chosen.
     ///
     /// Where more than one call gave `at`, as two requirements that give one
-    /// variable do, this is the first of them: [`Typing::applied_all`] has
+    /// hole do, this is the first of them: [`Typing::applied_all`] has
     /// each.
     pub fn applied(&mut self, at: ClassId) -> Option<Applied> {
         self.applied_all(at).into_iter().next()
@@ -377,12 +388,12 @@ impl Typing {
     }
 
     /// The class an application has in the place of `id`, which is written in
-    /// the function it applied: `id` itself, where it is no variable of that
+    /// the function it applied: `id` itself, where it is no hole of that
     /// function, and so is one for every application.
     pub fn in_application(&mut self, applied: &Applied, id: ClassId) -> ClassId {
         let class = self.solver.find(id);
-        for (variable, copy) in &applied.copies {
-            if self.solver.find(*variable) == class {
+        for (hole, copy) in &applied.copies {
+            if self.solver.find(*hole) == class {
                 return *copy;
             }
         }

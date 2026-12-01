@@ -12,7 +12,7 @@ mod draw;
 
 use acvus_typeck::Solver;
 use acvus_typeck::type_model::{Mutability, Scalar, Types};
-use draw::{adjust, axioms, hole, identity, literal, read, references, scalar, solve};
+use draw::{adjust, axioms, identity, literal, read, references, scalar, solve, variable};
 
 use Mutability::{Mut, Shared};
 
@@ -73,7 +73,7 @@ fn the_value_a_reference_is_put_on_is_what_the_reference_refers_to() {
     // `a: u8` to `d: &mut _`
     let mut solver = Solver::<Types>::default();
     let a = scalar(&mut solver, Scalar::U8);
-    let refers_to = hole(&mut solver);
+    let refers_to = variable(&mut solver);
     let d = references(&mut solver, &[Mut], refers_to)[0];
     adjust(&mut solver, a, d);
 
@@ -143,7 +143,7 @@ fn what_is_under_the_references_is_to_be_one_type() {
 fn a_value_that_gets_its_type_while_solving_is_waited_for() {
     // `a` is `u8` by an identity; `d: &mut u8`
     let mut solver = Solver::<Types>::default();
-    let a = hole(&mut solver);
+    let a = variable(&mut solver);
     let d = written(&mut solver, &[Mut]);
     adjust(&mut solver, a, d);
     let given = scalar(&mut solver, Scalar::U8);
@@ -159,7 +159,7 @@ fn a_value_that_gets_its_type_while_solving_is_waited_for() {
 fn a_value_nothing_gives_a_type_is_what_is_wanted() {
     // `a` is nothing; `d: &mut u8`
     let mut solver = Solver::<Types>::default();
-    let a = hole(&mut solver);
+    let a = variable(&mut solver);
     let d = written(&mut solver, &[Mut]);
     adjust(&mut solver, a, d);
 
@@ -175,7 +175,7 @@ fn where_nothing_is_wanted_the_value_goes_as_it_is() {
     // `a: &u8`; `d` is nothing
     let mut solver = Solver::<Types>::default();
     let a = written(&mut solver, &[Shared]);
-    let d = hole(&mut solver);
+    let d = variable(&mut solver);
     adjust(&mut solver, a, d);
 
     solve(&mut solver);
@@ -231,7 +231,7 @@ fn a_reference_is_put_on_a_literal_as_on_any_value() {
 fn a_literal_that_goes_where_nothing_is_known_takes_its_default() {
     // `let x = 0;`
     let mut solver = Solver::<Types>::default();
-    let (zero, d) = (literal(&mut solver), hole(&mut solver));
+    let (zero, d) = (literal(&mut solver), variable(&mut solver));
     adjust(&mut solver, zero, d);
 
     solve(&mut solver);

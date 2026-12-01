@@ -12,7 +12,7 @@ mod draw;
 
 use acvus_typeck::Solver;
 use acvus_typeck::type_model::{Constructor, Exact, Indexed, Mutability, Refusal, Scalar, Types};
-use draw::{hole, identity, read, reference, refusals, scalar, solve};
+use draw::{identity, read, reference, refusals, scalar, solve, variable};
 
 #[test]
 fn two_ends_are_one_type_once_the_structure_of_the_upper_one_is_there() {
@@ -20,7 +20,7 @@ fn two_ends_are_one_type_once_the_structure_of_the_upper_one_is_there() {
     let mut solver = Solver::<Types>::default();
     let u8_ty = scalar(&mut solver, Scalar::U8);
     let y = reference(&mut solver, Mutability::Shared, u8_ty);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     identity(&mut solver, x, y);
 
     solve(&mut solver);
@@ -39,7 +39,7 @@ fn it_reads_as_two_ends_that_were_made_one_class_directly() {
     let through_the_identity = {
         let mut solver = Solver::<Types>::default();
         let y = draw_y(&mut solver);
-        let x = hole(&mut solver);
+        let x = variable(&mut solver);
         identity(&mut solver, x, y);
         solve(&mut solver);
         read(&mut solver, x)
@@ -47,7 +47,7 @@ fn it_reads_as_two_ends_that_were_made_one_class_directly() {
     let directly = {
         let mut solver = Solver::<Types>::default();
         let y = draw_y(&mut solver);
-        let x = hole(&mut solver);
+        let x = variable(&mut solver);
         solver.same(x, y);
         solve(&mut solver);
         read(&mut solver, x)
@@ -61,8 +61,8 @@ fn it_reads_as_two_ends_that_were_made_one_class_directly() {
 fn an_upper_end_nothing_gives_a_value_is_one_class_with_the_lower_all_the_same() {
     // `y` is nothing; later `y: &mut u8`
     let mut solver = Solver::<Types>::default();
-    let y = hole(&mut solver);
-    let x = hole(&mut solver);
+    let y = variable(&mut solver);
+    let x = variable(&mut solver);
     identity(&mut solver, x, y);
 
     solve(&mut solver);

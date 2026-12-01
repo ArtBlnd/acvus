@@ -14,8 +14,8 @@ mod draw;
 use acvus_typeck::type_model::{BrandId, Context, Mutability, Refusal, Scalar, ScopeId, Types};
 use acvus_typeck::{ClassId, Solver};
 use draw::{
-    body, brand, call, call_in, declared, identity, identity_in, lambda, place, read, reference,
-    refusals, scalar, variable,
+    body, brand, call, call_in, declared, hole, identity, identity_in, lambda, place, read,
+    reference, refusals, scalar,
 };
 
 const ROOT: ScopeId = ScopeId(0);
@@ -49,7 +49,7 @@ fn a_brand_is_used_within_the_scope_it_is_made_in() {
     // `let x = Branded;  { f(&x); }` with `f(&T) -> T`
     let (mut solver, mut context) = (Solver::<Types>::default(), scopes());
     let (x, made) = branded(&mut solver, &mut context, ROOT);
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
     let parameter = reference(&mut solver, Mutability::Shared, t);
     let f = declared(&mut solver, &[parameter], t);
     let borrowed = reference(&mut solver, Mutability::Shared, x);
@@ -136,9 +136,9 @@ fn a_brand_goes_through_what_is_declared_outside_its_scope() {
     // `id(T) -> T` and `let f = |x| x;` at the root;
     // `{ let b = Branded;  let r = id(b);  let s = f(b); }`
     let (mut solver, mut context) = (Solver::<Types>::default(), scopes());
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
     let id = declared(&mut solver, &[t], t);
-    let x = variable(&mut solver);
+    let x = hole(&mut solver);
     let f = body(&mut solver);
     lambda(&mut solver, f, &[x], x);
     let (b, made) = branded(&mut solver, &mut context, BLOCK);
@@ -161,7 +161,7 @@ fn a_brand_a_lambda_puts_in_a_place_outside_does_not_get_there() {
     // `let outer;  let f = |x| { outer = x };  { let b = Branded;  f(b); }`
     let (mut solver, mut context) = (Solver::<Types>::default(), scopes());
     let outer = place(&mut solver, ROOT);
-    let x = variable(&mut solver);
+    let x = hole(&mut solver);
     let f = body(&mut solver);
     identity_in(&mut solver, f, outer, x);
     lambda(&mut solver, f, &[x], x);
@@ -209,9 +209,9 @@ fn two_brands_are_two_types() {
 fn a_call_written_in_a_lambda_takes_a_brand_as_any_other_type() {
     // `id(T) -> T`;  `let g = |z| id(z);  { let b = Branded;  let r = g(b); }`
     let (mut solver, mut context) = (Solver::<Types>::default(), scopes());
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
     let id = declared(&mut solver, &[t], t);
-    let z = variable(&mut solver);
+    let z = hole(&mut solver);
     let g = body(&mut solver);
     let of_z = call_in(&mut solver, g, &[id], &[z]);
     lambda(&mut solver, g, &[z], of_z);

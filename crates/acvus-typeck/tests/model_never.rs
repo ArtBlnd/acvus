@@ -24,7 +24,7 @@ where
 {
     let mut solver = Solver::<Types>::default();
     let ends = [draw(&mut solver), never(&mut solver)];
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &ends);
     solve(&mut solver);
     (read(&mut solver, x), axioms(&mut solver, x, &ends))
@@ -71,7 +71,7 @@ fn an_object_and_never_meet_at_the_object() {
     let (mut solver, mut named) = (Solver::<Types>::default(), Named::new());
     let a = scalar(&mut solver, Scalar::U8);
     let ends = [named.object(&mut solver, &[("a", a)]), never(&mut solver)];
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &ends);
 
     named.solve(&mut solver);
@@ -137,7 +137,7 @@ fn a_literal_that_meets_never_is_what_it_is_given_to_afterwards() {
     // `let y: u8 = if c { 0 } else { return };`
     let mut solver = Solver::<Types>::default();
     let (zero, returned) = (literal(&mut solver), never(&mut solver));
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     join(&mut solver, x, &[zero, returned]);
     let y = scalar(&mut solver, Scalar::U8);
     adjust(&mut solver, x, y);
@@ -155,7 +155,7 @@ fn what_never_and_a_literal_are_both_put_in_is_what_the_literal_is_in_either_ord
     for is_never_first in [true, false] {
         let mut solver = Solver::<Types>::default();
         let (zero, returned) = (literal(&mut solver), never(&mut solver));
-        let x = hole(&mut solver);
+        let x = variable(&mut solver);
         if is_never_first {
             adjust(&mut solver, returned, x);
             adjust(&mut solver, zero, x);
@@ -175,7 +175,7 @@ fn what_nothing_but_never_is_put_in_is_never() {
     // `let x = return;`
     let mut solver = Solver::<Types>::default();
     let returned = never(&mut solver);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     adjust(&mut solver, returned, x);
 
     solve(&mut solver);
@@ -200,7 +200,7 @@ fn never_says_nothing_of_a_place_that_has_its_type() {
 fn a_literal_and_never_that_a_call_makes_one_are_what_the_literal_is() {
     // `fn g<T>(a: T, b: T) -> T;  g(1, return)`
     let mut solver = Solver::<Types>::default();
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
     let g = declared(&mut solver, &[t, t], t);
     let (one, returned) = (literal(&mut solver), never(&mut solver));
     let given = call(&mut solver, &[g], &[one, returned]);
@@ -215,7 +215,7 @@ fn a_literal_and_never_that_a_call_makes_one_are_what_the_literal_is() {
 fn a_literal_and_never_that_a_call_makes_one_are_what_they_are_given_to() {
     // `fn g<T>(a: T, b: T) -> T;  fn f(x: u8);  f(g(1, return))`
     let mut solver = Solver::<Types>::default();
-    let t = variable(&mut solver);
+    let t = hole(&mut solver);
     let g = declared(&mut solver, &[t, t], t);
     let (one, returned) = (literal(&mut solver), never(&mut solver));
     let given = call(&mut solver, &[g], &[one, returned]);
@@ -246,7 +246,7 @@ fn what_a_function_that_gives_never_gives_is_never_for_each_call_by_itself() {
         call(&mut solver, &[stop], &[]),
         call(&mut solver, &[stop], &[]),
     );
-    let (x, y) = (hole(&mut solver), hole(&mut solver));
+    let (x, y) = (variable(&mut solver), variable(&mut solver));
     join(&mut solver, x, &[u8_ty, first]);
     join(&mut solver, y, &[str_ty, second]);
     let alone = call(&mut solver, &[stop], &[]);
@@ -279,7 +279,7 @@ fn what_comes_into_a_class_that_was_found_to_be_never_is_decided_as_it_comes() {
     // `let x = return;` is solved, and then `x = 0;` is drawn
     let mut solver = Solver::<Types>::default();
     let returned = never(&mut solver);
-    let x = hole(&mut solver);
+    let x = variable(&mut solver);
     adjust(&mut solver, returned, x);
     solve(&mut solver);
     assert_eq!(read(&mut solver, x), "Never");
