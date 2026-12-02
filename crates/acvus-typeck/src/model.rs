@@ -1,6 +1,7 @@
 //! The type system, as the solver sees it.
 
 use crate::graph::ClassId;
+use crate::solver::{SemiLatticeJoin, SemiLatticeMeet};
 
 /// A type system, as the solver sees it: what the ids of a graph are made
 /// as, and three functions that say what a class is.
@@ -80,67 +81,53 @@ pub trait TypeModel
 where
     Self: Sized,
 {
-    /// What an id that has no value is made with: what is known of it. Where
-    /// nothing is known, it is a hole.
-    type Domain;
+    /// What is known of a class that has no value: what its value may be.
+    /// What several say of one class is what they meet at.
+    type Domain: SemiLatticeMeet;
 
-    /// The one type a class is: a constructor, or the failure of the class
-    /// to be one type. The solver cannot tell a failure from any other
-    /// quotient.
-    type Quotient;
+    /// The value of a class: one type, or the failure of the class to be
+    /// one, which is a value as any other. What comes to a class from below
+    /// is joined, and what comes to it from above is met.
+    type Quotient: SemiLatticeJoin + SemiLatticeMeet;
 
-    /// What the classes above a class are instantiated from. Whoever builds
-    /// the graph gives an initial value to the class via
-    /// [`Solver::signature`](crate::Solver::signature): the solver makes none.
-    /// [`TypeModel::generalize`] is given it and hands it back as
-    /// [`Generalized::Pending`] until it returns [`Generalized::Ready`]. Once
-    /// ready, that signature is never changed; merging two classes keeps the
-    /// signatures of both.
-    type Signature;
+    /// What a class is given that has its quotient from what is above it:
+    /// what is to be taken from there. [`TypeModel::expect`] is asked with
+    /// it, and what it comes to is a quotient.
+    type Demand;
 
-    /// What a class is of the signatures below it. Whoever builds the graph
-    /// gives it to the class: the solver makes none.
-    /// [`TypeModel::instantiate`] is given it and hands it back, and each
-    /// time after that is given what it last handed back, whatever has
-    /// become of the class.
-    type Instance;
-
-    /// What holds of one class: which value it is to be, and of what parts.
-    /// The solver hands it to [`TypeModel::decide`] with the class, and
-    /// keeps none of it: what it says is in the quotient from then on.
-    type WhereClause;
+    /// What a class is given that has its quotient from what is below it by
+    /// a morphism: the morphism. [`TypeModel::apply`] applies it, and what
+    /// it comes to is a quotient.
+    type Mapping;
 
     /// What the values here name entries of. The functions are given it to
     /// write to; an entry is added and never changed, and no answer depends
     /// on which entries other answers added.
     type Context;
 
-    /// The quotient of one class, if what is in it is one type yet.
+    /// What a group of classes is, if what they are together is one type
+    /// yet.
     ///
-    /// `nodes` are the quotient the class has, if it has one, and what the
-    /// ids that have come into it since were made as: each id of a class is
-    /// given once, and after that the quotient stands for it.
-    /// The lower bounds of the class are not handed to it: `read` answers
-    /// which classes are below which ([`ReadBelow::below`]), of the class
-    /// and of every class that is read, and what each of those is.
-    /// `where_clause` is what [`TypeModel::instantiate`] said holds of the
-    /// class, when that is why it is asked.
+    /// The group is gone through from the lowest class up. `joined` is what
+    /// the classes gone through so far are together. It answers one of two:
     ///
-    /// It is asked when a where clause is said of the class, when two
-    /// classes are made one and one of them has a value, and, in
-    /// [`Stage::Fixpoint`] and again in [`Stage::AtLastFixpoint`], of a
-    /// class that still has none.
-    fn decide<'g, N, R>(
-        nodes: N,
-        where_clause: Option<Self::WhereClause>,
-        read: &mut R,
+    /// - [`Step::Decide`]: the group is one class, of that quotient. What is
+    ///   above it is gone on to, with that class below it.
+    /// - [`Step::Next`]: nothing is said of the group yet. It grows by the
+    ///   classes above it, and this is asked of what they are together.
+    ///
+    /// Where it answers [`Step::Next`] and nothing is above, the group has
+    /// no quotient at this stage. It is gone through again from the lowest
+    /// at the next.
+    ///
+    /// It is a function of what it is given: `joined`, the stage, and what
+    /// the names in them stand for in the context. It reads no class, and
+    /// says nothing of the parts of a quotient.
+    fn decide(
+        joined: &Joined<Self>,
         stage: Stage,
         context: &mut Self::Context,
-    ) -> Option<Decided<Self::Quotient>>
-    where
-        N: Iterator<Item = Held<'g, Self>>,
-        R: ReadBelow<'g, Self>,
-        Self: 'g;
+    ) -> Step<Self::Quotient>;
 
     /// Brings the instance a class is of what is below it further.
     ///
@@ -154,7 +141,7 @@ where
     /// [`Stage::Fixpoint`], and once more in [`Stage::AtLastFixpoint`]. Once
     /// it is ready it is asked again when a class is put below its class, or
     /// a class below has a signature it had not.
-    fn instantiate<'g, S, R>(
+    fn apply<'g, S, R>(
         so_far: Self::Instance,
         signatures: S,
         read: &mut R,
@@ -166,47 +153,25 @@ where
         R: ReadBelow<'g, Self>,
         Self: 'g;
 
-    /// Advances the signature of a class.
+    /// What a class that was given a [`TypeModel::Demand`] is, by what is
+    /// above it.
     ///
-    /// It is the twin of [`TypeModel::instantiate`], and differs from it in
-    /// one thing: `instantiate` is of what is below its class, and this of
-    /// what is above. `instantiate` is given the signature of every class
-    /// below and is asked again each time one of them has its signature;
-    /// this reads the classes above ([`ReadAbove::above`]), of its class and
-    /// of every class that is read, and is asked again each time one above
-    /// its class gets its quotient. The instances of a class are read with
-    /// it ([`ReadAbove::instances`]): those of its own class, and those of a
-    /// class above. It is given
-    /// no way to what is below, as [`TypeModel::decide`] and `instantiate`
-    /// are given none to what is above.
+    /// What is above the class is gone through from the class up. A class
+    /// that has its quotient is gone no further than: what is above it is
+    /// no less than it. A class that has none is gone past. `met` is what
+    /// the classes gone through are together. It answers one of two:
     ///
-    /// `so_far` is the signature as the class was given it via
-    /// [`Solver::signature`](crate::Solver::signature), or as this last handed
-    /// it back in [`Generalized::Pending`]. It is asked only when every class
-    /// below the class has a ready signature and every instance of the class
-    /// is ready: those are read as any others are
-    /// ([`ReadAbove::instances`]), each as it was handed back.
+    /// - [`Step::Decide`]: the class is of that quotient.
+    /// - [`Step::Next`]: nothing is said of the class yet.
     ///
-    /// Until it returns [`Generalized::Ready`], it is asked again whenever a
-    /// class above its class gets its quotient, whenever its class or a class
-    /// it read when it was last asked changes, once more in
-    /// [`Stage::Fixpoint`], and once more in [`Stage::AtLastFixpoint`].
-    ///
-    /// Once it returns [`Generalized::Ready`], that signature is permanent
-    /// for good and it is never asked again, whatever becomes of what is
-    /// above. So how far it is to wait for what is above is not something it
-    /// can find out later: it is written in the signature the class is given
-    /// when the graph is built, and that is what keeps what the classes above
-    /// are instantiated from from ever changing under them.
-    fn generalize<'g, R>(
-        so_far: Self::Signature,
-        read: &mut R,
+    /// It is a function of what it is given: `demand`, `met`, the stage, and
+    /// what the names in them stand for in the context. It reads no class.
+    fn expect(
+        demand: &Self::Demand,
+        met: &Met<Self>,
         stage: Stage,
         context: &mut Self::Context,
-    ) -> Generalized<Self::Signature>
-    where
-        R: ReadAbove<'g, Self>,
-        Self: 'g;
+    ) -> Step<Self::Quotient>;
 }
 
 /// What the solver knows of the graph when it asks.
@@ -245,6 +210,42 @@ pub enum Stage {
     /// itself: whether anything is left that may still change the graph is
     /// known to the solver alone.
     AtLastFixpoint,
+}
+
+/// What [`TypeModel::decide`] answers of a group of classes, and
+/// [`TypeModel::expect`] of a class.
+pub enum Step<Q> {
+    /// Nothing yet. A group that is decided grows by what is above it.
+    Next,
+    /// It is of this quotient: a group that is decided is one class of it.
+    Decide(Q),
+}
+
+/// What a group of classes is together.
+pub struct Joined<M>
+where
+    M: TypeModel,
+{
+    /// What is known of the classes of the group, met. None where nothing
+    /// is known of any.
+    pub domain: Option<M::Domain>,
+    /// The values of the classes of the group, joined. None where none of
+    /// them has a value.
+    pub quotient: Option<M::Quotient>,
+}
+
+/// What the classes above a class are together, as far as they are gone
+/// through for [`TypeModel::expect`].
+pub struct Met<M>
+where
+    M: TypeModel,
+{
+    /// What is known of the classes gone past, which have no quotient, met.
+    /// None where nothing is known of any.
+    pub domain: Option<M::Domain>,
+    /// The quotients of the classes that have one and are gone no further
+    /// than, met. None where no class above has its quotient.
+    pub quotient: Option<M::Quotient>,
 }
 
 /// What an id of a graph is made as. Its parts are the id's.

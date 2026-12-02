@@ -18,4 +18,4 @@ pub use model::{
     Decided, Generalized, Held, Instantiated, Node, Read, ReadAbove, ReadBelow, Same, Stage,
     TypeModel,
 };
-pub use solver::Solver;
+pub use solver::{SemiLatticeJoin, SemiLatticeMeet, Solver};

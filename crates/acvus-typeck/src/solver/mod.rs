@@ -68,6 +68,7 @@ mod ask;
 mod below;
 mod class;
 mod fixpoint;
+mod lattice;
 mod members;
 mod per_class;
 mod task;
@@ -76,6 +77,7 @@ mod worklist;
 use std::collections::HashSet;
 
 use class::{ClassTable, DecideSchedule, DecideState, MergeOutcome};
+pub use lattice::{SemiLatticeJoin, SemiLatticeMeet};
 use task::{Fixpoint, Generalizations, GeneralizeId, InstanceId, Instances, Phase, Task, TaskId};
 use worklist::Worklist;
 
