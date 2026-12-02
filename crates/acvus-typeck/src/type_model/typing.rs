@@ -1,20 +1,17 @@
 //! The types of one program: what whoever lowers it draws, and reads.
 //!
 //! This says nothing of the language. It has one operation for each thing
-//! the model has, and each draws that thing as the solver is to have it:
-//! which class a signature is of and what it is below, which class an
-//! instance is of and what is below it. What an `if` or an assignment is
-//! drawn with is for whoever lowers them to say.
+//! the model has, and each draws that thing as the solver is to have it.
+//! What an `if` or an assignment is drawn with is for whoever lowers them to
+//! say.
 //!
 //! Once it is solved, everything is read from the quotient of an id: the type
-//! it is and its parts, what was done to an end for it to be of the class,
-//! and what did not hold.
+//! it is and its parts, and what did not hold.
 
 use acvus_utils::{Astr, QualifiedRef};
 
 use super::{
-    BrandId, Context, Demand, Exact, Generalize, Indexed, Instantiate, IntRange, Mapping,
-    NameSetId, Quotient, ScopeId, TypeDomain, Types,
+    BrandId, Context, Exact, Indexed, IntRange, NameSetId, Quotient, ScopeId, TypeDomain, Types,
 };
 use crate::{ClassId, Solver};
 
@@ -136,82 +133,6 @@ impl Typing {
     /// Says that `scope` is directly within `parent`, or within none.
     pub fn scope(&mut self, scope: ScopeId, parent: Option<ScopeId>) {
         self.context.declare_scope(scope, parent);
-    }
-
-    /// Holds `place` to `scope`: it comes to hold no brand that is made in a
-    /// scope `scope` is not within.
-    pub fn within(&mut self, place: ClassId, scope: ScopeId) {
-        self.used(&[], Mapping::Scope { place, scope });
-    }
-
-    // -- A use ----------------------------------------------------------------------
-    //
-    // A use is a class of its own. Below it is what it is instantiated from,
-    // and nothing of any other use.
-
-    /// `below` is one type with `above`, as it is.
-    pub fn identity(&mut self, below: ClassId, above: ClassId) {
-        self.used_of(&[above], Mapping::Identity(below));
-    }
-
-    /// `below` is what `above` meet at.
-    pub fn join(&mut self, below: ClassId, above: &[ClassId]) {
-        self.used_of(above, Mapping::Join(below));
-    }
-
-    /// `below` is brought to the type of `above`, by references taken off it
-    /// or put on it.
-    pub fn adjust(&mut self, below: ClassId, above: ClassId) {
-        self.used_of(&[above], Mapping::Adjustment(below));
-    }
-
-    /// One of `callees` applied to `arguments`: the class of what it gives.
-    /// The callees are the candidates of the call, each a function, in the
-    /// order of their priority: the first that takes the arguments is
-    /// applied.
-    pub fn apply(&mut self, callees: &[ClassId], arguments: &[ClassId]) -> ClassId {
-        let result = self.variable();
-        let call = Mapping::Call {
-            arguments: arguments.to_vec(),
-            result,
-        };
-        self.used_of(callees, call);
-        result
-    }
-
-    /// A use that makes `mapping` of the structure of `above`: it is
-    /// instantiated from a signature that waits for that structure, and is
-    /// below what it waits for.
-    fn used_of(&mut self, above: &[ClassId], mapping: Mapping) {
-        let waits = self.variable();
-        self.solver.signature(
-            waits,
-            Generalize::Query {
-                demands: above
-                    .iter()
-                    .map(|class| Demand::UntilStructuralEnds(*class))
-                    .collect(),
-            },
-        );
-        for class in above {
-            self.solver.flow(waits, *class);
-        }
-        self.used(&[waits], mapping);
-    }
-
-    /// A use: a class whose instance is to make `mapping` of the signatures
-    /// of `from`.
-    fn used(&mut self, from: &[ClassId], mapping: Mapping) {
-        let class = self.variable();
-        self.solver.instance(
-            class,
-            Instantiate::Query {
-                demands: vec![mapping],
-            },
-        );
-        for lower in from {
-            self.solver.flow(*lower, class);
-        }
     }
 
     // -- Solving, and reading -------------------------------------------------------

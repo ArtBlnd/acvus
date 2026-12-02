@@ -1,6 +1,6 @@
 //! What a class is: one type, or the failure of what is in it to be one.
 
-use super::{Axiom, BrandId, Exact, Indexed, Mutability, ScopeId, TypeDomain};
+use super::{Exact, Indexed, Mutability, TypeDomain};
 use crate::ClassId;
 
 /// What a type is made with.
@@ -52,13 +52,8 @@ pub enum Bound {
 /// be one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Quotient {
-    /// The one type the class is, and what made its ids that type: the
-    /// axioms that were said of the class, in the order they were said. With
-    /// none, every id of the class is that type as it is.
-    Type {
-        constructor: Constructor,
-        by: Vec<Axiom>,
-    },
+    /// The one type the class is: every id of the class is that type.
+    Type { constructor: Constructor },
     /// The class is a generic: a hole that was decided. It is no type that is
     /// below it: it is itself, and what is below it is what it is bound by.
     ///
@@ -67,21 +62,19 @@ pub enum Quotient {
     /// hole. Whatever it is instantiated to is of that domain.
     Generic { domain: TypeDomain, bound: Bound },
     /// The class is not one type. Nothing that came into it is left out:
-    /// every constructor that met in it, every axiom said of it, and each
-    /// thing that did not hold of it, once. What is refused stays refused,
-    /// and what comes into the class after is added.
+    /// every constructor that met in it, and each thing that did not hold of
+    /// it, once.
     Refused {
         refusals: Vec<Refusal>,
         met: Vec<Constructor>,
-        by: Vec<Axiom>,
     },
 }
 
 impl Quotient {
     /// A class that is not one type, for `refusals`: `met` are the
-    /// constructors that met in it, and `by` what was said of it.
-    pub(super) fn refused(refusals: Vec<Refusal>, met: Vec<Constructor>, by: Vec<Axiom>) -> Self {
-        Quotient::Refused { refusals, met, by }
+    /// constructors that met in it.
+    pub(super) fn refused(refusals: Vec<Refusal>, met: Vec<Constructor>) -> Self {
+        Quotient::Refused { refusals, met }
     }
 
     /// The constructor of the type the class is, where it is one.
@@ -108,14 +101,6 @@ impl Quotient {
         }
     }
 
-    /// The axioms that were said of the class.
-    pub fn by(&self) -> &[Axiom] {
-        match self {
-            Quotient::Type { by, .. } | Quotient::Refused { by, .. } => by,
-            Quotient::Generic { .. } => &[],
-        }
-    }
-
     /// What did not hold of the class: nothing, where it is one type.
     pub fn refusals(&self) -> &[Refusal] {
         match self {
@@ -131,11 +116,6 @@ impl Quotient {
 pub enum Refusal {
     /// These constructors met as they are, and are not one.
     Mismatch(Vec<Constructor>),
-    /// A join was said of the class, and these among it are no references.
-    NotAReference(Vec<Constructor>),
-    /// No candidate of the call that gives the class is a function that
-    /// takes its arguments.
-    NoCandidate,
     /// A literal is in the class, and cannot be `constructor`.
     Literal {
         literal: TypeDomain,
@@ -143,17 +123,11 @@ pub enum Refusal {
     },
     /// An integer literal and a float literal are in the class.
     Literals,
-    /// A place of `scope` has come to hold `brand`, which is made in a scope
-    /// that `scope` is not within.
-    Escapes { brand: BrandId, scope: ScopeId },
 }
 
 impl From<Constructor> for Quotient {
     fn from(constructor: Constructor) -> Self {
-        Quotient::Type {
-            constructor,
-            by: Vec::new(),
-        }
+        Quotient::Type { constructor }
     }
 }
 

@@ -1,7 +1,7 @@
 //! The type system of Acvus, as the solver is given it.
 
 use super::decide::decide;
-use super::{Advanced, Axiom, Context, Generalize, Instantiate, Quotient, TypeDomain};
+use super::{Context, Quotient, TypeDomain};
 use crate::{
     ClassId, Decided, Generalized, Held, Instantiated, ReadAbove, ReadBelow, Stage, TypeModel,
 };
@@ -12,27 +12,26 @@ use crate::{
 /// |---|---|
 /// | domain | [`TypeDomain`]: what is known of what has no value |
 /// | quotient | [`Quotient`]: one type, or what was refused |
-/// | signature | [`Generalize`]: a query of what is above, then its result |
-/// | instance | [`Instantiate`]: a query of what is below, then its result |
-/// | where clause | a stack of [`Axiom`]s: empty, the classes are one as they are |
+/// | signature | nothing: no class is given one |
+/// | instance | nothing: no class is given one |
+/// | where clause | nothing: none is said |
 /// | context | [`Context`]: what constructors and domains name |
 ///
-/// Each of the three things the solver asks is said where its subject is:
-/// the quotient of a class in the module `decide`, and the other two in
-/// [`Instantiate::advance`] and [`Generalize::advance`].
+/// The quotient of a class is said in the module `decide`. Nothing is
+/// instantiated and nothing is generalized.
 pub struct Types;
 
 impl TypeModel for Types {
     type Domain = TypeDomain;
     type Quotient = Quotient;
-    type Signature = Generalize;
-    type Instance = Instantiate;
-    type WhereClause = Vec<Axiom>;
+    type Signature = ();
+    type Instance = ();
+    type WhereClause = ();
     type Context = Context;
 
     fn decide<'g, N, R>(
         nodes: N,
-        said: Option<Vec<Axiom>>,
+        _: Option<()>,
         read: &mut R,
         stage: Stage,
         context: &mut Context,
@@ -41,45 +40,30 @@ impl TypeModel for Types {
         N: Iterator<Item = Held<'g, Types>>,
         R: ReadBelow<'g, Types>,
     {
-        decide(nodes, said, read, stage, context)
+        decide(nodes, read, stage, context)
     }
 
     fn instantiate<'g, S, R>(
-        so_far: Instantiate,
-        signatures: S,
-        read: &mut R,
-        stage: Stage,
-        context: &mut Context,
+        (): (),
+        _: S,
+        _: &mut R,
+        _: Stage,
+        _: &mut Context,
     ) -> Instantiated<Types>
     where
-        S: Iterator<Item = (ClassId, &'g Generalize)>,
+        S: Iterator<Item = (ClassId, &'g ())>,
         R: ReadBelow<'g, Types>,
     {
-        let Advanced { so_far, said } = so_far.advance(signatures, read, stage, context);
-        match so_far {
-            Instantiate::Result { .. } => Instantiated::Ready {
-                so_far,
-                where_clauses: said,
-            },
-            Instantiate::Query { .. } => Instantiated::Pending {
-                so_far,
-                where_clauses: said,
-            },
+        Instantiated::Ready {
+            so_far: (),
+            where_clauses: Vec::new(),
         }
     }
 
-    fn generalize<'g, R>(
-        so_far: Generalize,
-        read: &mut R,
-        stage: Stage,
-        _: &mut Context,
-    ) -> Generalized<Generalize>
+    fn generalize<'g, R>((): (), _: &mut R, _: Stage, _: &mut Context) -> Generalized<()>
     where
         R: ReadAbove<'g, Types>,
     {
-        match so_far.advance(read, stage) {
-            result @ Generalize::Result { .. } => Generalized::Ready(result),
-            query @ Generalize::Query { .. } => Generalized::Pending(query),
-        }
+        Generalized::Ready(())
     }
 }
