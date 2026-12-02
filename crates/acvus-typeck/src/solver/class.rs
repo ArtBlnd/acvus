@@ -119,15 +119,6 @@ impl<S> ClassState<S> {
         self.below.of(Counted::Unsigned) == 0
     }
 
-    /// Whether this class has no quotient and nothing of its own is still to
-    /// answer: no instance of it and no signature of it is pending. Where
-    /// nothing is below such a class, nothing will give it a quotient.
-    pub(super) fn is_held_up(&self) -> bool {
-        self.members.quotient().is_none()
-            && self.pending_instances.is_empty()
-            && self.pending_generalizations.is_empty()
-    }
-
     pub(super) fn can_generalize(&self) -> bool {
         self.all_below_signed() && self.pending_instances.is_empty()
     }

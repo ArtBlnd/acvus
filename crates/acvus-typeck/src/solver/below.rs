@@ -191,12 +191,6 @@ impl<S> ClassTable<S> {
         }
         counts
     }
-
-    /// Whether `class` is a value that is not decided yet: it has no
-    /// quotient, and is what the value of a class above it waits for.
-    pub(super) fn is_undecided_value(&self, class: ClassId) -> bool {
-        Counted::UndecidedValue.holds(self.of(class))
-    }
 }
 
 /// The classes below one class, as the value of that class reads them.

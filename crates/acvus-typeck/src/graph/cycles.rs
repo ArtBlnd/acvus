@@ -1,74 +1,44 @@
-//! The classes that wait for one another.
+//! The classes that are below one another.
 
 use std::collections::{HashMap, hash_set};
 
 use super::ClassId;
 use super::bounds::Bounds;
 
-/// The classes that wait for one another, among those `from` wait for: each
-/// group of two classes or more of which every one waits for every other, by
+/// The cycles of lower bounds among the classes that are below `from`: each
+/// group of two classes or more of which every one is below every other, by
 /// way of classes for which `open` holds. `from` are names.
 ///
-/// A class waits for the classes below it. A class for which `is_held_up`
-/// holds, and below which no class is for which `is_undecided` holds, has
-/// nothing more to be decided from: it waits for the classes above it for
-/// which `is_undecided` holds, which wait for it.
-///
-/// The groups are the strongly connected components of that waiting, found
-/// with Tarjan's algorithm, which goes through each class it reaches and
-/// each bound of it once.
+/// They are the strongly connected components of those bounds, found with
+/// Tarjan's algorithm, which goes through each class it reaches and each
+/// bound of it once.
 ///
 /// A class for which `open` does not hold is in no group, and no group is
 /// looked for by way of it. A group that one of `from` is in is found
-/// whole.
-pub(super) fn waiting_for_one_another<I, F, G, H>(
-    bounds: &Bounds,
-    from: I,
-    open: F,
-    is_held_up: G,
-    is_undecided: H,
-) -> Vec<Vec<ClassId>>
+/// whole: every class of it is below that one.
+pub(super) fn below_one_another<I, F>(bounds: &Bounds, from: I, open: F) -> Vec<Vec<ClassId>>
 where
     I: IntoIterator<Item = ClassId>,
     F: Fn(ClassId) -> bool,
-    G: Fn(ClassId) -> bool,
-    H: Fn(ClassId) -> bool,
 {
-    // What `class` waits for: the classes below it, or those above it where
-    // nothing more is to come from below. With them, whether they are the
-    // ones above.
-    let waited_for = |class: ClassId| {
-        let below = bounds.below(class);
-        let is_all_below_decided = below.iter().all(|lower| !is_undecided(*lower));
-        if is_all_below_decided && is_held_up(class) {
-            (bounds.above(class).iter(), true)
-        } else {
-            (below.iter(), false)
-        }
-    };
-
     let mut search = Search::default();
     for start in from {
         if search.reached.contains_key(&start) || !open(start) {
             continue;
         }
-        // The classes on the way from `start`, each with the classes it
-        // waits for that are still to be gone into.
-        let (waited, is_above) = waited_for(start);
-        let mut path: Vec<(ClassId, hash_set::Iter<'_, ClassId>, bool)> =
-            vec![(start, waited, is_above)];
+        // The classes on the way down from `start`, each with the classes
+        // below it that are still to be gone into.
+        let mut path: Vec<(ClassId, hash_set::Iter<'_, ClassId>)> =
+            vec![(start, bounds.below(start).iter())];
         search.reach(start);
-        while let Some((class, waited, is_above)) = path.last_mut() {
+        while let Some((class, below)) = path.last_mut() {
             let class = *class;
-            match waited.next().copied() {
-                Some(next) if !open(next) => {}
-                // What is above and has its quotient waits for nothing.
-                Some(next) if *is_above && !is_undecided(next) => {}
-                Some(next) => match search.reached.get(&next) {
+            match below.next().copied() {
+                Some(lower) if !open(lower) => {}
+                Some(lower) => match search.reached.get(&lower) {
                     None => {
-                        search.reach(next);
-                        let (waited, is_above) = waited_for(next);
-                        path.push((next, waited, is_above));
+                        search.reach(lower);
+                        path.push((lower, bounds.below(lower).iter()));
                     }
                     // A class that is still unclosed is above `class` on the
                     // path, or in a group with one that is.
@@ -81,8 +51,8 @@ where
                 None => {
                     path.pop();
                     let Reached { order, least, .. } = search.reached[&class];
-                    if let Some((waiting, _, _)) = path.last() {
-                        search.reaches(*waiting, least);
+                    if let Some((above, _)) = path.last() {
+                        search.reaches(*above, least);
                     }
                     if least == order {
                         search.close(class);
@@ -172,8 +142,7 @@ mod tests {
     where
         F: Fn(ClassId) -> bool,
     {
-        let found =
-            waiting_for_one_another(bounds, from.iter().copied(), open, |_| false, |_| false);
+        let found = below_one_another(bounds, from.iter().copied(), open);
         found
             .into_iter()
             .map(|group| group.into_iter().collect())
@@ -231,52 +200,6 @@ mod tests {
             ));
         }
         assert!(groups(&bounds, &[], |_| true).is_empty());
-    }
-
-    /// `a` and `b` are below `c`, nothing is below them, and `c` is below
-    /// `d`: `a` and `b` wait for `c`, which waits for them, and `d` waits for
-    /// `c` alone.
-    #[test]
-    fn a_class_nothing_is_below_is_a_group_with_the_undecided_class_above_it() {
-        let (mut bounds, [a, b, c, d]) = classes();
-        for (lower, class) in [(a, c), (b, c), (c, d)] {
-            bounds.put_below(lower, class);
-        }
-        let found = |is_held_up: &dyn Fn(ClassId) -> bool,
-                     is_undecided: &dyn Fn(ClassId) -> bool|
-         -> Vec<HashSet<ClassId>> {
-            waiting_for_one_another(&bounds, [d], |_| true, is_held_up, is_undecided)
-                .into_iter()
-                .map(|group| group.into_iter().collect())
-                .collect()
-        };
-
-        assert!(are_groups(&found(&|_| true, &|_| true), &[&[a, b, c]]));
-        // `b` is not held up: it waits for nothing.
-        assert!(are_groups(
-            &found(&|class| class != b, &|_| true),
-            &[&[a, c]]
-        ));
-        // `c` has its quotient: nothing waits for what is above.
-        assert!(found(&|_| true, &|class| class != c).is_empty());
-    }
-
-    /// `a` is below `b`, which is below `c`. `a` has its quotient, and `b`
-    /// and `c` have none: nothing more comes to `b` from below, so it waits
-    /// for `c`, which waits for it.
-    #[test]
-    fn a_class_whose_lower_bounds_are_all_decided_is_a_group_with_the_undecided_class_above_it() {
-        let (mut bounds, [a, b, c]) = classes();
-        for (lower, class) in [(a, b), (b, c)] {
-            bounds.put_below(lower, class);
-        }
-        let found: Vec<HashSet<ClassId>> =
-            waiting_for_one_another(&bounds, [c], |_| true, |_| true, |class| class != a)
-                .into_iter()
-                .map(|group| group.into_iter().collect())
-                .collect();
-
-        assert!(are_groups(&found, &[&[b, c]]));
     }
 
     #[test]

@@ -41,23 +41,19 @@ impl<M> Solver<M>
 where
     M: TypeModel,
 {
-    /// Makes one class of each group of unsigned classes that wait for one
+    /// Makes one class of each group of unsigned classes that are below one
     /// another.
     ///
-    /// A class waits for the classes below it; and a class that is held up
-    /// (no quotient, and no instance or signature of its own still to
-    /// answer) with every lower bound of its value decided waits for the
-    /// undecided values above it, as they wait for it: inferring has
-    /// stopped, so it was asked with all that is below it, and had nothing
-    /// to answer. Classes that wait for one another are one type, and none
-    /// of them is decided before the others: so they are one class. A class
-    /// that has a signature is in no group: what is above it is instantiated
-    /// from it, and waits for it in that way.
+    /// The bounds order the classes only where no two of them are below one
+    /// another: this makes them so, and does nothing else. It reads which
+    /// class is below which and whether a class has a signature, and not
+    /// what a class is, what is known of it, or what is still to answer of
+    /// it. A class that has a signature is in no group: what is above it is
+    /// instantiated from it.
     ///
-    /// Only searches from classes whose lower bounds changed since the last
-    /// check (`cycle_roots`), and from what was made one here: a class that
-    /// was made of a group may have nothing undecided below it, and then
-    /// waits for what is above it.
+    /// Only searches downward from classes whose lower bounds changed since
+    /// the last check (`cycle_roots`): no other class can have come to be
+    /// below a class it is above.
     pub(super) fn merge_cycles(&mut self) -> bool {
         let mut roots = Vec::new();
         for id in self.worklist.take_cycle_roots() {
@@ -67,27 +63,21 @@ where
             }
         }
 
-        let mut is_any_made_one = false;
-        while !roots.is_empty() {
-            let groups = self.graph.waiting_for_one_another(
-                roots,
-                |class| !self.classes.of(class).has_signature(),
-                |class| self.classes.of(class).is_held_up(),
-                |class| self.classes.is_undecided_value(class),
-            );
-            roots = Vec::with_capacity(groups.len());
-            for group in groups {
-                for pair in group.windows(2) {
-                    self.union(pair[0], pair[1]);
-                }
-                let made = self.graph.find(group[0]);
-                self.queue_decide_once_below_is_decided(made);
-                roots.push(made);
-                is_any_made_one = true;
+        let groups = self
+            .graph
+            .below_one_another(roots, |class| !self.classes.of(class).has_signature());
+        let is_any_made_one = !groups.is_empty();
+        for group in groups {
+            for pair in group.windows(2) {
+                self.union(pair[0], pair[1]);
             }
+            // The class a group was made into is asked with all that is
+            // below it, as a class a bound was put below is.
+            let made = self.graph.find(group[0]);
+            self.queue_decide_once_below_is_decided(made);
         }
-        // The classes that were made one were searched from here: the
-        // cycle-root flags their merges set are cleared.
+        // Making a group one class puts no two classes below one another
+        // that were not: the cycle-root flags those merges set are cleared.
         for id in self.worklist.take_cycle_roots() {
             let class = self.graph.find(id);
             self.classes.of_mut(class).clear_dirty_for_cycles();
