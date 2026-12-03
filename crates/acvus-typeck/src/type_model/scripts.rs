@@ -56,8 +56,6 @@ enum P {
     Element(usize),
     Param(usize),
     Result,
-    /// Where a call records what it made of a function of generics.
-    Record,
 }
 
 impl Constructor for C {
@@ -116,7 +114,6 @@ impl Range for Integer {
 struct Call {
     args: Vec<ClassId>,
     result: ClassId,
-    record: ClassId,
 }
 
 impl Rule for Call {
@@ -133,7 +130,6 @@ impl Rule for Call {
             rules.expect(*arg, layer.places[&P::Param(at)]);
         }
         rules.apply(layer.places[&P::Result], self.result);
-        rules.record(self.record);
         Stepped::Is {
             constructor: C::Call,
             index: I::Steps(BTreeSet::from(["called"])),
@@ -264,47 +260,19 @@ impl Body {
     }
 
     /// `function(args..)`: the call rule on the function, with what it bounds
-    /// held until it has.
+    /// held until it has: decided after `c`, which the rule is to.
     fn call(&mut self, function: ClassId, args: &[ClassId]) -> ClassId {
-        self.call_recorded(function, args).0
-    }
-
-    /// `function(args..)`, and the variable it records what it made of a
-    /// function of generics at, held with what it bounds.
-    fn call_recorded(&mut self, function: ClassId, args: &[ClassId]) -> (ClassId, ClassId) {
         let result = self.solver.variable();
-        let record = self.solver.variable();
         let c = self.solver.variable();
-        // What the call bounds is decided after the call is: after `c`,
-        // which the call rule is to. The record is where it is found.
-        for var in args.iter().chain([&result, &record]) {
+        for var in args.iter().chain([&result]) {
             self.solver.apply(Mapping::After, c, *var);
         }
-        let held = Layer::new(C::Call, I::Steps(BTreeSet::new()), [(P::Record, record)]);
-        self.solver.below(c, Quotient::Is(held));
         let call = Call {
             args: args.to_vec(),
             result,
-            record,
         };
         self.solver.apply(Mapping::Rule(call), function, c);
-        (result, record)
-    }
-
-    /// What `record` says the variable `of` of the function is at that use.
-    fn at_use(&mut self, record: ClassId, of: ClassId) -> String {
-        let Some(Quotient::Copied(map)) = self.solver.quotient(record).cloned() else {
-            return "no copy".to_string();
-        };
-        let of = self.solver.find(of);
-        let copied = map
-            .iter()
-            .find(|(from, _)| self.solver.find(*from) == of)
-            .map(|(_, copied)| *copied);
-        match copied {
-            Some(copied) => self.show(copied),
-            None => "not copied".to_string(),
-        }
+        result
     }
 
     /// `name(args..)` of a function known by name, with these candidates in
@@ -629,7 +597,6 @@ impl Body {
                 }
             }
             Quotient::Boundary(_) => "boundary".to_string(),
-            Quotient::Copied(map) => format!("copied {map:?}"),
             Quotient::Forall(forall) => {
                 let names: Vec<String> = forall
                     .binders
@@ -1346,29 +1313,34 @@ fn a_comparison_chooses_the_candidate_by_what_is_below_the_stack() {
 // -- A use copies the boundary of a function of generics --------------------------------
 
 #[test]
-fn a_use_of_a_function_of_two_generics_copies_its_boundary_once() {
-    // let f = |x, y| x + y; f(0u8, 0u8)
+fn a_use_of_a_function_of_two_generics_gives_what_its_copy_gives() {
+    // let f = |x, y| x + y; f(0u8, 0u8); f(0i32, 0i32); f(0u8, 0i32)
     let mut body = Body::new();
     let x = body.parameter(0);
     let y = body.parameter(1);
     let sum = body.add((x, VALUE), (y, VALUE));
     let lambda = body.lambda(&[(0, x), (1, y)], sum);
     let f = body.bind(lambda);
-    let [zero, other] = [(); 2].map(|()| body.scalar(Scalar::U8));
-    let (given, record) = body.call_recorded(f, &[zero, other]);
-    body.finish(given);
+    let use_at = |body: &mut Body, a: Scalar, b: Scalar| {
+        let a = body.scalar(a);
+        let b = body.scalar(b);
+        body.call(f, &[a, b])
+    };
+    let small = use_at(&mut body, Scalar::U8, Scalar::U8);
+    let large = use_at(&mut body, Scalar::I32, Scalar::I32);
+    let mixed = use_at(&mut body, Scalar::U8, Scalar::I32);
+    body.finish(small);
 
-    assert_eq!(body.show(given), "u8");
-    // At this use: `x`, `y`, and what `+` gives in the body.
-    assert_eq!(body.at_use(record, x), "u8");
-    assert_eq!(body.at_use(record, y), "u8");
-    assert_eq!(body.at_use(record, sum), "u8");
+    assert_eq!(body.show(small), "u8");
+    assert_eq!(body.show(large), "i32");
+    assert_eq!(body.show(mixed), "Error");
     // In the body they are what they are of the generics.
     assert_eq!(body.show(x), "T0 where one of [<= u8; <= i32]");
+    assert_eq!(body.show(sum), "_ where one of [>= u8; >= i32]");
 }
 
 #[test]
-fn each_use_has_its_own_copy_of_a_literal_of_the_body() {
+fn a_literal_of_the_body_is_what_each_use_makes_it_and_stays_what_the_body_says() {
     // let f = |x| x + 1; f(2u8); f(2i32); f("s")
     let mut body = Body::new();
     let x = body.parameter(0);
@@ -1377,32 +1349,22 @@ fn each_use_has_its_own_copy_of_a_literal_of_the_body() {
     let lambda = body.lambda(&[(0, x)], sum);
     let f = body.bind(lambda);
     let byte = body.scalar(Scalar::U8);
-    let (small, at_small) = body.call_recorded(f, &[byte]);
+    let small = body.call(f, &[byte]);
     let wide = body.scalar(Scalar::I32);
-    let (large, at_large) = body.call_recorded(f, &[wide]);
+    let large = body.call(f, &[wide]);
     let text = body.string();
-    let (wrong, at_wrong) = body.call_recorded(f, &[text]);
+    let wrong = body.call(f, &[text]);
     body.finish(small);
 
-    assert_eq!(
-        (body.show(small), body.at_use(at_small, one)),
-        ("u8".into(), "u8".into())
-    );
-    assert_eq!(
-        (body.show(large), body.at_use(at_large, one)),
-        ("i32".into(), "i32".into())
-    );
-    assert_eq!(
-        (body.show(wrong), body.at_use(at_wrong, one)),
-        ("Error".into(), "Error".into())
-    );
-    // The literal of the body is not any of them.
+    assert_eq!(body.show(small), "u8");
+    assert_eq!(body.show(large), "i32");
+    assert_eq!(body.show(wrong), "Error");
     assert_eq!(body.show(one), "_ where integer, one of [<= u8; <= i32]");
 }
 
 #[test]
-fn a_clause_whose_result_is_not_given_is_still_chosen_at_the_use() {
-    // let f = |x| { x + 1; () }; f("s")
+fn a_clause_whose_result_is_not_given_breaks_the_use_it_is_copied_at() {
+    // let f = |x| { x + 1; () }; f(2u8); f("s")
     let mut body = Body::new();
     let x = body.parameter(0);
     let one = body.integer();
@@ -1410,18 +1372,20 @@ fn a_clause_whose_result_is_not_given_is_still_chosen_at_the_use() {
     let unit = body.scalar(Scalar::Unit);
     let lambda = body.lambda(&[(0, x)], unit);
     let f = body.bind(lambda);
+    let byte = body.scalar(Scalar::U8);
+    let fine = body.call(f, &[byte]);
     let text = body.string();
-    let (given, record) = body.call_recorded(f, &[text]);
-    body.finish(given);
+    let wrong = body.call(f, &[text]);
+    body.finish(fine);
 
-    assert_eq!(body.show(given), "()");
-    // No candidate takes `&str`: what the clause draws on is the error there.
-    assert_eq!(body.at_use(record, one), "Error");
+    assert_eq!(body.show(fine), "()");
+    // No candidate takes `&str`: the use is the error.
+    assert_eq!(body.show(wrong), "Error");
 }
 
 #[test]
-fn a_clause_on_what_a_clause_gives_is_copied_and_chosen_after_it() {
-    // let f = |x| (x + 1) + 2; f(3i32)
+fn a_clause_on_what_a_clause_gives_is_chosen_after_it_at_each_use() {
+    // let f = |x| (x + 1) + 2; f(3i32); f(3u8)
     let mut body = Body::new();
     let x = body.parameter(0);
     let one = body.integer();
@@ -1431,11 +1395,13 @@ fn a_clause_on_what_a_clause_gives_is_copied_and_chosen_after_it() {
     let lambda = body.lambda(&[(0, x)], outer);
     let f = body.bind(lambda);
     let three = body.scalar(Scalar::I32);
-    let (given, record) = body.call_recorded(f, &[three]);
-    body.finish(given);
+    let large = body.call(f, &[three]);
+    let four = body.scalar(Scalar::U8);
+    let small = body.call(f, &[four]);
+    body.finish(large);
 
-    assert_eq!(body.show(given), "i32");
-    assert_eq!(body.at_use(record, one), "i32");
-    assert_eq!(body.at_use(record, inner), "i32");
-    assert_eq!(body.at_use(record, two), "i32");
+    assert_eq!(body.show(large), "i32");
+    assert_eq!(body.show(small), "u8");
+    // Not chosen in the body: what it reads depends on the clause before.
+    assert_eq!(body.show(two), "_ where integer, one of [<= u8; <= i32]");
 }

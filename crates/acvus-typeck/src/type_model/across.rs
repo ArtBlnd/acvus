@@ -23,11 +23,9 @@ where
         Quotient::Is(layer) => Quotient::Is(across(layer, draw, |draw, part, copy| {
             draw.apply(Mapping::Instance(instance.to(copy)), part, copy);
         })),
-        Quotient::Never
-        | Quotient::Error
-        | Quotient::Forall(_)
-        | Quotient::Boundary(_)
-        | Quotient::Copied(_) => lower.clone(),
+        Quotient::Never | Quotient::Error | Quotient::Forall(_) | Quotient::Boundary(_) => {
+            lower.clone()
+        }
     }
 }
 

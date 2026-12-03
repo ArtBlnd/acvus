@@ -8,16 +8,16 @@
 //! group to a variable of its own, `k` ([`Mapping::Copy`]). Each edge, once
 //! its group is decided, says what the group is ([`Boundary`]), and draws
 //! the same edge from each variable its where clauses speak of, so that the
-//! groups those are of are said too. `k` gathers what is said, one group
-//! once however often it is said, and is decided once every group is: then
-//! the copy is drawn, once, and `k` is the map from each variable of the
-//! function that is of a generic to the variable that is it at this use
-//! ([`Quotient::Copied`]). Lowering reads a variable of the body at a use
-//! there.
+//! groups those are of are said too. `k` gathers what is said, and is
+//! decided once every group is: then the copy is drawn, once.
 //!
 //! What is copied is a group whose quotient is a generic: a group a generic
-//! reached, or one that depends on a where clause. Any other variable is the
-//! same at every use, or is a layer whose parts are copied, and is not.
+//! reached, or one that depends on a where clause. What a copy is, is a
+//! function of the group's quotient and of what the use gives for the
+//! generics; not of which group it is. So two groups said with one quotient
+//! are copied as one, and the copy is what each would have been. Nothing of
+//! the copy is kept but what the use gives and where it breaks: which
+//! variable of the body is which at a use is not the type checker's to say.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -35,6 +35,10 @@ pub struct CopyOf {
     pub seen: Vec<ClassId>,
     /// The `k` of the use.
     pub to: ClassId,
+    /// Where the edge is from what the function gives: what the use gives.
+    pub gives: Option<ClassId>,
+    /// Where what the copy breaks is the error: what the use gives.
+    pub at: ClassId,
 }
 
 /// What a use gathers at its `k` before it copies.
@@ -44,16 +48,18 @@ where
 {
     pub sigma: Vec<(Name, ClassId)>,
     pub described: Vec<Described<S>>,
+    pub at: ClassId,
 }
 
-/// A group of the function: the variables of it that were asked for, and
-/// what it is.
+/// A group of the function: the variables of it that were asked for, what
+/// it is, and what at the use is to be at least its copy.
 pub struct Described<S>
 where
     S: TypeSystem,
 {
     pub ids: Vec<ClassId>,
     pub quotient: Quotient<S>,
+    pub gives: Vec<ClassId>,
 }
 
 impl<S> Boundary<S>
@@ -74,6 +80,11 @@ where
                         said.ids.push(*id);
                     }
                 }
+                for to in &described.gives {
+                    if !said.gives.contains(to) {
+                        said.gives.push(*to);
+                    }
+                }
             }
             None => self.described.push(described.clone()),
         }
@@ -87,18 +98,11 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let mut ids = vec![copy.source];
+    let ids = vec![copy.source];
     if let Quotient::Generic(generic) = lower {
-        for member in &generic.members {
-            if !ids.contains(member) {
-                ids.push(*member);
-            }
-        }
         let mut seen = copy.seen.clone();
-        for id in &ids {
-            if !seen.contains(id) {
-                seen.push(*id);
-            }
+        if !seen.contains(&copy.source) {
+            seen.push(copy.source);
         }
         let mut asked = Vec::new();
         for clause in &generic.wheres {
@@ -115,6 +119,8 @@ where
                 source: var,
                 seen: seen.clone(),
                 to: copy.to,
+                gives: None,
+                at: copy.at,
             };
             draw.apply(Mapping::Copy(next), var, copy.to);
         }
@@ -124,13 +130,16 @@ where
         described: vec![Described {
             ids,
             quotient: lower.clone(),
+            gives: copy.gives.into_iter().collect(),
         }],
+        at: copy.at,
     })
 }
 
 /// The copy of a use: a variable for each group of a generic, what it is
-/// at this use drawn on it, and each where clause chosen on the copies,
-/// once. The map from each variable of the function to its copy.
+/// at this use drawn on it, below what the use gives where it is what the
+/// function gives, and each where clause chosen on the copies, once, the
+/// error at the use where none of its alternatives holds.
 pub(super) fn copy<S, D>(boundary: &Boundary<S>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
@@ -147,6 +156,9 @@ where
             map.push((*id, copied));
         }
         copies.push((copied, generic, described.ids[0]));
+        for to in &described.gives {
+            draw.bound_between([copied], [*to]);
+        }
     }
     let at_use = |var: ClassId| {
         map.iter()
@@ -174,7 +186,7 @@ where
             }
         }
         if !others.is_empty() {
-            let outer = self::generic(others, Quotient::Never, Domain::Any, Vec::new(), Vec::new());
+            let outer = self::generic(others, Quotient::Never, Domain::Any, Vec::new());
             draw.below(*copied, outer);
         }
         if *generic.concrete != Quotient::Never {
@@ -217,37 +229,13 @@ where
         for var in &held {
             draw.apply(Mapping::After, check, *var);
         }
+        draw.apply(Mapping::Identity, check, boundary.at);
         start(
             Evaluation::new(constraint.alternatives(), held, None, check),
             draw,
         );
     }
-    Quotient::Copied(map)
-}
-
-/// What a use gives, where what the function gives is of its boundary: the
-/// copy of it, below what the use gives. Nothing where it is not: it is
-/// taken across as it is.
-pub(super) fn result_of<S, D>(
-    of: ClassId,
-    to: ClassId,
-    copied: &Quotient<S>,
-    draw: &mut D,
-) -> Quotient<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    match copied {
-        Quotient::Copied(map) => {
-            if let Some((_, copy)) = map.iter().find(|(from, _)| *from == of) {
-                draw.bound_between([*copy], [to]);
-            }
-            Quotient::Never
-        }
-        Quotient::Error => Quotient::Error,
-        _ => Quotient::Never,
-    }
+    Quotient::Never
 }
 
 impl<S> Clone for Boundary<S>
@@ -258,6 +246,7 @@ where
         Self {
             sigma: self.sigma.clone(),
             described: self.described.clone(),
+            at: self.at,
         }
     }
 }
@@ -267,7 +256,7 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.sigma == other.sigma && self.described == other.described
+        self.sigma == other.sigma && self.described == other.described && self.at == other.at
     }
 }
 
@@ -279,6 +268,7 @@ where
         Self {
             ids: self.ids.clone(),
             quotient: self.quotient.clone(),
+            gives: self.gives.clone(),
         }
     }
 }
@@ -288,7 +278,7 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.ids == other.ids && self.quotient == other.quotient
+        self.ids == other.ids && self.quotient == other.quotient && self.gives == other.gives
     }
 }
 

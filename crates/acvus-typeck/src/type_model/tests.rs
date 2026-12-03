@@ -247,10 +247,7 @@ fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
         Quotient::Never => return "!".to_string(),
         Quotient::Error => return "Error".to_string(),
         Quotient::Is(layer) => layer,
-        Quotient::Generic(_)
-        | Quotient::Forall(_)
-        | Quotient::Boundary(_)
-        | Quotient::Copied(_) => {
+        Quotient::Generic(_) | Quotient::Forall(_) | Quotient::Boundary(_) => {
             unreachable!("the small type system draws no generic")
         }
     };

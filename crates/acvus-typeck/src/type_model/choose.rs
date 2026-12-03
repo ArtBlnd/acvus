@@ -260,9 +260,7 @@ where
                 }
             }
             Quotient::Generic(_) | Quotient::Forall(_) => None,
-            Quotient::Never | Quotient::Error | Quotient::Boundary(_) | Quotient::Copied(_) => {
-                Some((var, depth, true))
-            }
+            Quotient::Never | Quotient::Error | Quotient::Boundary(_) => Some((var, depth, true)),
         }
     }
 

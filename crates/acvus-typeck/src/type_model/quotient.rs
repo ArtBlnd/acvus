@@ -32,9 +32,6 @@ where
     /// The where clauses met above, all of which hold. `Subject::This` is
     /// this quotient's group.
     pub wheres: Vec<Clause<S>>,
-    /// Variables known to be of this group: those the where clauses were
-    /// drawn above. A use of the function copies them as one.
-    pub members: Vec<ClassId>,
 }
 
 impl<S> Clone for Generic<S>
@@ -47,7 +44,6 @@ where
             concrete: self.concrete.clone(),
             bound: self.bound.clone(),
             wheres: self.wheres.clone(),
-            members: self.members.clone(),
         }
     }
 }
@@ -61,7 +57,6 @@ where
             && self.concrete == other.concrete
             && self.bound == other.bound
             && self.wheres == other.wheres
-            && self.members == other.members
     }
 }
 
@@ -112,9 +107,6 @@ where
     /// What a use of a function of generics gathers before it copies the
     /// function's boundary.
     Boundary(Boundary<S>),
-    /// A use's copy of a function's boundary: each variable of the function
-    /// that is of a generic, and the variable that is it at the use.
-    Copied(Vec<(ClassId, ClassId)>),
     /// Above every type: what two constructors are together.
     Error,
 }
@@ -130,7 +122,6 @@ where
             concrete: Box::new(Self::Never),
             bound: Domain::Any,
             wheres: Vec::new(),
-            members: Vec::new(),
         })
     }
 }
@@ -146,7 +137,6 @@ where
             Self::Generic(generic) => Self::Generic(generic.clone()),
             Self::Forall(forall) => Self::Forall(forall.clone()),
             Self::Boundary(boundary) => Self::Boundary(boundary.clone()),
-            Self::Copied(map) => Self::Copied(map.clone()),
             Self::Error => Self::Error,
         }
     }
@@ -163,7 +153,6 @@ where
             (Self::Generic(a), Self::Generic(b)) => a == b,
             (Self::Forall(a), Self::Forall(b)) => a == b,
             (Self::Boundary(a), Self::Boundary(b)) => a == b,
-            (Self::Copied(a), Self::Copied(b)) => a == b,
             _ => false,
         }
     }
@@ -187,7 +176,6 @@ where
                 .field("concrete", &generic.concrete)
                 .field("bound", &generic.bound)
                 .field("wheres", &generic.wheres)
-                .field("members", &generic.members)
                 .finish(),
             Self::Forall(forall) => f
                 .debug_struct("Forall")
@@ -195,7 +183,6 @@ where
                 .field("layer", &forall.layer)
                 .finish(),
             Self::Boundary(boundary) => boundary.fmt(f),
-            Self::Copied(map) => f.debug_tuple("Copied").field(map).finish(),
             Self::Error => f.write_str("Error"),
         }
     }
@@ -220,33 +207,20 @@ where
                 let bound = a.bound.meet(&b.bound, draw, &());
                 let mut wheres = a.wheres;
                 wheres.extend(b.wheres.iter().cloned());
-                let mut members = a.members;
-                for member in &b.members {
-                    if !members.contains(member) {
-                        members.push(*member);
-                    }
-                }
                 generic(
                     a.names.union(&b.names).copied().collect(),
                     concrete,
                     bound,
                     wheres,
-                    members,
                 )
             }
             (Self::Generic(a), Self::Is(_)) => {
                 let concrete = (*a.concrete).join(other, draw, &());
-                generic(a.names, concrete, a.bound, a.wheres, a.members)
+                generic(a.names, concrete, a.bound, a.wheres)
             }
             (this @ Self::Is(_), Self::Generic(b)) => {
                 let concrete = (*b.concrete).clone().join(&this, draw, &());
-                generic(
-                    b.names.clone(),
-                    concrete,
-                    b.bound.clone(),
-                    b.wheres.clone(),
-                    b.members.clone(),
-                )
+                generic(b.names.clone(), concrete, b.bound.clone(), b.wheres.clone())
             }
             // One function of generics is what it is. Two are not joined yet:
             // a function joined with a function is the set of both, which is
@@ -258,10 +232,7 @@ where
                 }
                 Self::Boundary(a)
             }
-            (Self::Copied(a), Self::Copied(b)) if a == *b => Self::Copied(a),
-            (Self::Boundary(_) | Self::Copied(_), _) | (_, Self::Boundary(_) | Self::Copied(_)) => {
-                Self::Error
-            }
+            (Self::Boundary(_), _) | (_, Self::Boundary(_)) => Self::Error,
             (Self::Forall(a), Self::Forall(b)) if a == *b => Self::Forall(a),
             (Self::Forall(_), _) | (_, Self::Forall(_)) => Self::Error,
             (Self::Is(a), Self::Is(b)) if a.constructor == b.constructor => {
@@ -288,7 +259,6 @@ pub(super) fn generic<S>(
     concrete: Quotient<S>,
     bound: Domain<S>,
     wheres: Vec<Clause<S>>,
-    members: Vec<ClassId>,
 ) -> Quotient<S>
 where
     S: TypeSystem,
@@ -300,7 +270,6 @@ where
             concrete: Box::new(concrete),
             bound,
             wheres,
-            members,
         }),
     }
 }

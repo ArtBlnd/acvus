@@ -55,9 +55,6 @@ where
     /// Nothing: the variable it is to is decided after the one it is from
     /// is, and that is all it says.
     After,
-    /// What a use gives, from its `k`: the copy of what the function gives
-    /// (`of`), where that is of a generic, below `to`.
-    ResultOf { of: ClassId, to: ClassId },
     /// A where clause being chosen: the layer below is the next variable
     /// it reads.
     Evaluate(Evaluation<S>),
@@ -74,7 +71,6 @@ where
             Self::Instance(instance) => Self::Instance(instance.clone()),
             Self::Copy(copy) => Self::Copy(copy.clone()),
             Self::After => Self::After,
-            Self::ResultOf { of, to } => Self::ResultOf { of: *of, to: *to },
             Self::Evaluate(evaluation) => Self::Evaluate(evaluation.clone()),
         }
     }
@@ -92,11 +88,6 @@ where
             Self::Instance(instance) => f.debug_tuple("Instance").field(instance).finish(),
             Self::Copy(copy) => f.debug_tuple("Copy").field(copy).finish(),
             Self::After => f.write_str("After"),
-            Self::ResultOf { of, to } => f
-                .debug_struct("ResultOf")
-                .field("of", of)
-                .field("to", to)
-                .finish(),
             Self::Evaluate(evaluation) => f
                 .debug_struct("Evaluate")
                 .field("to", &evaluation.to())

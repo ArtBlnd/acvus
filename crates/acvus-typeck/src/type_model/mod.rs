@@ -75,7 +75,7 @@ use choose::holds;
 pub use choose::{Adjustment, Choice, Chosen, Outcome};
 pub use constraint::{Atom, Clause, Constraint, Subject};
 pub use copy::{Boundary, CopyOf, Described};
-use copy::{copy, describe, result_of};
+use copy::{copy, describe};
 use decide::settle;
 pub use domain::Domain;
 use domain::{is_within, meet_of};
@@ -131,15 +131,13 @@ where
                     | Quotient::Error
                     | Quotient::Generic(_)
                     | Quotient::Forall(_)
-                    | Quotient::Boundary(_)
-                    | Quotient::Copied(_) => lower.clone(),
+                    | Quotient::Boundary(_) => lower.clone(),
                 };
             }
             Mapping::Instance(instance) => return instantiate_below(instance, lower, draw),
             Mapping::Copy(copy) => return describe(copy, lower, draw),
             // Nothing crosses: the variable it is to waits for it.
             Mapping::After => return Quotient::Never,
-            Mapping::ResultOf { of, to } => return result_of(*of, *to, lower, draw),
             Mapping::Evaluate(evaluation) => return evaluate(evaluation, lower, draw),
             Mapping::Rule(rule) => rule,
         };
@@ -152,7 +150,7 @@ where
             // A rule that reads a generic is not stepped: what a use requires
             // of a generic is its where clause, drawn above the use.
             Quotient::Generic(_) => return Quotient::Never,
-            Quotient::Boundary(_) | Quotient::Copied(_) => return Quotient::Error,
+            Quotient::Boundary(_) => return Quotient::Error,
         };
         let places: BTreeMap<PlaceOf<S>, ClassId> = layer
             .places
@@ -173,7 +171,6 @@ where
             draw,
             binders,
             held: Vec::new(),
-            record: None,
             _system: PhantomData,
         };
         let stepped = rule.step(shape, &mut rules);
@@ -219,8 +216,7 @@ where
             Quotient::Error
             | Quotient::Generic(_)
             | Quotient::Forall(_)
-            | Quotient::Boundary(_)
-            | Quotient::Copied(_) => Domain::Any,
+            | Quotient::Boundary(_) => Domain::Any,
         }
     }
 
@@ -277,19 +273,7 @@ where
             let Some(all) = narrow(all, &bound) else {
                 return Quotient::Error;
             };
-            let mut members = below.members.clone();
-            for focus in foci {
-                if !members.contains(&focus) {
-                    members.push(focus);
-                }
-            }
-            return generic(
-                below.names.clone(),
-                (*below.concrete).clone(),
-                bound,
-                all,
-                members,
-            );
+            return generic(below.names.clone(), (*below.concrete).clone(), bound, all);
         }
         // A group that a where clause is of and that nothing else has said:
         // what it is depends on which alternative the clause comes to.
@@ -297,13 +281,7 @@ where
             let Some(wheres) = narrow(wheres, above) else {
                 return Quotient::Error;
             };
-            return generic(
-                Default::default(),
-                Quotient::Never,
-                above.clone(),
-                wheres,
-                foci,
-            );
+            return generic(Default::default(), Quotient::Never, above.clone(), wheres);
         }
         let Domain::Range(range) = above else {
             return Quotient::Never;
@@ -320,9 +298,7 @@ where
                 layer.places.values().flat_map(Vars::iter).collect()
             }
             Quotient::Generic(generic) => Self::parts(&generic.concrete).collect(),
-            Quotient::Never | Quotient::Error | Quotient::Boundary(_) | Quotient::Copied(_) => {
-                Vec::new()
-            }
+            Quotient::Never | Quotient::Error | Quotient::Boundary(_) => Vec::new(),
         };
         parts.into_iter()
     }
@@ -339,7 +315,6 @@ where
         concrete: Box::new(Quotient::Never),
         bound: bound.clone(),
         wheres: Vec::new(),
-        members: Vec::new(),
     });
     let mut narrowed = Vec::with_capacity(wheres.len());
     for clause in wheres {

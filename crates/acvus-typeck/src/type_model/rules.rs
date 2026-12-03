@@ -18,7 +18,6 @@ where
     pub(super) draw: &'d mut D,
     pub(super) binders: Option<&'d [(Name, ClassId)]>,
     pub(super) held: Vec<Crossing>,
-    pub(super) record: Option<ClassId>,
     pub(super) _system: PhantomData<fn() -> S>,
 }
 
@@ -49,14 +48,22 @@ where
             }
         }
         // The use's `k`: each parameter's group, and what the function
-        // gives, are said to it, and it copies them once all are.
-        let k = self.record.unwrap_or_else(|| self.draw.variable());
+        // gives, are said to it, and it copies them once all are. What the
+        // copy breaks is the error at the use: at what it gives.
+        let k = self.draw.variable();
+        let given = self.held.iter().find_map(|crossing| match crossing {
+            Crossing::Apply { upper, .. } => Some(*upper),
+            Crossing::Expect { .. } => None,
+        });
+        let at = given.unwrap_or_else(|| self.draw.variable());
         for (_, parameter) in binders {
             let copy = CopyOf {
                 sigma: sigma.clone(),
                 source: *parameter,
                 seen: Vec::new(),
                 to: k,
+                gives: None,
+                at,
             };
             self.draw.apply(Mapping::Copy(copy), *parameter, k);
         }
@@ -67,13 +74,12 @@ where
                     source: *lower,
                     seen: Vec::new(),
                     to: k,
+                    gives: Some(*upper),
+                    at,
                 };
                 self.draw.apply(Mapping::Copy(copy), *lower, k);
-                let result = Mapping::ResultOf {
-                    of: *lower,
-                    to: *upper,
-                };
-                self.draw.apply(result, k, *upper);
+                // What the use gives is decided after the copy is drawn.
+                self.draw.apply(Mapping::After, k, *upper);
             }
         }
         for crossing in self.held {
@@ -120,10 +126,6 @@ where
         } else {
             self.draw.apply(Mapping::Identity, lower, upper);
         }
-    }
-
-    fn record(&mut self, at: ClassId) {
-        self.record = Some(at);
     }
 
     fn expect(&mut self, lower: ClassId, upper: ClassId) {

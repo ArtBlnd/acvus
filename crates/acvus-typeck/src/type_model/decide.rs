@@ -22,7 +22,6 @@ where
         (Some(Quotient::Forall(forall)), _) => Some(Quotient::Forall(forall.clone())),
         // A use's `k`, once every group it is told of is: the copy.
         (Some(Quotient::Boundary(boundary)), _) => Some(copy(boundary, draw)),
-        (Some(Quotient::Copied(map)), _) => Some(Quotient::Copied(map.clone())),
         (Some(Quotient::Is(lower)), above) => Some(match above {
             None | Some(Domain::Any) => Quotient::Is(wire(lower, None, draw)),
             Some(Domain::Range(range)) if range.contains(&lower.constructor) => {
