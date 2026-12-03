@@ -71,6 +71,15 @@ where
 
     /// How `place` of a type of this constructor at `index` relates parts.
     fn variance(&self, index: &Self::Index, place: &Self::Place) -> Variance;
+
+    /// Where a type of this constructor at `index` is a layer of a stack
+    /// that an adjustment may take off or put on (a reference), the place the
+    /// stack goes on below it. An adjustment goes on below only where that
+    /// place is covariant: at an invariant one it stops, and the layer is of
+    /// what is below the stack.
+    fn stacked(&self, _index: &Self::Index) -> Option<Self::Place> {
+        None
+    }
 }
 
 /// The constructors that a variable may be of, and the one it is where

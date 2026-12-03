@@ -38,6 +38,17 @@ where
     /// What each generic of the candidate being looked at stands for: the
     /// variable first taken where it is.
     bindings: Vec<(Name, ClassId)>,
+    /// What each adjustment of the alternative being looked at comes to.
+    adjustments: Vec<Adjustment>,
+}
+
+/// What an adjustment came to: of the value, how many references are taken
+/// off its stack, and how many are put on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Adjustment {
+    pub value: ClassId,
+    pub taken_off: usize,
+    pub put_on: usize,
 }
 
 /// What a [`Choice`] comes to, so far.
@@ -66,6 +77,7 @@ where
     pub index: usize,
     pub atoms: Vec<Atom<S>>,
     pub instead: Vec<(ClassId, ClassId)>,
+    pub adjustments: Vec<Adjustment>,
 }
 
 /// What is left to check of an alternative.
@@ -78,6 +90,17 @@ where
     Below {
         lower: ClassId,
         upper: ClassId,
+    },
+    /// An adjustment, its two stacks read so far: of each side the variable
+    /// read next, how deep its stack is so far, and whether it has stopped.
+    Adjust {
+        value: ClassId,
+        place: ClassId,
+        subject: ClassId,
+        value_depth: usize,
+        place_depth: usize,
+        value_stopped: bool,
+        place_stopped: bool,
     },
 }
 
@@ -95,6 +118,7 @@ where
             current: 0,
             pending: None,
             bindings: Vec::new(),
+            adjustments: Vec::new(),
         }
     }
 
@@ -126,6 +150,15 @@ where
                             lower: *lower,
                             upper,
                         },
+                        (Atom::Adjusted(_, place), Subject::Var(value)) => Obligation::Adjust {
+                            value,
+                            place: *place,
+                            subject: value,
+                            value_depth: 0,
+                            place_depth: 0,
+                            value_stopped: false,
+                            place_stopped: false,
+                        },
                         (atom, _) => Obligation::Atom(atom.clone()),
                     })
                     .collect()
@@ -153,6 +186,7 @@ where
                     self.current += 1;
                     self.pending = None;
                     self.bindings.clear();
+                    self.adjustments.clear();
                 }
                 None => return Outcome::Open,
             }
@@ -175,6 +209,7 @@ where
             index: self.current,
             atoms: self.alternatives[self.current].clone(),
             instead,
+            adjustments: self.adjustments.clone(),
         }
     }
 
@@ -191,6 +226,42 @@ where
     /// depends on which alternative is chosen, and does not choose.
     fn is_dependent(&self, var: ClassId) -> bool {
         matches!(self.known(var), Quotient::Generic(generic) if generic.names.is_empty())
+    }
+
+    /// One side of an adjustment read one layer further: where `var` is a
+    /// layer of a stack whose place below is covariant, the part there, one
+    /// deeper; otherwise it is what is below the stack, and the side stops.
+    /// Not yet said where `var` is of a generic.
+    ///
+    /// What is read is final: a variable is read once it is decided, and a
+    /// layer is decided by the heads below and above it alone, never by its
+    /// parts, so nothing that comes after changes it.
+    fn down_stack(
+        &self,
+        var: ClassId,
+        depth: usize,
+        stopped: bool,
+    ) -> Option<(ClassId, usize, bool)> {
+        if stopped {
+            return Some((var, depth, true));
+        }
+        match self.known(var) {
+            Quotient::Is(layer) => {
+                let below = layer
+                    .constructor
+                    .stacked(&layer.index)
+                    .filter(|place| {
+                        layer.constructor.variance(&layer.index, place) == Variance::Covariant
+                    })
+                    .and_then(|place| layer.at(&place));
+                match below {
+                    Some(part) => Some((part, depth + 1, false)),
+                    None => Some((var, depth, true)),
+                }
+            }
+            Quotient::Generic(_) | Quotient::Forall(_) => None,
+            Quotient::Never | Quotient::Error => Some((var, depth, true)),
+        }
     }
 
     fn bound(&self, name: Name) -> Option<ClassId> {
@@ -212,6 +283,42 @@ where
             return Some(Ok(Vec::new()));
         }
         match obligation {
+            Obligation::Adjust {
+                value,
+                place,
+                subject,
+                value_depth,
+                place_depth,
+                value_stopped,
+                place_stopped,
+            } => {
+                // A side whose stack goes on is read one layer further.
+                let (value, value_depth, value_stopped) =
+                    self.down_stack(*value, *value_depth, *value_stopped)?;
+                let (place, place_depth, place_stopped) =
+                    self.down_stack(*place, *place_depth, *place_stopped)?;
+                if !(value_stopped && place_stopped) {
+                    return Some(Ok(vec![Obligation::Adjust {
+                        value,
+                        place,
+                        subject: *subject,
+                        value_depth,
+                        place_depth,
+                        value_stopped,
+                        place_stopped,
+                    }]));
+                }
+                self.adjustments.push(Adjustment {
+                    value: *subject,
+                    taken_off: value_depth.saturating_sub(place_depth),
+                    put_on: place_depth.saturating_sub(value_depth),
+                });
+                // What is below the stacks: the value's below the other's.
+                Some(Ok(vec![Obligation::Below {
+                    lower: value,
+                    upper: place,
+                }]))
+            }
             Obligation::Atom(atom) => {
                 let Subject::Var(var) = atom.subject() else {
                     return Some(Ok(Vec::new()));
@@ -291,7 +398,7 @@ where
         (Atom::AtLeast(..), _) => Some(false),
         // What a variable is is read to say these: not said of what is known
         // of one alone.
-        (Atom::Below(..) | Atom::Above(..), _) => None,
+        (Atom::Below(..) | Atom::Above(..) | Atom::Adjusted(..), _) => None,
     }
 }
 
@@ -336,6 +443,17 @@ where
                 Subject::This => Vec::new(),
             },
             Self::Below { lower, upper } => vec![*lower, *upper],
+            Self::Adjust {
+                value,
+                place,
+                value_stopped,
+                place_stopped,
+                ..
+            } => [(*value, *value_stopped), (*place, *place_stopped)]
+                .into_iter()
+                .filter(|(_, stopped)| !stopped)
+                .map(|(var, _)| var)
+                .collect(),
         }
     }
 }
@@ -350,6 +468,23 @@ where
             Self::Below { lower, upper } => Self::Below {
                 lower: *lower,
                 upper: *upper,
+            },
+            Self::Adjust {
+                value,
+                place,
+                subject,
+                value_depth,
+                place_depth,
+                value_stopped,
+                place_stopped,
+            } => Self::Adjust {
+                value: *value,
+                place: *place,
+                subject: *subject,
+                value_depth: *value_depth,
+                place_depth: *place_depth,
+                value_stopped: *value_stopped,
+                place_stopped: *place_stopped,
             },
         }
     }
@@ -367,6 +502,7 @@ where
             current: self.current,
             pending: self.pending.clone(),
             bindings: self.bindings.clone(),
+            adjustments: self.adjustments.clone(),
         }
     }
 }

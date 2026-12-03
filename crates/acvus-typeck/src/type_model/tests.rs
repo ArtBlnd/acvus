@@ -72,6 +72,10 @@ impl Constructor for C {
             _ => Variance::Covariant,
         }
     }
+
+    fn stacked(&self, _: &I) -> Option<P> {
+        (*self == C::Ref).then_some(P::Referent)
+    }
 }
 
 /// Integer literals: `Int` may be either width and is `U16` by default,
@@ -1393,4 +1397,66 @@ fn what_is_taken_again_for_a_generic_of_a_candidate_is_one_type_with_what_was_fi
         }
         assert!(matches!(outcome, Outcome::None), "swapped: {swapped}");
     }
+}
+
+/// Reads every variable a choice asks for, as `read` says it is.
+fn choose_with<F>(choice: &mut Choice<Small>, read: F) -> Outcome<Small>
+where
+    F: Fn(ClassId) -> Quotient<Small>,
+{
+    let mut outcome = choice.advance();
+    while let Outcome::Read(var) = outcome {
+        outcome = choice.took(var, read(var));
+    }
+    outcome
+}
+
+#[test]
+fn an_adjustment_takes_off_or_puts_on_the_difference_of_the_stacks() {
+    // `&&u8` to `&u8`, and `u8` to `&u8`.
+    let [x, p, core, place, target] = names_of();
+    for (value_is_deep, taken_off, put_on) in [(true, 1, 0), (false, 0, 1)] {
+        let mut choice = Choice::new(
+            vec![vec![Atom::Adjusted(Subject::Var(x), place)]],
+            Vec::new(),
+        );
+        let read = |var: ClassId| -> Quotient<Small> {
+            match var {
+                v if v == x && value_is_deep => Quotient::Is(reference(false, p)),
+                v if v == p => Quotient::Is(reference(false, core)),
+                v if v == place => Quotient::Is(reference(false, target)),
+                _ => Quotient::Is(scalar(C::U8)),
+            }
+        };
+        let Outcome::Chosen(chosen) = choose_with(&mut choice, read) else {
+            panic!("the adjustment holds");
+        };
+        assert_eq!(
+            chosen.adjustments,
+            vec![Adjustment {
+                value: x,
+                taken_off,
+                put_on,
+            }]
+        );
+    }
+}
+
+#[test]
+fn an_adjustment_stops_at_an_exclusive_reference() {
+    // `&mut u8` to `&u8`: `&mut` is not taken off, and `&mut u8` is below no
+    // `u8`.
+    let [x, core, place, target] = names_of();
+    let mut choice = Choice::new(
+        vec![vec![Atom::Adjusted(Subject::Var(x), place)]],
+        Vec::new(),
+    );
+    let read = |var: ClassId| -> Quotient<Small> {
+        match var {
+            v if v == x => Quotient::Is(reference(true, core)),
+            v if v == place => Quotient::Is(reference(false, target)),
+            _ => Quotient::Is(scalar(C::U8)),
+        }
+    };
+    assert!(matches!(choose_with(&mut choice, read), Outcome::None));
 }

@@ -180,6 +180,10 @@ where
                 }
                 None => draw.apply(Mapping::Identity, declared, var),
             },
+            // A value that is held is not read, so its stack is not known
+            // here: what it is adjusted to is drawn by the drawing of the
+            // use, which knows its stack (a literal's is empty).
+            Atom::Adjusted(..) => {}
         }
     }
 }

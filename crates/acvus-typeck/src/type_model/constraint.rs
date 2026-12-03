@@ -43,6 +43,10 @@ where
     /// The variable is above what this variable is: the result of a
     /// candidate, as it is declared.
     Above(Subject, ClassId),
+    /// The variable, adjusted, is below what this variable is: references
+    /// are taken off it or put on it until its stack is the other's, and
+    /// what is below its stack is below what is below the other's.
+    Adjusted(Subject, ClassId),
 }
 
 /// A where clause.
@@ -76,6 +80,7 @@ where
             Self::Within(subject, _)
             | Self::AtLeast(subject, _)
             | Self::Below(subject, _)
+            | Self::Adjusted(subject, _)
             | Self::Above(subject, _) => *subject,
         }
     }
@@ -86,6 +91,7 @@ where
             Self::AtLeast(_, quotient) => Self::AtLeast(subject, quotient.clone()),
             Self::Below(_, var) => Self::Below(subject, *var),
             Self::Above(_, var) => Self::Above(subject, *var),
+            Self::Adjusted(_, var) => Self::Adjusted(subject, *var),
         }
     }
 }
@@ -154,6 +160,7 @@ where
             Self::AtLeast(subject, quotient) => Self::AtLeast(*subject, quotient.clone()),
             Self::Below(subject, var) => Self::Below(*subject, *var),
             Self::Above(subject, var) => Self::Above(*subject, *var),
+            Self::Adjusted(subject, var) => Self::Adjusted(*subject, *var),
         }
     }
 }
@@ -166,9 +173,9 @@ where
         match (self, other) {
             (Self::Within(a, x), Self::Within(b, y)) => a == b && x == y,
             (Self::AtLeast(a, x), Self::AtLeast(b, y)) => a == b && x == y,
-            (Self::Below(a, x), Self::Below(b, y)) | (Self::Above(a, x), Self::Above(b, y)) => {
-                a == b && x == y
-            }
+            (Self::Below(a, x), Self::Below(b, y))
+            | (Self::Above(a, x), Self::Above(b, y))
+            | (Self::Adjusted(a, x), Self::Adjusted(b, y)) => a == b && x == y,
             _ => false,
         }
     }
@@ -235,6 +242,7 @@ where
             Self::AtLeast(subject, quotient) => write!(f, "{subject:?} >= {quotient:?}"),
             Self::Below(subject, var) => write!(f, "{subject:?} <= {var:?}"),
             Self::Above(subject, var) => write!(f, "{subject:?} >= {var:?}"),
+            Self::Adjusted(subject, var) => write!(f, "{subject:?} adjusted <= {var:?}"),
         }
     }
 }

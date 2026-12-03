@@ -71,7 +71,7 @@ use std::marker::PhantomData;
 
 use across::{This, across, evaluate_wheres, instantiate_below};
 use choose::holds;
-pub use choose::{Choice, Chosen, Outcome};
+pub use choose::{Adjustment, Choice, Chosen, Outcome};
 pub use constraint::{Atom, Clause, Constraint, Subject};
 use decide::settle;
 pub use domain::Domain;

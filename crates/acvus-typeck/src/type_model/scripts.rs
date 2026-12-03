@@ -85,6 +85,10 @@ impl Constructor for C {
             _ => Variance::Covariant,
         }
     }
+
+    fn stacked(&self, _: &I) -> Option<P> {
+        (*self == C::Ref).then_some(P::Referent)
+    }
 }
 
 /// An integer literal without a suffix: `u8` or `i32`, `i32` by default.
@@ -416,6 +420,83 @@ impl Body {
         self.parameter(name)
     }
 
+    /// `left == right`: `core::eq` at `&u8` giving `bool`, and at `&i32`
+    /// giving `char` (so that which is chosen shows), in that order. Each
+    /// operand is adjusted to the reference the candidate takes; a literal,
+    /// whose stack is empty, is put below what the candidate refers to.
+    fn compare(&mut self, left: (ClassId, bool), right: (ClassId, bool)) -> ClassId {
+        let mut candidates = Vec::new();
+        for (of, gives) in [(Scalar::U8, Scalar::Bool), (Scalar::I32, Scalar::Char)] {
+            let referent = self.scalar(of);
+            let taken = self.written(Layer::new(
+                C::Ref,
+                I::Ref { is_mut: false },
+                [(P::Referent, referent)],
+            ));
+            candidates.push((taken, referent, gives));
+        }
+        let uses: Vec<(ClassId, bool)> = [left, right]
+            .into_iter()
+            .map(|(given, is_literal)| {
+                let used = self.solver.variable();
+                self.solver.bound(given, used);
+                (used, is_literal)
+            })
+            .collect();
+        let result = self.solver.variable();
+        let c = self.solver.variable();
+        let clause = Constraint::First(
+            candidates
+                .iter()
+                .map(|(taken, referent, gives)| {
+                    let mut atoms: Vec<Constraint<Script>> = uses
+                        .iter()
+                        .map(|(used, is_literal)| {
+                            Constraint::Atom(if *is_literal {
+                                Atom::Below(Subject::Var(*used), *referent)
+                            } else {
+                                Atom::Adjusted(Subject::Var(*used), *taken)
+                            })
+                        })
+                        .collect();
+                    atoms.push(Constraint::Atom(Atom::AtLeast(
+                        Subject::Var(result),
+                        Quotient::Is(Layer::new(C::Scalar(*gives), I::Unit, [])),
+                    )));
+                    Constraint::All(atoms)
+                })
+                .collect(),
+        );
+        let read: Vec<ClassId> = uses
+            .iter()
+            .filter(|(_, is_literal)| !is_literal)
+            .map(|(used, _)| *used)
+            .collect();
+        let held: Vec<ClassId> = uses
+            .iter()
+            .map(|(used, _)| *used)
+            .filter(|used| !read.contains(used))
+            .chain([result])
+            .collect();
+        for (used, is_literal) in &uses {
+            if *is_literal {
+                continue;
+            }
+            let clause = Clause {
+                constraint: clause.clone(),
+                focus: *used,
+            };
+            self.solver
+                .above(*used, Domain::Where(Box::new(Domain::Any), vec![clause]));
+        }
+        let parts = held.iter().enumerate().map(|(at, var)| (P::Arg(at), *var));
+        let held_layer = Layer::new(C::Call, I::Steps(BTreeSet::new()), parts);
+        self.solver.below(c, Quotient::Is(held_layer));
+        let evaluation = Evaluation::new(clause.alternatives(), held, None, c);
+        super::start(evaluation, &mut self.solver);
+        result
+    }
+
     /// A parameter of a lambda whose type is not written: `x` of `|x| ..`
     /// is `x: T`, and `T` is below it.
     fn parameter(&mut self, name: u32) -> ClassId {
@@ -499,7 +580,8 @@ impl Body {
                                 Atom::Within(..)
                                 | Atom::AtLeast(..)
                                 | Atom::Below(..)
-                                | Atom::Above(..) => {}
+                                | Atom::Above(..)
+                                | Atom::Adjusted(..) => {}
                             }
                         }
                         alternatives.push(of_this.join(", "));
@@ -1156,4 +1238,71 @@ fn a_generic_of_a_candidate_is_one_type_where_it_is_taken_twice() {
     body.finish(given);
 
     assert_eq!(body.show(given), "Error");
+}
+
+// -- Comparisons: adjustment ---------------------------------------------------------------
+
+#[test]
+fn an_operand_of_a_comparison_is_adjusted_to_the_reference_it_takes() {
+    // let a = 1u8; let r = &a; let rr = &r; let s = rr == a; s
+    // `&&u8` has one reference too many, and `u8` one too few.
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let a = body.bind(one);
+    let to_a = body.borrow(false, a);
+    let r = body.bind(to_a);
+    let to_r = body.borrow(false, r);
+    let rr = body.bind(to_r);
+    let compared = body.compare((rr, VALUE), (a, VALUE));
+    let s = body.bind(compared);
+    body.finish(s);
+
+    assert_eq!(body.show(s), "bool");
+}
+
+#[test]
+fn a_literal_operand_of_a_comparison_is_of_the_type_it_is_compared_with() {
+    // let a = 1u8; let s = a == 2; s  (ignored in `tests/script.rs`)
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let a = body.bind(one);
+    let two = body.integer();
+    let compared = body.compare((a, VALUE), (two, LITERAL));
+    let s = body.bind(compared);
+    body.finish(s);
+
+    assert_eq!(body.show(s), "bool");
+    assert_eq!(body.show(two), "u8");
+}
+
+#[test]
+fn an_exclusive_reference_is_no_operand_of_a_comparison() {
+    // let a = 1u8; let m = &mut a; let s = m == 2u8; s
+    // `&mut` is not a layer an adjustment takes off: what is below the
+    // stack is `&mut u8`, which is below no `u8`.
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let a = body.bind(one);
+    let to_a = body.borrow(true, a);
+    let m = body.bind(to_a);
+    let two = body.scalar(Scalar::U8);
+    let compared = body.compare((m, VALUE), (two, VALUE));
+    let s = body.bind(compared);
+    body.finish(s);
+
+    assert_eq!(body.show(s), "Error");
+}
+
+#[test]
+fn a_comparison_chooses_the_candidate_by_what_is_below_the_stack() {
+    // Not in `tests/script.rs`. let a = 1i32; let r = &a; r == a
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::I32);
+    let a = body.bind(one);
+    let to_a = body.borrow(false, a);
+    let r = body.bind(to_a);
+    let compared = body.compare((r, VALUE), (a, VALUE));
+    body.finish(compared);
+
+    assert_eq!(body.show(compared), "char");
 }
