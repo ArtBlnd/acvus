@@ -286,7 +286,7 @@ where
                 }
             }
             Quotient::Generic(_) | Quotient::Forall(_) => None,
-            Quotient::Never | Quotient::Error | Quotient::Boundary(_) => Some((var, depth, true)),
+            Quotient::Never | Quotient::Error => Some((var, depth, true)),
         }
     }
 

@@ -4,9 +4,14 @@
 //!
 //! Variables ([`ClassId`]) are linked by four relations:
 //!
-//! - `bound(l, u)`: within a phase. `u` waits for `l`; if `l` does not decide
-//!   alone, `l` expands upward into `u` as a group (S3–S5). Strongly connected
-//!   components of undecided `bound` edges collapse into one class (S1).
+//! - `bound(l, u)`: within a phase. Strongly connected components of undecided
+//!   `bound` edges collapse into one class (S1). A `bound`-connected component
+//!   of undecided classes is decided as one step, once none of its classes
+//!   waits for anything from outside it (S3): the solver gives it to
+//!   [`TypeModel::decide`] by layers, lower ones first, and the model cuts what
+//!   is observed into partitions, deciding each at once, and never reads what
+//!   is not observed yet. Nothing is drawn onto a class of the component while
+//!   it is decided.
 //! - `apply(mapping, l, u)`: across phases. Once `l` is decided,
 //!   [`TypeModel::apply`] places a quotient on `u`'s `below` side (S6).
 //! - `expect(demand, l, u)`: across phases. Once `u` is decided,
@@ -29,16 +34,18 @@ mod components;
 mod edges;
 mod lattice;
 mod per_class;
+mod prefix;
 #[cfg(test)]
 mod tests;
 mod worklist;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use class::ClassTable;
 use components::BoundComponents;
 use edges::{ApplyId, Edges, ExpectId};
 pub use lattice::{SemiLatticeJoin, SemiLatticeMeet};
+pub use prefix::{Observed, Prefix};
 use worklist::Worklist;
 
 use crate::graph::{ClassId, Graph, Merged};
@@ -74,6 +81,8 @@ where
     worklist: Worklist,
     /// Number of live undecided equivalence classes.
     undecided_total: usize,
+    /// The component being decided, onto which nothing is drawn.
+    deciding: Option<ClassId>,
 }
 
 impl<M> Default for Solver<M>
@@ -88,6 +97,7 @@ where
             edges: Edges::default(),
             worklist: Worklist::default(),
             undecided_total: 0,
+            deciding: None,
         }
     }
 }
@@ -101,11 +111,12 @@ where
         self.classes.add(id);
         self.components.add(id);
         self.undecided_total += 1;
-        self.enqueue_if_ready(id);
+        self.enqueue_component_if_ready(id);
         id
     }
 
     fn below(&mut self, variable: ClassId, quotient: M::Quotient) {
+        self.guard(variable, "a quotient");
         let class = self.graph.find(variable);
         assert!(
             self.classes.of(class).is_undecided(),
@@ -115,6 +126,7 @@ where
     }
 
     fn above(&mut self, variable: ClassId, domain: M::Domain) {
+        self.guard(variable, "a domain");
         let class = self.graph.find(variable);
         assert!(
             self.classes.of(class).is_undecided(),
@@ -124,6 +136,8 @@ where
     }
 
     fn bound(&mut self, lower: ClassId, upper: ClassId) {
+        self.guard(lower, "a bound");
+        self.guard(upper, "a bound");
         let (lower, upper) = (self.graph.find(lower), self.graph.find(upper));
         if !self.graph.put_below(lower, upper) {
             return;
@@ -143,6 +157,7 @@ where
                 if !self.graph.above(upper).is_empty() && !self.graph.below(lower).is_empty() {
                     self.mark_cycle_root(upper);
                 }
+                self.enqueue_component_if_ready(upper);
             }
             (true, false) => {
                 let quotient = self
@@ -163,6 +178,7 @@ where
     }
 
     fn apply(&mut self, mapping: M::Mapping, lower: ClassId, upper: ClassId) {
+        self.guard(upper, "an apply");
         let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
         assert!(
             self.classes.of(upper_class).is_undecided(),
@@ -172,6 +188,7 @@ where
         self.classes
             .of_mut(upper_class)
             .inc_pending_incoming_apply();
+        self.sync_blocked(upper_class);
         if self.classes.of(lower_class).is_decided() {
             self.worklist.push_apply(id);
         } else {
@@ -180,6 +197,7 @@ where
     }
 
     fn expect(&mut self, demand: M::Demand, lower: ClassId, upper: ClassId) {
+        self.guard(lower, "an expect");
         let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
         assert!(
             self.classes.of(lower_class).is_undecided(),
@@ -189,6 +207,7 @@ where
         self.classes
             .of_mut(lower_class)
             .inc_pending_incoming_expect();
+        self.sync_blocked(lower_class);
         if self.classes.of(upper_class).is_decided() {
             self.worklist.push_expect(id);
         } else {
@@ -233,8 +252,8 @@ where
             if self.merge_bound_cycles() {
                 continue;
             }
-            if let Some(class) = self.pop_ready_to_decide() {
-                self.step_decide(class, context);
+            if let Some(component) = self.pop_ready_component() {
+                self.decide_component(component, context);
                 continue;
             }
             break;
@@ -308,11 +327,10 @@ where
         let upper_class = self.graph.find(upper);
         debug_assert!(self.classes.of(upper_class).is_undecided());
         self.place_below_on_undecided(upper_class, produced);
-        let state = self.classes.of_mut(upper_class);
-        state.dec_pending_incoming_apply();
-        if state.is_ready() {
-            self.enqueue_if_ready(upper_class);
-        }
+        self.classes
+            .of_mut(upper_class)
+            .dec_pending_incoming_apply();
+        self.sync_blocked(upper_class);
     }
 
     fn eval_expect(&mut self, id: ExpectId, context: &M::Context) {
@@ -337,9 +355,7 @@ where
         let state = self.classes.of_mut(lower_class);
         state.push_above(produced);
         state.dec_pending_incoming_expect();
-        if state.is_ready() {
-            self.enqueue_if_ready(lower_class);
-        }
+        self.sync_blocked(lower_class);
     }
 
     // -- S1: bound SCC merging -----------------------------------------------
@@ -383,77 +399,141 @@ where
             for member in members {
                 representative = self.merge_undecided(representative, member);
             }
-            self.enqueue_if_ready(representative);
         }
         true
     }
 
-    // -- S3–S5: group decision, upward expansion, and fallback ---------------
+    // -- S3: deciding a component -----------------------------------------
 
-    fn pop_ready_to_decide(&mut self) -> Option<ClassId> {
-        while let Some(id) = self.worklist.pop_decide() {
-            let class = self.graph.find(id);
-            if !self.classes.of_mut(class).take_queued_decide() {
+    fn pop_ready_component(&mut self) -> Option<ClassId> {
+        while let Some(component) = self.worklist.pop_component() {
+            if !self.components.take_queued(component) {
                 continue;
             }
-            if self.classes.of(class).is_ready() {
-                return Some(class);
+            if self.components.is_ready(component) {
+                return Some(self.components.find(component));
             }
         }
         None
     }
 
-    fn step_decide(&mut self, class: ClassId, context: &M::Context) {
-        self.fold_class(class, context);
-        let class = self.graph.find(class);
-        if !self.classes.of(class).is_ready() {
-            return;
-        }
-
-        let joined = self.classes.of_mut(class).take_joined();
-        let step = M::decide(&joined, self, context);
-        let class = self.graph.find(class);
-
-        match step {
-            Step::Decide(quotient) => {
-                self.commit_quotient(class, quotient);
+    /// The undecided classes of `component`.
+    fn undecided_members(&mut self, component: ClassId) -> Vec<ClassId> {
+        let mut seen = HashSet::new();
+        let mut members = Vec::new();
+        for id in self.components.members(component) {
+            let class = self.graph.find(id);
+            if self.classes.of(class).is_undecided() && seen.insert(class) {
+                members.push(class);
             }
-            Step::Next => {
-                self.classes.of_mut(class).restore_joined(joined);
-                let undecided_above: Vec<ClassId> = self
-                    .graph
-                    .above(class)
-                    .iter()
-                    .copied()
-                    .filter(|&upper| self.classes.of(upper).is_undecided())
-                    .collect();
+        }
+        members
+    }
 
-                if undecided_above.is_empty() {
-                    // S5: top of the bound chain with Next -> fallback.
-                    self.fold_class(class, context);
-                    let joined = self.classes.of_mut(class).take_joined();
-                    let quotient = M::fallback(&joined, self, context);
-                    let class = self.graph.find(class);
-                    self.commit_quotient(class, quotient);
-                } else {
-                    // S4: expand the group to all undecided upper bound neighbors.
-                    // Making the group one with a single class above it
-                    // closes no cycle: a cycle would leave by a class above
-                    // that one and come back by a class below it, and so be
-                    // a cycle that was there. With two or more, one of them
-                    // may be below another.
-                    let is_cycle_possible = undecided_above.len() > 1;
-                    let mut group = class;
-                    for upper in undecided_above {
-                        group = self.merge_undecided(group, upper);
+    /// Decides `component`: by layers, each class once every undecided class
+    /// of it below is observed; at each layer the model decides every class
+    /// observed and not decided, or skips.
+    ///
+    /// Its bound cycles are one class each already (S1), so its undecided
+    /// classes and the bounds between them are acyclic, and the layers are
+    /// those of a topological order of them: a class's count of undecided
+    /// classes below, which every class keeps, is taken down as each of
+    /// those is observed.
+    fn decide_component(&mut self, component: ClassId, context: &M::Context) {
+        let members = self.undecided_members(component);
+        let mut unobserved_below: HashMap<ClassId, usize> = members
+            .iter()
+            .map(|&class| (class, self.classes.of(class).undecided_below()))
+            .collect();
+        let mut layer: Vec<ClassId> = members
+            .iter()
+            .copied()
+            .filter(|class| unobserved_below[class] == 0)
+            .collect();
+        let mut left = members.len();
+        let mut pending: Vec<ClassId> = Vec::new();
+        while !layer.is_empty() {
+            left -= layer.len();
+            let mut next = Vec::new();
+            for &class in &layer {
+                let uppers: Vec<ClassId> = self.graph.above(class).iter().copied().collect();
+                for upper in uppers {
+                    let upper = self.graph.find(upper);
+                    let Some(count) = unobserved_below.get_mut(&upper) else {
+                        continue;
+                    };
+                    *count -= 1;
+                    if *count == 0 {
+                        next.push(upper);
                     }
-                    if is_cycle_possible && !self.graph.below(group).is_empty() {
-                        self.mark_cycle_root(group);
-                    }
-                    self.enqueue_if_ready(group);
                 }
             }
+            pending.append(&mut layer);
+            layer = next;
+            let is_last = layer.is_empty();
+            assert!(
+                !is_last || left == 0,
+                "a component has a bound cycle that is not one class"
+            );
+            for &class in &pending {
+                self.fold_class(class, context);
+            }
+            let decided: Option<Vec<(ClassId, M::Quotient)>> = {
+                let prefix = Prefix::new(&mut self.graph, &self.classes, pending.clone(), is_last);
+                match M::decide(&prefix, context) {
+                    Step::Skip => None,
+                    Step::Decide(decided) => Some(
+                        decided
+                            .into_iter()
+                            .map(|(variable, quotient)| (variable.class(), quotient))
+                            .collect(),
+                    ),
+                }
+            };
+            let Some(decided) = decided else {
+                assert!(!is_last, "a component is skipped at its last layer");
+                continue;
+            };
+            self.commit_partition(component, &pending, decided, context);
+            pending.clear();
         }
+    }
+
+    /// Commits a partition of `component`: each class of `pending`, lower ones
+    /// first, as it is decided, its parts connected.
+    fn commit_partition(
+        &mut self,
+        component: ClassId,
+        pending: &[ClassId],
+        decided: Vec<(ClassId, M::Quotient)>,
+        context: &M::Context,
+    ) {
+        let mut by_class: HashMap<ClassId, M::Quotient> = HashMap::new();
+        for (class, quotient) in decided {
+            assert!(
+                pending.contains(&class),
+                "{class:?} is decided, and is not observed and undecided"
+            );
+            assert!(
+                by_class.insert(class, quotient).is_none(),
+                "{class:?} is decided twice"
+            );
+        }
+        assert_eq!(
+            by_class.len(),
+            pending.len(),
+            "a class observed and undecided is not decided"
+        );
+        self.deciding = Some(component);
+        for &class in pending {
+            let quotient = by_class.remove(&class).expect("every class is decided");
+            self.fold_class(class, context);
+            let joined = self.classes.of_mut(class).take_joined();
+            let quotient = M::connect(quotient, &joined, self, context);
+            self.classes.of_mut(class).restore_joined(joined);
+            self.commit_quotient(class, quotient);
+        }
+        self.deciding = None;
     }
 
     /// Folds all buffered `below` quotients (via `join`) and `above` domains
@@ -468,7 +548,7 @@ where
                 joined.below = Some(match joined.below {
                     None => quotient,
                     Some(acc) => {
-                        let combined = acc.join(&quotient, self, context);
+                        let combined = acc.join(&quotient, context);
                         let parts: Vec<ClassId> = M::parts(&combined).collect();
                         for part in parts {
                             self.register_part(class, part);
@@ -481,7 +561,7 @@ where
             for domain in pending_above {
                 joined.above = Some(match joined.above {
                     None => domain,
-                    Some(acc) => acc.meet(&domain, self, context),
+                    Some(acc) => acc.meet(&domain, context),
                 });
             }
 
@@ -498,7 +578,7 @@ where
         let merged = self
             .graph
             .union(a, b, |graph, merged| classes.merge_undecided(graph, merged));
-        let Some((Merged { into, .. }, newly_ready_above)) = merged else {
+        let Some((Merged { into, .. }, counted)) = merged else {
             return self.graph.find(a);
         };
 
@@ -511,9 +591,8 @@ where
             "merging two undecided classes leaves at least one undecided class in the component"
         );
 
-        for upper in newly_ready_above {
-            self.enqueue_if_ready(upper);
-        }
+        self.components.uncount_blocked(into, counted);
+        self.sync_blocked(into);
         into
     }
 
@@ -558,11 +637,7 @@ where
             .collect();
         for upper in undecided_above {
             self.place_below_on_undecided(upper, quotient.clone());
-            let state = self.classes.of_mut(upper);
-            state.dec_undecided_below();
-            if state.is_ready() {
-                self.enqueue_if_ready(upper);
-            }
+            self.classes.of_mut(upper).dec_undecided_below();
         }
 
         // S6: queue outgoing apply and expect edges for evaluation.
@@ -588,9 +663,19 @@ where
             return;
         }
         if self.components.add_waiting_part(owner, part) {
+            // A part that waits for the component being decided from now on
+            // would be a class of it that waits for itself: it would have
+            // waited before the component was ready.
+            debug_assert!(
+                self.deciding.is_none_or(|deciding| {
+                    self.components.find(part_class) != self.components.find(deciding)
+                }),
+                "a class of the component being decided is a part of it"
+            );
             self.classes
                 .of_mut(part_class)
                 .inc_pending_part_components();
+            self.sync_blocked(part_class);
         }
     }
 
@@ -600,17 +685,40 @@ where
             self.classes.of(part_class).is_undecided(),
             "a part waiting on an unfinished component cannot already be decided"
         );
-        let state = self.classes.of_mut(part_class);
-        state.dec_pending_part_components();
-        if state.is_ready() {
-            self.enqueue_if_ready(part_class);
+        self.classes
+            .of_mut(part_class)
+            .dec_pending_part_components();
+        self.sync_blocked(part_class);
+    }
+
+    /// Counts `class` among its component's blocked classes where it waits for
+    /// something from outside the component, and queues the component where
+    /// none of its classes does.
+    fn sync_blocked(&mut self, class: ClassId) {
+        let class = self.graph.find(class);
+        let state = self.classes.of(class);
+        let blocked = state.is_blocked();
+        if blocked != state.is_counted_blocked() {
+            self.classes.of_mut(class).set_counted_blocked(blocked);
+            self.components.count_blocked(class, blocked);
+        }
+        self.enqueue_component_if_ready(class);
+    }
+
+    fn enqueue_component_if_ready(&mut self, class: ClassId) {
+        if self.components.is_ready(class) && self.components.mark_queued(class) {
+            let component = self.components.find(class);
+            self.worklist.push_component(component);
         }
     }
 
-    fn enqueue_if_ready(&mut self, class: ClassId) {
-        let state = self.classes.of_mut(class);
-        if state.is_ready() && state.mark_queued_decide() {
-            self.worklist.push_decide(class);
+    /// Stops a drawing onto a class of the component being decided.
+    fn guard(&mut self, id: ClassId, what: &str) {
+        let Some(deciding) = self.deciding else {
+            return;
+        };
+        if self.components.find(id) == self.components.find(deciding) {
+            panic!("{what} is drawn onto {id:?}, a class of the component being decided");
         }
     }
 
@@ -712,6 +820,11 @@ where
             if self.components.undecided_count(id) != expected {
                 return false;
             }
+            // A component with an undecided class waits for something from
+            // outside it: otherwise it would have been decided.
+            if expected > 0 && self.components.blocked(id) == 0 {
+                return false;
+            }
             let waiting = self.components.waiting_parts(id);
             if expected == 0 {
                 if !waiting.is_empty() {
@@ -734,7 +847,7 @@ where
                 }
                 continue;
             }
-            if state.is_ready() || state.is_queued_decide() || state.is_dirty_for_cycles() {
+            if state.is_dirty_for_cycles() || state.is_counted_blocked() != state.is_blocked() {
                 return false;
             }
             let undecided_below = self

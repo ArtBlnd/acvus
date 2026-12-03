@@ -22,10 +22,6 @@ where
     draw_on: Vec<ClassId>,
     /// The variable the edges of the evaluation are to.
     to: ClassId,
-    /// At a use of a function of generics, what the use gives: where what
-    /// the chosen alternative draws breaks, the use is the error. It waits
-    /// for nothing the clause holds.
-    at: Option<ClassId>,
     /// The variable the choice asked for, whose layer is read next.
     reading: Option<ClassId>,
 }
@@ -34,17 +30,11 @@ impl<S> Evaluation<S>
 where
     S: TypeSystem,
 {
-    pub fn new(
-        alternatives: Vec<Vec<Atom<S>>>,
-        draw_on: Vec<ClassId>,
-        to: ClassId,
-        at: Option<ClassId>,
-    ) -> Self {
+    pub fn new(alternatives: Vec<Vec<Atom<S>>>, draw_on: Vec<ClassId>, to: ClassId) -> Self {
         Self {
             choice: Choice::new(alternatives, draw_on.clone()),
             draw_on,
             to,
-            at,
             reading: None,
         }
     }
@@ -56,6 +46,7 @@ where
 
 /// Begins choosing a where clause: reads what it asks for first, or draws
 /// what it comes to where it asks for nothing.
+#[cfg(test)]
 pub(super) fn start<S, D>(mut evaluation: Evaluation<S>, draw: &mut D)
 where
     S: TypeSystem,
@@ -125,7 +116,6 @@ where
     D: Draw<Lift<S>>,
 {
     let draw_on = evaluation.draw_on.as_slice();
-    let to = evaluation.to;
     let Chosen {
         atoms,
         instead,
@@ -174,11 +164,6 @@ where
                     draw.apply(Mapping::Identity, *operand_var, taken);
                     taken
                 };
-                // Where it breaks, the use is the error. Not `to`: what is held
-                // waits for `to`, and `to` may not wait for it.
-                if let Some(at) = evaluation.at {
-                    draw.apply(Mapping::ErrorOnly, at_this_use, at);
-                }
                 draw.apply(Mapping::After, called, at_this_use);
                 given.insert(operand.clone(), at_this_use);
             }
@@ -187,7 +172,6 @@ where
                 operands: given,
             };
             draw.apply(call, var, called);
-            draw.apply(Mapping::ErrorOnly, called, to);
             continue;
         }
         if !draw_on.contains(&var) {
@@ -238,7 +222,6 @@ where
             choice: self.choice.clone(),
             draw_on: self.draw_on.clone(),
             to: self.to,
-            at: self.at,
             reading: self.reading,
         }
     }

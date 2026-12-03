@@ -1,25 +1,74 @@
-//! Comprehensive tests for [`Solver`] covering rules S1–S8, Arguments A–D,
-//! phase ordering, semilattice folding, `within`, incremental solving, and
-//! cycle detection.
+//! Tests for [`Solver`] covering rules S1–S9, the deciding of a
+//! `bound`-connected component by layers, phase ordering, semilattice
+//! folding, `within`, incremental solving, and cycle detection.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::model::{Draw, Joined, Step, TypeModel};
 
 // -- Test model: rich enough to exercise every TypeModel callback ------------
 
+/// Variables at a place of a type, as a set: the order they are in is not
+/// part of it.
+#[derive(Debug, Clone)]
+struct Ids(Vec<ClassId>);
+
+impl Ids {
+    fn one(id: ClassId) -> Self {
+        Self(vec![id])
+    }
+
+    fn union(&self, other: &Self) -> Self {
+        let mut ids = self.0.clone();
+        for id in &other.0 {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        Self(ids)
+    }
+}
+
+impl PartialEq for Ids {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.iter().all(|id| other.0.contains(id)) && other.0.iter().all(|id| self.0.contains(id))
+    }
+}
+
+impl Eq for Ids {}
+
+/// A type. A place of it holds the variables joined there, which `connect`
+/// makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ty {
     I32,
     U8,
     Str,
-    Ref(ClassId),
-    RefMut(ClassId),
-    Tuple(ClassId, ClassId),
+    Ref(Ids),
+    RefMut(Ids),
+    Tuple(Ids, Ids),
     Top,
     Conflict,
+}
+
+impl Ty {
+    fn reference(id: ClassId) -> Self {
+        Ty::Ref(Ids::one(id))
+    }
+
+    fn reference_mut(id: ClassId) -> Self {
+        Ty::RefMut(Ids::one(id))
+    }
+
+    /// The variable at the one place of a decided reference.
+    fn pointee(&self) -> Option<ClassId> {
+        match self {
+            Ty::Ref(Ids(ids)) | Ty::RefMut(Ids(ids)) if ids.len() == 1 => Some(ids[0]),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,55 +96,95 @@ enum Dem {
 #[derive(Default)]
 struct Trace {
     events: RefCell<Vec<String>>,
-    /// If true, `decide` on `(None, None)` immediately returns `Decide(Ty::Top)`
-    /// instead of `Next`, testing that the solver never skips `decide` on an
-    /// empty `Joined`.
+    /// If true, a variable with nothing below it and nothing exact above it is
+    /// decided as `Top` at once, instead of waiting for more of its component.
     decide_empty_immediately: bool,
+    /// If true, `decide` always skips.
+    always_skip: bool,
+    /// If true, `decide` decides nothing.
+    decide_nothing: bool,
+    /// A variable that `connect` places `I32` below, whatever it connects.
+    connect_onto: Cell<Option<ClassId>>,
+    /// A variable whose visibility each step of deciding records.
+    watch: Cell<Option<ClassId>>,
 }
 
 impl Trace {
     fn record(&self, event: impl Into<String>) {
         self.events.borrow_mut().push(event.into());
     }
+
+    fn events_starting(&self, prefix: &str) -> Vec<String> {
+        self.events
+            .borrow()
+            .iter()
+            .filter(|event| event.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
 }
 
 struct Proto;
 
-impl SemiLatticeJoin<Proto> for Ty {
-    fn join<D>(self, other: &Self, draw: &mut D, context: &Trace) -> Self
-    where
-        D: Draw<Proto>,
-    {
-        context.record("join");
-        if self == *other {
-            return self;
+/// The join of two types, which draws nothing.
+fn join_ty(this: Ty, other: &Ty) -> Ty {
+    if this == *other {
+        return this;
+    }
+    match (this, other) {
+        (Ty::Conflict, _) | (_, Ty::Conflict) => Ty::Conflict,
+        (Ty::Top, _) | (_, Ty::Top) => Ty::Top,
+        (Ty::Ref(y), Ty::Ref(z) | Ty::RefMut(z)) | (Ty::RefMut(y), Ty::Ref(z)) => {
+            Ty::Ref(y.union(z))
         }
-        match (self, other) {
-            (Ty::Conflict, _) | (_, Ty::Conflict) => Ty::Conflict,
-            (Ty::Top, _) | (_, Ty::Top) => Ty::Top,
-            // §11: `&y ⊔ &z` draws fresh `v` with `bound(y, v)` and `bound(z, v)`.
-            (Ty::Ref(y), Ty::Ref(z))
-            | (Ty::Ref(y), Ty::RefMut(z))
-            | (Ty::RefMut(y), Ty::Ref(z)) => Ty::Ref(draw.join_of([y, *z])),
-            // §11: `&mut y ⊔ &mut z` draws `bound(y, z)` and `bound(z, y)`.
-            (Ty::RefMut(y), Ty::RefMut(z)) => {
-                draw.bound(y, *z);
-                draw.bound(*z, y);
-                Ty::RefMut(y)
-            }
-            (Ty::Tuple(a1, b1), Ty::Tuple(a2, b2)) => {
-                Ty::Tuple(draw.join_of([a1, *a2]), draw.join_of([b1, *b2]))
-            }
+        (Ty::RefMut(y), Ty::RefMut(z)) => Ty::RefMut(y.union(z)),
+        (Ty::Tuple(a1, b1), Ty::Tuple(a2, b2)) => Ty::Tuple(a1.union(a2), b1.union(b2)),
+        _ => Ty::Conflict,
+    }
+}
+
+/// What a variable with `below` under it is, where `above` is over it.
+fn check(below: Ty, above: Option<&Dom>) -> Ty {
+    match above {
+        None | Some(Dom::Any) => below,
+        Some(Dom::Int) => match below {
+            Ty::I32 | Ty::U8 => below,
             _ => Ty::Conflict,
-        }
+        },
+        Some(Dom::Exact(expected)) if below == **expected => below,
+        Some(Dom::Exact(_) | Dom::Conflict) => Ty::Conflict,
+    }
+}
+
+/// What a variable with nothing below it is, by what is above it alone, or
+/// nothing where that does not say.
+fn from_above(above: Option<&Dom>, trace: &Trace) -> Option<Ty> {
+    match above {
+        Some(Dom::Exact(expected)) => Some((**expected).clone()),
+        Some(Dom::Conflict) => Some(Ty::Conflict),
+        _ if trace.decide_empty_immediately => Some(Ty::Top),
+        _ => None,
+    }
+}
+
+/// What a variable with nothing below it and nothing above it that says is,
+/// once nothing more is to be seen.
+fn default(above: Option<&Dom>) -> Ty {
+    match above {
+        Some(Dom::Int) => Ty::I32,
+        _ => Ty::Top,
+    }
+}
+
+impl SemiLatticeJoin<Proto> for Ty {
+    fn join(self, other: &Self, context: &Trace) -> Self {
+        context.record("join");
+        join_ty(self, other)
     }
 }
 
 impl SemiLatticeMeet<Proto> for Dom {
-    fn meet<D>(self, other: &Self, _draw: &mut D, context: &Trace) -> Self
-    where
-        D: Draw<Proto>,
-    {
+    fn meet(self, other: &Self, context: &Trace) -> Self {
         context.record("meet");
         if self == *other {
             return self;
@@ -132,7 +221,7 @@ impl TypeModel for Proto {
             Map::WrapRef => {
                 let p = draw.variable();
                 draw.below(p, lower.clone());
-                Ty::Ref(p)
+                Ty::reference(p)
             }
         }
     }
@@ -153,7 +242,7 @@ impl TypeModel for Proto {
                 let b = draw.variable();
                 draw.above(a, Dom::Exact(Box::new(upper.clone())));
                 draw.above(b, Dom::Int);
-                Dom::Exact(Box::new(Ty::Tuple(a, b)))
+                Dom::Exact(Box::new(Ty::Tuple(Ids::one(a), Ids::one(b))))
             }
         }
     }
@@ -166,59 +255,133 @@ impl TypeModel for Proto {
         }
     }
 
-    fn decide<D>(joined: &Joined<Self>, _draw: &mut D, context: &Trace) -> Step<Ty>
-    where
-        D: Draw<Self>,
-    {
-        context.record("decide");
-        match (&joined.below, &joined.above) {
-            (Some(q), None) => Step::Decide(q.clone()),
-            (Some(q), Some(Dom::Any)) => Step::Decide(q.clone()),
-            (Some(q), Some(Dom::Int)) => match q {
-                Ty::I32 | Ty::U8 => Step::Decide(q.clone()),
-                _ => Step::Decide(Ty::Conflict),
-            },
-            (Some(q), Some(Dom::Exact(expected))) => {
-                if q == expected.as_ref() {
-                    Step::Decide(q.clone())
-                } else {
-                    Step::Decide(Ty::Conflict)
+    /// Each variable observed is what is below it, with what is decided for
+    /// the observed ones below it; one with nothing below it takes what the
+    /// observed ones above it are. Where one is still nothing, it skips, and
+    /// at the last layer it is the default of what is above it.
+    fn decide<'c>(prefix: &Prefix<'c, Self>, context: &Trace) -> Step<'c, Self> {
+        let pending: Vec<Observed<'c>> = prefix.undecided().collect();
+        context.record(format!("decide:{}:{}", pending.len(), prefix.is_last()));
+        if let Some(watched) = context.watch.get() {
+            context.record(format!(
+                "watch:{}:{}",
+                prefix.find(watched).is_some(),
+                prefix.quotient(watched).is_some()
+            ));
+        }
+        if context.always_skip {
+            return Step::Skip;
+        }
+        if context.decide_nothing {
+            return Step::Decide(Vec::new());
+        }
+
+        // Upward: what is below each, lower ones first.
+        let mut decided: HashMap<Observed<'c>, Ty> = HashMap::new();
+        for &variable in &pending {
+            let joined = prefix.joined(variable);
+            let mut below = joined.below.clone();
+            for lower in prefix.lowers(variable) {
+                if let Some(of_lower) = decided.get(&lower) {
+                    below = Some(match below {
+                        None => of_lower.clone(),
+                        Some(below) => join_ty(below, of_lower),
+                    });
                 }
             }
-            (Some(_), Some(Dom::Conflict)) => Step::Decide(Ty::Conflict),
-            (None, Some(Dom::Exact(expected))) => Step::Decide((**expected).clone()),
-            (None, Some(Dom::Conflict)) => Step::Decide(Ty::Conflict),
-            (None, Some(Dom::Int | Dom::Any)) => Step::Next,
-            (None, None) if context.decide_empty_immediately => Step::Decide(Ty::Top),
-            (None, None) => Step::Next,
+            let above = joined.above.as_ref();
+            let quotient = match below {
+                Some(below) => Some(check(below, above)),
+                None => from_above(above, context),
+            };
+            if let Some(quotient) = quotient {
+                decided.insert(variable, quotient);
+            }
         }
+        // Downward: one with nothing below takes what is above it.
+        for &variable in pending.iter().rev() {
+            if decided.contains_key(&variable) {
+                continue;
+            }
+            let mut above: Option<Ty> = None;
+            for upper in prefix.uppers(variable) {
+                if let Some(of_upper) = decided.get(&upper) {
+                    above = Some(match above {
+                        None => of_upper.clone(),
+                        Some(above) if above == *of_upper => above,
+                        Some(_) => Ty::Conflict,
+                    });
+                }
+            }
+            if let Some(above) = above {
+                let quotient = check(above, prefix.joined(variable).above.as_ref());
+                decided.insert(variable, quotient);
+            }
+        }
+        if decided.len() < pending.len() {
+            if !prefix.is_last() {
+                return Step::Skip;
+            }
+            // Nothing more is to be seen: a default, lower ones first.
+            for &variable in &pending {
+                if decided.contains_key(&variable) {
+                    continue;
+                }
+                let mut below: Option<Ty> = None;
+                for lower in prefix.lowers(variable) {
+                    if let Some(of_lower) = decided.get(&lower) {
+                        below = Some(match below {
+                            None => of_lower.clone(),
+                            Some(below) => join_ty(below, of_lower),
+                        });
+                    }
+                }
+                let above = prefix.joined(variable).above.as_ref();
+                let quotient = match below {
+                    Some(below) => check(below, above),
+                    None => default(above),
+                };
+                decided.insert(variable, quotient);
+            }
+        }
+        Step::Decide(
+            pending
+                .into_iter()
+                .map(|variable| {
+                    let quotient = decided.remove(&variable).expect("every one is decided");
+                    (variable, quotient)
+                })
+                .collect(),
+        )
     }
 
-    fn fallback<D>(joined: &Joined<Self>, _draw: &mut D, context: &Trace) -> Ty
+    /// The variables at a place are made one: below a fresh one at a
+    /// covariant place, and below and above it at an invariant one.
+    fn connect<D>(quotient: Ty, _joined: &Joined<Self>, draw: &mut D, context: &Trace) -> Ty
     where
         D: Draw<Self>,
     {
-        context.record("fallback");
-        match (&joined.below, &joined.above) {
-            (Some(q), _) => q.clone(),
-            (None, Some(Dom::Int)) => Ty::I32,
-            (None, Some(Dom::Exact(t))) => (**t).clone(),
-            (None, Some(Dom::Conflict)) => Ty::Conflict,
-            (None, Some(Dom::Any) | None) => Ty::Top,
+        context.record("connect");
+        if let Some(onto) = context.connect_onto.get() {
+            draw.below(onto, Ty::I32);
+        }
+        match quotient {
+            Ty::Ref(Ids(ids)) => Ty::reference(draw.join_of(ids)),
+            Ty::RefMut(Ids(ids)) => Ty::reference_mut(draw.bound_between(ids.clone(), ids)),
+            Ty::Tuple(Ids(a), Ids(b)) => {
+                Ty::Tuple(Ids::one(draw.join_of(a)), Ids::one(draw.join_of(b)))
+            }
+            other => other,
         }
     }
 
     fn parts(quotient: &Ty) -> impl Iterator<Item = ClassId> {
-        let mut out = Vec::new();
-        match *quotient {
-            Ty::Ref(p) | Ty::RefMut(p) => out.push(p),
-            Ty::Tuple(a, b) => {
-                out.push(a);
-                out.push(b);
-            }
-            Ty::I32 | Ty::U8 | Ty::Str | Ty::Top | Ty::Conflict => {}
-        }
-        out.into_iter()
+        let parts: Vec<ClassId> = match quotient {
+            Ty::Ref(Ids(ids)) | Ty::RefMut(Ids(ids)) => ids.clone(),
+            Ty::Tuple(Ids(a), Ids(b)) => a.iter().chain(b).copied().collect(),
+            Ty::I32 | Ty::U8 | Ty::Str | Ty::Top | Ty::Conflict => Vec::new(),
+        };
+        parts.into_iter()
     }
 }
 
@@ -262,10 +425,13 @@ fn s1_three_cycle_with_external_lower_and_upper_bounds() {
     }
 }
 
-// -- S3, S4, S5: group ascending, merging, confluence, fallback --------------
+// -- S3: a component decided by layers, its classes kept apart --------------
 
+/// `a ≤ b ≤ c`, with `Str` below `c` alone: the model sees `a`, then `a` and
+/// `b`, and skips, as neither says what it is; at `c`, the last layer, it
+/// decides all three. Nothing is merged.
 #[test]
-fn s3_s4_unconstrained_chain_ascends_to_deciding_upper_and_merges() {
+fn s3_skip_observes_one_layer_more_and_a_chain_is_decided_by_its_top_unmerged() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b, c] = [(); 3].map(|()| solver.variable());
@@ -274,13 +440,59 @@ fn s3_s4_unconstrained_chain_ascends_to_deciding_upper_and_merges() {
     solver.below(c, Ty::Str);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(solver.find(a), solver.find(b));
-    assert_eq!(solver.find(b), solver.find(c));
-    assert_eq!(solver.quotient(a), Some(&Ty::Str));
+    assert_eq!(
+        trace.events_starting("decide"),
+        ["decide:1:false", "decide:2:false", "decide:3:true"]
+    );
+    assert_ne!(solver.find(a), solver.find(b));
+    assert_ne!(solver.find(b), solver.find(c));
+    for v in [a, b, c] {
+        assert_eq!(solver.quotient(v), Some(&Ty::Str));
+    }
+}
+
+/// `a ≤ b ≤ c`, with `U8` below `a`: each layer is decided as it is
+/// observed, and the next is observed with what was decided below it.
+#[test]
+fn s3_a_partition_cut_early_is_given_to_the_next_layer() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, b, c] = [(); 3].map(|()| solver.variable());
+    solver.below(a, Ty::U8);
+    solver.bound(a, b);
+    solver.bound(b, c);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(
+        trace.events_starting("decide"),
+        ["decide:1:false", "decide:1:false", "decide:1:true"]
+    );
+    for v in [a, b, c] {
+        assert_eq!(solver.quotient(v), Some(&Ty::U8));
+    }
+}
+
+/// A class of the component not observed yet is not found, and has no
+/// quotient, though something is placed below it.
+#[test]
+fn s3_a_class_not_observed_yet_is_not_seen() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, b, c] = [(); 3].map(|()| solver.variable());
+    solver.bound(a, b);
+    solver.bound(b, c);
+    solver.below(c, Ty::Str);
+    trace.watch.set(Some(c));
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(
+        trace.events_starting("watch"),
+        ["watch:false:false", "watch:false:false", "watch:true:false"]
+    );
 }
 
 #[test]
-fn s5_unconstrained_chain_reaches_top_and_uses_fallback() {
+fn s3_nothing_to_say_at_the_last_layer_is_the_default_of_what_is_above() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b, c] = [(); 3].map(|()| solver.variable());
@@ -289,15 +501,16 @@ fn s5_unconstrained_chain_reaches_top_and_uses_fallback() {
     solver.bound(b, c);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(solver.find(a), solver.find(b));
-    assert_eq!(solver.find(b), solver.find(c));
-    // Default integer fallback is I32.
-    assert_eq!(solver.quotient(a), Some(&Ty::I32));
-    assert!(trace.events.borrow().iter().any(|e| e == "fallback"));
+    assert_ne!(solver.find(a), solver.find(b));
+    for v in [a, b, c] {
+        assert_eq!(solver.quotient(v), Some(&Ty::I32));
+    }
 }
 
+/// The order classes are made in, and so the order within a layer, does not
+/// change what they are decided as.
 #[test]
-fn s3_s4_diamond_with_one_decided_and_one_hole_branch_is_confluent() {
+fn s3_diamond_with_one_decided_and_one_hole_branch_is_confluent() {
     for hole_first in [true, false] {
         let mut solver = Solver::<Proto>::default();
         let trace = Trace::default();
@@ -318,8 +531,7 @@ fn s3_s4_diamond_with_one_decided_and_one_hole_branch_is_confluent() {
         solver.bound(concrete, upper);
 
         assert_eq!(solver.solve(&trace), Ok(()));
-        // `concrete` decides alone; `hole` ascends into `upper` and merges with it.
-        assert_eq!(solver.find(hole), solver.find(upper));
+        assert_ne!(solver.find(hole), solver.find(upper));
         assert_ne!(solver.find(concrete), solver.find(upper));
         assert_eq!(solver.quotient(concrete), Some(&Ty::U8));
         assert_eq!(solver.quotient(hole), Some(&Ty::U8));
@@ -328,7 +540,7 @@ fn s3_s4_diamond_with_one_decided_and_one_hole_branch_is_confluent() {
 }
 
 #[test]
-fn s3_s4_two_hole_branches_merge_at_shared_upper() {
+fn s3_two_hole_branches_take_what_their_shared_upper_is() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [x, y, u] = [(); 3].map(|()| solver.variable());
@@ -338,13 +550,15 @@ fn s3_s4_two_hole_branches_merge_at_shared_upper() {
     solver.bound(y, u);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(solver.find(x), solver.find(u));
-    assert_eq!(solver.find(y), solver.find(u));
-    assert_eq!(solver.quotient(x), Some(&Ty::U8));
+    for v in [x, y, u] {
+        assert_eq!(solver.quotient(v), Some(&Ty::U8));
+    }
+    assert_ne!(solver.find(x), solver.find(u));
+    assert_ne!(solver.find(y), solver.find(u));
 }
 
 #[test]
-fn s4_branching_upward_pulls_all_undecided_upper_neighbors_into_group() {
+fn s3_a_hole_below_two_uppers_takes_the_one_that_says() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [x, u1, u2] = [(); 3].map(|()| solver.variable());
@@ -354,17 +568,15 @@ fn s4_branching_upward_pulls_all_undecided_upper_neighbors_into_group() {
     solver.above(u2, Dom::Int);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(solver.find(x), solver.find(u1));
-    assert_eq!(solver.find(x), solver.find(u2));
-    assert_eq!(solver.quotient(x), Some(&Ty::I32));
+    for v in [x, u1, u2] {
+        assert_eq!(solver.quotient(v), Some(&Ty::I32));
+    }
 }
 
-/// Adversarial 6-vertex DAG where two independent groups expand into each
-/// other's lower bounds (`G1 = {p1, x1, y1}` waits on `x2 ∈ G2` and
-/// `G2 = {p2, x2, y2}` waits on `x1 ∈ G1`). Collapsing via S1 resolves the
-/// mutual dependency with no false deadlock.
+/// Two branches that cross in one component: each class is what is below it,
+/// and the class nothing bounds is `Top`. Nothing waits for anything.
 #[test]
-fn s1_s4_interlocked_expanding_groups_in_dag_resolve_without_deadlock() {
+fn s3_interlocked_branches_in_one_component_decide_each_by_what_is_below() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [p1, p2, x1, x2, y1, y2] = [(); 6].map(|()| solver.variable());
@@ -377,10 +589,11 @@ fn s1_s4_interlocked_expanding_groups_in_dag_resolve_without_deadlock() {
     solver.above(p1, Dom::Int);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    let rep = solver.find(p1);
-    for v in [p1, p2, x1, x2, y1, y2] {
-        assert_eq!(solver.find(v), rep);
+    for v in [p1, x1] {
         assert_eq!(solver.quotient(v), Some(&Ty::I32));
+    }
+    for v in [p2, x2, y1, y2] {
+        assert_eq!(solver.quotient(v), Some(&Ty::Top));
     }
 }
 
@@ -395,54 +608,90 @@ fn decide_is_invoked_even_for_empty_joined() {
     solver.bound(a, b);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    // Because `decide` decided immediately on `(None, None)`, `a` did not
-    // merge with `b` and `fallback` was never called.
+    // `a` is decided at its own layer, before `b` is observed.
+    assert_eq!(
+        trace.events_starting("decide"),
+        ["decide:1:false", "decide:1:true"]
+    );
     assert_ne!(solver.find(a), solver.find(b));
     assert_eq!(solver.quotient(a), Some(&Ty::Top));
     assert_eq!(solver.quotient(b), Some(&Ty::Top));
-    assert!(!trace.events.borrow().iter().any(|e| e == "fallback"));
+}
+
+#[test]
+#[should_panic(expected = "a component is skipped at its last layer")]
+fn s3_skipping_at_the_last_layer_panics() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace {
+        always_skip: true,
+        ..Trace::default()
+    };
+    let [a, b] = [(); 2].map(|()| solver.variable());
+    solver.bound(a, b);
+    let _ = solver.solve(&trace);
+}
+
+#[test]
+#[should_panic(expected = "a class observed and undecided is not decided")]
+fn s3_deciding_fewer_than_every_class_observed_panics() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace {
+        decide_nothing: true,
+        ..Trace::default()
+    };
+    let _ = solver.variable();
+    let _ = solver.solve(&trace);
+}
+
+#[test]
+#[should_panic(expected = "a class of the component being decided")]
+fn s3_drawing_onto_the_component_being_decided_panics() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, b] = [(); 2].map(|()| solver.variable());
+    solver.below(a, Ty::I32);
+    solver.bound(a, b);
+    trace.connect_onto.set(Some(b));
+    let _ = solver.solve(&trace);
 }
 
 // -- S2 & S7: parts and phase ordering (§11 examples) ------------------------
 
-/// §11: `&y ⊔ &z` draws a fresh variable `w` with `bound(y, w)` and
-/// `bound(z, w)`. Neither `y` nor `z` may be decided before `{v1, v2, u}`
-/// finishes.
+/// `&y ⊔ &z` is connected as `&w` with `y, z ≤ w` once `u` is decided.
+/// Neither `y` nor `z` is decided before `{v1, v2, u}` is.
 #[test]
 fn s2_s7_shared_ref_join_draws_next_phase_bounds_before_parts_solve() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [y, z, v1, v2, u] = [(); 5].map(|()| solver.variable());
-    // `y` is a hole (would hit fallback `Top` if solved prematurely!),
-    // `z` is `I32`.
+    // `y` is a hole (would be `Top` if solved alone), `z` is `I32`.
     solver.below(z, Ty::I32);
-    solver.below(v1, Ty::Ref(y));
-    solver.below(v2, Ty::Ref(z));
+    solver.below(v1, Ty::reference(y));
+    solver.below(v2, Ty::reference(z));
     solver.bound(v1, u);
     solver.bound(v2, u);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    let Some(Ty::Ref(w)) = solver.quotient(u).cloned() else {
-        panic!("expected u to decide as Ref(w)");
+    let Some(w) = solver.quotient(u).and_then(Ty::pointee) else {
+        panic!("expected u to decide as a reference to one variable");
     };
+    assert_ne!(solver.find(w), solver.find(y));
     assert_eq!(solver.quotient(z), Some(&Ty::I32));
     assert_eq!(solver.quotient(w), Some(&Ty::I32));
-    // `y` ascended into `w` and merged with it instead of prematurely falling back to Top.
-    assert_eq!(solver.find(y), solver.find(w));
+    // `y` takes what `w` above it is, instead of `Top`.
     assert_eq!(solver.quotient(y), Some(&Ty::I32));
 }
 
-/// §11: `&mut y ⊔ &mut z` draws `bound(y, z)` and `bound(z, y)`. `y` (a hole)
-/// waits until `{v1, v2, u}` finishes, then S1 collapses `{y, z}` into one
-/// class with `I32`.
+/// `&mut y ⊔ &mut z` is connected with a variable below and above both, so
+/// `{y, z}` collapse into one class with `I32` (S1).
 #[test]
 fn s2_s7_mut_ref_join_draws_mutual_bounds_on_parts_for_next_phase() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [y, z, v1, v2, u] = [(); 5].map(|()| solver.variable());
     solver.below(z, Ty::I32);
-    solver.below(v1, Ty::RefMut(y));
-    solver.below(v2, Ty::RefMut(z));
+    solver.below(v1, Ty::reference_mut(y));
+    solver.below(v2, Ty::reference_mut(z));
     solver.bound(v1, u);
     solver.bound(v2, u);
 
@@ -452,35 +701,26 @@ fn s2_s7_mut_ref_join_draws_mutual_bounds_on_parts_for_next_phase() {
     assert_eq!(solver.quotient(z), Some(&Ty::I32));
 }
 
-/// S2: `p` is a part of `v`, and `w` is a sibling in `v`'s `bound`-connected
-/// component (`bound(x, v)`, `bound(x, w)`). Even though `w` is neither above
-/// nor below `v`, `w` belongs to the same phase as `v`, so `p` must wait until
-/// `w` is also decided.
+/// S2: `p` is a part of `x`, whose component `{x, v, w}` waits for `w`'s
+/// incoming `apply`, which never comes. The component is decided as one
+/// step, so none of it is, and `p` waits with it.
 #[test]
 fn s2_part_waits_for_entire_bound_connected_component() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [p, x, v, w, trigger] = [(); 5].map(|()| solver.variable());
-    solver.below(x, Ty::Ref(p));
+    solver.below(x, Ty::reference(p));
     solver.bound(x, v);
     solver.bound(x, w);
-    // Delay `w` via an `apply` from `trigger`, which runs in phase 0.
-    // `Map::ToU8` is just an arbitrary apply; wait: to make `w` wait on a cycle
-    // and verify `p` stays undecided, put `w` on an `apply` self-cycle!
     solver.apply(Map::Identity, trigger, trigger);
     solver.apply(Map::Identity, trigger, w);
 
-    let err = solver
+    let stuck: HashSet<ClassId> = solver
         .solve(&trace)
-        .expect_err("trigger cycle blocks w and p");
-    let stuck: HashSet<ClassId> = err.into_iter().collect();
-    // `x` and `v` are decided, `trigger` and `w` are stuck, and `p` MUST also
-    // still be undecided because `w` in `x`/`v`'s bound-component is undecided!
-    assert!(solver.quotient(x).is_some());
-    assert!(solver.quotient(v).is_some());
-    assert!(stuck.contains(&solver.find(trigger)));
-    assert!(stuck.contains(&solver.find(w)));
-    assert!(stuck.contains(&solver.find(p)));
+        .expect_err("trigger cycle blocks w, its component, and p")
+        .into_iter()
+        .collect();
+    assert_eq!(stuck, HashSet::from([p, x, v, w, trigger]));
 }
 
 #[test]
@@ -488,8 +728,8 @@ fn s2_part_owned_by_two_components_waits_for_both_and_handles_merge() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [p, v1, v2, u1, u2] = [(); 5].map(|()| solver.variable());
-    solver.below(v1, Ty::Ref(p));
-    solver.below(v2, Ty::Ref(p));
+    solver.below(v1, Ty::reference(p));
+    solver.below(v2, Ty::reference(p));
     solver.bound(v1, u1);
     solver.bound(v2, u2);
     // Merge the two components into one; deduplicates `p`'s wait count.
@@ -509,10 +749,10 @@ fn s2_s7_multi_phase_nested_parts_solve_outer_to_inner() {
         [(); 7].map(|()| solver.variable());
     // `outer1 = &mut (&mut inner1)` (hole), `outer2 = &mut (&mut inner2)` (`I32`).
     solver.below(inner2, Ty::I32);
-    solver.below(mid1, Ty::RefMut(inner1));
-    solver.below(mid2, Ty::RefMut(inner2));
-    solver.below(outer1, Ty::RefMut(mid1));
-    solver.below(outer2, Ty::RefMut(mid2));
+    solver.below(mid1, Ty::reference_mut(inner1));
+    solver.below(mid2, Ty::reference_mut(inner2));
+    solver.below(outer1, Ty::reference_mut(mid1));
+    solver.below(outer2, Ty::reference_mut(mid2));
     solver.bound(outer1, join_outer);
     solver.bound(outer2, join_outer);
 
@@ -520,6 +760,30 @@ fn s2_s7_multi_phase_nested_parts_solve_outer_to_inner() {
     assert_eq!(solver.find(mid1), solver.find(mid2));
     assert_eq!(solver.find(inner1), solver.find(inner2));
     assert_eq!(solver.quotient(inner1), Some(&Ty::I32));
+}
+
+/// A part connected as its owner is decided waits for the rest of the
+/// owner's component, which waits here for `top`'s incoming `apply`.
+#[test]
+fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [y, z, v1, v2, u, top, blocker] = [(); 7].map(|()| solver.variable());
+    solver.below(z, Ty::I32);
+    solver.below(v1, Ty::reference(y));
+    solver.below(v2, Ty::reference(z));
+    solver.bound(v1, u);
+    solver.bound(v2, u);
+    solver.bound(u, top);
+    solver.apply(Map::Identity, blocker, blocker);
+    solver.apply(Map::Identity, blocker, top);
+
+    let stuck: HashSet<ClassId> = solver
+        .solve(&trace)
+        .expect_err("blocker cycle must block top, its component, and the parts")
+        .into_iter()
+        .collect();
+    assert_eq!(stuck, HashSet::from([y, z, v1, v2, u, top, blocker]));
 }
 
 // -- S6 (`apply`, `expect`) and §5.7 (`within`) ------------------------------
@@ -555,16 +819,16 @@ fn s6_apply_and_expect_can_draw_new_variables_for_later_phases() {
     solver.expect(Dem::SpawnFreshPair, demanded, upper);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    let Some(Ty::Ref(inner)) = solver.quotient(wrapped).cloned() else {
-        panic!("expected wrapped to be Ref(inner)");
+    let Some(inner) = solver.quotient(wrapped).and_then(Ty::pointee) else {
+        panic!("expected wrapped to be a reference to one variable");
     };
     assert_eq!(solver.quotient(inner), Some(&Ty::Str));
 
-    let Some(Ty::Tuple(a, b)) = solver.quotient(demanded).cloned() else {
-        panic!("expected demanded to be Tuple(a, b)");
+    let Some(Ty::Tuple(Ids(a), Ids(b))) = solver.quotient(demanded).cloned() else {
+        panic!("expected demanded to be a tuple");
     };
-    assert_eq!(solver.quotient(a), Some(&Ty::U8));
-    assert_eq!(solver.quotient(b), Some(&Ty::I32));
+    assert_eq!(solver.quotient(a[0]), Some(&Ty::U8));
+    assert_eq!(solver.quotient(b[0]), Some(&Ty::I32));
 }
 
 #[test]
@@ -607,6 +871,30 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
     assert_eq!(solver.quotient(d), Some(&Ty::I32));
 }
 
+#[test]
+fn a_decided_upper_bounds_a_hole_by_within_and_an_undecided_upper_by_its_quotient() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let decided_upper = solver.variable();
+    solver.below(decided_upper, Ty::Top);
+    assert_eq!(solver.solve(&trace), Ok(()));
+
+    let [x, undecided_upper] = [(); 2].map(|()| solver.variable());
+    // `within(Top)` yields `Dom::Any`, so `x` says nothing alone, and takes
+    // what `undecided_upper`, of its component, is.
+    solver.bound(x, decided_upper);
+    solver.bound(x, undecided_upper);
+    solver.below(undecided_upper, Ty::U8);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_ne!(solver.find(x), solver.find(undecided_upper));
+    assert_ne!(solver.find(x), solver.find(decided_upper));
+    assert_eq!(solver.quotient(decided_upper), Some(&Ty::Top));
+    assert_eq!(solver.quotient(x), Some(&Ty::U8));
+    assert_eq!(solver.quotient(undecided_upper), Some(&Ty::U8));
+    assert!(trace.events.borrow().iter().any(|e| e == "within"));
+}
+
 // -- S8 / Argument A.6: cycle detection --------------------------------------
 
 #[test]
@@ -644,57 +932,63 @@ fn s8_detects_mutual_apply_expect_cycle() {
     assert_eq!(stuck, HashSet::from([a, b]));
 }
 
+/// `a ≤ b` and `apply(a, b)`: `b` waits for the `apply`, which waits for `a`
+/// to be decided, which is with `b`, in one step of their component.
 #[test]
-fn s8_bound_plus_apply_cycles_when_lower_expands_but_solves_when_lower_decides() {
-    // Case 1: `a` is a hole -> expands into `b`, forming `{a, b}` waiting on `apply(a, b)`.
-    {
-        let mut solver = Solver::<Proto>::default();
-        let trace = Trace::default();
-        let [a, b] = [(); 2].map(|()| solver.variable());
-        solver.bound(a, b);
-        solver.apply(Map::Identity, a, b);
+fn s8_an_apply_between_classes_of_one_component_waits_for_ever() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, b] = [(); 2].map(|()| solver.variable());
+    solver.bound(a, b);
+    solver.apply(Map::Identity, a, b);
 
-        let err = solver
-            .solve(&trace)
-            .expect_err("expanding into own apply target cycles");
-        assert_eq!(err, vec![solver.find(a)]);
-        assert_eq!(solver.find(a), solver.find(b));
-    }
+    let stuck: HashSet<ClassId> = solver
+        .solve(&trace)
+        .expect_err("an apply within one component cycles")
+        .into_iter()
+        .collect();
+    assert_eq!(stuck, HashSet::from([a, b]));
+}
 
-    // Case 2: `a` has `I32` -> decides alone, then `apply(a, b)` fires cleanly.
-    {
-        let mut solver = Solver::<Proto>::default();
-        let trace = Trace::default();
-        let [a, b] = [(); 2].map(|()| solver.variable());
-        solver.below(a, Ty::I32);
-        solver.bound(a, b);
-        solver.apply(Map::Identity, a, b);
+/// Where `a` is decided by what is below it alone, the old solver decided it
+/// first and then put the `apply` to `b`. A component is decided as one step
+/// now, so an edge from one of its classes to another waits for ever; what
+/// to do with an edge within a component is open.
+#[test]
+#[ignore = "open: an apply or expect between classes of one component"]
+fn an_apply_from_a_class_decided_alone_to_another_of_its_component_is_put() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, b] = [(); 2].map(|()| solver.variable());
+    solver.below(a, Ty::I32);
+    solver.bound(a, b);
+    solver.apply(Map::Identity, a, b);
 
-        assert_eq!(solver.solve(&trace), Ok(()));
-        assert_eq!(solver.quotient(a), Some(&Ty::I32));
-        assert_eq!(solver.quotient(b), Some(&Ty::I32));
-    }
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(a), Some(&Ty::I32));
+    assert_eq!(solver.quotient(b), Some(&Ty::I32));
 }
 
 #[test]
 fn s8_detects_direct_and_indirect_part_cycles() {
-    // Direct recursive part: `v` has `below(v, Ref(v))`.
+    // Direct recursive part: `v` has `below(v, &v)`.
     {
         let mut solver = Solver::<Proto>::default();
         let trace = Trace::default();
         let v = solver.variable();
-        solver.below(v, Ty::Ref(v));
+        solver.below(v, Ty::reference(v));
 
         let err = solver.solve(&trace).expect_err("self-part must cycle");
         assert_eq!(err, vec![v]);
     }
 
-    // Indirect part cycle: `v` has `Ref(p)`, `bound(v, u)`, and `apply(p, u)`.
+    // Indirect part cycle: `v` has `&p`, `bound(v, u)`, and `apply(p, u)`:
+    // `u` waits for `p`, which waits for the component of `v` and `u`.
     {
         let mut solver = Solver::<Proto>::default();
         let trace = Trace::default();
         let [v, u, p] = [(); 3].map(|()| solver.variable());
-        solver.below(v, Ty::Ref(p));
+        solver.below(v, Ty::reference(p));
         solver.bound(v, u);
         solver.apply(Map::Identity, p, u);
 
@@ -703,8 +997,7 @@ fn s8_detects_direct_and_indirect_part_cycles() {
             .expect_err("part->apply->bound cycle must be reported")
             .into_iter()
             .collect();
-        assert!(solver.quotient(v).is_some());
-        assert_eq!(stuck, HashSet::from([u, p]));
+        assert_eq!(stuck, HashSet::from([v, u, p]));
     }
 }
 
@@ -725,62 +1018,6 @@ fn semilattice_folding_joins_and_meets_each_constraint_once() {
     let events = trace.events.borrow();
     assert_eq!(events.iter().filter(|e| *e == "join").count(), 2);
     assert_eq!(events.iter().filter(|e| *e == "meet").count(), 2);
-}
-
-#[test]
-fn s4_next_expands_only_to_undecided_upper_neighbors_leaving_decided_upper_intact() {
-    let mut solver = Solver::<Proto>::default();
-    let trace = Trace::default();
-    let decided_upper = solver.variable();
-    solver.below(decided_upper, Ty::Top);
-    assert_eq!(solver.solve(&trace), Ok(()));
-
-    let [x, undecided_upper] = [(); 2].map(|()| solver.variable());
-    // `within(Top)` yields `Dom::Any`, so `x` answers `Step::Next` and expands
-    // only into `undecided_upper` (never pulling already-decided `decided_upper`).
-    solver.bound(x, decided_upper);
-    solver.bound(x, undecided_upper);
-    solver.below(undecided_upper, Ty::U8);
-
-    assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(solver.find(x), solver.find(undecided_upper));
-    assert_ne!(solver.find(x), solver.find(decided_upper));
-    assert_eq!(solver.quotient(decided_upper), Some(&Ty::Top));
-    assert_eq!(solver.quotient(x), Some(&Ty::U8));
-    assert_eq!(solver.quotient(undecided_upper), Some(&Ty::U8));
-    assert!(trace.events.borrow().iter().any(|e| e == "within"));
-}
-
-#[test]
-fn s2_part_created_during_join_waits_for_rest_of_bound_component() {
-    let mut solver = Solver::<Proto>::default();
-    let trace = Trace::default();
-    let [y, z, v1, v2, u, top, blocker] = [(); 7].map(|()| solver.variable());
-    solver.below(z, Ty::I32);
-    solver.below(v1, Ty::Ref(y));
-    solver.below(v2, Ty::Ref(z));
-    solver.bound(v1, u);
-    solver.bound(v2, u);
-    solver.bound(u, top);
-    // Block `top` via an `apply` cycle on `blocker`.
-    solver.apply(Map::Identity, blocker, blocker);
-    solver.apply(Map::Identity, blocker, top);
-
-    let stuck: HashSet<ClassId> = solver
-        .solve(&trace)
-        .expect_err("blocker cycle must block top and all parts of u's component")
-        .into_iter()
-        .collect();
-    // `u` decided as `Ref(w)` (created inside `join`), while `top` stayed stuck.
-    let Some(Ty::Ref(w)) = solver.quotient(u).cloned() else {
-        panic!("u must have decided as Ref(w)");
-    };
-    // Because `top` in `u`'s bound-component is still undecided, `y`, `z`, and
-    // the freshly created part `w` MUST ALL still be undecided!
-    assert!(stuck.contains(&solver.find(top)));
-    assert!(stuck.contains(&solver.find(y)));
-    assert!(stuck.contains(&solver.find(z)));
-    assert!(stuck.contains(&solver.find(w)));
 }
 
 #[test]

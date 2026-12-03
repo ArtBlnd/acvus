@@ -7,12 +7,14 @@
 //! - its accumulated `below` quotients and `above` domains (both already folded
 //!   into [`Joined`] and newly buffered waiting to be folded with `context`),
 //! - outgoing `apply` and `expect` edges to fire once decided (S6),
-//! - four O(1) wait counters that must all be `0` before the class may be asked
-//!   in [`TypeModel::decide`]:
-//!   1. `undecided_below`: undecided `bound`-lower-bounds (S3),
-//!   2. `pending_incoming_apply`: unevaluated incoming `apply` edges (§3, §4),
-//!   3. `pending_incoming_expect`: unevaluated incoming `expect` edges (§3, §4),
-//!   4. `pending_part_components`: unfinished `bound`-components owning a
+//! - `undecided_below`: undecided `bound`-lower-bounds, all of the same
+//!   component, for finding cycles (S1);
+//! - three O(1) wait counters, of what comes from outside its component, that
+//!   must all be `0` for every class of a component before the component is
+//!   decided:
+//!   1. `pending_incoming_apply`: unevaluated incoming `apply` edges (§3, §4),
+//!   2. `pending_incoming_expect`: unevaluated incoming `expect` edges (§3, §4),
+//!   3. `pending_part_components`: unfinished `bound`-components owning a
 //!      `part` in this class (S2).
 
 use std::mem;
@@ -48,8 +50,8 @@ where
     /// Count of `(unfinished bound-component, raw part id)` pairs targeting
     /// this class.
     pending_part_components: usize,
-    /// Lazy deduplication flag for `Worklist::ready_to_decide`.
-    queued_decide: bool,
+    /// Whether this class is counted among its component's blocked classes.
+    counted_blocked: bool,
     /// Lazy deduplication flag for `Worklist::cycle_roots`.
     dirty_for_cycles: bool,
 }
@@ -70,7 +72,7 @@ where
             pending_incoming_apply: 0,
             pending_incoming_expect: 0,
             pending_part_components: 0,
-            queued_decide: false,
+            counted_blocked: false,
             dirty_for_cycles: false,
         }
     }
@@ -94,13 +96,25 @@ where
         self.quotient.is_none()
     }
 
-    /// Whether this class is undecided and all four wait conditions are clear.
-    pub(super) fn is_ready(&self) -> bool {
+    /// Whether this class waits for something from outside its component.
+    pub(super) fn is_blocked(&self) -> bool {
         self.is_undecided()
-            && self.undecided_below == 0
-            && self.pending_incoming_apply == 0
-            && self.pending_incoming_expect == 0
-            && self.pending_part_components == 0
+            && (self.pending_incoming_apply > 0
+                || self.pending_incoming_expect > 0
+                || self.pending_part_components > 0)
+    }
+
+    pub(super) fn is_counted_blocked(&self) -> bool {
+        self.counted_blocked
+    }
+
+    pub(super) fn set_counted_blocked(&mut self, counted: bool) {
+        self.counted_blocked = counted;
+    }
+
+    /// What was gathered on this class, folded.
+    pub(super) fn joined(&self) -> &Joined<M> {
+        &self.joined
     }
 
     pub(super) fn undecided_below(&self) -> usize {
@@ -125,10 +139,6 @@ where
 
     pub(super) fn outgoing_expect(&self) -> &[ExpectId] {
         &self.outgoing_expect
-    }
-
-    pub(super) fn is_queued_decide(&self) -> bool {
-        self.queued_decide
     }
 
     pub(super) fn is_dirty_for_cycles(&self) -> bool {
@@ -184,7 +194,7 @@ where
         self.joined = Joined::default();
         self.pending_below.clear();
         self.pending_above.clear();
-        self.queued_decide = false;
+        self.counted_blocked = false;
         self.dirty_for_cycles = false;
         (
             mem::take(&mut self.outgoing_apply),
@@ -243,16 +253,6 @@ where
     // -- Worklist flags ------------------------------------------------------
 
     #[must_use]
-    pub(super) fn mark_queued_decide(&mut self) -> bool {
-        !mem::replace(&mut self.queued_decide, true)
-    }
-
-    #[must_use]
-    pub(super) fn take_queued_decide(&mut self) -> bool {
-        mem::replace(&mut self.queued_decide, false)
-    }
-
-    #[must_use]
     pub(super) fn mark_dirty_for_cycles(&mut self) -> bool {
         !mem::replace(&mut self.dirty_for_cycles, true)
     }
@@ -304,12 +304,10 @@ where
 
     /// Merges two undecided classes `from` into `into` inside [`Graph::union`]'s
     /// pre-merge hook, updating `undecided_below` on affected upper classes and
-    /// on `into`.
-    ///
-    /// Returns the undecided upper classes whose `undecided_below` dropped to
-    /// `0` and are now ready to decide.
+    /// on `into`. Returns how many of the two were counted among their
+    /// component's blocked classes: the merged class is counted as none.
     #[must_use]
-    pub(super) fn merge_undecided(&mut self, graph: &Graph, merged: Merged) -> Vec<ClassId> {
+    pub(super) fn merge_undecided(&mut self, graph: &Graph, merged: Merged) -> usize {
         let Merged { into, from } = merged;
         debug_assert!(
             self.of(into).is_undecided() && self.of(from).is_undecided(),
@@ -326,13 +324,8 @@ where
             .filter(|upper| above_into.contains(*upper) && self.of(**upper).is_undecided())
             .copied()
             .collect();
-        let mut newly_ready_above = Vec::new();
         for upper in shared_above {
-            let state = self.of_mut(upper);
-            state.dec_undecided_below();
-            if state.is_ready() {
-                newly_ready_above.push(upper);
-            }
+            self.of_mut(upper).dec_undecided_below();
         }
 
         // Compute `into`'s post-merge `undecided_below`: shared undecided lower
@@ -349,6 +342,8 @@ where
             - internal_edges;
 
         let (kept, mut moved) = self.classes.merge(merged);
+        let counted = usize::from(kept.counted_blocked) + usize::from(moved.counted_blocked);
+        kept.counted_blocked = false;
         kept.undecided_below = new_undecided_below;
         if let Some(q) = moved.joined.below.take() {
             kept.pending_below.push(q);
@@ -364,7 +359,7 @@ where
         kept.pending_incoming_expect += moved.pending_incoming_expect;
         kept.pending_part_components += moved.pending_part_components;
 
-        newly_ready_above
+        counted
     }
 }
 
@@ -380,24 +375,16 @@ fn merge_vec<T>(kept: &mut Vec<T>, moved: &mut Vec<T>) {
 mod tests {
     use super::*;
     use crate::model::{Draw, Step};
-    use crate::solver::{SemiLatticeJoin, SemiLatticeMeet};
+    use crate::solver::{Prefix, SemiLatticeJoin, SemiLatticeMeet};
 
     struct UnitModel;
 
     impl SemiLatticeJoin<UnitModel> for () {
-        fn join<D>(self, _other: &Self, _draw: &mut D, _context: &()) -> Self
-        where
-            D: Draw<UnitModel>,
-        {
-        }
+        fn join(self, _other: &Self, _context: &()) -> Self {}
     }
 
     impl SemiLatticeMeet<UnitModel> for () {
-        fn meet<D>(self, _other: &Self, _draw: &mut D, _context: &()) -> Self
-        where
-            D: Draw<UnitModel>,
-        {
-        }
+        fn meet(self, _other: &Self, _context: &()) -> Self {}
     }
 
     impl TypeModel for UnitModel {
@@ -421,14 +408,11 @@ mod tests {
 
         fn within(_u: &(), _c: &()) {}
 
-        fn decide<D>(_j: &Joined<Self>, _d: &mut D, _c: &()) -> Step<()>
-        where
-            D: Draw<Self>,
-        {
-            Step::Decide(())
+        fn decide<'c>(prefix: &Prefix<'c, Self>, _c: &()) -> Step<'c, Self> {
+            Step::Decide(prefix.undecided().map(|v| (v, ())).collect())
         }
 
-        fn fallback<D>(_j: &Joined<Self>, _d: &mut D, _c: &())
+        fn connect<D>(_q: (), _j: &Joined<Self>, _d: &mut D, _c: &())
         where
             D: Draw<Self>,
         {
@@ -456,11 +440,11 @@ mod tests {
         assert_eq!(classes.of(b).undecided_below(), 2);
         assert_eq!(classes.of(upper).undecided_below(), 2);
 
-        let (Merged { into, .. }, newly_ready) = graph
+        let (Merged { into, .. }, counted) = graph
             .union(a, b, |g, m| classes.merge_undecided(g, m))
             .expect("distinct classes");
 
-        assert!(newly_ready.is_empty());
+        assert_eq!(counted, 0);
         assert_eq!(classes.of(into).undecided_below(), 1);
         assert_eq!(classes.of(upper).undecided_below(), 1);
     }

@@ -55,6 +55,14 @@ struct ComponentState {
     /// Raw part `ClassId`s waiting for this component to reach
     /// `undecided_count == 0`.
     waiting_parts: HashSet<ClassId>,
+    /// The raw ids of the classes of this component, each found to its class
+    /// when read.
+    members: Vec<ClassId>,
+    /// Number of undecided classes of this component that wait for something
+    /// from outside it. The component is decided once this is `0`.
+    blocked: usize,
+    /// Lazy deduplication flag for `Worklist::ready_components`.
+    queued: bool,
 }
 
 /// Union-find over `bound`-connected components with per-component undecided
@@ -90,6 +98,9 @@ impl BoundComponents {
         self.states.push(Some(ComponentState {
             undecided_count: 1,
             waiting_parts: HashSet::new(),
+            members: vec![id],
+            blocked: 0,
+            queued: false,
         }));
     }
 
@@ -125,6 +136,9 @@ impl BoundComponents {
 
         let kept = self.state_mut(into);
         kept.undecided_count += moved.undecided_count;
+        kept.blocked += moved.blocked;
+        kept.members.extend(moved.members);
+        kept.queued = false;
         let mut deduplicated = Vec::new();
         for part in moved.waiting_parts {
             if !kept.waiting_parts.insert(part) {
@@ -169,6 +183,60 @@ impl BoundComponents {
         } else {
             Vec::new()
         }
+    }
+
+    /// The raw ids of the classes of `id`'s component.
+    pub(super) fn members(&mut self, id: ClassId) -> Vec<ClassId> {
+        let comp = self.find(id);
+        self.state(comp).members.clone()
+    }
+
+    /// Counts one more or one fewer of `id`'s component's classes as waiting
+    /// for something from outside it.
+    pub(super) fn count_blocked(&mut self, id: ClassId, blocked: bool) {
+        let comp = self.find(id);
+        let state = self.state_mut(comp);
+        if blocked {
+            state.blocked += 1;
+        } else {
+            debug_assert!(state.blocked > 0);
+            state.blocked -= 1;
+        }
+    }
+
+    /// Takes away `count` of `id`'s component's blocked classes.
+    pub(super) fn uncount_blocked(&mut self, id: ClassId, count: usize) {
+        let comp = self.find(id);
+        let state = self.state_mut(comp);
+        debug_assert!(state.blocked >= count);
+        state.blocked -= count;
+    }
+
+    /// Whether `id`'s component has undecided classes and none of them waits
+    /// for anything from outside it.
+    pub(super) fn is_ready(&mut self, id: ClassId) -> bool {
+        let comp = self.find(id);
+        let state = self.state(comp);
+        state.undecided_count > 0 && state.blocked == 0
+    }
+
+    /// Marks `id`'s component queued; `false` where it was already.
+    #[must_use]
+    pub(super) fn mark_queued(&mut self, id: ClassId) -> bool {
+        let comp = self.find(id);
+        !mem::replace(&mut self.state_mut(comp).queued, true)
+    }
+
+    /// Unmarks `id`'s component queued; `false` where it was not.
+    #[must_use]
+    pub(super) fn take_queued(&mut self, id: ClassId) -> bool {
+        let comp = self.find(id);
+        mem::replace(&mut self.state_mut(comp).queued, false)
+    }
+
+    /// Returns the blocked count of `comp`, a canonical component name.
+    pub(super) fn blocked(&self, comp: ClassId) -> usize {
+        self.state(comp).blocked
     }
 
     /// Returns the `undecided_count` of `comp`, a canonical component name.

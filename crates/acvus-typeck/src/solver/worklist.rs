@@ -21,8 +21,8 @@ pub(super) struct Worklist {
     ready_expects: VecDeque<ExpectId>,
     /// Classes whose lower bounds changed since the last S1 SCC check.
     cycle_roots: Vec<ClassId>,
-    /// Undecided classes ready to be asked in `decide` (S3).
-    ready_to_decide: VecDeque<ClassId>,
+    /// Components every class of which waits for nothing from outside it.
+    ready_components: VecDeque<ClassId>,
 }
 
 impl Worklist {
@@ -58,12 +58,12 @@ impl Worklist {
         mem::take(&mut self.cycle_roots)
     }
 
-    pub(super) fn push_decide(&mut self, class: ClassId) {
-        self.ready_to_decide.push_back(class);
+    pub(super) fn push_component(&mut self, component: ClassId) {
+        self.ready_components.push_back(component);
     }
 
-    pub(super) fn pop_decide(&mut self) -> Option<ClassId> {
-        self.ready_to_decide.pop_front()
+    pub(super) fn pop_component(&mut self) -> Option<ClassId> {
+        self.ready_components.pop_front()
     }
 
     pub(super) fn has_pending_within(&self) -> bool {

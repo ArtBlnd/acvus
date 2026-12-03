@@ -80,6 +80,12 @@ where
     fn stacked(&self, _index: &Self::Index) -> Option<Self::Place> {
         None
     }
+
+    /// Whether the types of this constructor are functions. A function is of
+    /// another kind than any other type: what it may be is a set of
+    /// signatures (`INITIAL_DESIGN.md` T1), a layer of it is one signature,
+    /// and two are joined as the set of both, never place by place.
+    fn is_function(&self) -> bool;
 }
 
 /// The constructors that a variable may be of, and the one it is where

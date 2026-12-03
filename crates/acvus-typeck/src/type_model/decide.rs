@@ -40,8 +40,6 @@ where
         // decided, so that what it reaches is in one quotient.
         (Some(Quotient::Generic(_)), _) => None,
         (Some(Quotient::Forall(each)), _) => Some(Quotient::Forall(each.clone())),
-        // A use's `k`, once every group it is told of is: the copy.
-        (Some(Quotient::Boundary(boundary)), _) => Some(copy(boundary, draw)),
         (Some(Quotient::Is(lower)), above) => Some(match above {
             None | Some(Domain::Any) => Quotient::Is(wire(lower, None, draw)),
             Some(Domain::Range(range)) if range.contains(&lower.constructor) => {

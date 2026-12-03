@@ -10,7 +10,7 @@ use crate::system::{Range, Rule, Rules, Shape, Stepped};
 
 /// Scalars, references, records and pairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum C {
+pub(super) enum C {
     U8,
     U16,
     Str,
@@ -26,7 +26,7 @@ enum C {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum I {
+pub(super) enum I {
     Unit,
     Ref { is_mut: bool },
     Fields(BTreeSet<&'static str>),
@@ -34,7 +34,7 @@ enum I {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum P {
+pub(super) enum P {
     Referent,
     Field(&'static str),
     First,
@@ -76,12 +76,16 @@ impl Constructor for C {
     fn stacked(&self, _: &I) -> Option<P> {
         (*self == C::Ref).then_some(P::Referent)
     }
+
+    fn is_function(&self) -> bool {
+        matches!(self, C::Fn(_))
+    }
 }
 
 /// Integer literals: `Int` may be either width and is `U16` by default,
 /// `Byte` may be `U8` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum R {
+pub(super) enum R {
     Int,
     Byte,
 }
@@ -110,13 +114,13 @@ impl Range for R {
 
 /// The one rule: a call of a function of this many parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Op {
+pub(super) enum Op {
     Call { arity: usize },
 }
 
 /// What a call is given: its arguments and its result.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Operand {
+pub(super) enum Operand {
     Arg(usize),
     Result,
 }
@@ -152,7 +156,7 @@ impl Rule for Op {
     }
 }
 
-struct Small;
+pub(super) struct Small;
 
 impl TypeSystem for Small {
     type Constructor = C;
@@ -194,21 +198,21 @@ fn never(solver: &mut Solver<Model>) -> ClassId {
     id
 }
 
-fn scalar(c: C) -> Layer<Small> {
+pub(super) fn scalar(c: C) -> Layer<Small> {
     Layer::new(c, I::Unit, [])
 }
 
-fn reference(is_mut: bool, referent: ClassId) -> Layer<Small> {
+pub(super) fn reference(is_mut: bool, referent: ClassId) -> Layer<Small> {
     Layer::new(C::Ref, I::Ref { is_mut }, [(P::Referent, referent)])
 }
 
-fn record(fields: &[(&'static str, ClassId)]) -> Layer<Small> {
+pub(super) fn record(fields: &[(&'static str, ClassId)]) -> Layer<Small> {
     let names = fields.iter().map(|(name, _)| *name).collect();
     let places = fields.iter().map(|(name, id)| (P::Field(name), *id));
     Layer::new(C::Record, I::Fields(names), places)
 }
 
-fn pair(first: ClassId, second: ClassId) -> Layer<Small> {
+pub(super) fn pair(first: ClassId, second: ClassId) -> Layer<Small> {
     Layer::new(C::Pair, I::Unit, [(P::First, first), (P::Second, second)])
 }
 
@@ -269,7 +273,7 @@ fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
         Quotient::Never => return "!".to_string(),
         Quotient::Error => return "Error".to_string(),
         Quotient::Is(layer) => layer,
-        Quotient::Generic(_) | Quotient::Forall(_) | Quotient::Boundary(_) => {
+        Quotient::Generic(_) | Quotient::Forall(_) => {
             unreachable!("the small type system draws no generic")
         }
     };
@@ -389,7 +393,6 @@ fn the_ranges_of_the_small_system_hold_their_laws() {
 fn the_join_and_the_meet_of_lift_are_semilattices() {
     let mut graph = Graph::default();
     let [x, y, z] = [(); 3].map(|()| graph.add());
-    let mut draw = Solver::<Model>::default();
     let layers = [
         scalar(C::U8),
         scalar(C::U16),
@@ -418,31 +421,27 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
     .chain(layers.iter().cloned().map(Domain::Within))
     .collect();
 
-    let join = |a: &Quotient<Small>, b: &Quotient<Small>, draw: &mut Solver<Model>| {
-        a.clone().join(b, draw, &())
-    };
+    let join = |a: &Quotient<Small>, b: &Quotient<Small>| a.clone().join(b, &());
     for a in &quotients {
-        assert_eq!(join(a, a, &mut draw), *a);
+        assert_eq!(join(a, a), *a);
         for b in &quotients {
-            assert_eq!(join(a, b, &mut draw), join(b, a, &mut draw));
+            assert_eq!(join(a, b), join(b, a));
             for c in &quotients {
-                let left = join(&join(a, b, &mut draw), c, &mut draw);
-                let right = join(a, &join(b, c, &mut draw), &mut draw);
+                let left = join(&join(a, b), c);
+                let right = join(a, &join(b, c));
                 assert_eq!(left, right);
             }
         }
     }
 
-    let meet = |a: &Domain<Small>, b: &Domain<Small>, draw: &mut Solver<Model>| {
-        a.clone().meet(b, draw, &())
-    };
+    let meet = |a: &Domain<Small>, b: &Domain<Small>| a.clone().meet(b, &());
     for a in &domains {
-        assert_eq!(meet(a, a, &mut draw), *a);
+        assert_eq!(meet(a, a), *a);
         for b in &domains {
-            assert_eq!(meet(a, b, &mut draw), meet(b, a, &mut draw));
+            assert_eq!(meet(a, b), meet(b, a));
             for c in &domains {
-                let left = meet(&meet(a, b, &mut draw), c, &mut draw);
-                let right = meet(a, &meet(b, c, &mut draw), &mut draw);
+                let left = meet(&meet(a, b), c);
+                let right = meet(a, &meet(b, c));
                 assert_eq!(left, right);
             }
         }

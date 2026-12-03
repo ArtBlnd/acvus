@@ -150,10 +150,7 @@ impl<S> SemiLatticeMeet<Lift<S>> for Domain<S>
 where
     S: TypeSystem,
 {
-    fn meet<D>(self, other: &Self, _draw: &mut D, (): &()) -> Self
-    where
-        D: Draw<Lift<S>>,
-    {
+    fn meet(self, other: &Self, (): &()) -> Self {
         meet_of(self, other)
     }
 }
@@ -214,10 +211,7 @@ where
         (_, Domain::Any) | (Quotient::Never, _) => true,
         (Quotient::Is(layer), Domain::Range(range)) => range.contains(&layer.constructor),
         (Quotient::Is(layer), Domain::Within(upper)) => layer.is_below(upper),
-        (
-            Quotient::Is(_) | Quotient::Generic(_) | Quotient::Forall(_) | Quotient::Boundary(_),
-            _,
-        ) => false,
+        (Quotient::Is(_) | Quotient::Generic(_) | Quotient::Forall(_), _) => false,
     }
 }
 

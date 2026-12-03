@@ -5,31 +5,11 @@ use std::fmt;
 
 use super::*;
 
-/// A use of a function of generics: each generic it binds stands for the
-/// variable that is given where its parameter is taken (`σ`), and `to` is
-/// the variable of the use that the edge is to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Instance {
-    pub sigma: Vec<(Name, ClassId)>,
-    pub to: ClassId,
-}
-
-impl Instance {
-    pub(super) fn of(&self, name: Name) -> Option<ClassId> {
-        self.sigma
-            .iter()
-            .find(|(bound, _)| *bound == name)
-            .map(|(_, given)| *given)
-    }
-}
-
 /// What an `expect` edge makes of the type above it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Demand {
     /// What is above bounds as it is.
     Identity,
-    /// What is above is taken at a use of a function of generics.
-    Instance(Instance),
 }
 
 /// What an `apply` edge makes of the layer below it.
@@ -44,15 +24,9 @@ where
         rule: RuleOf<S>,
         operands: BTreeMap<OperandOf<S>, ClassId>,
     },
-    /// What a group of a function of generics is, said to the `k` of a use
-    /// of it, which copies it.
-    Copy(CopyOf),
     /// Nothing: the variable it is to is decided after the one it is from
     /// is, and that is all it says.
     After,
-    /// The error, where what is below is the error, and nothing otherwise:
-    /// where a use breaks, said at the use.
-    ErrorOnly,
     /// A where clause being chosen: the layer below is the next variable
     /// it reads.
     Evaluate(Evaluation<S>),
@@ -69,9 +43,7 @@ where
                 rule: rule.clone(),
                 operands: operands.clone(),
             },
-            Self::Copy(copy) => Self::Copy(copy.clone()),
             Self::After => Self::After,
-            Self::ErrorOnly => Self::ErrorOnly,
             Self::Evaluate(evaluation) => Self::Evaluate(evaluation.clone()),
         }
     }
@@ -86,9 +58,7 @@ where
         match self {
             Self::Identity => f.write_str("Identity"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),
-            Self::Copy(copy) => f.debug_tuple("Copy").field(copy).finish(),
             Self::After => f.write_str("After"),
-            Self::ErrorOnly => f.write_str("ErrorOnly"),
             Self::Evaluate(evaluation) => f
                 .debug_struct("Evaluate")
                 .field("to", &evaluation.to())

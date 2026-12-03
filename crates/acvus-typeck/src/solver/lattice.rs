@@ -1,6 +1,11 @@
 //! Join and meet: the semilattice operations of a [`TypeModel`].
+//!
+//! Neither draws: what is joined or met is a value of the quotients or
+//! domains given, and nothing of the graph. What relates the parts of a
+//! joined quotient is drawn where the variable it is below is decided
+//! ([`TypeModel::connect`]).
 
-use crate::model::{Draw, TypeModel};
+use crate::model::TypeModel;
 
 /// Join-semilattice operation on [`TypeModel::Quotient`].
 ///
@@ -8,7 +13,7 @@ use crate::model::{Draw, TypeModel};
 ///
 /// # Laws
 ///
-/// Up to the names of freshly drawn variables, for every `a`, `b`, and `c`:
+/// For every `a`, `b`, and `c`:
 ///
 /// - `a.join(&b)` equals `b.join(&a)` (commutativity);
 /// - `a.join(&b).join(&c)` equals `a.join(&b.join(&c))` (associativity);
@@ -19,9 +24,7 @@ where
 {
     /// Returns the least upper bound of `self` and `other`.
     #[must_use]
-    fn join<D>(self, other: &Self, draw: &mut D, context: &M::Context) -> Self
-    where
-        D: Draw<M>;
+    fn join(self, other: &Self, context: &M::Context) -> Self;
 }
 
 /// Meet-semilattice operation on [`TypeModel::Domain`].
@@ -30,7 +33,7 @@ where
 ///
 /// # Laws
 ///
-/// Up to the names of freshly drawn variables, for every `a`, `b`, and `c`:
+/// For every `a`, `b`, and `c`:
 ///
 /// - `a.meet(&b)` equals `b.meet(&a)` (commutativity);
 /// - `a.meet(&b).meet(&c)` equals `a.meet(&b.meet(&c))` (associativity);
@@ -41,7 +44,5 @@ where
 {
     /// Returns the greatest lower bound of `self` and `other`.
     #[must_use]
-    fn meet<D>(self, other: &Self, draw: &mut D, context: &M::Context) -> Self
-    where
-        D: Draw<M>;
+    fn meet(self, other: &Self, context: &M::Context) -> Self;
 }

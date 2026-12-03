@@ -10,27 +10,35 @@
 //! - edge evaluations ([`TypeModel::apply`], [`TypeModel::expect`],
 //!   [`TypeModel::within`]) that produce a quotient or domain on a target from
 //!   a decided source's quotient;
-//! - group resolution ([`TypeModel::decide`], [`TypeModel::fallback`]) that
-//!   decides a quotient from what has accumulated below and above a group;
+//! - the deciding of a `bound`-connected component ([`TypeModel::decide`]),
+//!   which the solver walks in order and the model cuts into partitions;
+//! - [`TypeModel::connect`], which draws what relates the parts of a decided
+//!   variable;
 //! - [`TypeModel::parts`], which yields the part variables contained in a
 //!   quotient.
+//!
+//! Nothing is drawn while a component is decided but by `connect`, and that
+//! onto no variable of the component: a component's topology is the same
+//! from the first of its steps to the last.
 
 use crate::graph::ClassId;
-use crate::solver::{SemiLatticeJoin, SemiLatticeMeet};
+use crate::solver::{Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet};
 
 /// A type model as seen by the solver.
 ///
 /// # Laws
 ///
 /// 1. [`SemiLatticeJoin::join`] and [`SemiLatticeMeet::meet`] are commutative,
-///    associative, and idempotent up to the names of freshly drawn variables.
+///    associative, and idempotent.
 /// 2. [`apply`](Self::apply), [`expect`](Self::expect),
 ///    [`within`](Self::within), [`decide`](Self::decide),
-///    [`fallback`](Self::fallback), and [`parts`](Self::parts) are pure
+///    [`connect`](Self::connect), and [`parts`](Self::parts) are pure
 ///    functions of their arguments.
-/// 3. [`fallback`](Self::fallback) returns a quotient for every [`Joined`].
-/// 4. Cloning a [`Quotient`](Self::Quotient) yields an equal quotient.
-/// 5. Any chain of variables and edges drawn by the model is finite.
+/// 3. [`decide`](Self::decide) decides where [`Prefix::is_last`] holds.
+/// 4. [`decide`](Self::decide) is a function of what the prefix gives: of
+///    what is observed, and of nothing after it.
+/// 5. Cloning a [`Quotient`](Self::Quotient) yields an equal quotient.
+/// 6. Any chain of variables and edges drawn by the model is finite.
 pub trait TypeModel
 where
     Self: Sized,
@@ -77,18 +85,27 @@ where
     /// domain pointing to `upper`'s quotient alone.
     fn within(upper: &Self::Quotient, context: &Self::Context) -> Self::Domain;
 
-    /// Asks whether an ascending `bound` group is decided here.
-    fn decide<D>(
+    /// One step of deciding a `bound`-connected component: what is observed
+    /// of it so far, in order, is given; the model decides every variable of
+    /// it that is not decided yet, or skips, to see one layer more and decide
+    /// them with it. Nothing is drawn.
+    ///
+    /// # Panics
+    /// The solver panics where it skips at the last layer, or decides other
+    /// than every variable observed and not decided.
+    fn decide<'c>(prefix: &Prefix<'c, Self>, context: &Self::Context) -> Step<'c, Self>;
+
+    /// Draws what relates the parts of a variable as it is decided as
+    /// `quotient`, with what was gathered on it, `joined`, and returns the
+    /// quotient it is decided as. It draws onto no variable of the component
+    /// being decided: onto parts, which wait for the component, and fresh
+    /// variables.
+    fn connect<D>(
+        quotient: Self::Quotient,
         joined: &Joined<Self>,
         draw: &mut D,
         context: &Self::Context,
-    ) -> Step<Self::Quotient>
-    where
-        D: Draw<Self>;
-
-    /// Decides a group that reached the top of its `bound` chain with
-    /// [`Step::Next`].
-    fn fallback<D>(joined: &Joined<Self>, draw: &mut D, context: &Self::Context) -> Self::Quotient
+    ) -> Self::Quotient
     where
         D: Draw<Self>;
 
@@ -119,14 +136,15 @@ where
     }
 }
 
-/// Answer of [`TypeModel::decide`] for an ascending `bound` group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step<Q> {
-    /// Not decided here; expand the group to all undecided upper `bound`
-    /// neighbors and ask again (or call [`TypeModel::fallback`] if none exist).
-    Next,
-    /// Collapse the group into a single variable with this quotient.
-    Decide(Q),
+/// Answer of [`TypeModel::decide`] for what is observed of a component.
+pub enum Step<'c, M>
+where
+    M: TypeModel,
+{
+    /// Observe one layer more and decide with it.
+    Skip,
+    /// Each variable observed and not decided yet, with its quotient.
+    Decide(Vec<(Observed<'c>, M::Quotient)>),
 }
 
 /// The drawing handle used by both graph builders (e.g., AST lowering) and the

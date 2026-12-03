@@ -113,9 +113,6 @@ where
     /// related to each other's, so that what one requires is not required of
     /// another at a use of it alone. All are of one constructor.
     Forall(Vec<Forall<S>>),
-    /// What a use of a function of generics gathers before it copies the
-    /// function's boundary.
-    Boundary(Boundary<S>),
     /// Above every type: what two constructors are together.
     Error,
 }
@@ -145,7 +142,6 @@ where
             Self::Is(layer) => Self::Is(layer.clone()),
             Self::Generic(generic) => Self::Generic(generic.clone()),
             Self::Forall(forall) => Self::Forall(forall.clone()),
-            Self::Boundary(boundary) => Self::Boundary(boundary.clone()),
             Self::Error => Self::Error,
         }
     }
@@ -161,7 +157,6 @@ where
             (Self::Is(a), Self::Is(b)) => a == b,
             (Self::Generic(a), Self::Generic(b)) => a == b,
             (Self::Forall(a), Self::Forall(b)) => a == b,
-            (Self::Boundary(a), Self::Boundary(b)) => a == b,
             _ => false,
         }
     }
@@ -193,7 +188,6 @@ where
                 }
                 list.finish()
             }
-            Self::Boundary(boundary) => boundary.fmt(f),
             Self::Error => f.write_str("Error"),
         }
     }
@@ -203,10 +197,7 @@ impl<S> SemiLatticeJoin<Lift<S>> for Quotient<S>
 where
     S: TypeSystem,
 {
-    fn join<D>(self, other: &Self, draw: &mut D, (): &()) -> Self
-    where
-        D: Draw<Lift<S>>,
-    {
+    fn join(self, other: &Self, (): &()) -> Self {
         match (self, other) {
             (Self::Error, _) | (_, Self::Error) => Self::Error,
             (Self::Never, other) => other.clone(),
@@ -214,8 +205,8 @@ where
             // Generics joined: their names, what is joined with them, and
             // every bound of each, all of which hold.
             (Self::Generic(a), Self::Generic(b)) => {
-                let concrete = (*a.concrete).join(&b.concrete, draw, &());
-                let bound = a.bound.meet(&b.bound, draw, &());
+                let concrete = (*a.concrete).join(&b.concrete, &());
+                let bound = a.bound.meet(&b.bound, &());
                 let mut wheres = a.wheres;
                 wheres.extend(b.wheres.iter().cloned());
                 generic(
@@ -226,29 +217,16 @@ where
                 )
             }
             (Self::Generic(a), Self::Is(_)) => {
-                let concrete = (*a.concrete).join(other, draw, &());
+                let concrete = (*a.concrete).join(other, &());
                 generic(a.names, concrete, a.bound, a.wheres)
             }
             (this @ Self::Is(_), Self::Generic(b)) => {
-                let concrete = (*b.concrete).clone().join(&this, draw, &());
+                let concrete = (*b.concrete).clone().join(&this, &());
                 generic(b.names.clone(), concrete, b.bound.clone(), b.wheres.clone())
             }
             // One function of generics is what it is. Two are not joined yet:
             // a function joined with a function is the set of both, which is
             // not said here.
-            // What a use gathers: one group once.
-            (Self::Boundary(mut a), Self::Boundary(b)) => {
-                for described in &b.described {
-                    a.add(described);
-                }
-                Self::Boundary(a)
-            }
-            // A use's `k` is told of groups by `Copy` edges alone, and tells
-            // nothing but by `After` edges: what it gathers never meets a
-            // type (`SOLVER_GAPS.md`, G1).
-            (Self::Boundary(_), _) | (_, Self::Boundary(_)) => {
-                panic!("what a use gathers is joined with a type")
-            }
             // Functions joined: the set of each. One function is once in it.
             // A function of no generic is one with no binder.
             (Self::Forall(mut a), Self::Forall(b)) => {
