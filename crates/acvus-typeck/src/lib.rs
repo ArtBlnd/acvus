@@ -8,7 +8,9 @@
 mod graph;
 mod model;
 mod solver;
+mod system;
 
 pub use graph::ClassId;
 pub use model::{Draw, Joined, Step, TypeModel};
 pub use solver::{SemiLatticeJoin, SemiLatticeMeet, Solver};
+pub use system::{Layer, Rules, Signature, Stepped, TypeSystem, Variance};
