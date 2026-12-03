@@ -176,7 +176,14 @@ where
         (_, Domain::Any) | (Quotient::Never, _) => true,
         (Quotient::Is(layer), Domain::Range(range)) => range.contains(&layer.constructor),
         (Quotient::Is(layer), Domain::Within(upper)) => layer.is_below(upper),
-        (Quotient::Is(_) | Quotient::Generic(_) | Quotient::Forall(_), _) => false,
+        (
+            Quotient::Is(_)
+            | Quotient::Generic(_)
+            | Quotient::Forall(_)
+            | Quotient::Boundary(_)
+            | Quotient::Copied(_),
+            _,
+        ) => false,
     }
 }
 

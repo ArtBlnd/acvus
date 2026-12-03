@@ -61,14 +61,17 @@ where
     First(Vec<Constraint<S>>),
 }
 
-/// A clause drawn above a variable: the clause, and the variable that it is
-/// drawn above, which the clause speaks of as `Subject::Var(focus)`.
+/// A clause drawn above a variable: the clause, the variable that it is
+/// drawn above, which the clause speaks of as `Subject::Var(focus)`, and the
+/// variables it is chosen without reading and draws on, held until it is
+/// chosen.
 pub struct Clause<S>
 where
     S: TypeSystem,
 {
     pub constraint: Constraint<S>,
     pub focus: ClassId,
+    pub held: Vec<ClassId>,
 }
 
 impl<S> Atom<S>
@@ -133,6 +136,20 @@ where
                 .map(|atoms| Self::All(atoms.into_iter().map(Self::Atom).collect()))
                 .collect(),
         )
+    }
+
+    /// The variables the clause speaks of, each once.
+    pub fn subjects(&self) -> Vec<ClassId> {
+        let mut vars = Vec::new();
+        self.map_subjects(&mut |subject| {
+            if let Subject::Var(var) = subject
+                && !vars.contains(&var)
+            {
+                vars.push(var);
+            }
+            subject
+        });
+        vars
     }
 
     /// The clause with each subject as `subject` says.
@@ -215,6 +232,7 @@ where
         Self {
             constraint: self.constraint.clone(),
             focus: self.focus,
+            held: self.held.clone(),
         }
     }
 }
@@ -224,7 +242,7 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.constraint == other.constraint && self.focus == other.focus
+        self.constraint == other.constraint && self.focus == other.focus && self.held == other.held
     }
 }
 
@@ -276,6 +294,7 @@ where
         f.debug_struct("Clause")
             .field("constraint", &self.constraint)
             .field("focus", &self.focus)
+            .field("held", &self.held)
             .finish()
     }
 }

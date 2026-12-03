@@ -1,13 +1,14 @@
 //! What is taken across a phase: a layer with parts of its own, and what
 //! is below a use of a function of generics.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::*;
 
 /// What is below a use of a function of generics, where it is `lower` in
-/// the function: each generic is what is given for it, which is bound below
-/// the variable of the use; what is joined with them is taken across.
+/// the function: a layer is taken across, each part as what it is at the
+/// use. A group of a generic is not: it is copied by the use's `k`, and
+/// taken from there.
 pub(super) fn instantiate_below<S, D>(
     instance: &Instance,
     lower: &Quotient<S>,
@@ -18,82 +19,15 @@ where
     D: Draw<Lift<S>>,
 {
     match lower {
-        Quotient::Generic(generic) => {
-            let mut others = BTreeSet::new();
-            for name in &generic.names {
-                match instance.of(*name) {
-                    Some(given) => {
-                        draw.bound_between([given], [instance.to]);
-                    }
-                    // A generic this use does not bind: one of a function
-                    // the function is within.
-                    None => {
-                        others.insert(*name);
-                    }
-                }
-            }
-            let concrete = instantiate_below(instance, &generic.concrete, draw);
-            // What the where clauses say of the group is said of the use.
-            evaluate_wheres(instance, generic, This::Drawn(instance.to), draw);
-            if others.is_empty() {
-                concrete
-            } else {
-                self::generic(
-                    others,
-                    concrete,
-                    generic.bound.clone(),
-                    generic.wheres.clone(),
-                )
-            }
-        }
+        Quotient::Generic(_) => Quotient::Never,
         Quotient::Is(layer) => Quotient::Is(across(layer, draw, |draw, part, copy| {
             draw.apply(Mapping::Instance(instance.to(copy)), part, copy);
         })),
-        Quotient::Never | Quotient::Error | Quotient::Forall(_) => lower.clone(),
-    }
-}
-
-/// What `Subject::This` is at a use, for the where clauses of a group.
-pub(super) enum This {
-    /// The variable of the use that the group is taken to: what the clauses
-    /// say of the group is drawn on it.
-    Drawn(ClassId),
-    /// What is given for the group: it is read, and the clauses checked.
-    Read(ClassId),
-}
-
-/// Draws the choosing of each where clause of `generic` at the use
-/// `instance`. The variables of the function that a clause speaks of are
-/// read as they are needed, as what is given for them where they are of a
-/// generic of this use.
-pub(super) fn evaluate_wheres<S, D>(
-    instance: &Instance,
-    generic: &Generic<S>,
-    this: This,
-    draw: &mut D,
-) where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    for constraint in &generic.wheres {
-        let mut draw_on = Vec::new();
-        let constraint = constraint.map_subjects(&mut |subject| match (subject, &this) {
-            (Subject::This, This::Drawn(to)) => {
-                if !draw_on.contains(to) {
-                    draw_on.push(*to);
-                }
-                Subject::Var(*to)
-            }
-            (Subject::This, This::Read(given)) => Subject::Var(*given),
-            (var @ Subject::Var(_), _) => var,
-        });
-        let evaluation = Evaluation::new(
-            constraint.alternatives(),
-            draw_on,
-            Some(instance.clone()),
-            instance.to,
-        );
-        start(evaluation, draw);
+        Quotient::Never
+        | Quotient::Error
+        | Quotient::Forall(_)
+        | Quotient::Boundary(_)
+        | Quotient::Copied(_) => lower.clone(),
     }
 }
 

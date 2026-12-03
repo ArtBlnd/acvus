@@ -260,7 +260,9 @@ where
                 }
             }
             Quotient::Generic(_) | Quotient::Forall(_) => None,
-            Quotient::Never | Quotient::Error => Some((var, depth, true)),
+            Quotient::Never | Quotient::Error | Quotient::Boundary(_) | Quotient::Copied(_) => {
+                Some((var, depth, true))
+            }
         }
     }
 
@@ -275,12 +277,15 @@ where
     /// be checked next where it holds of a layer with places: yes with what
     /// follows, no, or not yet said.
     fn check(&mut self, obligation: &Obligation<S>) -> Option<Result<Vec<Obligation<S>>, ()>> {
+        // A variable that depends on which alternative a where clause comes
+        // to says nothing yet: the clause is chosen where it is copied, at a
+        // use, and not here.
         if obligation
             .vars()
             .into_iter()
             .any(|var| self.is_dependent(var))
         {
-            return Some(Ok(Vec::new()));
+            return None;
         }
         match obligation {
             Obligation::Adjust {

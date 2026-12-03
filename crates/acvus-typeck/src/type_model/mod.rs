@@ -53,6 +53,7 @@
 mod across;
 mod choose;
 mod constraint;
+mod copy;
 mod decide;
 mod domain;
 mod edge;
@@ -69,10 +70,12 @@ mod vars;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use across::{This, across, evaluate_wheres, instantiate_below};
+use across::{across, instantiate_below};
 use choose::holds;
 pub use choose::{Adjustment, Choice, Chosen, Outcome};
 pub use constraint::{Atom, Clause, Constraint, Subject};
+pub use copy::{Boundary, CopyOf, Described};
+use copy::{copy, describe, result_of};
 use decide::settle;
 pub use domain::Domain;
 use domain::{is_within, meet_of};
@@ -127,20 +130,16 @@ where
                     Quotient::Never
                     | Quotient::Error
                     | Quotient::Generic(_)
-                    | Quotient::Forall(_) => lower.clone(),
+                    | Quotient::Forall(_)
+                    | Quotient::Boundary(_)
+                    | Quotient::Copied(_) => lower.clone(),
                 };
             }
             Mapping::Instance(instance) => return instantiate_below(instance, lower, draw),
-            Mapping::Wheres(instance) => {
-                // The group is of a generic of the use: what is given for it
-                // is read where the clauses speak of the group.
-                if let Quotient::Generic(generic) = lower
-                    && let Some(given) = generic.names.iter().find_map(|name| instance.of(*name))
-                {
-                    evaluate_wheres(instance, generic, This::Read(given), draw);
-                }
-                return Quotient::Never;
-            }
+            Mapping::Copy(copy) => return describe(copy, lower, draw),
+            // Nothing crosses: the variable it is to waits for it.
+            Mapping::After => return Quotient::Never,
+            Mapping::ResultOf { of, to } => return result_of(*of, *to, lower, draw),
             Mapping::Evaluate(evaluation) => return evaluate(evaluation, lower, draw),
             Mapping::Rule(rule) => rule,
         };
@@ -153,6 +152,7 @@ where
             // A rule that reads a generic is not stepped: what a use requires
             // of a generic is its where clause, drawn above the use.
             Quotient::Generic(_) => return Quotient::Never,
+            Quotient::Boundary(_) | Quotient::Copied(_) => return Quotient::Error,
         };
         let places: BTreeMap<PlaceOf<S>, ClassId> = layer
             .places
@@ -173,6 +173,7 @@ where
             draw,
             binders,
             held: Vec::new(),
+            record: None,
             _system: PhantomData,
         };
         let stepped = rule.step(shape, &mut rules);
@@ -215,7 +216,11 @@ where
             // Every type is below the error: it bounds nothing. What a
             // generic or a function of generics is below bounds nothing that
             // is said here.
-            Quotient::Error | Quotient::Generic(_) | Quotient::Forall(_) => Domain::Any,
+            Quotient::Error
+            | Quotient::Generic(_)
+            | Quotient::Forall(_)
+            | Quotient::Boundary(_)
+            | Quotient::Copied(_) => Domain::Any,
         }
     }
 
@@ -246,15 +251,17 @@ where
         // What the clauses say of a variable of this group is said of the
         // group.
         let foci: Vec<ClassId> = clauses.iter().map(|clause| clause.focus).collect();
-        let mut wheres: Vec<Constraint<S>> = clauses
+        let mut wheres: Vec<Clause<S>> = clauses
             .iter()
-            .map(|clause| {
-                clause
+            .map(|clause| Clause {
+                constraint: clause
                     .constraint
                     .map_subjects(&mut |subject| match subject {
                         Subject::Var(var) if foci.contains(&var) => Subject::This,
                         other => other,
-                    })
+                    }),
+                focus: clause.focus,
+                held: clause.held.clone(),
             })
             .collect();
         // A generic's group at the top of its line: what reached it is
@@ -270,7 +277,19 @@ where
             let Some(all) = narrow(all, &bound) else {
                 return Quotient::Error;
             };
-            return generic(below.names.clone(), (*below.concrete).clone(), bound, all);
+            let mut members = below.members.clone();
+            for focus in foci {
+                if !members.contains(&focus) {
+                    members.push(focus);
+                }
+            }
+            return generic(
+                below.names.clone(),
+                (*below.concrete).clone(),
+                bound,
+                all,
+                members,
+            );
         }
         // A group that a where clause is of and that nothing else has said:
         // what it is depends on which alternative the clause comes to.
@@ -278,7 +297,13 @@ where
             let Some(wheres) = narrow(wheres, above) else {
                 return Quotient::Error;
             };
-            return generic(Default::default(), Quotient::Never, above.clone(), wheres);
+            return generic(
+                Default::default(),
+                Quotient::Never,
+                above.clone(),
+                wheres,
+                foci,
+            );
         }
         let Domain::Range(range) = above else {
             return Quotient::Never;
@@ -295,7 +320,9 @@ where
                 layer.places.values().flat_map(Vars::iter).collect()
             }
             Quotient::Generic(generic) => Self::parts(&generic.concrete).collect(),
-            Quotient::Never | Quotient::Error => Vec::new(),
+            Quotient::Never | Quotient::Error | Quotient::Boundary(_) | Quotient::Copied(_) => {
+                Vec::new()
+            }
         };
         parts.into_iter()
     }
@@ -303,7 +330,7 @@ where
 
 /// The where clauses, with every alternative struck out that what a group
 /// is bounded by already breaks: none, where one has no alternative left.
-fn narrow<S>(wheres: Vec<Constraint<S>>, bound: &Domain<S>) -> Option<Vec<Constraint<S>>>
+fn narrow<S>(wheres: Vec<Clause<S>>, bound: &Domain<S>) -> Option<Vec<Clause<S>>>
 where
     S: TypeSystem,
 {
@@ -312,10 +339,12 @@ where
         concrete: Box::new(Quotient::Never),
         bound: bound.clone(),
         wheres: Vec::new(),
+        members: Vec::new(),
     });
     let mut narrowed = Vec::with_capacity(wheres.len());
-    for constraint in wheres {
-        let alternatives: Vec<Vec<Atom<S>>> = constraint
+    for clause in wheres {
+        let alternatives: Vec<Vec<Atom<S>>> = clause
+            .constraint
             .alternatives()
             .into_iter()
             .filter(|atoms| {
@@ -327,7 +356,10 @@ where
         if alternatives.is_empty() {
             return None;
         }
-        narrowed.push(Constraint::of_alternatives(alternatives));
+        narrowed.push(Clause {
+            constraint: Constraint::of_alternatives(alternatives),
+            ..clause
+        });
     }
     Some(narrowed)
 }

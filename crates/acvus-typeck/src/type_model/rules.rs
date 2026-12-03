@@ -18,6 +18,7 @@ where
     pub(super) draw: &'d mut D,
     pub(super) binders: Option<&'d [(Name, ClassId)]>,
     pub(super) held: Vec<Crossing>,
+    pub(super) record: Option<ClassId>,
     pub(super) _system: PhantomData<fn() -> S>,
 }
 
@@ -47,17 +48,32 @@ where
                 sigma.push((*name, *lower));
             }
         }
-        // What the where clauses of each parameter's generic require is
-        // checked at this use, apart from what the use takes: a clause whose
-        // result is not used is still the function's.
+        // The use's `k`: each parameter's group, and what the function
+        // gives, are said to it, and it copies them once all are.
+        let k = self.record.unwrap_or_else(|| self.draw.variable());
         for (_, parameter) in binders {
-            if sigma.iter().any(|(_, given)| self.held.iter().any(|crossing| matches!(crossing, Crossing::Expect { lower, upper } if lower == given && upper == parameter))) {
-                let check = self.draw.variable();
-                let instance = Instance {
+            let copy = CopyOf {
+                sigma: sigma.clone(),
+                source: *parameter,
+                seen: Vec::new(),
+                to: k,
+            };
+            self.draw.apply(Mapping::Copy(copy), *parameter, k);
+        }
+        for crossing in &self.held {
+            if let Crossing::Apply { lower, upper } = crossing {
+                let copy = CopyOf {
                     sigma: sigma.clone(),
-                    to: check,
+                    source: *lower,
+                    seen: Vec::new(),
+                    to: k,
                 };
-                self.draw.apply(Mapping::Wheres(instance), *parameter, check);
+                self.draw.apply(Mapping::Copy(copy), *lower, k);
+                let result = Mapping::ResultOf {
+                    of: *lower,
+                    to: *upper,
+                };
+                self.draw.apply(result, k, *upper);
             }
         }
         for crossing in self.held {
@@ -104,6 +120,10 @@ where
         } else {
             self.draw.apply(Mapping::Identity, lower, upper);
         }
+    }
+
+    fn record(&mut self, at: ClassId) {
+        self.record = Some(at);
     }
 
     fn expect(&mut self, lower: ClassId, upper: ClassId) {

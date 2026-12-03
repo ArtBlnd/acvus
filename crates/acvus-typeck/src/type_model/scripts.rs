@@ -56,7 +56,8 @@ enum P {
     Element(usize),
     Param(usize),
     Result,
-    Arg(usize),
+    /// Where a call records what it made of a function of generics.
+    Record,
 }
 
 impl Constructor for C {
@@ -115,6 +116,7 @@ impl Range for Integer {
 struct Call {
     args: Vec<ClassId>,
     result: ClassId,
+    record: ClassId,
 }
 
 impl Rule for Call {
@@ -131,6 +133,7 @@ impl Rule for Call {
             rules.expect(*arg, layer.places[&P::Param(at)]);
         }
         rules.apply(layer.places[&P::Result], self.result);
+        rules.record(self.record);
         Stepped::Is {
             constructor: C::Call,
             index: I::Steps(BTreeSet::from(["called"])),
@@ -263,21 +266,45 @@ impl Body {
     /// `function(args..)`: the call rule on the function, with what it bounds
     /// held until it has.
     fn call(&mut self, function: ClassId, args: &[ClassId]) -> ClassId {
+        self.call_recorded(function, args).0
+    }
+
+    /// `function(args..)`, and the variable it records what it made of a
+    /// function of generics at, held with what it bounds.
+    fn call_recorded(&mut self, function: ClassId, args: &[ClassId]) -> (ClassId, ClassId) {
         let result = self.solver.variable();
+        let record = self.solver.variable();
         let c = self.solver.variable();
-        let held = args
-            .iter()
-            .enumerate()
-            .map(|(at, arg)| (P::Arg(at), *arg))
-            .chain([(P::Result, result)]);
-        let held = Layer::new(C::Call, I::Steps(BTreeSet::new()), held);
+        // What the call bounds is decided after the call is: after `c`,
+        // which the call rule is to. The record is where it is found.
+        for var in args.iter().chain([&result, &record]) {
+            self.solver.apply(Mapping::After, c, *var);
+        }
+        let held = Layer::new(C::Call, I::Steps(BTreeSet::new()), [(P::Record, record)]);
         self.solver.below(c, Quotient::Is(held));
         let call = Call {
             args: args.to_vec(),
             result,
+            record,
         };
         self.solver.apply(Mapping::Rule(call), function, c);
-        result
+        (result, record)
+    }
+
+    /// What `record` says the variable `of` of the function is at that use.
+    fn at_use(&mut self, record: ClassId, of: ClassId) -> String {
+        let Some(Quotient::Copied(map)) = self.solver.quotient(record).cloned() else {
+            return "no copy".to_string();
+        };
+        let of = self.solver.find(of);
+        let copied = map
+            .iter()
+            .find(|(from, _)| self.solver.find(*from) == of)
+            .map(|(_, copied)| *copied);
+        match copied {
+            Some(copied) => self.show(copied),
+            None => "not copied".to_string(),
+        }
     }
 
     /// `name(args..)` of a function known by name, with these candidates in
@@ -355,6 +382,7 @@ impl Body {
             let clause = Clause {
                 constraint: clause.clone(),
                 focus: *used,
+                held: held.clone(),
             };
             self.solver
                 .above(*used, Domain::Where(Box::new(Domain::Any), vec![clause]));
@@ -362,14 +390,17 @@ impl Body {
         let of_result = Clause {
             constraint: clause.clone(),
             focus: result,
+            held: held.clone(),
         };
         self.solver.above(
             result,
             Domain::Where(Box::new(Domain::Any), vec![of_result]),
         );
-        let parts = held.iter().enumerate().map(|(at, var)| (P::Arg(at), *var));
-        let held_layer = Layer::new(C::Call, I::Steps(BTreeSet::new()), parts);
-        self.solver.below(c, Quotient::Is(held_layer));
+        // What the clause draws on is decided after it is chosen: after `c`,
+        // which the choosing is to.
+        for var in &held {
+            self.solver.apply(Mapping::After, c, *var);
+        }
         let evaluation = Evaluation::new(clause.alternatives(), held, None, c);
         super::start(evaluation, &mut self.solver);
         result
@@ -485,13 +516,16 @@ impl Body {
             let clause = Clause {
                 constraint: clause.clone(),
                 focus: *used,
+                held: held.clone(),
             };
             self.solver
                 .above(*used, Domain::Where(Box::new(Domain::Any), vec![clause]));
         }
-        let parts = held.iter().enumerate().map(|(at, var)| (P::Arg(at), *var));
-        let held_layer = Layer::new(C::Call, I::Steps(BTreeSet::new()), parts);
-        self.solver.below(c, Quotient::Is(held_layer));
+        // What the clause draws on is decided after it is chosen: after `c`,
+        // which the choosing is to.
+        for var in &held {
+            self.solver.apply(Mapping::After, c, *var);
+        }
         let evaluation = Evaluation::new(clause.alternatives(), held, None, c);
         super::start(evaluation, &mut self.solver);
         result
@@ -564,10 +598,10 @@ impl Body {
                     joined.join(" | ")
                 };
                 let mut said: Vec<String> = self.show_domain(generic.bound).into_iter().collect();
-                for constraint in &generic.wheres {
+                for clause in &generic.wheres {
                     // What each alternative says of the group itself.
                     let mut alternatives = Vec::new();
-                    for atoms in constraint.alternatives() {
+                    for atoms in clause.constraint.alternatives() {
                         let mut of_this = Vec::new();
                         for atom in atoms {
                             match atom {
@@ -594,6 +628,8 @@ impl Body {
                     format!("{joined} where {}", said.join(", "))
                 }
             }
+            Quotient::Boundary(_) => "boundary".to_string(),
+            Quotient::Copied(map) => format!("copied {map:?}"),
             Quotient::Forall(forall) => {
                 let names: Vec<String> = forall
                     .binders
@@ -1305,4 +1341,101 @@ fn a_comparison_chooses_the_candidate_by_what_is_below_the_stack() {
     body.finish(compared);
 
     assert_eq!(body.show(compared), "char");
+}
+
+// -- A use copies the boundary of a function of generics --------------------------------
+
+#[test]
+fn a_use_of_a_function_of_two_generics_copies_its_boundary_once() {
+    // let f = |x, y| x + y; f(0u8, 0u8)
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let y = body.parameter(1);
+    let sum = body.add((x, VALUE), (y, VALUE));
+    let lambda = body.lambda(&[(0, x), (1, y)], sum);
+    let f = body.bind(lambda);
+    let [zero, other] = [(); 2].map(|()| body.scalar(Scalar::U8));
+    let (given, record) = body.call_recorded(f, &[zero, other]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "u8");
+    // At this use: `x`, `y`, and what `+` gives in the body.
+    assert_eq!(body.at_use(record, x), "u8");
+    assert_eq!(body.at_use(record, y), "u8");
+    assert_eq!(body.at_use(record, sum), "u8");
+    // In the body they are what they are of the generics.
+    assert_eq!(body.show(x), "T0 where one of [<= u8; <= i32]");
+}
+
+#[test]
+fn each_use_has_its_own_copy_of_a_literal_of_the_body() {
+    // let f = |x| x + 1; f(2u8); f(2i32); f("s")
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    let sum = body.add((x, VALUE), (one, LITERAL));
+    let lambda = body.lambda(&[(0, x)], sum);
+    let f = body.bind(lambda);
+    let byte = body.scalar(Scalar::U8);
+    let (small, at_small) = body.call_recorded(f, &[byte]);
+    let wide = body.scalar(Scalar::I32);
+    let (large, at_large) = body.call_recorded(f, &[wide]);
+    let text = body.string();
+    let (wrong, at_wrong) = body.call_recorded(f, &[text]);
+    body.finish(small);
+
+    assert_eq!(
+        (body.show(small), body.at_use(at_small, one)),
+        ("u8".into(), "u8".into())
+    );
+    assert_eq!(
+        (body.show(large), body.at_use(at_large, one)),
+        ("i32".into(), "i32".into())
+    );
+    assert_eq!(
+        (body.show(wrong), body.at_use(at_wrong, one)),
+        ("Error".into(), "Error".into())
+    );
+    // The literal of the body is not any of them.
+    assert_eq!(body.show(one), "_ where integer, one of [<= u8; <= i32]");
+}
+
+#[test]
+fn a_clause_whose_result_is_not_given_is_still_chosen_at_the_use() {
+    // let f = |x| { x + 1; () }; f("s")
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    body.add((x, VALUE), (one, LITERAL));
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[(0, x)], unit);
+    let f = body.bind(lambda);
+    let text = body.string();
+    let (given, record) = body.call_recorded(f, &[text]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "()");
+    // No candidate takes `&str`: what the clause draws on is the error there.
+    assert_eq!(body.at_use(record, one), "Error");
+}
+
+#[test]
+fn a_clause_on_what_a_clause_gives_is_copied_and_chosen_after_it() {
+    // let f = |x| (x + 1) + 2; f(3i32)
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    let inner = body.add((x, VALUE), (one, LITERAL));
+    let two = body.integer();
+    let outer = body.add((inner, VALUE), (two, LITERAL));
+    let lambda = body.lambda(&[(0, x)], outer);
+    let f = body.bind(lambda);
+    let three = body.scalar(Scalar::I32);
+    let (given, record) = body.call_recorded(f, &[three]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "i32");
+    assert_eq!(body.at_use(record, one), "i32");
+    assert_eq!(body.at_use(record, inner), "i32");
+    assert_eq!(body.at_use(record, two), "i32");
 }

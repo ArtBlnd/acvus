@@ -174,6 +174,13 @@ where
 
     /// Once `upper` is decided, `lower` is within what it is.
     fn expect(&mut self, lower: ClassId, upper: ClassId);
+
+    /// Where the layer read is a function of generics: the variable at
+    /// which this use records what it made of them, the map from each
+    /// variable of the function that is of a generic to the variable that is
+    /// it at this use, which lowering reads. Where it is not said, the record
+    /// is at a variable of its own.
+    fn record(&mut self, at: ClassId);
 }
 
 /// A step from a type to a type that reads one layer: a call reads a
