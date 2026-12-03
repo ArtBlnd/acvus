@@ -812,3 +812,52 @@ fn join_of_nothing_is_no_variable() {
     let mut solver = Solver::<Proto>::default();
     let _ = solver.join_of([]);
 }
+
+// -- Nothing is drawn onto a decided variable ----------------------------------
+
+/// Two variables, each decided as `i32`.
+fn two_decided() -> (Solver<Proto>, ClassId, ClassId) {
+    let mut solver = Solver::<Proto>::default();
+    let [a, b] = [(); 2].map(|()| solver.variable());
+    solver.below(a, Ty::I32);
+    solver.below(b, Ty::I32);
+    solver
+        .solve(&Trace::default())
+        .expect("every variable is decided");
+    (solver, a, b)
+}
+
+#[test]
+#[should_panic(expected = "a quotient is placed below")]
+fn below_on_a_decided_variable_panics() {
+    let (mut solver, a, _) = two_decided();
+    solver.below(a, Ty::I32);
+}
+
+#[test]
+#[should_panic(expected = "a domain is placed above")]
+fn above_on_a_decided_variable_panics() {
+    let (mut solver, a, _) = two_decided();
+    solver.above(a, Dom::Any);
+}
+
+#[test]
+#[should_panic(expected = "which are both decided")]
+fn bound_between_two_decided_variables_panics() {
+    let (mut solver, a, b) = two_decided();
+    solver.bound(a, b);
+}
+
+#[test]
+#[should_panic(expected = "an apply is drawn to")]
+fn apply_to_a_decided_variable_panics() {
+    let (mut solver, a, b) = two_decided();
+    solver.apply(Map::Identity, a, b);
+}
+
+#[test]
+#[should_panic(expected = "an expect is drawn to")]
+fn expect_to_a_decided_variable_panics() {
+    let (mut solver, a, b) = two_decided();
+    solver.expect(Dem::Exact, a, b);
+}

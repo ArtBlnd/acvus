@@ -50,6 +50,19 @@ use crate::model::{Draw, Step, TypeModel};
 /// `apply`, `expect`), then run [`Solver::solve`]. A solved graph can be
 /// extended via [`Draw`] and solved again; already-decided quotients remain
 /// unchanged.
+///
+/// # Panics
+///
+/// Nothing is drawn onto a decided variable: its quotient is what it is. The
+/// [`Draw`] methods panic where what is drawn would be placed on one:
+///
+/// - `below` and `above` on a decided variable;
+/// - `apply` whose upper variable is decided, and `expect` whose lower
+///   variable is decided;
+/// - `bound` between two decided variables.
+///
+/// A `bound` with one decided end places on the undecided end only, and is
+/// drawn.
 pub struct Solver<M>
 where
     M: TypeModel,
@@ -94,17 +107,19 @@ where
 
     fn below(&mut self, variable: ClassId, quotient: M::Quotient) {
         let class = self.graph.find(variable);
-        if self.classes.of(class).is_decided() {
-            return;
-        }
+        assert!(
+            self.classes.of(class).is_undecided(),
+            "a quotient is placed below {variable:?}, which is decided"
+        );
         self.place_below_on_undecided(class, quotient);
     }
 
     fn above(&mut self, variable: ClassId, domain: M::Domain) {
         let class = self.graph.find(variable);
-        if self.classes.of(class).is_decided() {
-            return;
-        }
+        assert!(
+            self.classes.of(class).is_undecided(),
+            "a domain is placed above {variable:?}, which is decided"
+        );
         self.classes.of_mut(class).push_above(domain);
     }
 
@@ -136,18 +151,22 @@ where
             (false, true) => {
                 self.worklist.push_within(lower, upper);
             }
-            (true, true) => {}
+            (true, true) => {
+                panic!("a bound is drawn from {lower:?} to {upper:?}, which are both decided")
+            }
         }
     }
 
     fn apply(&mut self, mapping: M::Mapping, lower: ClassId, upper: ClassId) {
         let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
+        assert!(
+            self.classes.of(upper_class).is_undecided(),
+            "an apply is drawn to {upper:?}, which is decided"
+        );
         let id = self.edges.add_apply(mapping, lower, upper);
-        if self.classes.of(upper_class).is_undecided() {
-            self.classes
-                .of_mut(upper_class)
-                .inc_pending_incoming_apply();
-        }
+        self.classes
+            .of_mut(upper_class)
+            .inc_pending_incoming_apply();
         if self.classes.of(lower_class).is_decided() {
             self.worklist.push_apply(id);
         } else {
@@ -157,12 +176,14 @@ where
 
     fn expect(&mut self, demand: M::Demand, lower: ClassId, upper: ClassId) {
         let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
+        assert!(
+            self.classes.of(lower_class).is_undecided(),
+            "an expect is drawn to {lower:?}, which is decided"
+        );
         let id = self.edges.add_expect(demand, lower, upper);
-        if self.classes.of(lower_class).is_undecided() {
-            self.classes
-                .of_mut(lower_class)
-                .inc_pending_incoming_expect();
-        }
+        self.classes
+            .of_mut(lower_class)
+            .inc_pending_incoming_expect();
         if self.classes.of(upper_class).is_decided() {
             self.worklist.push_expect(id);
         } else {
@@ -278,14 +299,14 @@ where
 
         let produced = M::apply(&mapping, &lower_quotient, self, context);
 
+        // The target waited for this edge, so it is undecided.
         let upper_class = self.graph.find(upper);
-        if self.classes.of(upper_class).is_undecided() {
-            self.place_below_on_undecided(upper_class, produced);
-            let state = self.classes.of_mut(upper_class);
-            state.dec_pending_incoming_apply();
-            if state.is_ready() {
-                self.enqueue_if_ready(upper_class);
-            }
+        debug_assert!(self.classes.of(upper_class).is_undecided());
+        self.place_below_on_undecided(upper_class, produced);
+        let state = self.classes.of_mut(upper_class);
+        state.dec_pending_incoming_apply();
+        if state.is_ready() {
+            self.enqueue_if_ready(upper_class);
         }
     }
 
@@ -305,14 +326,14 @@ where
 
         let produced = M::expect(&demand, &upper_quotient, self, context);
 
+        // The target waited for this edge, so it is undecided.
         let lower_class = self.graph.find(lower);
-        if self.classes.of(lower_class).is_undecided() {
-            let state = self.classes.of_mut(lower_class);
-            state.push_above(produced);
-            state.dec_pending_incoming_expect();
-            if state.is_ready() {
-                self.enqueue_if_ready(lower_class);
-            }
+        debug_assert!(self.classes.of(lower_class).is_undecided());
+        let state = self.classes.of_mut(lower_class);
+        state.push_above(produced);
+        state.dec_pending_incoming_expect();
+        if state.is_ready() {
+            self.enqueue_if_ready(lower_class);
         }
     }
 
