@@ -243,6 +243,9 @@ fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
         Quotient::Never => return "!".to_string(),
         Quotient::Error => return "Error".to_string(),
         Quotient::Is(layer) => layer,
+        Quotient::Generic(_) | Quotient::Forall(_) => {
+            unreachable!("the small type system draws no generic")
+        }
     };
     let mut parts = Vec::new();
     for (place, vars) in &layer.places {
@@ -750,8 +753,8 @@ fn c11_drawn_in_one_phase_errs_at_the_calls_and_leaves_the_declarations() {
     let h_parameter = written(&mut solver, scalar(C::U16));
     let a = solver.variable();
     let [at_g, at_h] = [(); 2].map(|()| solver.variable());
-    solver.expect(Identity, at_g, g_parameter);
-    solver.expect(Identity, at_h, h_parameter);
+    solver.expect(Demand::Identity, at_g, g_parameter);
+    solver.expect(Demand::Identity, at_h, h_parameter);
     solver.bound(a, at_g);
     solver.bound(a, at_h);
     solved(&mut solver);
@@ -987,7 +990,7 @@ fn identity_apply_and_expect_carry_a_type_across_a_phase() {
     solver.apply(Mapping::Identity, source, carried);
     let decided = written(&mut solver, scalar(C::U16));
     let expected = solver.variable();
-    solver.expect(Identity, expected, decided);
+    solver.expect(Demand::Identity, expected, decided);
     solved(&mut solver);
     assert_eq!(show(&mut solver, carried, 4), "u8");
     assert_ne!(solver.find(carried), solver.find(source));
@@ -1205,4 +1208,189 @@ fn random_graphs_decide_every_variable_and_do_not_depend_on_the_order_drawn() {
         differing.len(),
         differing.first()
     );
+}
+
+// -- Choosing a where clause, apart from the graph -------------------------------
+
+/// Variables to speak of, apart from a graph.
+fn names_of<const N: usize>() -> [ClassId; N] {
+    let mut graph = Graph::default();
+    [(); N].map(|()| graph.add())
+}
+
+fn within(var: ClassId, layer: Layer<Small>) -> Atom<Small> {
+    Atom::Within(Subject::Var(var), Domain::Within(layer))
+}
+
+fn index_of(outcome: Outcome<Small>) -> Option<usize> {
+    match outcome {
+        Outcome::Chosen(chosen) => Some(chosen.index),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_first_alternative_that_holds_is_chosen() {
+    let [x] = names_of();
+    let mut choice = Choice::new(
+        vec![
+            vec![within(x, scalar(C::U16))],
+            vec![within(x, scalar(C::U8))],
+            vec![Atom::Within(Subject::Var(x), Domain::Any)],
+        ],
+        Vec::new(),
+    );
+    assert!(matches!(choice.advance(), Outcome::Read(var) if var == x));
+    assert_eq!(
+        index_of(choice.took(x, Quotient::Is(scalar(C::U8)))),
+        Some(1)
+    );
+}
+
+#[test]
+fn an_alternative_is_read_one_layer_at_a_time_below_its_head() {
+    // `&u16` and `&u8` part only below their head.
+    let [x, p, r16, r8] = names_of();
+    let mut choice = Choice::new(
+        vec![
+            vec![within(x, reference(false, r16))],
+            vec![within(x, reference(false, r8))],
+        ],
+        Vec::new(),
+    );
+    assert!(matches!(choice.advance(), Outcome::Read(var) if var == x));
+    // The heads are one: what each refers to is read next.
+    let read = choice.took(x, Quotient::Is(reference(false, p)));
+    assert!(matches!(read, Outcome::Read(var) if var == p));
+    assert!(
+        matches!(choice.took(p, Quotient::Is(scalar(C::U8))), Outcome::Read(var) if var == r16)
+    );
+    // `u8` is not below `u16`: the first breaks, and the second is read on.
+    assert!(
+        matches!(choice.took(r16, Quotient::Is(scalar(C::U16))), Outcome::Read(var) if var == r8)
+    );
+    assert_eq!(
+        index_of(choice.took(r8, Quotient::Is(scalar(C::U8)))),
+        Some(1)
+    );
+}
+
+#[test]
+fn an_earlier_alternative_not_yet_said_holds_back_every_later_one() {
+    let [x] = names_of();
+    let mut choice = Choice::new(
+        vec![
+            vec![within(x, scalar(C::U8))],
+            vec![Atom::Within(Subject::Var(x), Domain::Any)],
+        ],
+        Vec::new(),
+    );
+    choice.advance();
+    // A generic bounded by nothing may be `u8` or may not.
+    assert!(matches!(
+        choice.took(x, Quotient::generic(Name(0))),
+        Outcome::Open
+    ));
+}
+
+#[test]
+fn none_is_chosen_where_no_alternative_holds() {
+    let [x] = names_of();
+    let mut choice = Choice::new(
+        vec![
+            vec![within(x, scalar(C::U8))],
+            vec![within(x, scalar(C::U16))],
+        ],
+        Vec::new(),
+    );
+    choice.advance();
+    assert!(matches!(
+        choice.took(x, Quotient::Is(scalar(C::Str))),
+        Outcome::None
+    ));
+}
+
+#[test]
+fn what_is_said_of_a_variable_not_read_is_not_checked() {
+    let [x, y] = names_of();
+    let mut choice = Choice::new(
+        vec![vec![within(x, scalar(C::U8)), within(y, scalar(C::U16))]],
+        vec![y],
+    );
+    choice.advance();
+    // Chosen with `y` not read: what it says of `y` is what is drawn on it.
+    assert_eq!(
+        index_of(choice.took(x, Quotient::Is(scalar(C::U8)))),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_generic_of_a_candidate_stands_for_the_first_variable_taken_where_it_is() {
+    // `pick<T>(T, T)`: given `u8` and `u16`, and given `u8` twice.
+    for (second, holds) in [(C::U16, false), (C::U8, true)] {
+        let [x, y, t] = names_of();
+        let mut choice = Choice::new(
+            vec![vec![
+                Atom::Below(Subject::Var(x), t),
+                Atom::Below(Subject::Var(y), t),
+            ]],
+            Vec::new(),
+        );
+        let mut outcome = choice.advance();
+        let read = |var: ClassId| -> Quotient<Small> {
+            if var == x {
+                Quotient::Is(scalar(C::U8))
+            } else if var == y {
+                Quotient::Is(scalar(second))
+            } else {
+                Quotient::generic(Name(100))
+            }
+        };
+        while let Outcome::Read(var) = outcome {
+            outcome = choice.took(var, read(var));
+        }
+        match outcome {
+            Outcome::Chosen(chosen) => {
+                assert!(holds, "{second:?}");
+                // The candidate's `T` is `x` here.
+                assert_eq!(chosen.instead, vec![(t, x)]);
+            }
+            Outcome::None => assert!(!holds, "{second:?}"),
+            _ => panic!("every variable asked for is read"),
+        }
+    }
+}
+
+#[test]
+fn what_is_taken_again_for_a_generic_of_a_candidate_is_one_type_with_what_was_first() {
+    // `pick<T>(T, T)` given `&mut p` and `&q`, in either order: `&mut` is
+    // below `&`, but `T` is one type.
+    for swapped in [false, true] {
+        let [x, y, p, q, t] = names_of();
+        let (first, second) = if swapped { (y, x) } else { (x, y) };
+        let mut choice = Choice::new(
+            vec![vec![
+                Atom::Below(Subject::Var(first), t),
+                Atom::Below(Subject::Var(second), t),
+            ]],
+            Vec::new(),
+        );
+        let read = |var: ClassId| -> Quotient<Small> {
+            if var == x {
+                Quotient::Is(reference(true, p))
+            } else if var == y {
+                Quotient::Is(reference(false, q))
+            } else if var == t {
+                Quotient::generic(Name(100))
+            } else {
+                Quotient::Is(scalar(C::U8))
+            }
+        };
+        let mut outcome = choice.advance();
+        while let Outcome::Read(var) = outcome {
+            outcome = choice.took(var, read(var));
+        }
+        assert!(matches!(outcome, Outcome::None), "swapped: {swapped}");
+    }
 }

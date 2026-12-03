@@ -6,13 +6,16 @@
 //! [`TypeModel`] and treats quotients and domains as opaque.
 
 mod graph;
-mod lift;
 mod model;
 mod solver;
 mod system;
+mod type_model;
 
 pub use graph::ClassId;
-pub use lift::{Domain, Identity, Layer, Lift, Mapping, Quotient, Vars};
 pub use model::{Draw, Joined, Step, TypeModel};
 pub use solver::{SemiLatticeJoin, SemiLatticeMeet, Solver};
 pub use system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
+pub use type_model::{
+    Atom, Choice, Chosen, Clause, Constraint, Demand, Domain, Evaluation, Forall, Generic,
+    Instance, Layer, Lift, Mapping, Name, Outcome, Quotient, Subject, Vars,
+};
