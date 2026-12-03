@@ -452,6 +452,9 @@ where
             .collect();
         let mut left = members.len();
         let mut pending: Vec<ClassId> = Vec::new();
+        // Where each class of `pending` is in it, kept as it grows, so that
+        // what is observed is found at once.
+        let mut position: HashMap<ClassId, usize> = HashMap::new();
         while !layer.is_empty() {
             left -= layer.len();
             let mut next = Vec::new();
@@ -468,7 +471,10 @@ where
                     }
                 }
             }
-            pending.append(&mut layer);
+            for class in layer.drain(..) {
+                position.insert(class, pending.len());
+                pending.push(class);
+            }
             layer = next;
             let is_last = layer.is_empty();
             assert!(
@@ -479,7 +485,8 @@ where
                 self.fold_class(class, context);
             }
             let decided: Option<Vec<(ClassId, M::Quotient)>> = {
-                let prefix = Prefix::new(&mut self.graph, &self.classes, pending.clone(), is_last);
+                let prefix =
+                    Prefix::new(&mut self.graph, &self.classes, &pending, &position, is_last);
                 match M::decide(&prefix, context) {
                     Step::Skip => None,
                     Step::Decide(decided) => Some(
@@ -496,6 +503,7 @@ where
             };
             self.commit_partition(component, &pending, decided, context);
             pending.clear();
+            position.clear();
         }
     }
 

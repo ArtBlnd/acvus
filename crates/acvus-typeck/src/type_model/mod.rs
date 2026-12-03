@@ -4,33 +4,32 @@
 //! A type system says the order within each constructor. `Lift` makes of it
 //! what the solver asks:
 //!
-//! - **Quotient** ([`Quotient`]): `!`, one layer of a constructor ([`Layer`]),
-//!   or the error. Joined, a layer is the join of the indices and the union
-//!   of the places; two constructors have the error above them.
+//! - **Quotient** ([`Quotient`]): a type in its normal form: the generics
+//!   joined, a head (`!`, one layer of a constructor, or the set of the
+//!   functions it may be), and what each generic is within; or the error.
+//!   Joined, the generics are united, the heads joined, and the bounds met
+//!   generic by generic; two constructors have the error above them.
 //! - **Domain** ([`Domain`]): the heads a variable may be. No bound, a range
 //!   of the type system, the types below a layer, `!` alone, or none. Met, a
 //!   layer is the meet of the indices and the places that both have, and a
 //!   range keeps a layer of a constructor it has. `!` is in no layer's or
-//!   range's domain: a
-//!   variable that is to be below two constructors may be no type, and is
-//!   the error, as the group is that it is decided with.
-//! - **Deciding**: a group is decided from what is below it and what is
-//!   above it, one layer. The parts of the layer are not decided here: at
-//!   each place a variable is drawn between the parts below and the parts
-//!   above ([`Draw::bound_between`]), as the variance of the place says, and
-//!   it is decided later, as a part.
+//!   range's domain: a variable that is to be below two constructors may be
+//!   no type, and is the error.
+//! - **Deciding**: a component is decided at its last layer, each variable
+//!   by what is below it and what is above it, one layer; a variable that
+//!   nothing below says anything of takes what is above it, or its default.
+//!   The parts of a layer are not decided here: as the variable is
+//!   committed, at each place a variable is drawn between the parts below
+//!   and the parts above ([`Draw::bound_between`]), as the variance of the
+//!   place says, and it is decided later, as a part.
 //! - **Reverse**: what a decided variable is, said downward, is the same
 //!   layer as a bound ([`TypeModel::within`]). A layer is built from below by
 //!   join and from above by meet; the two meet at a variable, where the
 //!   lower join is to be below the upper meet.
-//!
-//! - **Generics**: `|x| ..` is `|x: T| ..`, and the generic `T` is a quotient
-//!   ([`Generic`]) below `x`. A group with a generic below it grows to the
-//!   top of its line before it is decided, so that everything the generic
-//!   reaches, and every bound it meets there, is in one quotient. A function
-//!   of generics ([`Forall`]) binds them; a rule that reads it takes what it
-//!   takes across a phase at that use ([`Instance`]), each generic standing
-//!   for what is given where its parameter is taken.
+//! - **Generics**: `|x| ..` is `|x: T| ..`, and the generic `T` is below
+//!   `x`. What is met above a variable a generic reached is what the generic
+//!   is within there. A function of generics ([`Forall`]) binds them; it is
+//!   not yet instantiated where it is used.
 //!
 //! The order of the separated sum (`INITIAL_DESIGN.md` T2) is here and in no
 //! type system: within a constructor what the constructor says, between two
@@ -38,14 +37,14 @@
 //!
 //! | File | What it has |
 //! |---|---|
-//! | `quotient.rs` | [`Quotient`], [`Generic`], [`Forall`], [`Name`], and join |
+//! | `quotient/` | [`Quotient`] in its normal form, [`Forall`], [`Name`], and join |
 //! | `domain.rs` | [`Domain`], and meet |
 //! | `layer.rs`, `vars.rs` | [`Layer`], [`Vars`] |
-//! | `edge.rs` | [`Mapping`], [`Demand`], [`Instance`] |
+//! | `edge.rs` | [`Mapping`], [`Demand`] |
 //! | `constraint.rs` | where clauses: [`Constraint`] |
 //! | `choose.rs` | which alternative of a where clause holds: [`Choice`], drawing nothing |
 //! | `evaluate.rs` | choosing on the graph: the edges that read, and drawing what is chosen |
-//! | `decide.rs` | what a group is decided as, and how its parts are drawn |
+//! | `decide.rs` | what a component is decided as, and how the parts of each are connected |
 //! | `across.rs` | what is taken across a phase |
 //! | `rules.rs` | what a rule of the type system draws |
 //! | `mod.rs` | [`Lift`] and its [`TypeModel`] |
@@ -58,10 +57,6 @@ mod domain;
 mod edge;
 mod evaluate;
 mod layer;
-// The normal form is built and checked apart first, and is what the type
-// model's quotient becomes next.
-#[cfg_attr(not(test), allow(dead_code))]
-mod normal;
 mod quotient;
 mod rules;
 #[cfg(test)]
@@ -74,10 +69,8 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use across::across;
-use choose::holds;
 pub use choose::{Adjustment, Choice, Chosen, Outcome};
-pub use constraint::{Atom, Clause, Constraint, Subject};
-use decide::settle;
+pub use constraint::{Atom, Constraint};
 pub use domain::Domain;
 use domain::{is_within, meet_of};
 pub use edge::{Demand, Mapping};
@@ -86,8 +79,7 @@ use evaluate::evaluate;
 #[cfg(test)]
 use evaluate::start;
 pub use layer::Layer;
-use quotient::generic;
-pub use quotient::{Forall, Generic, Name, Quotient};
+pub use quotient::{Forall, Name, Quotient};
 use rules::DrawRules;
 pub use vars::Vars;
 
@@ -126,226 +118,90 @@ where
         D: Draw<Self>,
     {
         let (rule, operands) = match mapping {
+            // The layer of the head crosses with parts of its own, whatever
+            // generics are joined with it; a function of generics is what it
+            // is, its binders its parameters.
             Mapping::Identity => {
-                return match lower {
-                    Quotient::Is(layer) => Quotient::Is(across(layer, draw, |draw, part, copy| {
-                        draw.apply(Mapping::Identity, part, copy);
-                    })),
-                    Quotient::Never
-                    | Quotient::Error
-                    | Quotient::Generic(_)
-                    | Quotient::Forall(_) => lower.clone(),
+                let Some(layer) = lower.head_layer() else {
+                    return lower.clone();
                 };
+                let crossed = across(layer, draw, |draw, part, copy| {
+                    draw.apply(Mapping::Identity, part, copy);
+                });
+                return lower.with_head_layer(crossed);
             }
             // Nothing crosses: the variable it is to waits for it.
-            Mapping::After => return Quotient::Never,
+            Mapping::After => return Quotient::never(),
             Mapping::Evaluate(evaluation) => return evaluate(evaluation, lower, draw),
             Mapping::Rule { rule, operands } => (rule, operands),
         };
-        let each: Vec<&Layer<S>> = match lower {
-            // What is never there is read as nothing: the step never happens.
-            Quotient::Never => return Quotient::Never,
-            Quotient::Error => return Quotient::Error,
-            Quotient::Is(layer) => vec![layer],
-            // A set of functions of no generic: the rule reads each, and what
-            // it makes of the set is the join of what it makes of each. A
-            // function of generics is read where it is instantiated, which is
-            // not defined yet.
-            Quotient::Forall(each) => each
-                .iter()
-                .map(|forall| {
-                    assert!(
-                        forall.binders.is_empty(),
-                        "a rule reads a function of generics: instantiation is not defined yet"
-                    );
-                    &forall.layer
-                })
-                .collect(),
-            // A rule is put on what is read as a function or a layer: a call
-            // the drawing knows the function of, or a call of a value, drawn
-            // as a where clause and put once the value is read as a
-            // function. A generic is never one.
-            Quotient::Generic(_) => {
-                panic!("a rule is put on what is not read as a function or a layer")
-            }
-        };
-        let mut made = Quotient::Never;
-        for layer in each {
-            let one = step_one(rule, operands, layer, draw);
-            made = made.join(&one, &());
+        // What is never there is read as nothing: the step never happens.
+        if lower.is_never() {
+            return Quotient::never();
         }
-        made
+        if *lower == Quotient::Error {
+            return Quotient::Error;
+        }
+        // A rule is put on what is read as a function or a layer: a call the
+        // drawing knows the function of, or a call of a value, drawn as a
+        // where clause and put once the value is read as a function. A
+        // generic is never one, and a function of generics is read where it
+        // is instantiated, which is not defined yet.
+        assert!(
+            !lower.is_generic(),
+            "a rule is put on what is not read as a function or a layer"
+        );
+        let Some(layer) = lower.as_layer() else {
+            panic!("a rule reads a function of generics: instantiation is not defined yet");
+        };
+        step_one(rule, operands, layer, draw)
     }
 
     fn expect<D>(demand: &Demand, upper: &Quotient<S>, draw: &mut D, (): &()) -> Domain<S>
     where
         D: Draw<Self>,
     {
-        match (demand, upper) {
-            (Demand::Identity, Quotient::Is(layer)) => {
+        match (demand, upper.as_layer()) {
+            (Demand::Identity, Some(layer)) => {
                 Domain::Within(across(layer, draw, |draw, part, copy| {
                     draw.expect(Demand::Identity, copy, part);
                 }))
             }
-            _ => Self::within(upper, &()),
+            (Demand::Identity, None) => Self::within(upper, &()),
         }
     }
 
     fn within(upper: &Quotient<S>, (): &()) -> Domain<S> {
-        match upper {
-            Quotient::Never => Domain::Bottom,
-            Quotient::Is(layer) => Domain::Within(layer.clone()),
-            // Every type is below the error: it bounds nothing. What a
-            // generic or a function of generics is below bounds nothing that
-            // is said here.
-            Quotient::Error | Quotient::Generic(_) | Quotient::Forall(_) => Domain::Any,
+        if upper.is_never() {
+            return Domain::Bottom;
+        }
+        // Every type is below the error: it bounds nothing. What a generic or
+        // a function of generics is below bounds nothing that is said here.
+        match upper.as_layer() {
+            Some(layer) => Domain::Within(layer.clone()),
+            None => Domain::Any,
         }
     }
 
-    // The model is decided by component, which it is yet to be written for:
-    // its steps of deciding, and what connects a decided variable's parts,
-    // come in the change after the solver's.
-    fn decide<'c>(_prefix: &Prefix<'c, Self>, (): &()) -> Step<'c, Self> {
-        todo!("the type model decides a component by its prefix")
+    fn decide<'c>(prefix: &Prefix<'c, Self>, (): &()) -> Step<'c, Self> {
+        decide::decide(prefix)
     }
 
     fn connect<D>(
-        _quotient: Quotient<S>,
-        _joined: &Joined<Self>,
-        _draw: &mut D,
+        quotient: Quotient<S>,
+        joined: &Joined<Self>,
+        draw: &mut D,
         (): &(),
     ) -> Quotient<S>
     where
         D: Draw<Self>,
     {
-        todo!("the type model connects the parts of a decided variable")
+        decide::connect(quotient, joined, draw)
     }
 
     fn parts(quotient: &Quotient<S>) -> impl Iterator<Item = ClassId> {
-        let parts: Vec<ClassId> = match quotient {
-            Quotient::Is(layer) => layer.places.values().flat_map(Vars::iter).collect(),
-            Quotient::Forall(each) => each
-                .iter()
-                .flat_map(|forall| forall.layer.places.values().flat_map(Vars::iter))
-                .collect(),
-            Quotient::Generic(generic) => Self::parts(&generic.concrete).collect(),
-            Quotient::Never | Quotient::Error => Vec::new(),
-        };
-        parts.into_iter()
+        quotient.parts().into_iter()
     }
-}
-
-impl<S> Lift<S>
-where
-    S: TypeSystem,
-{
-    /// What a group with nothing more to see is decided as: what it settles
-    /// as, and where that says nothing, nothing is below the group: it is the
-    /// default of its range, or the error where the range has none, and `!`
-    /// where nothing bounds it. Kept for the model's port to component
-    /// deciding.
-    #[allow(dead_code)]
-    fn fallback<D>(joined: &Joined<Self>, draw: &mut D) -> Quotient<S>
-    where
-        D: Draw<Self>,
-    {
-        if let Some(quotient) = settle(joined, draw) {
-            return quotient;
-        }
-        let (above, clauses) = match &joined.above {
-            Some(above) => above.split(),
-            None => (&Domain::Any, &[][..]),
-        };
-        // What the clauses say of a variable of this group is said of the
-        // group.
-        let foci: Vec<ClassId> = clauses.iter().map(|clause| clause.focus).collect();
-        let mut wheres: Vec<Clause<S>> = clauses
-            .iter()
-            .map(|clause| Clause {
-                constraint: clause
-                    .constraint
-                    .map_subjects(&mut |subject| match subject {
-                        Subject::Var(var) if foci.contains(&var) => Subject::This,
-                        other => other,
-                    }),
-                focus: clause.focus,
-                held: clause.held.clone(),
-            })
-            .collect();
-        // A generic's group at the top of its line: what reached it is
-        // joined with it, what is above it bounds it, and its where clauses
-        // are what it is to be at each use.
-        if let Some(Quotient::Generic(below)) = &joined.below {
-            // A generic reached a variable of a shallower level than the
-            // lambda that binds it: it left its lambda.
-            let level = joined.above.as_ref().and_then(Domain::level);
-            if let Some(level) = level
-                && below.names.iter().any(|name| name.level > level)
-            {
-                return Quotient::Error;
-            }
-            let bound = below.bound.clone().meet(above, &());
-            if !is_within(&below.concrete, &bound) {
-                return Quotient::Error;
-            }
-            let mut all = below.wheres.clone();
-            all.append(&mut wheres);
-            let Some(all) = narrow(all, &bound) else {
-                return Quotient::Error;
-            };
-            return generic(below.names.clone(), (*below.concrete).clone(), bound, all);
-        }
-        // A group that a where clause is of and that nothing else has said:
-        // what it is depends on which alternative the clause comes to.
-        if !wheres.is_empty() {
-            let Some(wheres) = narrow(wheres, above) else {
-                return Quotient::Error;
-            };
-            return generic(Default::default(), Quotient::Never, above.clone(), wheres);
-        }
-        let Domain::Range(range) = above else {
-            return Quotient::Never;
-        };
-        match range.default() {
-            Some((constructor, index)) => Quotient::Is(Layer::new(constructor, index, [])),
-            None => Quotient::Error,
-        }
-    }
-}
-
-/// The where clauses, with every alternative struck out that what a group
-/// is bounded by already breaks: none, where one has no alternative left.
-fn narrow<S>(wheres: Vec<Clause<S>>, bound: &Domain<S>) -> Option<Vec<Clause<S>>>
-where
-    S: TypeSystem,
-{
-    let this = Quotient::Generic(Generic {
-        names: Default::default(),
-        concrete: Box::new(Quotient::Never),
-        bound: bound.clone(),
-        wheres: Vec::new(),
-    });
-    let mut narrowed = Vec::with_capacity(wheres.len());
-    for clause in wheres {
-        let alternatives: Vec<Vec<Atom<S>>> = clause
-            .constraint
-            .alternatives()
-            .into_iter()
-            .filter(|atoms| {
-                atoms.iter().all(|atom| {
-                    atom.subject() != Subject::This || holds(atom, &this) != Some(false)
-                })
-            })
-            .collect();
-        if alternatives.is_empty() {
-            return None;
-        }
-        narrowed.push(Clause {
-            constraint: Constraint::of_alternatives(alternatives),
-            ..clause
-        });
-    }
-    Some(narrowed)
 }
 
 /// What `rule`, given `operands`, makes of one function: `layer`.
@@ -384,7 +240,7 @@ where
             constructor,
             index,
             places,
-        } => Quotient::Is(Layer::new(constructor, index, places)),
+        } => Quotient::of_layer(Layer::new(constructor, index, places)),
         Stepped::Error => Quotient::Error,
     }
 }

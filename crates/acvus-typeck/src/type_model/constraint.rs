@@ -8,10 +8,6 @@
 //! The arguments are not looked at apart, so that no two candidates are
 //! mixed.
 //!
-//! The clause is drawn above each variable it is of ([`Domain::Where`]), so
-//! that where an argument is of a generic, the clause is among what the
-//! generic's group gathers, before the group is decided.
-//!
 //! Which alternative holds is chosen by reading (`choose.rs`), and what it
 //! says is drawn by the edge that reads (`evaluate.rs`).
 
@@ -19,39 +15,31 @@ use std::fmt;
 
 use super::*;
 
-/// What an atom is said of: a variable, or, in a generic's quotient, the
-/// group the quotient is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Subject {
-    /// The group whose quotient holds the clause.
-    This,
-    Var(ClassId),
-}
-
-/// One thing a clause says of one variable.
+/// One thing a clause says of one variable, its subject: the first
+/// variable of each.
 pub enum Atom<S>
 where
     S: TypeSystem,
 {
     /// The variable is within the domain.
-    Within(Subject, Domain<S>),
+    Within(ClassId, Domain<S>),
     /// The variable is at least the quotient.
-    AtLeast(Subject, Quotient<S>),
+    AtLeast(ClassId, Quotient<S>),
     /// The variable is below what this variable is: a parameter of a
     /// candidate, as it is declared.
-    Below(Subject, ClassId),
+    Below(ClassId, ClassId),
     /// The variable is above what this variable is: the result of a
     /// candidate, as it is declared.
-    Above(Subject, ClassId),
+    Above(ClassId, ClassId),
     /// The variable, adjusted, is below what this variable is: references
     /// are taken off it or put on it until its stack is the other's, and
     /// what is below its stack is below what is below the other's.
-    Adjusted(Subject, ClassId),
+    Adjusted(ClassId, ClassId),
     /// The variable is a function that the rule is put on, given these
     /// operands: a call of a value. It holds of what can be called; the call
     /// is drawn where it is chosen, and what it says of its operands is said
     /// there.
-    Applies(Subject, RuleOf<S>, Vec<(OperandOf<S>, Subject)>),
+    Applies(ClassId, RuleOf<S>, Vec<(OperandOf<S>, ClassId)>),
 }
 
 /// A where clause.
@@ -66,24 +54,12 @@ where
     First(Vec<Constraint<S>>),
 }
 
-/// A clause drawn above a variable: the clause, the variable that it is
-/// drawn above, which the clause speaks of as `Subject::Var(focus)`, and the
-/// variables it is chosen without reading and draws on, held until it is
-/// chosen.
-pub struct Clause<S>
-where
-    S: TypeSystem,
-{
-    pub constraint: Constraint<S>,
-    pub focus: ClassId,
-    pub held: Vec<ClassId>,
-}
-
 impl<S> Atom<S>
 where
     S: TypeSystem,
 {
-    pub fn subject(&self) -> Subject {
+    /// The variable the atom is said of.
+    pub fn subject(&self) -> ClassId {
         match self {
             Self::Within(subject, _)
             | Self::AtLeast(subject, _)
@@ -91,28 +67,6 @@ where
             | Self::Adjusted(subject, _)
             | Self::Above(subject, _)
             | Self::Applies(subject, _, _) => *subject,
-        }
-    }
-
-    /// The atom with each subject, its operands' too, as `map` says.
-    fn map_subjects<F>(&self, map: &mut F) -> Self
-    where
-        F: FnMut(Subject) -> Subject,
-    {
-        match self {
-            Self::Within(subject, domain) => Self::Within(map(*subject), domain.clone()),
-            Self::AtLeast(subject, quotient) => Self::AtLeast(map(*subject), quotient.clone()),
-            Self::Below(subject, var) => Self::Below(map(*subject), *var),
-            Self::Above(subject, var) => Self::Above(map(*subject), *var),
-            Self::Adjusted(subject, var) => Self::Adjusted(map(*subject), *var),
-            Self::Applies(subject, rule, operands) => Self::Applies(
-                map(*subject),
-                rule.clone(),
-                operands
-                    .iter()
-                    .map(|(operand, given)| (operand.clone(), map(*given)))
-                    .collect(),
-            ),
         }
     }
 }
@@ -143,44 +97,6 @@ where
                 ways
             }
             Self::First(each) => each.iter().flat_map(Self::alternatives).collect(),
-        }
-    }
-
-    /// The alternatives as a clause again.
-    pub fn of_alternatives(alternatives: Vec<Vec<Atom<S>>>) -> Self {
-        Self::First(
-            alternatives
-                .into_iter()
-                .map(|atoms| Self::All(atoms.into_iter().map(Self::Atom).collect()))
-                .collect(),
-        )
-    }
-
-    /// The variables the clause speaks of, each once.
-    pub fn subjects(&self) -> Vec<ClassId> {
-        let mut vars = Vec::new();
-        self.map_subjects(&mut |subject| {
-            if let Subject::Var(var) = subject
-                && !vars.contains(&var)
-            {
-                vars.push(var);
-            }
-            subject
-        });
-        vars
-    }
-
-    /// The clause with each subject as `subject` says.
-    pub fn map_subjects<F>(&self, subject: &mut F) -> Self
-    where
-        F: FnMut(Subject) -> Subject,
-    {
-        match self {
-            Self::Atom(atom) => Self::Atom(atom.map_subjects(subject)),
-            Self::All(each) => Self::All(each.iter().map(|c| c.map_subjects(subject)).collect()),
-            Self::First(each) => {
-                Self::First(each.iter().map(|c| c.map_subjects(subject)).collect())
-            }
         }
     }
 }
@@ -246,28 +162,6 @@ where
     }
 }
 
-impl<S> Clone for Clause<S>
-where
-    S: TypeSystem,
-{
-    fn clone(&self) -> Self {
-        Self {
-            constraint: self.constraint.clone(),
-            focus: self.focus,
-            held: self.held.clone(),
-        }
-    }
-}
-
-impl<S> PartialEq for Clause<S>
-where
-    S: TypeSystem,
-{
-    fn eq(&self, other: &Self) -> bool {
-        self.constraint == other.constraint && self.focus == other.focus && self.held == other.held
-    }
-}
-
 impl<S> fmt::Debug for Atom<S>
 where
     S: TypeSystem,
@@ -284,7 +178,7 @@ where
             Self::Above(subject, var) => write!(f, "{subject:?} >= {var:?}"),
             Self::Adjusted(subject, var) => write!(f, "{subject:?} adjusted <= {var:?}"),
             Self::Applies(subject, _, operands) => {
-                let given: Vec<Subject> = operands.iter().map(|(_, given)| *given).collect();
+                let given: Vec<ClassId> = operands.iter().map(|(_, given)| *given).collect();
                 write!(f, "{subject:?} applied to {given:?}")
             }
         }
@@ -305,22 +199,5 @@ where
             Self::All(each) => f.debug_tuple("All").field(each).finish(),
             Self::First(each) => f.debug_tuple("First").field(each).finish(),
         }
-    }
-}
-
-impl<S> fmt::Debug for Clause<S>
-where
-    S: TypeSystem,
-    RangeOf<S>: fmt::Debug,
-    ConstructorOf<S>: fmt::Debug,
-    IndexOf<S>: fmt::Debug,
-    PlaceOf<S>: fmt::Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Clause")
-            .field("constraint", &self.constraint)
-            .field("focus", &self.focus)
-            .field("held", &self.held)
-            .finish()
     }
 }

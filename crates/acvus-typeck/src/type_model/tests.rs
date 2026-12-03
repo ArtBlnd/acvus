@@ -76,10 +76,6 @@ impl Constructor for C {
     fn stacked(&self, _: &I) -> Option<P> {
         (*self == C::Ref).then_some(P::Referent)
     }
-
-    fn is_function(&self) -> bool {
-        matches!(self, C::Fn(_))
-    }
 }
 
 /// Integer literals: `Int` may be either width and is `U16` by default,
@@ -170,14 +166,14 @@ type Model = Lift<Small>;
 
 fn value(solver: &mut Solver<Model>, layer: Layer<Small>) -> ClassId {
     let id = solver.variable();
-    solver.below(id, Quotient::Is(layer));
+    solver.below(id, Quotient::of_layer(layer));
     id
 }
 
 /// A variable whose type is written: at least and at most `layer`.
 fn written(solver: &mut Solver<Model>, layer: Layer<Small>) -> ClassId {
     let id = solver.variable();
-    solver.below(id, Quotient::Is(layer.clone()));
+    solver.below(id, Quotient::of_layer(layer.clone()));
     solver.above(id, Domain::Within(layer));
     id
 }
@@ -193,7 +189,7 @@ fn literal(solver: &mut Solver<Model>, range: R) -> ClassId {
 /// type.
 fn never(solver: &mut Solver<Model>) -> ClassId {
     let id = solver.variable();
-    solver.below(id, Quotient::Never);
+    solver.below(id, Quotient::never());
     solver.above(id, Domain::Bottom);
     id
 }
@@ -258,7 +254,7 @@ fn hold(solver: &mut Solver<Model>, c: ClassId, args: &[ClassId], result: ClassI
         .map(|(at, arg)| (P::Arg(at), *arg))
         .chain([(P::Result, result)]);
     let held = Layer::new(C::Call, I::Steps(BTreeSet::new()), places);
-    solver.below(c, Quotient::Is(held));
+    solver.below(c, Quotient::of_layer(held));
 }
 
 /// The type of `id`, read through its parts.
@@ -269,14 +265,22 @@ fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
     let Some(quotient) = solver.quotient(id).cloned() else {
         return "_".to_string();
     };
-    let layer = match quotient {
-        Quotient::Never => return "!".to_string(),
-        Quotient::Error => return "Error".to_string(),
-        Quotient::Is(layer) => layer,
-        Quotient::Generic(_) | Quotient::Forall(_) => {
-            unreachable!("the small type system draws no generic")
-        }
+    if quotient == Quotient::Error {
+        return "Error".to_string();
+    }
+    if quotient.is_never() {
+        return "!".to_string();
+    }
+    // Functions of generics do not come up in the small system's tests but
+    // as layers: a function of no generic is a layer.
+    let Some(layer) = quotient.as_layer().cloned() else {
+        unreachable!("the small type system draws no generic")
     };
+    show_layer(solver, &layer, depth)
+}
+
+/// A layer, its parts shown `depth - 1` deep.
+fn show_layer(solver: &mut Solver<Model>, layer: &Layer<Small>, depth: usize) -> String {
     let mut parts = Vec::new();
     for (place, vars) in &layer.places {
         let shown = match layer.at(place) {
@@ -406,9 +410,9 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         record(&[("a", y), ("b", z)]),
         pair(x, y),
     ];
-    let quotients: Vec<Quotient<Small>> = [Quotient::Never, Quotient::Error]
+    let quotients: Vec<Quotient<Small>> = [Quotient::never(), Quotient::Error]
         .into_iter()
-        .chain(layers.iter().cloned().map(Quotient::Is))
+        .chain(layers.iter().cloned().map(Quotient::of_layer))
         .collect();
     let domains: Vec<Domain<Small>> = [
         Domain::Any,
@@ -416,12 +420,16 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         Domain::Empty,
         Domain::Range(R::Int),
         Domain::Range(R::Byte),
+        Domain::at_level(1),
+        Domain::at_level(2),
+        Domain::AtLevel(Box::new(Domain::Range(R::Int)), 1),
+        Domain::AtLevel(Box::new(Domain::Within(scalar(C::U8))), 2),
     ]
     .into_iter()
     .chain(layers.iter().cloned().map(Domain::Within))
     .collect();
 
-    let join = |a: &Quotient<Small>, b: &Quotient<Small>| a.clone().join(b, &());
+    let join = |a: &Quotient<Small>, b: &Quotient<Small>| a.clone().join(b);
     for a in &quotients {
         assert_eq!(join(a, a), *a);
         for b in &quotients {
@@ -607,7 +615,11 @@ fn a_mutable_and_a_shared_reference_to_one_variable_meet_at_a_shared_one() {
     assert_eq!(show(&mut solver, z, 4), "&!");
     // Every one of them refers to `x` itself: no variable was drawn between.
     for reference in [y, z] {
-        let Some(Quotient::Is(layer)) = solver.quotient(reference).cloned() else {
+        let Some(layer) = solver
+            .quotient(reference)
+            .and_then(Quotient::as_layer)
+            .cloned()
+        else {
             panic!("a reference");
         };
         let referent = layer.at(&P::Referent).expect("one referent");
@@ -799,7 +811,7 @@ fn a_variable_with_nothing_below_takes_its_layer_from_above() {
     solver.bound(x, place);
     solved(&mut solver);
     assert_eq!(show(&mut solver, x, 4), "&u8");
-    let Some(Quotient::Is(layer)) = solver.quotient(x).cloned() else {
+    let Some(layer) = solver.quotient(x).and_then(Quotient::as_layer).cloned() else {
         panic!("x is a reference");
     };
     // One place above: the referent is that place itself.
@@ -887,10 +899,12 @@ fn id_of_a_literal(held: bool) -> Vec<(String, String)> {
         for &at in order {
             match steps[at] {
                 Step::WriteParameter => {
-                    solver.below(parameter, Quotient::Is(scalar(C::U16)));
+                    solver.below(parameter, Quotient::of_layer(scalar(C::U16)));
                     solver.above(parameter, Domain::Within(scalar(C::U16)));
                 }
-                Step::Function => solver.below(id, Quotient::Is(function(&[parameter], parameter))),
+                Step::Function => {
+                    solver.below(id, Quotient::of_layer(function(&[parameter], parameter)))
+                }
                 Step::Literal => solver.above(one, Domain::Range(R::Int)),
                 Step::Hold if held => hold(&mut solver, c, &[one], r),
                 Step::Hold => {}
@@ -996,7 +1010,7 @@ fn what_is_taken_across_a_phase_has_its_own_parts() {
     solved(&mut solver);
     assert_eq!(show(&mut solver, taken, 4), "{a: fn() -> u8}");
     assert_eq!(show(&mut solver, called, 4), "u8");
-    let Some(Quotient::Is(layer)) = solver.quotient(taken).cloned() else {
+    let Some(layer) = solver.quotient(taken).and_then(Quotient::as_layer).cloned() else {
         panic!("a record");
     };
     let copy = layer.at(&P::Field("a")).expect("one field");
@@ -1172,10 +1186,10 @@ fn outcome(count: usize, stmts: &[Stmt], creation: &[usize]) -> (Vec<String>, Ve
     let ids: Vec<ClassId> = ids.into_iter().map(|id| id.expect("created")).collect();
     for stmt in stmts {
         match stmt {
-            Stmt::Value(at, shape) => solver.below(ids[*at], Quotient::Is(shape.layer(&ids))),
+            Stmt::Value(at, shape) => solver.below(ids[*at], Quotient::of_layer(shape.layer(&ids))),
             Stmt::Written(at, shape) => {
                 let layer = shape.layer(&ids);
-                solver.below(ids[*at], Quotient::Is(layer.clone()));
+                solver.below(ids[*at], Quotient::of_layer(layer.clone()));
                 solver.above(ids[*at], Domain::Within(layer));
             }
             Stmt::Literal(at, range) => solver.above(ids[*at], Domain::Range(*range)),
@@ -1236,7 +1250,7 @@ fn names_of<const N: usize>() -> [ClassId; N] {
 }
 
 fn within(var: ClassId, layer: Layer<Small>) -> Atom<Small> {
-    Atom::Within(Subject::Var(var), Domain::Within(layer))
+    Atom::Within(var, Domain::Within(layer))
 }
 
 fn index_of(outcome: Outcome<Small>) -> Option<usize> {
@@ -1253,13 +1267,13 @@ fn the_first_alternative_that_holds_is_chosen() {
         vec![
             vec![within(x, scalar(C::U16))],
             vec![within(x, scalar(C::U8))],
-            vec![Atom::Within(Subject::Var(x), Domain::Any)],
+            vec![Atom::Within(x, Domain::Any)],
         ],
         Vec::new(),
     );
     assert!(matches!(choice.advance(), Outcome::Read(var) if var == x));
     assert_eq!(
-        index_of(choice.took(x, Quotient::Is(scalar(C::U8)))),
+        index_of(choice.took(x, Quotient::of_layer(scalar(C::U8)))),
         Some(1)
     );
 }
@@ -1277,17 +1291,17 @@ fn an_alternative_is_read_one_layer_at_a_time_below_its_head() {
     );
     assert!(matches!(choice.advance(), Outcome::Read(var) if var == x));
     // The heads are one: what each refers to is read next.
-    let read = choice.took(x, Quotient::Is(reference(false, p)));
+    let read = choice.took(x, Quotient::of_layer(reference(false, p)));
     assert!(matches!(read, Outcome::Read(var) if var == p));
     assert!(
-        matches!(choice.took(p, Quotient::Is(scalar(C::U8))), Outcome::Read(var) if var == r16)
+        matches!(choice.took(p, Quotient::of_layer(scalar(C::U8))), Outcome::Read(var) if var == r16)
     );
     // `u8` is not below `u16`: the first breaks, and the second is read on.
     assert!(
-        matches!(choice.took(r16, Quotient::Is(scalar(C::U16))), Outcome::Read(var) if var == r8)
+        matches!(choice.took(r16, Quotient::of_layer(scalar(C::U16))), Outcome::Read(var) if var == r8)
     );
     assert_eq!(
-        index_of(choice.took(r8, Quotient::Is(scalar(C::U8)))),
+        index_of(choice.took(r8, Quotient::of_layer(scalar(C::U8)))),
         Some(1)
     );
 }
@@ -1298,14 +1312,14 @@ fn an_earlier_alternative_not_yet_said_holds_back_every_later_one() {
     let mut choice = Choice::new(
         vec![
             vec![within(x, scalar(C::U8))],
-            vec![Atom::Within(Subject::Var(x), Domain::Any)],
+            vec![Atom::Within(x, Domain::Any)],
         ],
         Vec::new(),
     );
     choice.advance();
     // A generic bounded by nothing may be `u8` or may not.
     assert!(matches!(
-        choice.took(x, Quotient::generic(Name { id: 0, level: 1 })),
+        choice.took(x, Quotient::of_name(Name { id: 0, level: 1 })),
         Outcome::Open
     ));
 }
@@ -1322,7 +1336,7 @@ fn none_is_chosen_where_no_alternative_holds() {
     );
     choice.advance();
     assert!(matches!(
-        choice.took(x, Quotient::Is(scalar(C::Str))),
+        choice.took(x, Quotient::of_layer(scalar(C::Str))),
         Outcome::None
     ));
 }
@@ -1337,7 +1351,7 @@ fn what_is_said_of_a_variable_not_read_is_not_checked() {
     choice.advance();
     // Chosen with `y` not read: what it says of `y` is what is drawn on it.
     assert_eq!(
-        index_of(choice.took(x, Quotient::Is(scalar(C::U8)))),
+        index_of(choice.took(x, Quotient::of_layer(scalar(C::U8)))),
         Some(0)
     );
 }
@@ -1347,21 +1361,15 @@ fn a_generic_of_a_candidate_stands_for_the_first_variable_taken_where_it_is() {
     // `pick<T>(T, T)`: given `u8` and `u16`, and given `u8` twice.
     for (second, holds) in [(C::U16, false), (C::U8, true)] {
         let [x, y, t] = names_of();
-        let mut choice = Choice::new(
-            vec![vec![
-                Atom::Below(Subject::Var(x), t),
-                Atom::Below(Subject::Var(y), t),
-            ]],
-            Vec::new(),
-        );
+        let mut choice = Choice::new(vec![vec![Atom::Below(x, t), Atom::Below(y, t)]], Vec::new());
         let mut outcome = choice.advance();
         let read = |var: ClassId| -> Quotient<Small> {
             if var == x {
-                Quotient::Is(scalar(C::U8))
+                Quotient::of_layer(scalar(C::U8))
             } else if var == y {
-                Quotient::Is(scalar(second))
+                Quotient::of_layer(scalar(second))
             } else {
-                Quotient::generic(Name { id: 100, level: 1 })
+                Quotient::of_name(Name { id: 100, level: 1 })
             }
         };
         while let Outcome::Read(var) = outcome {
@@ -1387,21 +1395,18 @@ fn what_is_taken_again_for_a_generic_of_a_candidate_is_one_type_with_what_was_fi
         let [x, y, p, q, t] = names_of();
         let (first, second) = if swapped { (y, x) } else { (x, y) };
         let mut choice = Choice::new(
-            vec![vec![
-                Atom::Below(Subject::Var(first), t),
-                Atom::Below(Subject::Var(second), t),
-            ]],
+            vec![vec![Atom::Below(first, t), Atom::Below(second, t)]],
             Vec::new(),
         );
         let read = |var: ClassId| -> Quotient<Small> {
             if var == x {
-                Quotient::Is(reference(true, p))
+                Quotient::of_layer(reference(true, p))
             } else if var == y {
-                Quotient::Is(reference(false, q))
+                Quotient::of_layer(reference(false, q))
             } else if var == t {
-                Quotient::generic(Name { id: 100, level: 1 })
+                Quotient::of_name(Name { id: 100, level: 1 })
             } else {
-                Quotient::Is(scalar(C::U8))
+                Quotient::of_layer(scalar(C::U8))
             }
         };
         let mut outcome = choice.advance();
@@ -1429,16 +1434,13 @@ fn an_adjustment_takes_off_or_puts_on_the_difference_of_the_stacks() {
     // `&&u8` to `&u8`, and `u8` to `&u8`.
     let [x, p, core, place, target] = names_of();
     for (value_is_deep, taken_off, put_on) in [(true, 1, 0), (false, 0, 1)] {
-        let mut choice = Choice::new(
-            vec![vec![Atom::Adjusted(Subject::Var(x), place)]],
-            Vec::new(),
-        );
+        let mut choice = Choice::new(vec![vec![Atom::Adjusted(x, place)]], Vec::new());
         let read = |var: ClassId| -> Quotient<Small> {
             match var {
-                v if v == x && value_is_deep => Quotient::Is(reference(false, p)),
-                v if v == p => Quotient::Is(reference(false, core)),
-                v if v == place => Quotient::Is(reference(false, target)),
-                _ => Quotient::Is(scalar(C::U8)),
+                v if v == x && value_is_deep => Quotient::of_layer(reference(false, p)),
+                v if v == p => Quotient::of_layer(reference(false, core)),
+                v if v == place => Quotient::of_layer(reference(false, target)),
+                _ => Quotient::of_layer(scalar(C::U8)),
             }
         };
         let Outcome::Chosen(chosen) = choose_with(&mut choice, read) else {
@@ -1460,15 +1462,12 @@ fn an_adjustment_stops_at_an_exclusive_reference() {
     // `&mut u8` to `&u8`: `&mut` is not taken off, and `&mut u8` is below no
     // `u8`.
     let [x, core, place, target] = names_of();
-    let mut choice = Choice::new(
-        vec![vec![Atom::Adjusted(Subject::Var(x), place)]],
-        Vec::new(),
-    );
+    let mut choice = Choice::new(vec![vec![Atom::Adjusted(x, place)]], Vec::new());
     let read = |var: ClassId| -> Quotient<Small> {
         match var {
-            v if v == x => Quotient::Is(reference(true, core)),
-            v if v == place => Quotient::Is(reference(false, target)),
-            _ => Quotient::Is(scalar(C::U8)),
+            v if v == x => Quotient::of_layer(reference(true, core)),
+            v if v == place => Quotient::of_layer(reference(false, target)),
+            _ => Quotient::of_layer(scalar(C::U8)),
         }
     };
     assert!(matches!(choose_with(&mut choice, read), Outcome::None));

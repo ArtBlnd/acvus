@@ -10,7 +10,7 @@
 //! quotient, as it is not decided.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 
 use super::class::ClassTable;
@@ -39,7 +39,9 @@ where
     graph: RefCell<&'c mut Graph>,
     classes: &'c ClassTable<M>,
     /// Observed and not decided, in the order they were observed.
-    pending: Vec<ClassId>,
+    pending: &'c [ClassId],
+    /// Where each class of `pending` is in it.
+    position: &'c HashMap<ClassId, usize>,
     is_last: bool,
 }
 
@@ -47,16 +49,20 @@ impl<'c, M> Prefix<'c, M>
 where
     M: TypeModel,
 {
+    /// `position` is where each class of `pending` is in it.
     pub(super) fn new(
         graph: &'c mut Graph,
         classes: &'c ClassTable<M>,
-        pending: Vec<ClassId>,
+        pending: &'c [ClassId],
+        position: &'c HashMap<ClassId, usize>,
         is_last: bool,
     ) -> Self {
+        debug_assert_eq!(pending.len(), position.len());
         Self {
             graph: RefCell::new(graph),
             classes,
             pending,
+            position,
             is_last,
         }
     }
@@ -105,11 +111,11 @@ where
         let mut found = Vec::new();
         for id in ids {
             let class = graph.find(id);
-            if self.pending.contains(&class) && !found.contains(&class) {
+            if self.position.contains_key(&class) && !found.contains(&class) {
                 found.push(class);
             }
         }
-        found.sort_by_key(|class| self.pending.iter().position(|p| p == class));
+        found.sort_by_key(|class| self.position[class]);
         found
             .into_iter()
             .map(|class| self.observed(class))
@@ -119,7 +125,9 @@ where
     /// The variable observed and not decided that `id` is of, if it is one.
     pub fn find(&self, id: ClassId) -> Option<Observed<'c>> {
         let class = self.graph.borrow_mut().find(id);
-        self.pending.contains(&class).then(|| self.observed(class))
+        self.position
+            .contains_key(&class)
+            .then(|| self.observed(class))
     }
 
     /// The quotient of `id`, where it is decided: outside the component, or in

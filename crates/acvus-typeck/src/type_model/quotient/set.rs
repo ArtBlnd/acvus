@@ -4,7 +4,7 @@ use std::fmt;
 
 /// A finite set kept as a list: each element once, and two sets are equal
 /// where they have the same elements, in whatever order.
-pub(in crate::type_model) struct Set<T>(Vec<T>);
+pub struct Set<T>(Vec<T>);
 
 impl<T> Set<T>
 where
@@ -26,6 +26,10 @@ where
 
     pub(in crate::type_model) fn iter(&self) -> impl Iterator<Item = &T> {
         self.0.iter()
+    }
+
+    pub(in crate::type_model) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 

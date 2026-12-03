@@ -1,20 +1,18 @@
-//! The graph a solver works on: which ids are one class, which class is
-//! below which, and which ids have which ids as parts.
+//! The graph a solver works on: which ids are one class, and which class is
+//! below which.
 //!
-//! Nothing here has a type parameter. The three relations are kept, and
+//! Nothing here has a type parameter. The two relations are kept, and
 //! every claim made of them here holds, whatever a class is the class of.
 
 mod bounds;
 mod classes;
 mod cycles;
-mod parts;
 
 use std::collections::HashSet;
 use std::fmt;
 
 use bounds::Bounds;
 use classes::Classes;
-use parts::Parts;
 
 /// An id of a graph. It says which, and nothing else: two ids are the same
 /// or they are not, and neither comes before the other.
@@ -45,14 +43,13 @@ pub(crate) struct Merged {
     pub(crate) from: ClassId,
 }
 
-/// The ids of one graph, with three relations over them:
+/// The ids of one graph, with two relations over them:
 ///
 /// 1. **Which ids are one class** ([`Classes`]).
 /// 2. **Which class is below which** ([`Bounds`]).
-/// 3. **Which ids have which ids as parts** ([`Parts`]).
 ///
-/// An id is added, two classes are made one, a class is put below another,
-/// and an id is given its parts. Nothing is ever taken away.
+/// An id is added, two classes are made one, and a class is put below
+/// another. Nothing is ever taken away.
 ///
 /// The second is kept by the name of a class, so what is asked of a class
 /// there is asked by its name: [`Graph::find`] says it.
@@ -60,7 +57,6 @@ pub(crate) struct Merged {
 pub(crate) struct Graph {
     classes: Classes,
     bounds: Bounds,
-    parts: Parts,
 }
 
 impl Graph {
@@ -68,7 +64,6 @@ impl Graph {
     pub(crate) fn add(&mut self) -> ClassId {
         let id = self.classes.add();
         self.bounds.add();
-        self.parts.add();
         id
     }
 
@@ -149,77 +144,6 @@ impl Graph {
     {
         cycles::below_one_another(&self.bounds, from, open)
     }
-
-    /// The parts of `id`, in the order of their places. They are ids, and
-    /// the class of each is found.
-    pub(crate) fn parts(&self, id: ClassId) -> &[ClassId] {
-        self.parts.of(id)
-    }
-
-    /// Gives `id` its parts.
-    ///
-    /// # Panics
-    /// `id` has parts already.
-    pub(crate) fn set_parts(&mut self, id: ClassId, parts: Vec<ClassId>) {
-        self.parts.set(id, parts);
-    }
-
-    /// The graph, to be read and not changed: finding a class shortens the
-    /// way to it for later finds, and changes which ids are one class no
-    /// more than reading does.
-    pub(crate) fn read(&mut self) -> Reader<'_> {
-        Reader {
-            classes: &mut self.classes,
-            still: Still {
-                bounds: &self.bounds,
-                parts: &self.parts,
-            },
-        }
-    }
-}
-
-/// A graph that is read: see [`Graph::read`].
-pub(crate) struct Reader<'g> {
-    classes: &'g mut Classes,
-    still: Still<'g>,
-}
-
-impl<'g> Reader<'g> {
-    /// As [`Graph::find`].
-    pub(crate) fn find(&mut self, id: ClassId) -> ClassId {
-        self.classes.find(id)
-    }
-
-    /// What of the graph finding does not touch.
-    pub(crate) fn still(&self) -> Still<'g> {
-        self.still
-    }
-}
-
-/// The bounds and the parts of a graph that is read. What it hands out
-/// borrows from the graph, so any of it can be held while more is read and
-/// classes are found.
-#[derive(Clone, Copy)]
-pub(crate) struct Still<'g> {
-    bounds: &'g Bounds,
-    parts: &'g Parts,
-}
-
-impl<'g> Still<'g> {
-    /// As [`Graph::below`].
-    pub(crate) fn below(self, class: ClassId) -> &'g HashSet<ClassId> {
-        self.bounds.below(class)
-    }
-
-    /// As [`Graph::above`].
-    pub(crate) fn above(self, class: ClassId) -> &'g HashSet<ClassId> {
-        self.bounds.above(class)
-    }
-
-    /// As [`Graph::parts`].
-    pub(crate) fn parts(self, id: ClassId) -> &'g [ClassId] {
-        self.parts.of(id)
-    }
 }
 
 #[cfg(test)]
@@ -293,22 +217,5 @@ mod tests {
         });
 
         assert_eq!(merged.map(|(_, told)| told), Some((1, 1)));
-    }
-
-    #[test]
-    fn what_a_reader_hands_out_is_held_while_more_is_read() {
-        let mut graph = Graph::default();
-        let [a, b, lower, holder] = ids(&mut graph);
-        graph.put_below(lower, a);
-        graph.set_parts(holder, vec![b, a]);
-        union(&mut graph, a, b);
-
-        let mut reader = graph.read();
-        let parts = reader.still().parts(holder);
-        let class = reader.find(parts[0]);
-        let below = reader.still().below(class);
-
-        assert_eq!(reader.find(parts[1]), class);
-        assert_eq!(*below, HashSet::from([lower]));
     }
 }

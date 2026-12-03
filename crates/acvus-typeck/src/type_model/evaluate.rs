@@ -3,10 +3,8 @@
 //!
 //! The choosing is in `choose.rs` and draws nothing. Here each variable it
 //! asks for is read by an `apply` edge from it ([`Mapping::Evaluate`]), one
-//! layer at a time; at a use of a function of generics a variable of a
-//! generic of the use is read as what is given for it. What the chosen
-//! alternative says of the variables that were not read is drawn on them,
-//! and where none holds they are the error.
+//! layer at a time. What the chosen alternative says of the variables that
+//! were not read is drawn on them, and where none holds they are the error.
 
 use std::collections::BTreeMap;
 
@@ -91,12 +89,12 @@ where
             evaluation.reading = Some(next);
             let to = evaluation.to;
             draw.apply(Mapping::Evaluate(evaluation), next, to);
-            Quotient::Never
+            Quotient::never()
         }
-        Outcome::Open => Quotient::Never,
+        Outcome::Open => Quotient::never(),
         Outcome::Chosen(chosen) => {
             draw_chosen(&evaluation, chosen, draw);
-            Quotient::Never
+            Quotient::never()
         }
         // No alternative holds: what the clause would have said of is the
         // error, where the use is.
@@ -142,9 +140,7 @@ where
         ..layer
     };
     for atom in atoms {
-        let Subject::Var(var) = atom.subject() else {
-            continue;
-        };
+        let var = atom.subject();
         // A call of a value is drawn where it is chosen: the rule on what is
         // called, given its operands, each decided after the call is drawn.
         // An operand that is not held is of another phase, and is taken
@@ -153,10 +149,7 @@ where
         if let Atom::Applies(_, rule, operands) = &atom {
             let called = draw.variable();
             let mut given = BTreeMap::new();
-            for (operand, subject) in operands {
-                let Subject::Var(operand_var) = subject else {
-                    continue;
-                };
+            for (operand, operand_var) in operands {
                 let at_this_use = if draw_on.contains(operand_var) {
                     *operand_var
                 } else {
@@ -182,8 +175,10 @@ where
                 draw.above(var, Domain::Within(in_use(layer)));
             }
             Atom::Within(_, domain) => draw.above(var, domain),
-            Atom::AtLeast(_, Quotient::Is(layer)) => draw.below(var, Quotient::Is(in_use(layer))),
-            Atom::AtLeast(_, quotient) => draw.below(var, quotient),
+            Atom::AtLeast(_, quotient) => match quotient.as_layer() {
+                Some(layer) => draw.below(var, Quotient::of_layer(in_use(layer.clone()))),
+                None => draw.below(var, quotient),
+            },
             // The candidate's variables are of another phase: what they are
             // is taken across, or, where one is of a generic, the variable
             // taken for it is.

@@ -143,10 +143,7 @@ where
                 return Outcome::None;
             };
             let pending = self.pending.get_or_insert_with(|| {
-                let held = |atom: &&Atom<S>| match atom.subject() {
-                    Subject::Var(var) => self.unread.contains(&var),
-                    Subject::This => true,
-                };
+                let held = |atom: &&Atom<S>| self.unread.contains(&atom.subject());
                 let declared = alternative
                     .iter()
                     .filter(held)
@@ -160,15 +157,15 @@ where
                     .iter()
                     .filter(|atom| !held(atom))
                     .map(|atom| match (atom, atom.subject()) {
-                        (Atom::Below(_, upper), Subject::Var(lower)) => Obligation::Below {
+                        (Atom::Below(_, upper), lower) => Obligation::Below {
                             lower,
                             upper: *upper,
                         },
-                        (Atom::Above(_, lower), Subject::Var(upper)) => Obligation::Below {
+                        (Atom::Above(_, lower), upper) => Obligation::Below {
                             lower: *lower,
                             upper,
                         },
-                        (Atom::Adjusted(_, place), Subject::Var(value)) => Obligation::Adjust {
+                        (Atom::Adjusted(_, place), value) => Obligation::Adjust {
                             value,
                             place: *place,
                             subject: value,
@@ -216,18 +213,16 @@ where
         let instead = self
             .known
             .iter()
-            .filter_map(|(var, known)| match known {
-                Quotient::Generic(generic) => generic
-                    .names
-                    .iter()
-                    .find_map(|name| self.bound(*name).map(|binding| (*var, binding))),
-                _ => None,
+            .filter_map(|(var, known)| {
+                known
+                    .names()
+                    .find_map(|name| self.bound(name).map(|binding| (*var, binding)))
             })
             .collect();
         let generics = self
             .known
             .iter()
-            .filter(|(_, known)| matches!(known, Quotient::Generic(generic) if !generic.names.is_empty()))
+            .filter(|(_, known)| known.is_generic())
             .map(|(var, _)| *var)
             .collect();
         Chosen {
@@ -248,12 +243,6 @@ where
             .1
     }
 
-    /// Whether `var` was read as what a where clause makes it: what it is
-    /// depends on which alternative is chosen, and does not choose.
-    fn is_dependent(&self, var: ClassId) -> bool {
-        matches!(self.known(var), Quotient::Generic(generic) if generic.names.is_empty())
-    }
-
     /// One side of an adjustment read one layer further: where `var` is a
     /// layer of a stack whose place below is covariant, the part there, one
     /// deeper; otherwise it is what is below the stack, and the side stops.
@@ -271,23 +260,23 @@ where
         if stopped {
             return Some((var, depth, true));
         }
-        match self.known(var) {
-            Quotient::Is(layer) => {
-                let below = layer
-                    .constructor
-                    .stacked(&layer.index)
-                    .filter(|place| {
-                        layer.constructor.variance(&layer.index, place) == Variance::Covariant
-                    })
-                    .and_then(|place| layer.at(&place));
-                match below {
-                    Some(part) => Some((part, depth + 1, false)),
-                    None => Some((var, depth, true)),
-                }
-            }
-            Quotient::Generic(_) | Quotient::Forall(_) => None,
-            Quotient::Never | Quotient::Error => Some((var, depth, true)),
+        let known = self.known(var);
+        if let Some(layer) = known.as_layer() {
+            let below = layer
+                .constructor
+                .stacked(&layer.index)
+                .filter(|place| {
+                    layer.constructor.variance(&layer.index, place) == Variance::Covariant
+                })
+                .and_then(|place| layer.at(&place));
+            return Some(match below {
+                Some(part) => (part, depth + 1, false),
+                None => (var, depth, true),
+            });
         }
+        // `!` or the error: what is below the stack. A generic, or a function
+        // of generics, does not say yet.
+        (known.is_never() || *known == Quotient::Error).then_some((var, depth, true))
     }
 
     fn bound(&self, name: Name) -> Option<ClassId> {
@@ -301,16 +290,6 @@ where
     /// be checked next where it holds of a layer with places: yes with what
     /// follows, no, or not yet said.
     fn check(&mut self, obligation: &Obligation<S>) -> Option<Result<Vec<Obligation<S>>, ()>> {
-        // A variable that depends on which alternative a where clause comes
-        // to says nothing yet: the clause is chosen where it is copied, at a
-        // use, and not here.
-        if obligation
-            .vars()
-            .into_iter()
-            .any(|var| self.is_dependent(var))
-        {
-            return None;
-        }
         match obligation {
             Obligation::Read(_) => Some(Ok(Vec::new())),
             Obligation::Adjust {
@@ -350,12 +329,9 @@ where
                 }]))
             }
             Obligation::Atom(atom) => {
-                let Subject::Var(var) = atom.subject() else {
-                    return Some(Ok(Vec::new()));
-                };
-                let known = self.known(var);
-                if let (Atom::Within(_, domain), Quotient::Is(layer)) = (atom, known)
-                    && let Domain::Within(upper) = domain.split().0
+                let known = self.known(atom.subject());
+                if let (Atom::Within(_, domain), Some(layer)) = (atom, known.as_layer())
+                    && let Domain::Within(upper) = domain.inner()
                 {
                     return Some(below_layer(layer, upper));
                 }
@@ -364,11 +340,8 @@ where
             // Below a generic of the candidate: the first variable taken where
             // it is stands for it, and what is taken where it is again is one
             // type with that: below it and above it.
-            Obligation::Below { lower, upper }
-                if let Quotient::Generic(generic) = self.known(*upper)
-                    && !generic.names.is_empty() =>
-            {
-                let names: Vec<Name> = generic.names.iter().copied().collect();
+            Obligation::Below { lower, upper } if self.known(*upper).is_generic() => {
+                let names: Vec<Name> = self.known(*upper).names().collect();
                 let mut further = Vec::new();
                 for name in names {
                     match self.bound(name) {
@@ -388,18 +361,26 @@ where
                 }
                 Some(Ok(further))
             }
-            Obligation::Below { lower, upper } => match (self.known(*lower), self.known(*upper)) {
-                (Quotient::Never, _) | (_, Quotient::Error) => Some(Ok(Vec::new())),
-                (Quotient::Error, _) | (_, Quotient::Never) => Some(Err(())),
-                (Quotient::Is(lower), Quotient::Is(upper)) => Some(below_layer(lower, upper)),
-                (generic @ Quotient::Generic(_), Quotient::Is(upper)) => {
-                    let atom = Atom::Within(Subject::Var(*lower), Domain::Within(upper.clone()));
-                    holds(&atom, generic).map(|holds| if holds { Ok(Vec::new()) } else { Err(()) })
+            Obligation::Below { lower, upper } => {
+                let (below, above) = (self.known(*lower), self.known(*upper));
+                if below.is_never() || *above == Quotient::Error {
+                    return Some(Ok(Vec::new()));
                 }
-                // Below a generic that is not the candidate's, or a function
-                // of generics: not said here yet.
-                _ => None,
-            },
+                if *below == Quotient::Error || above.is_never() {
+                    return Some(Err(()));
+                }
+                match (below.as_layer(), above.as_layer()) {
+                    (Some(lower), Some(upper)) => Some(below_layer(lower, upper)),
+                    (None, Some(upper)) if below.is_generic() => {
+                        let atom = Atom::Within(*lower, Domain::Within(upper.clone()));
+                        holds(&atom, below)
+                            .map(|holds| if holds { Ok(Vec::new()) } else { Err(()) })
+                    }
+                    // Below a generic that is not the candidate's, or a set
+                    // of functions: not said here yet.
+                    _ => None,
+                }
+            }
         }
     }
 }
@@ -410,29 +391,35 @@ pub(super) fn holds<S>(atom: &Atom<S>, known: &Quotient<S>) -> Option<bool>
 where
     S: TypeSystem,
 {
-    match (atom, known) {
-        (Atom::Within(_, domain), Quotient::Generic(generic)) => {
-            let met = meet_of(generic.bound.clone(), domain);
+    match atom {
+        // Of a generic: what its bound already says, or nothing yet.
+        Atom::Within(_, domain) if known.is_generic() => {
+            let bound = known.bound();
+            let met = meet_of(bound.clone(), domain);
             if met == Domain::Empty {
                 Some(false)
-            } else if met == generic.bound {
+            } else if met == bound {
                 Some(true)
             } else {
                 None
             }
         }
-        (Atom::AtLeast(..), Quotient::Generic(_)) => None,
-        (Atom::Within(_, domain), known) => Some(is_within(known, domain)),
-        (Atom::AtLeast(_, Quotient::Never), Quotient::Never | Quotient::Is(_)) => Some(true),
-        (Atom::AtLeast(_, Quotient::Is(least)), Quotient::Is(known)) => Some(least.is_below(known)),
-        (Atom::AtLeast(..), _) => Some(false),
+        Atom::AtLeast(..) if known.is_generic() => None,
+        Atom::Within(_, domain) => Some(is_within(known, domain)),
+        Atom::AtLeast(_, least) if least.is_never() => {
+            Some(known.is_never() || known.as_layer().is_some())
+        }
+        Atom::AtLeast(_, least) => match (least.as_layer(), known.as_layer()) {
+            (Some(least), Some(known)) => Some(least.is_below(known)),
+            _ => Some(false),
+        },
         // What a variable is is read to say these: not said of what is known
         // of one alone.
-        (Atom::Below(..) | Atom::Above(..) | Atom::Adjusted(..), _) => None,
+        Atom::Below(..) | Atom::Above(..) | Atom::Adjusted(..) => None,
         // What can be called: a function, of generics or not. Whether the
         // call holds is said where it is drawn. A generic says nothing yet.
-        (Atom::Applies(..), Quotient::Generic(_)) => None,
-        (Atom::Applies(..), _) => Some(true),
+        Atom::Applies(..) if known.is_generic() => None,
+        Atom::Applies(..) => Some(true),
     }
 }
 
@@ -472,10 +459,7 @@ where
     /// The variables that are to be read to check it.
     fn vars(&self) -> Vec<ClassId> {
         match self {
-            Self::Atom(atom) => match atom.subject() {
-                Subject::Var(var) => vec![var],
-                Subject::This => Vec::new(),
-            },
+            Self::Atom(atom) => vec![atom.subject()],
             Self::Below { lower, upper } => vec![*lower, *upper],
             Self::Read(var) => vec![*var],
             Self::Adjust {

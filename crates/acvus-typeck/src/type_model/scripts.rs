@@ -88,10 +88,6 @@ impl Constructor for C {
     fn stacked(&self, _: &I) -> Option<P> {
         (*self == C::Ref).then_some(P::Referent)
     }
-
-    fn is_function(&self) -> bool {
-        matches!(self, C::Fn(_))
-    }
 }
 
 /// An integer literal without a suffix: `u8` or `i32`, `i32` by default.
@@ -188,7 +184,7 @@ impl Body {
     /// A value whose type is known: at least and at most it.
     fn written(&mut self, layer: Layer<Script>) -> ClassId {
         let id = self.solver.variable();
-        self.solver.below(id, Quotient::Is(layer.clone()));
+        self.solver.below(id, Quotient::of_layer(layer.clone()));
         self.solver.above(id, Domain::Within(layer));
         id
     }
@@ -214,7 +210,7 @@ impl Body {
     fn borrow(&mut self, is_mut: bool, target: ClassId) -> ClassId {
         let layer = Layer::new(C::Ref, I::Ref { is_mut }, [(P::Referent, target)]);
         let id = self.solver.variable();
-        self.solver.below(id, Quotient::Is(layer));
+        self.solver.below(id, Quotient::of_layer(layer));
         id
     }
 
@@ -226,7 +222,7 @@ impl Body {
             .map(|(at, element)| (P::Element(at), *element));
         let layer = Layer::new(C::Tuple(elements.len()), I::Unit, places);
         let id = self.solver.variable();
-        self.solver.below(id, Quotient::Is(layer));
+        self.solver.below(id, Quotient::of_layer(layer));
         id
     }
 
@@ -256,7 +252,7 @@ impl Body {
     fn ret(&mut self, given: ClassId) -> ClassId {
         self.solver.bound(given, self.result);
         let never = self.solver.variable();
-        self.solver.below(never, Quotient::Never);
+        self.solver.below(never, Quotient::never());
         self.solver.above(never, Domain::Bottom);
         never
     }
@@ -337,17 +333,17 @@ impl Body {
                         .map(|((used, _), parameter)| {
                             Constraint::Atom(match parameter {
                                 Declared::Layer(layer) => {
-                                    Atom::Within(Subject::Var(*used), Domain::Within(layer.clone()))
+                                    Atom::Within(*used, Domain::Within(layer.clone()))
                                 }
-                                Declared::Var(var) => Atom::Below(Subject::Var(*used), *var),
+                                Declared::Var(var) => Atom::Below(*used, *var),
                             })
                         })
                         .collect();
                     atoms.push(Constraint::Atom(match gives {
                         Declared::Layer(layer) => {
-                            Atom::AtLeast(Subject::Var(result), Quotient::Is(layer.clone()))
+                            Atom::AtLeast(result, Quotient::of_layer(layer.clone()))
                         }
-                        Declared::Var(var) => Atom::Above(Subject::Var(result), *var),
+                        Declared::Var(var) => Atom::Above(result, *var),
                     }));
                     Constraint::All(atoms)
                 })
@@ -370,31 +366,6 @@ impl Body {
             .filter(|used| !read.contains(used))
             .chain([result])
             .collect();
-        // The clause is above every use but a literal that is read, which is
-        // of its default as any literal read before it is taken (B7-3).
-        for (used, is_literal) in &uses {
-            if *is_literal && read.contains(used) {
-                continue;
-            }
-            let clause = Clause {
-                constraint: clause.clone(),
-                focus: *used,
-                held: held.clone(),
-            };
-            self.solver.above(
-                *used,
-                Domain::Where(Box::new(Domain::Any), vec![clause], None),
-            );
-        }
-        let of_result = Clause {
-            constraint: clause.clone(),
-            focus: result,
-            held: held.clone(),
-        };
-        self.solver.above(
-            result,
-            Domain::Where(Box::new(Domain::Any), vec![of_result], None),
-        );
         // What the clause draws on is decided after it is chosen: after `c`,
         // which the choosing is to.
         for var in &held {
@@ -405,22 +376,31 @@ impl Body {
         result
     }
 
-    /// `left + right`: `core::add` at `u8` and at `i32`, in that order.
+    /// `left + right`: `core::add` at `u8` and at `i32`, of `Self × Self →
+    /// Self`, chosen by the receiver, `left`. Drawn as bounds: the receiver's
+    /// use is one of the candidates' `Self` (the range of the two), and is
+    /// below the place of `right` and below the result. So the operands meet
+    /// at the place of `right`, which is the error where they are two types,
+    /// and a receiver that no candidate takes is the error at its use. A
+    /// literal is nothing below and takes what is above it.
     fn add(&mut self, left: (ClassId, bool), right: (ClassId, bool)) -> ClassId {
-        let scalar = |of: Scalar| Declared::Layer(Layer::new(C::Scalar(of), I::Unit, []));
-        self.call_named(
-            &[
-                (
-                    vec![scalar(Scalar::U8), scalar(Scalar::U8)],
-                    scalar(Scalar::U8),
-                ),
-                (
-                    vec![scalar(Scalar::I32), scalar(Scalar::I32)],
-                    scalar(Scalar::I32),
-                ),
-            ],
-            &[left, right],
-        )
+        let (_, _, result) = self.add_at(left.0, right.0);
+        result
+    }
+
+    /// `receiver + operand`, and the use of the receiver and the place of
+    /// the operand.
+    fn add_at(&mut self, receiver: ClassId, operand: ClassId) -> (ClassId, ClassId, ClassId) {
+        let used = self.solver.variable();
+        self.solver.bound(receiver, used);
+        self.solver.above(used, Domain::Range(Integer));
+        let place = self.solver.variable();
+        self.solver.bound(operand, place);
+        self.solver.bound(used, place);
+        self.solver.above(place, Domain::Range(Integer));
+        let result = self.solver.variable();
+        self.solver.bound(used, result);
+        (used, place, result)
     }
 
     /// A function taking `&of` at each of two places, as it is declared: the
@@ -483,15 +463,15 @@ impl Body {
                         .iter()
                         .map(|(used, is_literal)| {
                             Constraint::Atom(if *is_literal {
-                                Atom::Below(Subject::Var(*used), *referent)
+                                Atom::Below(*used, *referent)
                             } else {
-                                Atom::Adjusted(Subject::Var(*used), *taken)
+                                Atom::Adjusted(*used, *taken)
                             })
                         })
                         .collect();
                     atoms.push(Constraint::Atom(Atom::AtLeast(
-                        Subject::Var(result),
-                        Quotient::Is(Layer::new(C::Scalar(*gives), I::Unit, [])),
+                        result,
+                        Quotient::of_layer(Layer::new(C::Scalar(*gives), I::Unit, [])),
                     )));
                     Constraint::All(atoms)
                 })
@@ -508,20 +488,6 @@ impl Body {
             .filter(|used| !read.contains(used))
             .chain([result])
             .collect();
-        for (used, is_literal) in &uses {
-            if *is_literal {
-                continue;
-            }
-            let clause = Clause {
-                constraint: clause.clone(),
-                focus: *used,
-                held: held.clone(),
-            };
-            self.solver.above(
-                *used,
-                Domain::Where(Box::new(Domain::Any), vec![clause], None),
-            );
-        }
         // What the clause draws on is decided after it is chosen: after `c`,
         // which the choosing is to.
         for var in &held {
@@ -550,33 +516,16 @@ impl Body {
         let operands = args
             .iter()
             .enumerate()
-            .map(|(at, (arg, _))| (Operand::Arg(at), Subject::Var(*arg)))
-            .chain([(Operand::Result, Subject::Var(result))])
+            .map(|(at, (arg, _))| (Operand::Arg(at), *arg))
+            .chain([(Operand::Result, result)])
             .collect();
         let rule = Call { arity: args.len() };
-        let clause = Constraint::Atom(Atom::Applies(Subject::Var(used), rule, operands));
+        let clause = Constraint::Atom(Atom::Applies(used, rule, operands));
         // What the call draws on is held until it is chosen: every argument
         // and the result.
         let held: Vec<ClassId> = args.iter().map(|(arg, _)| *arg).chain([result]).collect();
         for var in &held {
             self.solver.apply(Mapping::After, c, *var);
-        }
-        // The clause is above the callee's use, each argument and the
-        // result: where one of them is of the callee's group, the clause
-        // says so.
-        let foci = [used, result]
-            .into_iter()
-            .chain(args.iter().map(|(arg, _)| *arg));
-        for focus in foci {
-            let clause = Clause {
-                constraint: clause.clone(),
-                focus,
-                held: held.clone(),
-            };
-            self.solver.above(
-                focus,
-                Domain::Where(Box::new(Domain::Any), vec![clause], None),
-            );
         }
         let evaluation = Evaluation::new(clause.alternatives(), held, c);
         super::start(evaluation, &mut self.solver);
@@ -599,7 +548,7 @@ impl Body {
     fn parameter_at(&mut self, name: u32, level: u32) -> ClassId {
         let id = self.solver.variable();
         self.solver
-            .below(id, Quotient::generic(Name { id: name, level }));
+            .below(id, Quotient::of_name(Name { id: name, level }));
         id
     }
 
@@ -630,7 +579,7 @@ impl Body {
             layer: Layer::new(C::Fn(parameters.len()), I::Unit, places),
         };
         let id = self.solver.variable();
-        self.solver.below(id, Quotient::Forall(vec![forall]));
+        self.solver.below(id, Quotient::of_functions([forall]));
         id
     }
 
@@ -658,75 +607,56 @@ impl Body {
     }
 
     fn show_quotient(&mut self, quotient: Quotient<Script>) -> String {
-        match quotient {
-            Quotient::Never => "!".to_string(),
-            Quotient::Error => "Error".to_string(),
-            Quotient::Is(layer) => self.show_layer(&layer),
-            Quotient::Generic(generic) => {
-                let mut joined: Vec<String> = generic
-                    .names
+        if quotient == Quotient::Error {
+            return "Error".to_string();
+        }
+        if quotient.is_never() {
+            return "!".to_string();
+        }
+        if let Some(layer) = quotient.as_layer() {
+            return self.show_layer(layer);
+        }
+        if let Some((layer, generic)) = quotient.as_functions() {
+            let mut shown = Vec::new();
+            if let Some(layer) = layer {
+                shown.push(self.show_layer(layer));
+            }
+            for forall in generic.iter() {
+                let names: Vec<String> = forall
+                    .binders
                     .iter()
-                    .map(|name| format!("T{}", name.id))
+                    .map(|(name, _)| format!("T{}", name.id))
                     .collect();
-                if *generic.concrete != Quotient::Never {
-                    joined.push(self.show_quotient(*generic.concrete));
-                }
-                let joined = if joined.is_empty() {
-                    "_".to_string()
-                } else {
-                    joined.join(" | ")
-                };
-                let mut said: Vec<String> = self.show_domain(generic.bound).into_iter().collect();
-                for clause in &generic.wheres {
-                    // What each alternative says of the group itself.
-                    let mut alternatives = Vec::new();
-                    for atoms in clause.constraint.alternatives() {
-                        let mut of_this = Vec::new();
-                        for atom in atoms {
-                            match atom {
-                                Atom::Within(Subject::This, domain) => {
-                                    of_this.extend(self.show_domain(domain));
-                                }
-                                Atom::AtLeast(Subject::This, quotient) => {
-                                    of_this.push(format!(">= {}", self.show_quotient(quotient)));
-                                }
-                                Atom::Applies(Subject::This, rule, _) => {
-                                    of_this.push(format!("callable with {}", rule.arity));
-                                }
-                                Atom::Within(..)
-                                | Atom::AtLeast(..)
-                                | Atom::Below(..)
-                                | Atom::Above(..)
-                                | Atom::Adjusted(..)
-                                | Atom::Applies(..) => {}
-                            }
-                        }
-                        alternatives.push(of_this.join(", "));
-                    }
-                    said.push(format!("one of [{}]", alternatives.join("; ")));
-                }
-                if said.is_empty() {
-                    joined
-                } else {
-                    format!("{joined} where {}", said.join(", "))
-                }
+                shown.push(format!(
+                    "for<{}> {}",
+                    names.join(", "),
+                    self.show_layer(&forall.layer)
+                ));
             }
-            Quotient::Forall(each) => {
-                let mut shown = Vec::new();
-                for forall in each {
-                    let names: Vec<String> = forall
-                        .binders
-                        .iter()
-                        .map(|(name, _)| format!("T{}", name.id))
-                        .collect();
-                    shown.push(format!(
-                        "for<{}> {}",
-                        names.join(", "),
-                        self.show_layer(&forall.layer)
-                    ));
-                }
-                shown.join(" | ")
+            return shown.join(" | ");
+        }
+        // Generics, with what is joined with them, and what they are within.
+        let mut joined: Vec<String> = quotient
+            .names()
+            .map(|name| format!("T{}", name.id))
+            .collect();
+        let concrete = quotient.concrete();
+        if !concrete.is_never() {
+            joined.push(self.show_quotient(concrete));
+        }
+        let mut said: Vec<String> = Vec::new();
+        for (_, within) in quotient.bounds() {
+            if let Some(shown) = within.cloned().and_then(|within| self.show_domain(within))
+                && !said.contains(&shown)
+            {
+                said.push(shown);
             }
+        }
+        let joined = joined.join(" | ");
+        if said.is_empty() {
+            joined
+        } else {
+            format!("{joined} where {}", said.join(", "))
         }
     }
 
@@ -737,7 +667,7 @@ impl Body {
             Domain::Within(layer) => Some(format!("<= {}", self.show_layer(&layer))),
             Domain::Bottom => Some("<= !".to_string()),
             Domain::Empty => Some("nothing".to_string()),
-            Domain::Where(inner, _, _) => self.show_domain(*inner),
+            Domain::AtLevel(inner, _) => self.show_domain(*inner),
         }
     }
 
@@ -1498,4 +1428,113 @@ fn a_function_given_itself_through_a_lambda_is_refused_where_it_is_drawn() {
         "{left:?} {}",
         body.show(f)
     );
+}
+
+// -- Where clauses on the component's step: what drew the old clauses stuck ----------
+
+#[test]
+fn an_accumulator_is_one_type_by_its_bound_cycle() {
+    // let mut i = 0; i = i + 1; i
+    let mut body = Body::new();
+    let zero = body.integer();
+    let i = body.bind(zero);
+    let one = body.integer();
+    let (used, place, sum) = body.add_at(i, one);
+    body.assign(i, sum);
+    body.finish(i);
+
+    for id in [i, zero, one, used, place, sum] {
+        assert_eq!(body.show(id), "i32");
+    }
+}
+
+#[test]
+fn an_accumulator_of_a_written_type_is_that_type() {
+    // let mut i = 0u8; i = i + 1; i
+    let mut body = Body::new();
+    let zero = body.scalar(Scalar::U8);
+    let i = body.bind(zero);
+    let one = body.integer();
+    let sum = body.add((i, VALUE), (one, LITERAL));
+    body.assign(i, sum);
+    body.finish(i);
+
+    assert_eq!(body.show(i), "u8");
+    assert_eq!(body.show(one), "u8");
+}
+
+#[test]
+fn literals_outside_a_lambda_are_decided_at_their_default() {
+    // let i = 0; let j = i + 1; j
+    let mut body = Body::new();
+    let zero = body.integer();
+    let i = body.bind(zero);
+    let one = body.integer();
+    let sum = body.add((i, VALUE), (one, LITERAL));
+    let j = body.bind(sum);
+    body.finish(j);
+
+    for id in [i, zero, one, j] {
+        assert_eq!(body.show(id), "i32");
+    }
+}
+
+#[test]
+fn operands_of_two_types_are_the_error_at_the_operand_alone() {
+    // let a = 1u8; let b = 1i32; let y = a + b; y
+    let mut body = Body::new();
+    let a = body.scalar(Scalar::U8);
+    let a = body.bind(a);
+    let b = body.scalar(Scalar::I32);
+    let b = body.bind(b);
+    let (used, place, sum) = body.add_at(a, b);
+    let y = body.bind(sum);
+    body.finish(y);
+
+    assert_eq!(body.show(place), "Error");
+    assert_eq!(body.show(used), "u8");
+    assert_eq!(body.show(y), "u8");
+}
+
+/// `|x| if true { x } else { x + 1 }` (G8): the use of `x` and what the
+/// clause gives are under the `if`, one component.
+#[test]
+fn a_generic_and_what_an_operator_on_it_gives_are_decided_in_one_step() {
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    let (used, _, sum) = body.add_at(x, one);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, x, sum);
+    let lambda = body.lambda(&[(0, x)], met);
+    let left = body.finish_left(lambda);
+
+    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(body.show(used), "T0 where integer");
+    assert_eq!(body.show(sum), "T0 where integer");
+}
+
+/// `|x| if true { x } else { x + "s" }` and `|x| if true { x } else { "s" +
+/// x }` (G4): either is the error, at what breaks: the place of `"s"`, or
+/// the use of `"s"` as the receiver.
+#[test]
+fn a_string_on_either_side_of_an_operator_is_the_error_where_it_is() {
+    for text_first in [false, true] {
+        let mut body = Body::new();
+        let x = body.parameter(0);
+        let text = body.string();
+        let (used, place, sum) = if text_first {
+            body.add_at(text, x)
+        } else {
+            body.add_at(x, text)
+        };
+        let condition = body.scalar(Scalar::Bool);
+        let met = body.branch(condition, x, sum);
+        let lambda = body.lambda(&[(0, x)], met);
+        let left = body.finish_left(lambda);
+
+        assert_eq!(left, Vec::<ClassId>::new(), "{text_first}");
+        let broken = if text_first { used } else { place };
+        assert_eq!(body.show(broken), "Error", "{text_first}");
+    }
 }
