@@ -78,6 +78,10 @@ where
     pub atoms: Vec<Atom<S>>,
     pub instead: Vec<(ClassId, ClassId)>,
     pub adjustments: Vec<Adjustment>,
+    /// Variables read as generics: of a candidate one is instantiated at
+    /// each use, and one that no argument stands for is a fresh variable,
+    /// which bounds nothing.
+    pub generics: Vec<ClassId>,
 }
 
 /// What is left to check of an alternative.
@@ -91,6 +95,10 @@ where
         lower: ClassId,
         upper: ClassId,
     },
+    /// What a variable is is to be known, and nothing is checked of it: a
+    /// variable of a candidate that what is drawn on a held variable speaks
+    /// of, which is drawn otherwise where it is a generic.
+    Read(ClassId),
     /// An adjustment, its two stacks read so far: of each side the variable
     /// read next, how deep its stack is so far, and whether it has stopped.
     Adjust {
@@ -135,12 +143,22 @@ where
                 return Outcome::None;
             };
             let pending = self.pending.get_or_insert_with(|| {
+                let held = |atom: &&Atom<S>| match atom.subject() {
+                    Subject::Var(var) => self.unread.contains(&var),
+                    Subject::This => true,
+                };
+                let declared = alternative
+                    .iter()
+                    .filter(held)
+                    .filter_map(|atom| match atom {
+                        Atom::Below(_, declared) | Atom::Above(_, declared) => {
+                            Some(Obligation::Read(*declared))
+                        }
+                        _ => None,
+                    });
                 alternative
                     .iter()
-                    .filter(|atom| match atom.subject() {
-                        Subject::Var(var) => !self.unread.contains(&var),
-                        Subject::This => false,
-                    })
+                    .filter(|atom| !held(atom))
                     .map(|atom| match (atom, atom.subject()) {
                         (Atom::Below(_, upper), Subject::Var(lower)) => Obligation::Below {
                             lower,
@@ -161,6 +179,7 @@ where
                         },
                         (atom, _) => Obligation::Atom(atom.clone()),
                     })
+                    .chain(declared)
                     .collect()
             });
             let Some(obligation) = pending.first() else {
@@ -205,11 +224,18 @@ where
                 _ => None,
             })
             .collect();
+        let generics = self
+            .known
+            .iter()
+            .filter(|(_, known)| matches!(known, Quotient::Generic(generic) if !generic.names.is_empty()))
+            .map(|(var, _)| *var)
+            .collect();
         Chosen {
             index: self.current,
             atoms: self.alternatives[self.current].clone(),
             instead,
             adjustments: self.adjustments.clone(),
+            generics,
         }
     }
 
@@ -286,6 +312,7 @@ where
             return None;
         }
         match obligation {
+            Obligation::Read(_) => Some(Ok(Vec::new())),
             Obligation::Adjust {
                 value,
                 place,
@@ -402,6 +429,10 @@ where
         // What a variable is is read to say these: not said of what is known
         // of one alone.
         (Atom::Below(..) | Atom::Above(..) | Atom::Adjusted(..), _) => None,
+        // What can be called: a function, of generics or not. Whether the
+        // call holds is said where it is drawn. A generic says nothing yet.
+        (Atom::Applies(..), Quotient::Generic(_)) => None,
+        (Atom::Applies(..), _) => Some(true),
     }
 }
 
@@ -446,6 +477,7 @@ where
                 Subject::This => Vec::new(),
             },
             Self::Below { lower, upper } => vec![*lower, *upper],
+            Self::Read(var) => vec![*var],
             Self::Adjust {
                 value,
                 place,
@@ -472,6 +504,7 @@ where
                 lower: *lower,
                 upper: *upper,
             },
+            Self::Read(var) => Self::Read(*var),
             Self::Adjust {
                 value,
                 place,

@@ -70,7 +70,7 @@ mod vars;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use across::{across, instantiate_below};
+use across::across;
 use choose::holds;
 pub use choose::{Adjustment, Choice, Chosen, Outcome};
 pub use constraint::{Atom, Clause, Constraint, Subject};
@@ -96,6 +96,7 @@ use crate::system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem,
 type ConstructorOf<S> = <S as TypeSystem>::Constructor;
 type RangeOf<S> = <S as TypeSystem>::Range;
 type RuleOf<S> = <S as TypeSystem>::Rule;
+type OperandOf<S> = <RuleOf<S> as Rule>::Operand;
 type IndexOf<S> = <ConstructorOf<S> as Constructor>::Index;
 type PlaceOf<S> = <ConstructorOf<S> as Constructor>::Place;
 
@@ -121,7 +122,7 @@ where
     where
         D: Draw<Self>,
     {
-        let rule = match mapping {
+        let (rule, operands) = match mapping {
             Mapping::Identity => {
                 return match lower {
                     Quotient::Is(layer) => Quotient::Is(across(layer, draw, |draw, part, copy| {
@@ -134,55 +135,43 @@ where
                     | Quotient::Boundary(_) => lower.clone(),
                 };
             }
-            Mapping::Instance(instance) => return instantiate_below(instance, lower, draw),
             Mapping::Copy(copy) => return describe(copy, lower, draw),
             // Nothing crosses: the variable it is to waits for it.
             Mapping::After => return Quotient::Never,
+            Mapping::ErrorOnly => {
+                return match lower {
+                    Quotient::Error => Quotient::Error,
+                    _ => Quotient::Never,
+                };
+            }
             Mapping::Evaluate(evaluation) => return evaluate(evaluation, lower, draw),
-            Mapping::Rule(rule) => rule,
+            Mapping::Rule { rule, operands } => (rule, operands),
         };
-        let (layer, binders) = match lower {
+        let each: Vec<Read<'_, S>> = match lower {
             // What is never there is read as nothing: the step never happens.
             Quotient::Never => return Quotient::Never,
             Quotient::Error => return Quotient::Error,
-            Quotient::Is(layer) => (layer, None),
-            Quotient::Forall(forall) => (&forall.layer, Some(forall.binders.as_slice())),
-            // A rule that reads a generic is not stepped: what a use requires
-            // of a generic is its where clause, drawn above the use.
-            Quotient::Generic(_) => return Quotient::Never,
-            Quotient::Boundary(_) => return Quotient::Error,
+            Quotient::Is(layer) => vec![(layer, None)],
+            // A set of functions: the rule reads each, and what it makes of
+            // the set is the join of what it makes of each.
+            Quotient::Forall(each) => each
+                .iter()
+                .map(|forall| (&forall.layer, Some(forall.binders.as_slice())))
+                .collect(),
+            // A rule is put on what is read as a function or a layer: a call
+            // the drawing knows the function of, or a call of a value, drawn
+            // as a where clause and put once the value is read as a
+            // function. A generic is never one, nor what a use gathers.
+            Quotient::Generic(_) | Quotient::Boundary(_) => {
+                panic!("a rule is put on what is not read as a function or a layer")
+            }
         };
-        let places: BTreeMap<PlaceOf<S>, ClassId> = layer
-            .places
-            .iter()
-            .map(|(place, vars)| {
-                let id = layer.at(place).unwrap_or_else(|| {
-                    panic!("a decided layer has one variable at each place, and has {vars:?}")
-                });
-                (place.clone(), id)
-            })
-            .collect();
-        let shape = Shape {
-            constructor: &layer.constructor,
-            index: &layer.index,
-            places: &places,
-        };
-        let mut rules = DrawRules {
-            draw,
-            binders,
-            held: Vec::new(),
-            _system: PhantomData,
-        };
-        let stepped = rule.step(shape, &mut rules);
-        rules.finish();
-        match stepped {
-            Stepped::Is {
-                constructor,
-                index,
-                places,
-            } => Quotient::Is(Layer::new(constructor, index, places)),
-            Stepped::Error => Quotient::Error,
+        let mut made = Quotient::Never;
+        for (layer, binders) in each {
+            let one = step_one(rule, operands, layer, binders, draw);
+            made = made.join(&one, draw, &());
         }
+        made
     }
 
     fn expect<D>(demand: &Demand, upper: &Quotient<S>, draw: &mut D, (): &()) -> Domain<S>
@@ -193,11 +182,6 @@ where
             (Demand::Identity, Quotient::Is(layer)) => {
                 Domain::Within(across(layer, draw, |draw, part, copy| {
                     draw.expect(Demand::Identity, copy, part);
-                }))
-            }
-            (Demand::Instance(instance), Quotient::Is(layer)) => {
-                Domain::Within(across(layer, draw, |draw, part, copy| {
-                    draw.expect(Demand::Instance(instance.to(copy)), copy, part);
                 }))
             }
             // What is taken where a generic is: what it is bound by.
@@ -264,6 +248,14 @@ where
         // joined with it, what is above it bounds it, and its where clauses
         // are what it is to be at each use.
         if let Some(Quotient::Generic(below)) = &joined.below {
+            // A generic reached a variable of a shallower level than the
+            // lambda that binds it: it left its lambda.
+            let level = joined.above.as_ref().and_then(Domain::level);
+            if let Some(level) = level
+                && below.names.iter().any(|name| name.level > level)
+            {
+                return Quotient::Error;
+            }
             let bound = below.bound.clone().meet(above, draw, &());
             if !is_within(&below.concrete, &bound) {
                 return Quotient::Error;
@@ -294,9 +286,11 @@ where
 
     fn parts(quotient: &Quotient<S>) -> impl Iterator<Item = ClassId> {
         let parts: Vec<ClassId> = match quotient {
-            Quotient::Is(layer) | Quotient::Forall(Forall { layer, .. }) => {
-                layer.places.values().flat_map(Vars::iter).collect()
-            }
+            Quotient::Is(layer) => layer.places.values().flat_map(Vars::iter).collect(),
+            Quotient::Forall(each) => each
+                .iter()
+                .flat_map(|forall| forall.layer.places.values().flat_map(Vars::iter))
+                .collect(),
             Quotient::Generic(generic) => Self::parts(&generic.concrete).collect(),
             Quotient::Never | Quotient::Error | Quotient::Boundary(_) => Vec::new(),
         };
@@ -337,4 +331,54 @@ where
         });
     }
     Some(narrowed)
+}
+
+/// One function a rule reads: its layer, and the generics it binds where it
+/// binds any.
+type Read<'a, S> = (&'a Layer<S>, Option<&'a [(Name, ClassId)]>);
+
+/// What `rule`, given `operands`, makes of one function: `layer`, of the
+/// generics `binders` where it is of any.
+fn step_one<S, D>(
+    rule: &RuleOf<S>,
+    operands: &BTreeMap<OperandOf<S>, ClassId>,
+    layer: &Layer<S>,
+    binders: Option<&[(Name, ClassId)]>,
+    draw: &mut D,
+) -> Quotient<S>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
+    let places: BTreeMap<PlaceOf<S>, ClassId> = layer
+        .places
+        .iter()
+        .map(|(place, vars)| {
+            let id = layer.at(place).unwrap_or_else(|| {
+                panic!("a decided layer has one variable at each place, and has {vars:?}")
+            });
+            (place.clone(), id)
+        })
+        .collect();
+    let shape = Shape {
+        constructor: &layer.constructor,
+        index: &layer.index,
+        places: &places,
+    };
+    let mut rules = DrawRules {
+        draw,
+        binders: binders.filter(|binders| !binders.is_empty()),
+        held: Vec::new(),
+        _system: PhantomData,
+    };
+    let stepped = rule.step(shape, operands, &mut rules);
+    rules.finish();
+    match stepped {
+        Stepped::Is {
+            constructor,
+            index,
+            places,
+        } => Quotient::Is(Layer::new(constructor, index, places)),
+        Stepped::Error => Quotient::Error,
+    }
 }

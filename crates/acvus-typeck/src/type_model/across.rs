@@ -1,33 +1,8 @@
-//! What is taken across a phase: a layer with parts of its own, and what
-//! is below a use of a function of generics.
+//! What is taken across a phase: a layer with parts of its own.
 
 use std::collections::BTreeMap;
 
 use super::*;
-
-/// What is below a use of a function of generics, where it is `lower` in
-/// the function: a layer is taken across, each part as what it is at the
-/// use. A group of a generic is not: it is copied by the use's `k`, and
-/// taken from there.
-pub(super) fn instantiate_below<S, D>(
-    instance: &Instance,
-    lower: &Quotient<S>,
-    draw: &mut D,
-) -> Quotient<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    match lower {
-        Quotient::Generic(_) => Quotient::Never,
-        Quotient::Is(layer) => Quotient::Is(across(layer, draw, |draw, part, copy| {
-            draw.apply(Mapping::Instance(instance.to(copy)), part, copy);
-        })),
-        Quotient::Never | Quotient::Error | Quotient::Forall(_) | Quotient::Boundary(_) => {
-            lower.clone()
-        }
-    }
-}
 
 /// `layer` taken across a phase: the same constructor and index, and at each
 /// place a fresh variable, which `relate` relates to the part it stands for

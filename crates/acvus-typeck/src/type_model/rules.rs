@@ -1,5 +1,6 @@
 //! What a rule of the type system draws, as the solver draws it.
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use super::*;
@@ -82,22 +83,15 @@ where
                 self.draw.apply(Mapping::After, k, *upper);
             }
         }
+        // What is given is within what the function's parameters are bound
+        // by, at the argument; what the use gives is from the copy alone.
         for crossing in self.held {
-            match crossing {
-                Crossing::Apply { lower, upper } => {
-                    let instance = Instance {
-                        sigma: sigma.clone(),
-                        to: upper,
-                    };
-                    self.draw.apply(Mapping::Instance(instance), lower, upper);
-                }
-                Crossing::Expect { lower, upper } => {
-                    let instance = Instance {
-                        sigma: sigma.clone(),
-                        to: lower,
-                    };
-                    self.draw.expect(Demand::Instance(instance), lower, upper);
-                }
+            if let Crossing::Expect { lower, upper } = crossing {
+                let instance = Instance {
+                    sigma: sigma.clone(),
+                    to: lower,
+                };
+                self.draw.expect(Demand::Instance(instance), lower, upper);
             }
         }
     }
@@ -116,8 +110,14 @@ where
         self.draw.bound_between(lowers, uppers)
     }
 
-    fn rule(&mut self, rule: RuleOf<S>, of: ClassId, to: ClassId) {
-        self.draw.apply(Mapping::Rule(rule), of, to);
+    fn rule(
+        &mut self,
+        rule: RuleOf<S>,
+        operands: BTreeMap<OperandOf<S>, ClassId>,
+        of: ClassId,
+        to: ClassId,
+    ) {
+        self.draw.apply(Mapping::Rule { rule, operands }, of, to);
     }
 
     fn apply(&mut self, lower: ClassId, upper: ClassId) {

@@ -1,5 +1,6 @@
 //! What an `apply` and an `expect` edge carry.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use super::*;
@@ -20,13 +21,6 @@ impl Instance {
             .find(|(bound, _)| *bound == name)
             .map(|(_, given)| *given)
     }
-
-    pub(super) fn to(&self, to: ClassId) -> Self {
-        Self {
-            sigma: self.sigma.clone(),
-            to,
-        }
-    }
 }
 
 /// What an `expect` edge makes of the type above it.
@@ -46,15 +40,19 @@ where
     /// What is below crosses as it is.
     Identity,
     /// A rule of the type system reads the layer.
-    Rule(RuleOf<S>),
-    /// What is below is taken at a use of a function of generics.
-    Instance(Instance),
+    Rule {
+        rule: RuleOf<S>,
+        operands: BTreeMap<OperandOf<S>, ClassId>,
+    },
     /// What a group of a function of generics is, said to the `k` of a use
     /// of it, which copies it.
     Copy(CopyOf),
     /// Nothing: the variable it is to is decided after the one it is from
     /// is, and that is all it says.
     After,
+    /// The error, where what is below is the error, and nothing otherwise:
+    /// where a use breaks, said at the use.
+    ErrorOnly,
     /// A where clause being chosen: the layer below is the next variable
     /// it reads.
     Evaluate(Evaluation<S>),
@@ -67,10 +65,13 @@ where
     fn clone(&self) -> Self {
         match self {
             Self::Identity => Self::Identity,
-            Self::Rule(rule) => Self::Rule(rule.clone()),
-            Self::Instance(instance) => Self::Instance(instance.clone()),
+            Self::Rule { rule, operands } => Self::Rule {
+                rule: rule.clone(),
+                operands: operands.clone(),
+            },
             Self::Copy(copy) => Self::Copy(copy.clone()),
             Self::After => Self::After,
+            Self::ErrorOnly => Self::ErrorOnly,
             Self::Evaluate(evaluation) => Self::Evaluate(evaluation.clone()),
         }
     }
@@ -84,10 +85,10 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity => f.write_str("Identity"),
-            Self::Rule(rule) => f.debug_tuple("Rule").field(rule).finish(),
-            Self::Instance(instance) => f.debug_tuple("Instance").field(instance).finish(),
+            Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),
             Self::Copy(copy) => f.debug_tuple("Copy").field(copy).finish(),
             Self::After => f.write_str("After"),
+            Self::ErrorOnly => f.write_str("ErrorOnly"),
             Self::Evaluate(evaluation) => f
                 .debug_struct("Evaluate")
                 .field("to", &evaluation.to())

@@ -108,30 +108,42 @@ impl Range for R {
     }
 }
 
-/// The one rule: a call of a function with these arguments, for this
-/// result.
-#[derive(Debug, Clone)]
+/// The one rule: a call of a function of this many parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Op {
-    Call { args: Vec<ClassId>, result: ClassId },
+    Call { arity: usize },
+}
+
+/// What a call is given: its arguments and its result.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Operand {
+    Arg(usize),
+    Result,
 }
 
 impl Rule for Op {
     type Constructor = C;
+    type Operand = Operand;
 
-    fn step<Rs>(&self, layer: Shape<'_, C>, rules: &mut Rs) -> Stepped<C>
+    fn step<Rs>(
+        &self,
+        layer: Shape<'_, C>,
+        operands: &BTreeMap<Operand, ClassId>,
+        rules: &mut Rs,
+    ) -> Stepped<C>
     where
         Rs: Rules<Self>,
     {
-        let Op::Call { args, result } = self;
-        if *layer.constructor != C::Fn(args.len()) {
+        let Op::Call { arity } = self;
+        if *layer.constructor != C::Fn(*arity) {
             return Stepped::Error;
         }
         // The parameters and the result are of the function's phase: the
         // call takes what they are across it.
-        for (at, arg) in args.iter().enumerate() {
-            rules.expect(*arg, layer.places[&P::Param(at)]);
+        for at in 0..*arity {
+            rules.expect(operands[&Operand::Arg(at)], layer.places[&P::Param(at)]);
         }
-        rules.apply(layer.places[&P::Result], *result);
+        rules.apply(layer.places[&P::Result], operands[&Operand::Result]);
         Stepped::Is {
             constructor: C::Call,
             index: I::Steps(BTreeSet::from(["called"])),
@@ -217,12 +229,22 @@ fn call(solver: &mut Solver<Model>, function: ClassId, args: &[ClassId]) -> (Cla
     let result = solver.variable();
     let c = solver.variable();
     hold(solver, c, args, result);
-    let op = Op::Call {
-        args: args.to_vec(),
-        result,
-    };
-    solver.apply(Mapping::Rule(op), function, c);
+    solver.apply(call_of(args, result), function, c);
     (result, c)
+}
+
+/// The call rule given `args` and `result`.
+fn call_of(args: &[ClassId], result: ClassId) -> Mapping<Small> {
+    let operands = args
+        .iter()
+        .enumerate()
+        .map(|(at, arg)| (Operand::Arg(at), *arg))
+        .chain([(Operand::Result, result)])
+        .collect();
+    Mapping::Rule {
+        rule: Op::Call { arity: args.len() },
+        operands,
+    }
 }
 
 fn hold(solver: &mut Solver<Model>, c: ClassId, args: &[ClassId], result: ClassId) {
@@ -874,11 +896,7 @@ fn id_of_a_literal(held: bool) -> Vec<(String, String)> {
                 Step::Hold if held => hold(&mut solver, c, &[one], r),
                 Step::Hold => {}
                 Step::Call => {
-                    let op = Op::Call {
-                        args: vec![one],
-                        result: r,
-                    };
-                    solver.apply(Mapping::Rule(op), id, c);
+                    solver.apply(call_of(&[one], r), id, c);
                 }
             }
         }
@@ -1170,11 +1188,7 @@ fn outcome(count: usize, stmts: &[Stmt], creation: &[usize]) -> (Vec<String>, Ve
             } => {
                 let c = solver.variable();
                 hold(&mut solver, c, &[ids[*arg]], ids[*result]);
-                let op = Op::Call {
-                    args: vec![ids[*arg]],
-                    result: ids[*result],
-                };
-                solver.apply(Mapping::Rule(op), ids[*function], c);
+                solver.apply(call_of(&[ids[*arg]], ids[*result]), ids[*function], c);
             }
         }
     }
@@ -1292,7 +1306,7 @@ fn an_earlier_alternative_not_yet_said_holds_back_every_later_one() {
     choice.advance();
     // A generic bounded by nothing may be `u8` or may not.
     assert!(matches!(
-        choice.took(x, Quotient::generic(Name(0))),
+        choice.took(x, Quotient::generic(Name { id: 0, level: 1 })),
         Outcome::Open
     ));
 }
@@ -1348,7 +1362,7 @@ fn a_generic_of_a_candidate_stands_for_the_first_variable_taken_where_it_is() {
             } else if var == y {
                 Quotient::Is(scalar(second))
             } else {
-                Quotient::generic(Name(100))
+                Quotient::generic(Name { id: 100, level: 1 })
             }
         };
         while let Outcome::Read(var) = outcome {
@@ -1386,7 +1400,7 @@ fn what_is_taken_again_for_a_generic_of_a_candidate_is_one_type_with_what_was_fi
             } else if var == y {
                 Quotient::Is(reference(false, q))
             } else if var == t {
-                Quotient::generic(Name(100))
+                Quotient::generic(Name { id: 100, level: 1 })
             } else {
                 Quotient::Is(scalar(C::U8))
             }

@@ -25,34 +25,64 @@ where
     Bottom,
     /// No head.
     Empty,
-    /// The heads of the domain, of which the where clauses hold too. Never
-    /// without a clause, never of `Empty`, and never of another `Where`.
-    Where(Box<Domain<S>>, Vec<Clause<S>>),
+    /// The heads of the domain, of which the where clauses hold too, and
+    /// whose generics are of a level at most the level, where there is one:
+    /// the types a variable of that level may be, which the AST says of a
+    /// variable a lambda deeper than it reaches. What a type of a level may
+    /// have as its parts is of that level too. Never without a clause or a
+    /// level, never of `Empty`, and never of another `Where`.
+    Where(Box<Domain<S>>, Vec<Clause<S>>, Option<u32>),
 }
 
 impl<S> Domain<S>
 where
     S: TypeSystem,
 {
-    /// The domain apart from its where clauses, and the clauses.
+    /// The domain apart from its where clauses and level, and the clauses.
     pub fn split(&self) -> (&Domain<S>, &[Clause<S>]) {
         match self {
-            Self::Where(inner, clauses) => (inner, clauses),
+            Self::Where(inner, clauses, _) => (inner, clauses),
             other => (other, &[]),
         }
     }
+
+    /// The level the generics of a type in the domain are at most of.
+    pub fn level(&self) -> Option<u32> {
+        match self {
+            Self::Where(_, _, level) => *level,
+            _ => None,
+        }
+    }
+
+    /// The types of generics of a level at most `level`.
+    pub fn at_level(level: u32) -> Self {
+        Self::Where(Box::new(Self::Any), Vec::new(), Some(level))
+    }
 }
 
-/// `inner` with `clauses`: `inner` where there are none, and `Empty` where
-/// `inner` is.
-pub(super) fn with_clauses<S>(inner: Domain<S>, clauses: Vec<Clause<S>>) -> Domain<S>
+/// `inner` with `clauses` and `level`: `inner` where there are neither, and
+/// `Empty` where `inner` is.
+pub(super) fn with_conditions<S>(
+    inner: Domain<S>,
+    clauses: Vec<Clause<S>>,
+    level: Option<u32>,
+) -> Domain<S>
 where
     S: TypeSystem,
 {
     match inner {
         Domain::Empty => Domain::Empty,
-        inner if clauses.is_empty() => inner,
-        inner => Domain::Where(Box::new(inner), clauses),
+        inner if clauses.is_empty() && level.is_none() => inner,
+        inner => Domain::Where(Box::new(inner), clauses, level),
+    }
+}
+
+/// The shallower of two levels.
+fn shallower(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
     }
 }
 
@@ -67,7 +97,9 @@ where
             Self::Within(layer) => Self::Within(layer.clone()),
             Self::Bottom => Self::Bottom,
             Self::Empty => Self::Empty,
-            Self::Where(inner, clauses) => Self::Where(inner.clone(), clauses.clone()),
+            Self::Where(inner, clauses, level) => {
+                Self::Where(inner.clone(), clauses.clone(), *level)
+            }
         }
     }
 }
@@ -83,7 +115,7 @@ where
             }
             (Self::Range(a), Self::Range(b)) => a == b,
             (Self::Within(a), Self::Within(b)) => a == b,
-            (Self::Where(a, x), Self::Where(b, y)) => a == b && x == y,
+            (Self::Where(a, x, l), Self::Where(b, y, m)) => a == b && x == y && l == m,
             _ => false,
         }
     }
@@ -104,9 +136,12 @@ where
             Self::Within(layer) => f.debug_tuple("Within").field(layer).finish(),
             Self::Bottom => f.write_str("Bottom"),
             Self::Empty => f.write_str("Empty"),
-            Self::Where(inner, clauses) => {
-                f.debug_tuple("Where").field(inner).field(clauses).finish()
-            }
+            Self::Where(inner, clauses, level) => f
+                .debug_tuple("Where")
+                .field(inner)
+                .field(clauses)
+                .field(level)
+                .finish(),
         }
     }
 }
@@ -133,14 +168,17 @@ where
         (Domain::Any, other) => other.clone(),
         (this, Domain::Any) => this,
         (Domain::Empty, _) | (_, Domain::Empty) => Domain::Empty,
-        // Where clauses are kept, all of them: they hold together.
-        (Domain::Where(inner, mut clauses), Domain::Where(other, more)) => {
+        // Where clauses are kept, all of them: they hold together. Of two
+        // levels, the shallower.
+        (Domain::Where(inner, mut clauses, level), Domain::Where(other, more, also)) => {
             clauses.extend(more.iter().cloned());
-            with_clauses(meet_of(*inner, other), clauses)
+            with_conditions(meet_of(*inner, other), clauses, shallower(level, *also))
         }
-        (Domain::Where(inner, clauses), other) => with_clauses(meet_of(*inner, other), clauses),
-        (this, Domain::Where(other, clauses)) => {
-            with_clauses(meet_of(this, other), clauses.clone())
+        (Domain::Where(inner, clauses, level), other) => {
+            with_conditions(meet_of(*inner, other), clauses, level)
+        }
+        (this, Domain::Where(other, clauses, level)) => {
+            with_conditions(meet_of(this, other), clauses.clone(), *level)
         }
         (Domain::Bottom, Domain::Bottom) => Domain::Bottom,
         (Domain::Bottom, Domain::Within(_) | Domain::Range(_))
@@ -171,7 +209,7 @@ where
     S: TypeSystem,
 {
     match (quotient, domain) {
-        (quotient, Domain::Where(inner, _)) => is_within(quotient, inner),
+        (quotient, Domain::Where(inner, _, _)) => is_within(quotient, inner),
         (_, Domain::Empty) | (Quotient::Error, _) => false,
         (_, Domain::Any) | (Quotient::Never, _) => true,
         (Quotient::Is(layer), Domain::Range(range)) => range.contains(&layer.constructor),

@@ -110,26 +110,39 @@ impl Range for Integer {
     }
 }
 
-#[derive(Debug, Clone)]
+/// A call of a function of this many parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Call {
-    args: Vec<ClassId>,
-    result: ClassId,
+    arity: usize,
+}
+
+/// What a call is given: its arguments and its result.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Operand {
+    Arg(usize),
+    Result,
 }
 
 impl Rule for Call {
     type Constructor = C;
+    type Operand = Operand;
 
-    fn step<R>(&self, layer: Shape<'_, C>, rules: &mut R) -> Stepped<C>
+    fn step<R>(
+        &self,
+        layer: Shape<'_, C>,
+        operands: &BTreeMap<Operand, ClassId>,
+        rules: &mut R,
+    ) -> Stepped<C>
     where
         R: Rules<Self>,
     {
-        if *layer.constructor != C::Fn(self.args.len()) {
+        if *layer.constructor != C::Fn(self.arity) {
             return Stepped::Error;
         }
-        for (at, arg) in self.args.iter().enumerate() {
-            rules.expect(*arg, layer.places[&P::Param(at)]);
+        for at in 0..self.arity {
+            rules.expect(operands[&Operand::Arg(at)], layer.places[&P::Param(at)]);
         }
-        rules.apply(layer.places[&P::Result], self.result);
+        rules.apply(layer.places[&P::Result], operands[&Operand::Result]);
         Stepped::Is {
             constructor: C::Call,
             index: I::Steps(BTreeSet::from(["called"])),
@@ -262,17 +275,29 @@ impl Body {
     /// `function(args..)`: the call rule on the function, with what it bounds
     /// held until it has: decided after `c`, which the rule is to.
     fn call(&mut self, function: ClassId, args: &[ClassId]) -> ClassId {
+        self.call_at(function, args).0
+    }
+
+    /// `function(args..)`, and the call's own variable, where what breaks
+    /// in the call is the error: what the drawing keeps for the call.
+    fn call_at(&mut self, function: ClassId, args: &[ClassId]) -> (ClassId, ClassId) {
         let result = self.solver.variable();
         let c = self.solver.variable();
         for var in args.iter().chain([&result]) {
             self.solver.apply(Mapping::After, c, *var);
         }
-        let call = Call {
-            args: args.to_vec(),
-            result,
+        let operands = args
+            .iter()
+            .enumerate()
+            .map(|(at, arg)| (Operand::Arg(at), *arg))
+            .chain([(Operand::Result, result)])
+            .collect();
+        let call = Mapping::Rule {
+            rule: Call { arity: args.len() },
+            operands,
         };
-        self.solver.apply(Mapping::Rule(call), function, c);
-        result
+        self.solver.apply(call, function, c);
+        (result, c)
     }
 
     /// `name(args..)` of a function known by name, with these candidates in
@@ -352,8 +377,10 @@ impl Body {
                 focus: *used,
                 held: held.clone(),
             };
-            self.solver
-                .above(*used, Domain::Where(Box::new(Domain::Any), vec![clause]));
+            self.solver.above(
+                *used,
+                Domain::Where(Box::new(Domain::Any), vec![clause], None),
+            );
         }
         let of_result = Clause {
             constraint: clause.clone(),
@@ -362,14 +389,14 @@ impl Body {
         };
         self.solver.above(
             result,
-            Domain::Where(Box::new(Domain::Any), vec![of_result]),
+            Domain::Where(Box::new(Domain::Any), vec![of_result], None),
         );
         // What the clause draws on is decided after it is chosen: after `c`,
         // which the choosing is to.
         for var in &held {
             self.solver.apply(Mapping::After, c, *var);
         }
-        let evaluation = Evaluation::new(clause.alternatives(), held, None, c);
+        let evaluation = Evaluation::new(clause.alternatives(), held, c, None);
         super::start(evaluation, &mut self.solver);
         result
     }
@@ -486,24 +513,89 @@ impl Body {
                 focus: *used,
                 held: held.clone(),
             };
-            self.solver
-                .above(*used, Domain::Where(Box::new(Domain::Any), vec![clause]));
+            self.solver.above(
+                *used,
+                Domain::Where(Box::new(Domain::Any), vec![clause], None),
+            );
         }
         // What the clause draws on is decided after it is chosen: after `c`,
         // which the choosing is to.
         for var in &held {
             self.solver.apply(Mapping::After, c, *var);
         }
-        let evaluation = Evaluation::new(clause.alternatives(), held, None, c);
+        let evaluation = Evaluation::new(clause.alternatives(), held, c, None);
         super::start(evaluation, &mut self.solver);
         result
+    }
+
+    /// `callee(args..)` where `callee` is a value whose function the drawing
+    /// does not know: a parameter of a lambda, or what one reaches. The call
+    /// is a where clause on the use of the callee, of every argument and the
+    /// result at once: it is chosen once the callee is a function, which is
+    /// at each use of the lambda where the callee is a parameter of it.
+    fn call_value(&mut self, callee: ClassId, args: &[(ClassId, bool)]) -> ClassId {
+        self.call_value_at(callee, args).0
+    }
+
+    /// `callee(args..)` of a value, and the call's own variable.
+    fn call_value_at(&mut self, callee: ClassId, args: &[(ClassId, bool)]) -> (ClassId, ClassId) {
+        let used = self.solver.variable();
+        self.solver.bound(callee, used);
+        let result = self.solver.variable();
+        let c = self.solver.variable();
+        let operands = args
+            .iter()
+            .enumerate()
+            .map(|(at, (arg, _))| (Operand::Arg(at), Subject::Var(*arg)))
+            .chain([(Operand::Result, Subject::Var(result))])
+            .collect();
+        let rule = Call { arity: args.len() };
+        let clause = Constraint::Atom(Atom::Applies(Subject::Var(used), rule, operands));
+        // What the call draws on is held until it is chosen: every argument
+        // and the result.
+        let held: Vec<ClassId> = args.iter().map(|(arg, _)| *arg).chain([result]).collect();
+        for var in &held {
+            self.solver.apply(Mapping::After, c, *var);
+        }
+        // The clause is above the callee's use, each argument and the
+        // result: where one of them is of the callee's group, the clause
+        // says so.
+        let foci = [used, result]
+            .into_iter()
+            .chain(args.iter().map(|(arg, _)| *arg));
+        for focus in foci {
+            let clause = Clause {
+                constraint: clause.clone(),
+                focus,
+                held: held.clone(),
+            };
+            self.solver.above(
+                focus,
+                Domain::Where(Box::new(Domain::Any), vec![clause], None),
+            );
+        }
+        let evaluation = Evaluation::new(clause.alternatives(), held, c, None);
+        super::start(evaluation, &mut self.solver);
+        (result, c)
+    }
+
+    /// `name` read in a lambda `level` deep, where `name` is declared
+    /// shallower, at `declared`: a generic of the lambda may not reach it.
+    fn capture(&mut self, name: ClassId, declared: u32) {
+        self.solver.above(name, Domain::at_level(declared));
     }
 
     /// A parameter of a lambda whose type is not written: `x` of `|x| ..`
     /// is `x: T`, and `T` is below it.
     fn parameter(&mut self, name: u32) -> ClassId {
+        self.parameter_at(name, 1)
+    }
+
+    /// A parameter of a lambda `level` deep.
+    fn parameter_at(&mut self, name: u32, level: u32) -> ClassId {
         let id = self.solver.variable();
-        self.solver.below(id, Quotient::generic(Name(name)));
+        self.solver
+            .below(id, Quotient::generic(Name { id: name, level }));
         id
     }
 
@@ -511,6 +603,11 @@ impl Body {
     /// parameters, from them to its result, which what the body gives is
     /// below.
     fn lambda(&mut self, parameters: &[(u32, ClassId)], given: ClassId) -> ClassId {
+        self.lambda_at(parameters, 1, given)
+    }
+
+    /// A lambda `level` deep.
+    fn lambda_at(&mut self, parameters: &[(u32, ClassId)], level: u32, given: ClassId) -> ClassId {
         let result = self.solver.variable();
         self.solver.bound(given, result);
         let places = parameters
@@ -521,16 +618,26 @@ impl Body {
         let forall = Forall {
             binders: parameters
                 .iter()
-                .map(|(name, parameter)| (Name(*name), *parameter))
+                .map(|(name, parameter)| {
+                    let name = Name { id: *name, level };
+                    (name, *parameter)
+                })
                 .collect(),
             layer: Layer::new(C::Fn(parameters.len()), I::Unit, places),
         };
         let id = self.solver.variable();
-        self.solver.below(id, Quotient::Forall(forall));
+        self.solver.below(id, Quotient::Forall(vec![forall]));
         id
     }
 
     /// The tail of the script, and solving it.
+    /// The tail of the script, and solving it: the variables left undecided,
+    /// where any are.
+    fn finish_left(&mut self, tail: ClassId) -> Vec<ClassId> {
+        self.solver.bound(tail, self.result);
+        self.solver.solve(&()).err().unwrap_or_default()
+    }
+
     fn finish(&mut self, tail: ClassId) {
         self.solver.bound(tail, self.result);
         self.solver
@@ -555,7 +662,7 @@ impl Body {
                 let mut joined: Vec<String> = generic
                     .names
                     .iter()
-                    .map(|Name(name)| format!("T{name}"))
+                    .map(|name| format!("T{}", name.id))
                     .collect();
                 if *generic.concrete != Quotient::Never {
                     joined.push(self.show_quotient(*generic.concrete));
@@ -579,11 +686,15 @@ impl Body {
                                 Atom::AtLeast(Subject::This, quotient) => {
                                     of_this.push(format!(">= {}", self.show_quotient(quotient)));
                                 }
+                                Atom::Applies(Subject::This, rule, _) => {
+                                    of_this.push(format!("callable with {}", rule.arity));
+                                }
                                 Atom::Within(..)
                                 | Atom::AtLeast(..)
                                 | Atom::Below(..)
                                 | Atom::Above(..)
-                                | Atom::Adjusted(..) => {}
+                                | Atom::Adjusted(..)
+                                | Atom::Applies(..) => {}
                             }
                         }
                         alternatives.push(of_this.join(", "));
@@ -597,17 +708,21 @@ impl Body {
                 }
             }
             Quotient::Boundary(_) => "boundary".to_string(),
-            Quotient::Forall(forall) => {
-                let names: Vec<String> = forall
-                    .binders
-                    .iter()
-                    .map(|(Name(name), _)| format!("T{name}"))
-                    .collect();
-                format!(
-                    "for<{}> {}",
-                    names.join(", "),
-                    self.show_layer(&forall.layer)
-                )
+            Quotient::Forall(each) => {
+                let mut shown = Vec::new();
+                for forall in each {
+                    let names: Vec<String> = forall
+                        .binders
+                        .iter()
+                        .map(|(name, _)| format!("T{}", name.id))
+                        .collect();
+                    shown.push(format!(
+                        "for<{}> {}",
+                        names.join(", "),
+                        self.show_layer(&forall.layer)
+                    ));
+                }
+                shown.join(" | ")
             }
         }
     }
@@ -619,7 +734,7 @@ impl Body {
             Domain::Within(layer) => Some(format!("<= {}", self.show_layer(&layer))),
             Domain::Bottom => Some("<= !".to_string()),
             Domain::Empty => Some("nothing".to_string()),
-            Domain::Where(inner, _) => self.show_domain(*inner),
+            Domain::Where(inner, _, _) => self.show_domain(*inner),
         }
     }
 
@@ -1404,4 +1519,665 @@ fn a_clause_on_what_a_clause_gives_is_chosen_after_it_at_each_use() {
     assert_eq!(body.show(small), "u8");
     // Not chosen in the body: what it reads depends on the clause before.
     assert_eq!(body.show(two), "_ where integer, one of [<= u8; <= i32]");
+}
+
+// -- A call of a value ------------------------------------------------------------------
+
+#[test]
+fn a_lambda_given_to_a_lambda_is_called_at_each_use() {
+    // let h = |g| g(1u8); h(|x| x); h(|x| x + 1)
+    let mut body = Body::new();
+    let g = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let called = body.call_value(g, &[(one, VALUE)]);
+    let h = body.lambda(&[(0, g)], called);
+    let h = body.bind(h);
+
+    let x = body.parameter(1);
+    let id = body.lambda(&[(1, x)], x);
+    let same = body.call(h, &[id]);
+
+    let y = body.parameter(2);
+    let two = body.integer();
+    let sum = body.add((y, VALUE), (two, LITERAL));
+    let succ = body.lambda(&[(2, y)], sum);
+    let next = body.call(h, &[succ]);
+    body.finish(same);
+
+    assert_eq!(body.show(same), "u8");
+    assert_eq!(body.show(next), "u8");
+    // In `h`, `g` is what can be called with one argument.
+    assert_eq!(body.show(g), "T0 where one of [callable with 1]");
+}
+
+#[test]
+fn a_lambda_given_to_a_lambda_is_used_at_what_it_gives() {
+    // let h = |g| g(1u8); h(|x| "s")
+    let mut body = Body::new();
+    let g = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let called = body.call_value(g, &[(one, VALUE)]);
+    let h = body.lambda(&[(0, g)], called);
+    let h = body.bind(h);
+    let x = body.parameter(1);
+    let text = body.string();
+    let constant = body.lambda(&[(1, x)], text);
+    let given = body.call(h, &[constant]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "&str");
+}
+
+#[test]
+fn a_function_given_that_takes_another_type_breaks_at_its_argument() {
+    // let h = |g| g(1u8); h(take_str)
+    let mut body = Body::new();
+    let g = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let called = body.call_value(g, &[(one, VALUE)]);
+    let h = body.lambda(&[(0, g)], called);
+    let h = body.bind(h);
+    let take_str = body.function(&[Scalar::Str], Scalar::Unit);
+    let given = body.call(h, &[take_str]);
+    body.finish(given);
+
+    // `take_str` cannot take the `u8` it is given in `h`: this use of `h`
+    // breaks, and is the error.
+    assert_eq!(body.show(given), "Error");
+}
+
+#[test]
+fn a_value_that_is_a_known_function_is_called_where_it_is_drawn() {
+    // let f = take_u8; f(1)
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let f = body.bind(take_u8);
+    let one = body.integer();
+    let given = body.call_value(f, &[(one, LITERAL)]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "()");
+    assert_eq!(body.show(one), "u8");
+}
+
+// -- Functions joined --------------------------------------------------------------------
+
+#[test]
+fn a_call_of_either_of_two_lambdas_is_of_what_both_give() {
+    // let f = if true { |x| x } else { |y| y + 1 }; f(2u8); f(2i32); f("s")
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let id = body.lambda(&[(0, x)], x);
+    let y = body.parameter(1);
+    let one = body.integer();
+    let sum = body.add((y, VALUE), (one, LITERAL));
+    let succ = body.lambda(&[(1, y)], sum);
+    let condition = body.scalar(Scalar::Bool);
+    let either = body.branch(condition, id, succ);
+    let f = body.bind(either);
+    let byte = body.scalar(Scalar::U8);
+    let small = body.call(f, &[byte]);
+    let wide = body.scalar(Scalar::I32);
+    let large = body.call(f, &[wide]);
+    let text = body.string();
+    let wrong = body.call(f, &[text]);
+    body.finish(small);
+
+    assert_eq!(
+        body.show(f),
+        "for<T0> fn(T0) -> T0 \
+         | for<T1> fn(T1 where one of [<= u8; <= i32]) -> _ where one of [>= u8; >= i32]"
+    );
+    assert_eq!(body.show(small), "u8");
+    assert_eq!(body.show(large), "i32");
+    // `|x| x` takes `&str`, `|y| y + 1` does not: either may be called.
+    assert_eq!(body.show(wrong), "Error");
+}
+
+#[test]
+fn a_lambda_joined_with_another_requires_nothing_of_the_other_where_it_is_used_alone() {
+    // let a = |x| x; let b = |y| { take_u8(y); y };
+    // let f = if true { a } else { b }; a("s"); f("s")
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let x = body.parameter(0);
+    let a = body.lambda(&[(0, x)], x);
+    let a = body.bind(a);
+    let y = body.parameter(1);
+    body.call(take_u8, &[y]);
+    let b = body.lambda(&[(1, y)], y);
+    let b = body.bind(b);
+    let condition = body.scalar(Scalar::Bool);
+    let either = body.branch(condition, a, b);
+    let f = body.bind(either);
+    let text = body.string();
+    let alone = body.call(a, &[text]);
+    let other = body.string();
+    let joined = body.call(f, &[other]);
+    body.finish(alone);
+
+    assert_eq!(body.show(alone), "&str");
+    assert_eq!(body.show(joined), "Error");
+    assert_eq!(body.show(x), "T0");
+}
+
+#[test]
+fn what_two_lambdas_give_is_joined_at_a_call_of_either() {
+    // let f = if true { |x| 1u8 } else { |y| "s" }; f(0u8)
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let byte = body.scalar(Scalar::U8);
+    let first = body.lambda(&[(0, x)], byte);
+    let y = body.parameter(1);
+    let text = body.string();
+    let second = body.lambda(&[(1, y)], text);
+    let condition = body.scalar(Scalar::Bool);
+    let either = body.branch(condition, first, second);
+    let f = body.bind(either);
+    let zero = body.scalar(Scalar::U8);
+    let given = body.call(f, &[zero]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "Error");
+}
+
+#[test]
+fn one_lambda_reached_twice_is_one_function() {
+    // let a = |x| x; let f = if true { a } else { a }; f(1u8)
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let a = body.lambda(&[(0, x)], x);
+    let a = body.bind(a);
+    let condition = body.scalar(Scalar::Bool);
+    let either = body.branch(condition, a, a);
+    let f = body.bind(either);
+    let one = body.scalar(Scalar::U8);
+    let given = body.call(f, &[one]);
+    body.finish(given);
+
+    assert_eq!(body.show(f), "for<T0> fn(T0) -> T0");
+    assert_eq!(body.show(given), "u8");
+}
+
+#[test]
+fn functions_of_two_arities_are_not_joined() {
+    // if true { |x| x } else { |x, y| x }
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.lambda(&[(0, x)], x);
+    let p = body.parameter(1);
+    let q = body.parameter(2);
+    let two = body.lambda(&[(1, p), (2, q)], p);
+    let condition = body.scalar(Scalar::Bool);
+    let either = body.branch(condition, one, two);
+    body.finish(either);
+
+    assert_eq!(body.show(either), "Error");
+}
+
+#[test]
+fn a_function_of_no_generic_joins_with_a_lambda() {
+    // let f = if true { take_u8 } else { |x| () }; f(1u8); f("s")
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let x = body.parameter(0);
+    let unit = body.scalar(Scalar::Unit);
+    let ignore = body.lambda(&[(0, x)], unit);
+    let condition = body.scalar(Scalar::Bool);
+    let either = body.branch(condition, take_u8, ignore);
+    let f = body.bind(either);
+    let one = body.scalar(Scalar::U8);
+    let fine = body.call(f, &[one]);
+    let text = body.string();
+    let wrong = body.call(f, &[text]);
+    body.finish(fine);
+
+    assert_eq!(body.show(fine), "()");
+    // `take_u8` does not take `&str`: the argument is the error where it is
+    // taken, as at any call of `take_u8`.
+    assert_eq!(body.show(text), "Error");
+    assert_eq!(body.show(wrong), "()");
+}
+
+// -- Scope ---------------------------------------------------------------------------------
+
+#[test]
+fn a_generic_that_reaches_a_variable_outside_its_lambda_is_the_error() {
+    // let mut last = 0u8; let f = |x| { last = x; };
+    let mut body = Body::new();
+    let zero = body.scalar(Scalar::U8);
+    let last = body.bind(zero);
+    // `last` is read in the lambda, and declared outside it, at level 0.
+    body.capture(last, 0);
+    let x = body.parameter(0);
+    body.assign(last, x);
+    let unit = body.scalar(Scalar::Unit);
+    let f = body.lambda(&[(0, x)], unit);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "Error");
+}
+
+#[test]
+fn a_generic_that_reaches_a_part_of_a_variable_outside_its_lambda_is_the_error() {
+    // let mut last; let f = |x| { last = (x, 1u8); };
+    let mut body = Body::new();
+    let last = body.solver.variable();
+    body.capture(last, 0);
+    let x = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let pair = body.tuple(&[x, one]);
+    body.assign(last, pair);
+    let unit = body.scalar(Scalar::Unit);
+    let f = body.lambda(&[(0, x)], unit);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "Error");
+}
+
+#[test]
+fn a_variable_outside_a_lambda_read_in_it_is_not_reached_by_its_generic() {
+    // let cap = 1u8; let f = |x| if true { x } else { cap }; f(1u8)
+    let mut body = Body::new();
+    let byte = body.scalar(Scalar::U8);
+    let cap = body.bind(byte);
+    body.capture(cap, 0);
+    let x = body.parameter(0);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, x, cap);
+    let lambda = body.lambda(&[(0, x)], met);
+    let f = body.bind(lambda);
+    let one = body.scalar(Scalar::U8);
+    let given = body.call(f, &[one]);
+    body.finish(given);
+
+    assert_eq!(body.show(cap), "u8");
+    assert_eq!(body.show(met), "T0 | u8");
+    assert_eq!(body.show(given), "u8");
+}
+
+#[test]
+fn a_generic_of_an_inner_lambda_may_not_reach_a_parameter_of_the_outer_one() {
+    // let f = |x| { let g = |y| { x = y; }; x };
+    let mut body = Body::new();
+    let x = body.parameter_at(0, 1);
+    // `x` is read in the inner lambda, two deep, and declared at level 1.
+    body.capture(x, 1);
+    let y = body.parameter_at(1, 2);
+    body.assign(x, y);
+    let unit = body.scalar(Scalar::Unit);
+    let inner = body.lambda_at(&[(1, y)], 2, unit);
+    body.bind(inner);
+    let outer = body.lambda_at(&[(0, x)], 1, x);
+    body.finish(outer);
+
+    assert_eq!(body.show(y), "Error");
+}
+
+#[test]
+fn a_generic_of_the_outer_lambda_may_reach_a_variable_of_the_inner_one() {
+    // let f = |x| { let g = |y| { let z = x; z }; g };
+    let mut body = Body::new();
+    let x = body.parameter_at(0, 1);
+    let y = body.parameter_at(1, 2);
+    let z = body.bind(x);
+    let inner = body.lambda_at(&[(1, y)], 2, z);
+    let g = body.bind(inner);
+    let outer = body.lambda_at(&[(0, x)], 1, g);
+    body.finish(outer);
+
+    assert_eq!(body.show(z), "T0");
+}
+
+// -- A function that takes itself ----------------------------------------------------------
+
+/// A call of a value holds its arguments until it is drawn, and it is drawn
+/// once the callee is decided. An argument that waits for the callee's group
+/// is one whose type has the callee's in it: a function that takes itself,
+/// which no type is (the occurs check). It is left undecided, as the
+/// waiting does not end.
+#[test]
+fn a_lambda_that_calls_its_parameter_with_itself_is_left_undecided() {
+    // let w = |f| f(f);
+    let mut body = Body::new();
+    let f = body.parameter(0);
+    let called = body.call_value(f, &[(f, VALUE)]);
+    let w = body.lambda(&[(0, f)], called);
+    let left = body.finish_left(w);
+
+    let f = body.solver.find(f);
+    assert!(left.contains(&f), "{left:?}");
+}
+
+#[test]
+fn a_lambda_that_calls_its_parameter_with_what_has_it_inside_is_left_undecided() {
+    // let w = |f| f((f, 1u8));
+    let mut body = Body::new();
+    let f = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let pair = body.tuple(&[f, one]);
+    let called = body.call_value(f, &[(pair, VALUE)]);
+    let w = body.lambda(&[(0, f)], called);
+    let left = body.finish_left(w);
+
+    let f = body.solver.find(f);
+    assert!(left.contains(&f), "{left:?}");
+}
+
+#[test]
+fn a_lambda_that_calls_its_parameter_with_what_has_another_inside_is_decided() {
+    // let w = |f, g| f((g, 1u8));
+    let mut body = Body::new();
+    let f = body.parameter(0);
+    let g = body.parameter(1);
+    let one = body.scalar(Scalar::U8);
+    let pair = body.tuple(&[g, one]);
+    let called = body.call_value(f, &[(pair, VALUE)]);
+    let w = body.lambda(&[(0, f), (1, g)], called);
+    let left = body.finish_left(w);
+
+    assert_eq!(left, Vec::new());
+    assert_eq!(body.show(f), "T0 where one of [callable with 1]");
+}
+
+#[test]
+fn a_generic_given_to_a_known_function_value_is_bounded_by_what_it_takes() {
+    // let k = take_u8; let f = |x| k(x);
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let k = body.bind(take_u8);
+    let x = body.parameter(0);
+    let called = body.call_value(k, &[(x, VALUE)]);
+    let f = body.lambda(&[(0, x)], called);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where <= u8, one of []");
+}
+
+// -- What a lambda gives, with a generic inside ------------------------------------------
+
+#[test]
+fn a_generic_inside_what_a_lambda_gives_is_what_the_use_gives_for_it() {
+    // let f = |x| (x, 1u8); f(2i32); f("s")
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let pair = body.tuple(&[x, one]);
+    let f = body.lambda(&[(0, x)], pair);
+    let two = body.scalar(Scalar::I32);
+    let wide = body.call(f, &[two]);
+    let text = body.string();
+    let other = body.call(f, &[text]);
+    body.finish(wide);
+
+    assert_eq!(body.show(wide), "(i32, u8)");
+    assert_eq!(body.show(other), "(&str, u8)");
+}
+
+#[test]
+fn a_generic_two_layers_inside_what_a_lambda_gives_is_what_the_use_gives_for_it() {
+    // let f = |x| (x, (1u8, x)); f(2i32)
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let inner = body.tuple(&[one, x]);
+    let outer = body.tuple(&[x, inner]);
+    let f = body.lambda(&[(0, x)], outer);
+    let two = body.scalar(Scalar::I32);
+    let given = body.call(f, &[two]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "(i32, (u8, i32))");
+}
+
+#[test]
+fn a_lambda_that_calls_its_parameter_with_what_it_gave_is_decided() {
+    // let w = |f| f(f(1u8)); w(|x| x)
+    let mut body = Body::new();
+    let f = body.parameter(0);
+    let one = body.scalar(Scalar::U8);
+    let inner = body.call_value(f, &[(one, VALUE)]);
+    let outer = body.call_value(f, &[(inner, VALUE)]);
+    let w = body.lambda(&[(0, f)], outer);
+    let x = body.parameter(1);
+    let id = body.lambda(&[(1, x)], x);
+    let given = body.call(w, &[id]);
+    let left = body.finish_left(given);
+
+    assert_eq!(left, Vec::new());
+    assert_eq!(body.show(given), "u8");
+}
+
+#[test]
+#[ignore = "typeck: an inner function's use takes its boundary once its groups are decided, \
+            and an outer generic's group is among them: what the use says of it comes \
+            after the group is decided (SOLVER_GAPS.md, E2)"]
+fn a_bound_an_inner_lambda_gives_an_outer_generic_reaches_it() {
+    // let f = |x| { let g = |y| x; take_u8(g(1u8)); x }; f("s")
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let x = body.parameter_at(0, 1);
+    body.capture(x, 1);
+    let y = body.parameter_at(1, 2);
+    let inner = body.lambda_at(&[(1, y)], 2, x);
+    let g = body.bind(inner);
+    let one = body.scalar(Scalar::U8);
+    let called = body.call(g, &[one]);
+    body.call(take_u8, &[called]);
+    let f = body.lambda_at(&[(0, x)], 1, x);
+    let f = body.bind(f);
+    let text = body.string();
+    let wrong = body.call(f, &[text]);
+    body.finish(wrong);
+
+    assert_eq!(body.show(x), "T0 where <= u8");
+    assert_eq!(body.show(wrong), "Error");
+}
+
+#[test]
+fn a_generic_of_a_candidate_that_no_argument_stands_for_is_fresh_at_each_use() {
+    // make<T>(u8) -> T: let a: u8 = make(0u8); let b: &str = make(0u8);
+    let mut body = Body::new();
+    let t = body.declared_generic(100);
+    let byte_layer = Layer::new(C::Scalar(Scalar::U8), I::Unit, []);
+    let make = vec![(vec![Declared::Layer(byte_layer)], Declared::Var(t))];
+    let zero = body.scalar(Scalar::U8);
+    let a = body.call_named(&make, &[(zero, VALUE)]);
+    let byte = body.scalar(Scalar::U8);
+    body.solver.bound(a, byte);
+    let other = body.scalar(Scalar::U8);
+    let b = body.call_named(&make, &[(other, VALUE)]);
+    let text = body.string();
+    body.solver.bound(b, text);
+    body.finish(a);
+
+    assert_eq!(body.show(a), "u8");
+    assert_eq!(body.show(b), "&str");
+    assert_eq!(body.show(t), "T100");
+}
+
+#[test]
+#[ignore = "typeck: the clause of `x + 1` holds what it gives until it is chosen, and reads \
+            `x`, whose generic's group grows to take in the `if`, which what it gives is \
+            below: the group waits for what is held, which waits for the group \
+            (SOLVER_GAPS.md, G8)"]
+fn a_group_of_a_generic_and_of_what_a_clause_makes_is_chosen_at_each_use() {
+    // let f = |x| if true { x } else { x + 1 }; f(2u8); f(2i32); f("s")
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    let sum = body.add((x, VALUE), (one, LITERAL));
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, x, sum);
+    let lambda = body.lambda(&[(0, x)], met);
+    let f = body.bind(lambda);
+    let byte = body.scalar(Scalar::U8);
+    let small = body.call(f, &[byte]);
+    let wide = body.scalar(Scalar::I32);
+    let large = body.call(f, &[wide]);
+    let text = body.string();
+    let wrong = body.call(f, &[text]);
+    body.finish(small);
+
+    assert_eq!(body.show(small), "u8");
+    assert_eq!(body.show(large), "i32");
+    assert_eq!(body.show(wrong), "Error");
+}
+
+// -- Where what breaks is said ------------------------------------------------------------
+
+#[test]
+fn a_bound_a_generic_takes_from_a_declaration_is_kept_apart_at_each_use() {
+    // let f = |x| take_ref(x); f(&1u8); f(&2i32); f(&3u8)
+    let mut body = Body::new();
+    let u8_ty = body.scalar(Scalar::U8);
+    let parameter = body.written(Layer::new(
+        C::Ref,
+        I::Ref { is_mut: false },
+        [(P::Referent, u8_ty)],
+    ));
+    let unit = body.scalar(Scalar::Unit);
+    let take_ref = body.written(Layer::new(
+        C::Fn(1),
+        I::Unit,
+        [(P::Param(0), parameter), (P::Result, unit)],
+    ));
+    let x = body.parameter(0);
+    let called = body.call(take_ref, &[x]);
+    let f = body.lambda(&[(0, x)], called);
+    let f = body.bind(f);
+    let mut given = Vec::new();
+    for of in [Scalar::U8, Scalar::I32, Scalar::U8] {
+        let value = body.scalar(of);
+        let to = body.borrow(false, value);
+        body.call(f, &[to]);
+        given.push(to);
+    }
+    body.finish(x);
+
+    assert_eq!(body.show(x), "T0 where <= &u8");
+    assert_eq!(body.show(given[0]), "&u8");
+    // What the second use breaks is where it is given, and at no other use.
+    assert_eq!(body.show(given[1]), "&Error");
+    assert_eq!(body.show(given[2]), "&u8");
+}
+
+#[test]
+fn a_call_of_what_is_not_a_function_is_the_error_at_the_call() {
+    // let n = 1u8; n(2u8); n(3u8) as a value
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let n = body.bind(one);
+    let two = body.scalar(Scalar::U8);
+    let (_, direct) = body.call_at(n, &[two]);
+    let three = body.scalar(Scalar::U8);
+    let (_, valued) = body.call_value_at(n, &[(three, VALUE)]);
+    body.finish(n);
+
+    assert_eq!(body.show(direct), "Error");
+    assert_eq!(body.show(valued), "Error");
+}
+
+#[test]
+#[ignore = "typeck: a use tells the groups it copies apart by their quotients, and copies \
+            two groups related by a call, each `()`, as one: the call drawn again goes from \
+            the copy to itself (SOLVER_GAPS.md, G3)"]
+fn a_use_copies_two_groups_of_one_type_apart() {
+    // let k = take_u8; let f = |x| k(x); f(1u8); f("s")
+    // What `take_u8` gives, what `k(x)` gives and what `f` gives are each
+    // `()`, and three groups: the call drawn again at a use relates two.
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let k = body.bind(take_u8);
+    let x = body.parameter(0);
+    let called = body.call_value(k, &[(x, VALUE)]);
+    let f = body.lambda(&[(0, x)], called);
+    let f = body.bind(f);
+    let one = body.scalar(Scalar::U8);
+    let fine = body.call(f, &[one]);
+    let text = body.string();
+    let wrong = body.call(f, &[text]);
+    let left = body.finish_left(fine);
+
+    assert_eq!(left, Vec::new());
+    assert_eq!(body.show(fine), "()");
+    assert_eq!(body.show(wrong), "Error");
+}
+
+/// `x + "s"` and `"s" + x` break alike: no candidate takes `&str`. Each is
+/// below an `if` that `x`, of a generic, is below too.
+fn either_side_of_a_string(text_first: bool) -> (Vec<ClassId>, String) {
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let text = body.string();
+    let sum = if text_first {
+        body.add((text, VALUE), (x, VALUE))
+    } else {
+        body.add((x, VALUE), (text, VALUE))
+    };
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, x, sum);
+    let lambda = body.lambda(&[(0, x)], met);
+    let left = body.finish_left(lambda);
+    let shown = body.show(sum);
+    (left, shown)
+}
+
+#[test]
+fn a_clause_that_breaks_on_a_string_read_first_is_the_error() {
+    // |x| if true { x } else { "s" + x }
+    assert_eq!(
+        either_side_of_a_string(true),
+        (Vec::new(), "Error".to_string())
+    );
+}
+
+#[test]
+#[ignore = "typeck: a where clause reads its variables one at a time, in order: it waits \
+            for `x`, which waits for what the clause holds, before it reads `\"s\"`, which \
+            breaks every alternative (SOLVER_GAPS.md, G4)"]
+fn a_clause_that_breaks_on_a_string_read_second_is_the_error() {
+    // |x| if true { x } else { x + "s" }
+    assert_eq!(
+        either_side_of_a_string(false),
+        (Vec::new(), "Error".to_string())
+    );
+}
+
+/// `let w = |f| f(|x| f(x));`, and `w(w)` where `applied`. Returns what is
+/// left undecided and `f`.
+fn calls_itself_through_a_lambda(applied: bool) -> (Vec<ClassId>, ClassId, Body) {
+    let mut body = Body::new();
+    let f = body.parameter_at(0, 1);
+    body.capture(f, 1);
+    let x = body.parameter_at(1, 2);
+    let inner = body.call_value(f, &[(x, VALUE)]);
+    let lam = body.lambda_at(&[(1, x)], 2, inner);
+    let outer = body.call_value(f, &[(lam, VALUE)]);
+    let w = body.lambda_at(&[(0, f)], 1, outer);
+    let w = body.bind(w);
+    let tail = if applied { body.call(w, &[w]) } else { w };
+    let left = body.finish_left(tail);
+    (left, f, body)
+}
+
+#[test]
+fn a_function_given_itself_through_a_lambda_ends_and_is_not_decided_at_the_use() {
+    let (left, _, _) = calls_itself_through_a_lambda(true);
+    assert!(!left.is_empty());
+}
+
+#[test]
+#[ignore = "typeck: two calls of one generic are two where clauses, related at a use alone: \
+            that `f` takes `x` and takes `|x| f(x)` is not met where `f` is drawn \
+            (SOLVER_GAPS.md, G6)"]
+fn a_function_given_itself_through_a_lambda_is_refused_where_it_is_drawn() {
+    // let w = |f| f(|x| f(x));  -- `α = α -> β`
+    let (left, f, mut body) = calls_itself_through_a_lambda(false);
+    let f = body.solver.find(f);
+    assert!(
+        left.contains(&f) || body.show(f) == "Error",
+        "{left:?} {}",
+        body.show(f)
+    );
 }

@@ -7,9 +7,14 @@ use std::fmt;
 use super::*;
 
 /// The name of a generic: what the AST gives a parameter whose type is not
-/// written. `|x| ..` is `|x: T| ..`, and `T` is a type.
+/// written. `|x| ..` is `|x: T| ..`, and `T` is a type. Its level is how
+/// deep the lambda that binds it is: a variable of a shallower level may not
+/// be of it (`Domain::Where`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Name(pub u32);
+pub struct Name {
+    pub id: u32,
+    pub level: u32,
+}
 
 /// What a variable is that a generic has reached: the generics it is the
 /// join of, with a type that is joined with them, and what they are bound
@@ -60,8 +65,9 @@ where
     }
 }
 
-/// A function of generics, `∀ T… . layer`: the generics it binds, each with
-/// the parameter variable it is the type of, and its layer.
+/// One function of generics, `∀ T… . layer`: the generics it binds, each
+/// with the parameter variable it is the type of, and its layer. A function
+/// of no generic, joined with these, is one with no binder.
 pub struct Forall<S>
 where
     S: TypeSystem,
@@ -102,8 +108,11 @@ where
     Is(Layer<S>),
     /// What a generic has reached.
     Generic(Generic<S>),
-    /// A function of generics.
-    Forall(Forall<S>),
+    /// A function of generics: the set of the functions it may be, each one
+    /// of them (`INITIAL_DESIGN.md` T1). Each has its own parts; they are not
+    /// related to each other's, so that what one requires is not required of
+    /// another at a use of it alone. All are of one constructor.
+    Forall(Vec<Forall<S>>),
     /// What a use of a function of generics gathers before it copies the
     /// function's boundary.
     Boundary(Boundary<S>),
@@ -177,11 +186,13 @@ where
                 .field("bound", &generic.bound)
                 .field("wheres", &generic.wheres)
                 .finish(),
-            Self::Forall(forall) => f
-                .debug_struct("Forall")
-                .field("binders", &forall.binders)
-                .field("layer", &forall.layer)
-                .finish(),
+            Self::Forall(each) => {
+                let mut list = f.debug_list();
+                for forall in each {
+                    list.entry(&(&forall.binders, &forall.layer));
+                }
+                list.finish()
+            }
             Self::Boundary(boundary) => boundary.fmt(f),
             Self::Error => f.write_str("Error"),
         }
@@ -232,8 +243,44 @@ where
                 }
                 Self::Boundary(a)
             }
-            (Self::Boundary(_), _) | (_, Self::Boundary(_)) => Self::Error,
-            (Self::Forall(a), Self::Forall(b)) if a == *b => Self::Forall(a),
+            // A use's `k` is told of groups by `Copy` edges alone, and tells
+            // nothing but by `After` edges: what it gathers never meets a
+            // type (`SOLVER_GAPS.md`, G1).
+            (Self::Boundary(_), _) | (_, Self::Boundary(_)) => {
+                panic!("what a use gathers is joined with a type")
+            }
+            // Functions joined: the set of each. One function is once in it.
+            // A function of no generic is one with no binder.
+            (Self::Forall(mut a), Self::Forall(b)) => {
+                for forall in b {
+                    if !a.contains(forall) {
+                        a.push(forall.clone());
+                    }
+                }
+                functions(a)
+            }
+            (Self::Forall(mut a), Self::Is(layer)) => {
+                let plain = Forall {
+                    binders: Vec::new(),
+                    layer: layer.clone(),
+                };
+                if !a.contains(&plain) {
+                    a.push(plain);
+                }
+                functions(a)
+            }
+            (Self::Is(layer), Self::Forall(b)) => {
+                let mut each = vec![Forall {
+                    binders: Vec::new(),
+                    layer,
+                }];
+                for forall in b {
+                    if !each.contains(forall) {
+                        each.push(forall.clone());
+                    }
+                }
+                functions(each)
+            }
             (Self::Forall(_), _) | (_, Self::Forall(_)) => Self::Error,
             (Self::Is(a), Self::Is(b)) if a.constructor == b.constructor => {
                 let index = a.constructor.join(&a.index, &b.index);
@@ -249,6 +296,23 @@ where
             }
             (Self::Is(_), Self::Is(_)) => Self::Error,
         }
+    }
+}
+
+/// The set of `each`, where all are of one constructor; the error where two
+/// are not (a function of one parameter and of two).
+fn functions<S>(each: Vec<Forall<S>>) -> Quotient<S>
+where
+    S: TypeSystem,
+{
+    let constructor = &each[0].layer.constructor;
+    if each
+        .iter()
+        .all(|forall| forall.layer.constructor == *constructor)
+    {
+        Quotient::Forall(each)
+    } else {
+        Quotient::Error
     }
 }
 

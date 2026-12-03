@@ -47,6 +47,11 @@ where
     /// are taken off it or put on it until its stack is the other's, and
     /// what is below its stack is below what is below the other's.
     Adjusted(Subject, ClassId),
+    /// The variable is a function that the rule is put on, given these
+    /// operands: a call of a value. It holds of what can be called; the call
+    /// is drawn where it is chosen, and what it says of its operands is said
+    /// there.
+    Applies(Subject, RuleOf<S>, Vec<(OperandOf<S>, Subject)>),
 }
 
 /// A where clause.
@@ -84,17 +89,30 @@ where
             | Self::AtLeast(subject, _)
             | Self::Below(subject, _)
             | Self::Adjusted(subject, _)
-            | Self::Above(subject, _) => *subject,
+            | Self::Above(subject, _)
+            | Self::Applies(subject, _, _) => *subject,
         }
     }
 
-    fn with_subject(&self, subject: Subject) -> Self {
+    /// The atom with each subject, its operands' too, as `map` says.
+    fn map_subjects<F>(&self, map: &mut F) -> Self
+    where
+        F: FnMut(Subject) -> Subject,
+    {
         match self {
-            Self::Within(_, domain) => Self::Within(subject, domain.clone()),
-            Self::AtLeast(_, quotient) => Self::AtLeast(subject, quotient.clone()),
-            Self::Below(_, var) => Self::Below(subject, *var),
-            Self::Above(_, var) => Self::Above(subject, *var),
-            Self::Adjusted(_, var) => Self::Adjusted(subject, *var),
+            Self::Within(subject, domain) => Self::Within(map(*subject), domain.clone()),
+            Self::AtLeast(subject, quotient) => Self::AtLeast(map(*subject), quotient.clone()),
+            Self::Below(subject, var) => Self::Below(map(*subject), *var),
+            Self::Above(subject, var) => Self::Above(map(*subject), *var),
+            Self::Adjusted(subject, var) => Self::Adjusted(map(*subject), *var),
+            Self::Applies(subject, rule, operands) => Self::Applies(
+                map(*subject),
+                rule.clone(),
+                operands
+                    .iter()
+                    .map(|(operand, given)| (operand.clone(), map(*given)))
+                    .collect(),
+            ),
         }
     }
 }
@@ -158,7 +176,7 @@ where
         F: FnMut(Subject) -> Subject,
     {
         match self {
-            Self::Atom(atom) => Self::Atom(atom.with_subject(subject(atom.subject()))),
+            Self::Atom(atom) => Self::Atom(atom.map_subjects(subject)),
             Self::All(each) => Self::All(each.iter().map(|c| c.map_subjects(subject)).collect()),
             Self::First(each) => {
                 Self::First(each.iter().map(|c| c.map_subjects(subject)).collect())
@@ -178,6 +196,9 @@ where
             Self::Below(subject, var) => Self::Below(*subject, *var),
             Self::Above(subject, var) => Self::Above(*subject, *var),
             Self::Adjusted(subject, var) => Self::Adjusted(*subject, *var),
+            Self::Applies(subject, rule, operands) => {
+                Self::Applies(*subject, rule.clone(), operands.clone())
+            }
         }
     }
 }
@@ -193,6 +214,7 @@ where
             (Self::Below(a, x), Self::Below(b, y))
             | (Self::Above(a, x), Self::Above(b, y))
             | (Self::Adjusted(a, x), Self::Adjusted(b, y)) => a == b && x == y,
+            (Self::Applies(a, x, p), Self::Applies(b, y, q)) => a == b && x == y && p == q,
             _ => false,
         }
     }
@@ -261,6 +283,10 @@ where
             Self::Below(subject, var) => write!(f, "{subject:?} <= {var:?}"),
             Self::Above(subject, var) => write!(f, "{subject:?} >= {var:?}"),
             Self::Adjusted(subject, var) => write!(f, "{subject:?} adjusted <= {var:?}"),
+            Self::Applies(subject, _, operands) => {
+                let given: Vec<Subject> = operands.iter().map(|(_, given)| *given).collect();
+                write!(f, "{subject:?} applied to {given:?}")
+            }
         }
     }
 }

@@ -8,6 +8,8 @@
 //! alternative says of the variables that were not read is drawn on them,
 //! and where none holds they are the error.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 /// A where clause being chosen on the graph.
@@ -18,11 +20,12 @@ where
     choice: Choice<S>,
     /// What an alternative says of these is not checked but drawn.
     draw_on: Vec<ClassId>,
-    /// At a use of a function of generics: a variable read that is of a
-    /// generic of the use is read as what is given for it.
-    instance: Option<Instance>,
     /// The variable the edges of the evaluation are to.
     to: ClassId,
+    /// At a use of a function of generics, what the use gives: where what
+    /// the chosen alternative draws breaks, the use is the error. It waits
+    /// for nothing the clause holds.
+    at: Option<ClassId>,
     /// The variable the choice asked for, whose layer is read next.
     reading: Option<ClassId>,
 }
@@ -34,14 +37,14 @@ where
     pub fn new(
         alternatives: Vec<Vec<Atom<S>>>,
         draw_on: Vec<ClassId>,
-        instance: Option<Instance>,
         to: ClassId,
+        at: Option<ClassId>,
     ) -> Self {
         Self {
             choice: Choice::new(alternatives, draw_on.clone()),
             draw_on,
-            instance,
             to,
+            at,
             reading: None,
         }
     }
@@ -76,14 +79,6 @@ where
     D: Draw<Lift<S>>,
 {
     let mut evaluation = evaluation.clone();
-    // A variable of a generic this use gives is read as what is given.
-    if let (Quotient::Generic(generic), Some(instance)) = (read, &evaluation.instance)
-        && let Some(given) = generic.names.iter().find_map(|name| instance.of(*name))
-    {
-        let to = evaluation.to;
-        draw.apply(Mapping::Evaluate(evaluation), given, to);
-        return Quotient::Never;
-    }
     let var = evaluation
         .reading
         .take()
@@ -109,7 +104,7 @@ where
         }
         Outcome::Open => Quotient::Never,
         Outcome::Chosen(chosen) => {
-            draw_chosen(&evaluation.draw_on, chosen, draw);
+            draw_chosen(&evaluation, chosen, draw);
             Quotient::Never
         }
         // No alternative holds: what the clause would have said of is the
@@ -124,12 +119,19 @@ where
 }
 
 /// Draws what the chosen alternative says of each variable of `draw_on`.
-fn draw_chosen<S, D>(draw_on: &[ClassId], chosen: Chosen<S>, draw: &mut D)
+fn draw_chosen<S, D>(evaluation: &Evaluation<S>, chosen: Chosen<S>, draw: &mut D)
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let Chosen { atoms, instead, .. } = chosen;
+    let draw_on = evaluation.draw_on.as_slice();
+    let to = evaluation.to;
+    let Chosen {
+        atoms,
+        instead,
+        generics,
+        ..
+    } = chosen;
     // A variable of the candidate that is of its generic is, at this use,
     // the variable that was taken for the generic.
     let at_use = |var: ClassId| {
@@ -153,6 +155,41 @@ where
         let Subject::Var(var) = atom.subject() else {
             continue;
         };
+        // A call of a value is drawn where it is chosen: the rule on what is
+        // called, given its operands, each decided after the call is drawn.
+        // An operand that is not held is of another phase, and is taken
+        // across to a variable of this use first. Where the call breaks,
+        // there or at what it is given, the choosing breaks: `to`.
+        if let Atom::Applies(_, rule, operands) = &atom {
+            let called = draw.variable();
+            let mut given = BTreeMap::new();
+            for (operand, subject) in operands {
+                let Subject::Var(operand_var) = subject else {
+                    continue;
+                };
+                let at_this_use = if draw_on.contains(operand_var) {
+                    *operand_var
+                } else {
+                    let taken = draw.variable();
+                    draw.apply(Mapping::Identity, *operand_var, taken);
+                    taken
+                };
+                // Where it breaks, the use is the error. Not `to`: what is held
+                // waits for `to`, and `to` may not wait for it.
+                if let Some(at) = evaluation.at {
+                    draw.apply(Mapping::ErrorOnly, at_this_use, at);
+                }
+                draw.apply(Mapping::After, called, at_this_use);
+                given.insert(operand.clone(), at_this_use);
+            }
+            let call = Mapping::Rule {
+                rule: rule.clone(),
+                operands: given,
+            };
+            draw.apply(call, var, called);
+            draw.apply(Mapping::ErrorOnly, called, to);
+            continue;
+        }
         if !draw_on.contains(&var) {
             continue;
         }
@@ -172,18 +209,22 @@ where
                 Some(taken) => {
                     draw.bound_between([var, taken], [var, taken]);
                 }
+                // A generic of the candidate that no argument stands for is a
+                // fresh variable at this use, which bounds nothing.
+                None if generics.contains(&declared) => {}
                 None => draw.expect(Demand::Identity, var, declared),
             },
             Atom::Above(_, declared) => match at_use(declared) {
                 Some(taken) => {
                     draw.bound_between([taken], [var]);
                 }
+                None if generics.contains(&declared) => {}
                 None => draw.apply(Mapping::Identity, declared, var),
             },
             // A value that is held is not read, so its stack is not known
             // here: what it is adjusted to is drawn by the drawing of the
             // use, which knows its stack (a literal's is empty).
-            Atom::Adjusted(..) => {}
+            Atom::Adjusted(..) | Atom::Applies(..) => {}
         }
     }
 }
@@ -196,8 +237,8 @@ where
         Self {
             choice: self.choice.clone(),
             draw_on: self.draw_on.clone(),
-            instance: self.instance.clone(),
             to: self.to,
+            at: self.at,
             reading: self.reading,
         }
     }

@@ -154,6 +154,14 @@ where
 /// use of it is of another: what a use takes of it crosses a phase. So a
 /// call takes the parameters of the function it reads by `expect`, not by a
 /// bound, and two calls of one function are decided apart.
+///
+/// So a rule reaches a part of what it reads by these two alone: what it
+/// gives a part by `expect(operand, part)`, and what it takes from a part by
+/// `apply(part, operand)`. Where what it reads is a function of generics,
+/// the type model takes each generic to stand for what is given by `expect`
+/// to the parameter it is the type of, and each `apply` to say what the use
+/// gives, the first being where the use breaks. A rule that reached a part
+/// otherwise would not be instantiated.
 pub trait Rules<R>
 where
     R: Rule,
@@ -165,9 +173,9 @@ where
         L: IntoIterator<Item = ClassId>,
         U: IntoIterator<Item = ClassId>;
 
-    /// Puts `rule` on `of`: once `of` is decided, `rule` reads its layer, and
-    /// what it makes is below `to`.
-    fn rule(&mut self, rule: R, of: ClassId, to: ClassId);
+    /// Puts `rule`, given `operands`, on `of`: once `of` is decided, `rule`
+    /// reads its layer, and what it makes is below `to`.
+    fn rule(&mut self, rule: R, operands: BTreeMap<R::Operand, ClassId>, of: ClassId, to: ClassId);
 
     /// Once `lower` is decided, what it is is below `upper`.
     fn apply(&mut self, lower: ClassId, upper: ClassId);
@@ -185,19 +193,29 @@ where
 ///
 /// # Laws
 ///
-/// 1. [`step`](Self::step) is a function of the rule and the layer.
+/// A rule holds no variable: what a use of it is given (a call's arguments
+/// and its result) are its operands, named by [`Rule::Operand`] and given
+/// with the edge. So a use of a rule is taken to another use by taking its
+/// operands, which the type model does without reading the rule.
+///
+/// 1. [`step`](Self::step) is a function of the rule, the layer and the
+///    operands.
 /// 2. Every chain of rules that it puts is finite.
 pub trait Rule
 where
-    Self: Clone,
+    Self: Clone + Eq,
 {
     type Constructor: Constructor;
+    /// The names of what a use of the rule is given.
+    type Operand: Clone + Ord;
 
     /// What the variable this rule is put to is at least, by the layer
-    /// below it; and what holds of the layers after it, drawn with `rules`.
+    /// below it and the operands it is given; and what holds of the layers
+    /// after it, drawn with `rules`.
     fn step<R>(
         &self,
         layer: Shape<'_, Self::Constructor>,
+        operands: &BTreeMap<Self::Operand, ClassId>,
         rules: &mut R,
     ) -> Stepped<Self::Constructor>
     where

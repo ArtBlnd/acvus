@@ -14,12 +14,32 @@ where
     // Where clauses say nothing here: a group of no generic has its type by
     // what is below and above it, and its clauses are chosen by reading.
     let above = joined.above.as_ref().map(|above| above.split().0);
+    let level = joined.above.as_ref().and_then(Domain::level);
+    let decided = settle_layer(joined, above, draw);
+    // What a type of a level has as its parts is of that level too.
+    if let (Some(level), Some(Quotient::Is(layer))) = (level, &decided) {
+        for part in layer.places.values().flat_map(Vars::iter) {
+            draw.above(part, Domain::at_level(level));
+        }
+    }
+    decided
+}
+
+fn settle_layer<S, D>(
+    joined: &Joined<Lift<S>>,
+    above: Option<&Domain<S>>,
+    draw: &mut D,
+) -> Option<Quotient<S>>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
     match (&joined.below, above) {
         (Some(Quotient::Error), _) | (_, Some(Domain::Empty)) => Some(Quotient::Error),
         // A generic's group grows to the top of its line before it is
         // decided, so that what it reaches is in one quotient.
         (Some(Quotient::Generic(_)), _) => None,
-        (Some(Quotient::Forall(forall)), _) => Some(Quotient::Forall(forall.clone())),
+        (Some(Quotient::Forall(each)), _) => Some(Quotient::Forall(each.clone())),
         // A use's `k`, once every group it is told of is: the copy.
         (Some(Quotient::Boundary(boundary)), _) => Some(copy(boundary, draw)),
         (Some(Quotient::Is(lower)), above) => Some(match above {

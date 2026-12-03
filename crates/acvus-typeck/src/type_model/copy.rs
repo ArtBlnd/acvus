@@ -14,8 +14,9 @@
 //! What is copied is a group whose quotient is a generic: a group a generic
 //! reached, or one that depends on a where clause. What a copy is, is a
 //! function of the group's quotient and of what the use gives for the
-//! generics; not of which group it is. So two groups said with one quotient
-//! are copied as one, and the copy is what each would have been. Nothing of
+//! generics; not of which group it is. Two groups said with one quotient are
+//! copied as one; this is wrong where an edge relates the two, which it then
+//! takes from a group to itself (`SOLVER_GAPS.md`, G3). Nothing of
 //! the copy is kept but what the use gives and where it breaks: which
 //! variable of the body is which at a use is not the type checker's to say.
 
@@ -99,17 +100,34 @@ where
     D: Draw<Lift<S>>,
 {
     let ids = vec![copy.source];
-    if let Quotient::Generic(generic) = lower {
+    // What the group speaks of: the variables of its where clauses, and the
+    // parts of its layer, or of what is joined with its generics.
+    let spoken: Vec<ClassId> = match lower {
+        Quotient::Generic(generic) => {
+            let mut spoken: Vec<ClassId> = generic
+                .wheres
+                .iter()
+                .flat_map(|clause| clause.constraint.subjects())
+                .collect();
+            if let Quotient::Is(layer) = &*generic.concrete {
+                spoken.extend(layer.places.values().flat_map(Vars::iter));
+            }
+            spoken
+        }
+        Quotient::Is(layer) => layer.places.values().flat_map(Vars::iter).collect(),
+        Quotient::Never | Quotient::Error | Quotient::Forall(_) | Quotient::Boundary(_) => {
+            Vec::new()
+        }
+    };
+    {
         let mut seen = copy.seen.clone();
         if !seen.contains(&copy.source) {
             seen.push(copy.source);
         }
         let mut asked = Vec::new();
-        for clause in &generic.wheres {
-            for var in clause.constraint.subjects() {
-                if !seen.contains(&var) && !asked.contains(&var) {
-                    asked.push(var);
-                }
+        for var in spoken {
+            if !seen.contains(&var) && !asked.contains(&var) {
+                asked.push(var);
             }
         }
         seen.extend(asked.iter().copied());
@@ -145,29 +163,69 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
+    // A variable for each group that is copied: one of a generic, or a
+    // layer, whose parts may be of one.
     let mut map: Vec<(ClassId, ClassId)> = Vec::new();
-    let mut copies: Vec<(ClassId, &Generic<S>, ClassId)> = Vec::new();
+    let mut copied_groups: Vec<(ClassId, &Described<S>)> = Vec::new();
     for described in &boundary.described {
-        let Quotient::Generic(generic) = &described.quotient else {
+        if !matches!(described.quotient, Quotient::Generic(_) | Quotient::Is(_)) {
             continue;
-        };
+        }
         let copied = draw.variable();
         for id in &described.ids {
             map.push((*id, copied));
         }
-        copies.push((copied, generic, described.ids[0]));
-        for to in &described.gives {
-            draw.bound_between([copied], [*to]);
-        }
+        copied_groups.push((copied, described));
     }
-    let at_use = |var: ClassId| {
+    let mapped = |var: ClassId| {
         map.iter()
             .find(|(of, _)| *of == var)
-            .map_or(var, |(_, copied)| *copied)
+            .map(|(_, copied)| *copied)
     };
+    let at_use = |var: ClassId| mapped(var).unwrap_or(var);
     let copied_vars: Vec<ClassId> = map.iter().map(|(_, copied)| *copied).collect();
-    // What each copy is at this use.
-    for (copied, generic, _) in &copies {
+    // A layer of the function at this use: each part that is copied, its
+    // copy; any other taken across as it is.
+    let in_use = |layer: &Layer<S>, draw: &mut D| {
+        let places = layer
+            .places
+            .iter()
+            .map(|(place, vars)| {
+                let vars = vars
+                    .iter()
+                    .map(|var| {
+                        mapped(var).unwrap_or_else(|| {
+                            let taken = draw.variable();
+                            draw.apply(Mapping::Identity, var, taken);
+                            taken
+                        })
+                    })
+                    .collect();
+                (place.clone(), vars)
+            })
+            .collect();
+        Layer {
+            constructor: layer.constructor.clone(),
+            index: layer.index.clone(),
+            places,
+        }
+    };
+    // What each copy is at this use, and what the use gives.
+    let mut copies: Vec<(&Generic<S>, ClassId)> = Vec::new();
+    for (copied, described) in &copied_groups {
+        for to in &described.gives {
+            draw.bound_between([*copied], [*to]);
+        }
+        let generic = match &described.quotient {
+            Quotient::Is(layer) => {
+                let layer = in_use(layer, draw);
+                draw.below(*copied, Quotient::Is(layer));
+                continue;
+            }
+            Quotient::Generic(generic) => generic,
+            _ => unreachable!("only a generic or a layer is copied"),
+        };
+        copies.push((generic, described.ids[0]));
         let instance = Instance {
             sigma: boundary.sigma.clone(),
             to: *copied,
@@ -189,17 +247,28 @@ where
             let outer = self::generic(others, Quotient::Never, Domain::Any, Vec::new());
             draw.below(*copied, outer);
         }
-        if *generic.concrete != Quotient::Never {
-            let concrete = instantiate_below(&instance, &generic.concrete, draw);
-            draw.below(*copied, concrete);
+        match &*generic.concrete {
+            Quotient::Never => {}
+            Quotient::Is(layer) => {
+                let layer = in_use(layer, draw);
+                draw.below(*copied, Quotient::Is(layer));
+            }
+            concrete => draw.below(*copied, concrete.clone()),
         }
-        if generic.bound != Domain::Any {
-            draw.above(*copied, generic.bound.clone());
+        draw.above(*copied, generic.bound.clone());
+    }
+    // What the function gives where it is not copied (a function, `!`, the
+    // error) is what the use gives, as it is.
+    for described in &boundary.described {
+        if mapped(described.ids[0]).is_none() {
+            for to in &described.gives {
+                draw.apply(Mapping::Identity, described.ids[0], *to);
+            }
         }
     }
     // Each where clause, once, on the copies.
     let mut chosen: Vec<(Constraint<S>, Vec<ClassId>)> = Vec::new();
-    for (_, generic, this) in &copies {
+    for (generic, this) in &copies {
         for clause in &generic.wheres {
             let constraint = clause
                 .constraint
@@ -229,9 +298,9 @@ where
         for var in &held {
             draw.apply(Mapping::After, check, *var);
         }
-        draw.apply(Mapping::Identity, check, boundary.at);
+        draw.apply(Mapping::ErrorOnly, check, boundary.at);
         start(
-            Evaluation::new(constraint.alternatives(), held, None, check),
+            Evaluation::new(constraint.alternatives(), held, check, Some(boundary.at)),
             draw,
         );
     }
