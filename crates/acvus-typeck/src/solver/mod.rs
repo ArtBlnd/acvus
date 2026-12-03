@@ -137,7 +137,12 @@ where
                     self.release_part_wait(part);
                 }
                 self.classes.of_mut(upper).inc_undecided_below();
-                self.mark_cycle_root(upper);
+                // The bound closes a cycle only where `upper` is below
+                // `lower` already: by way of a class above `upper` and of a
+                // class below `lower`.
+                if !self.graph.above(upper).is_empty() && !self.graph.below(lower).is_empty() {
+                    self.mark_cycle_root(upper);
+                }
             }
             (true, false) => {
                 let quotient = self
@@ -359,9 +364,13 @@ where
             return false;
         }
 
-        let groups = self
-            .graph
-            .below_one_another(roots, |class| self.classes.of(class).is_undecided());
+        // A class on a cycle has an undecided class below it: the one before
+        // it on the cycle. One whose lower bounds are all decided is on none,
+        // and no cycle is looked for by way of it.
+        let groups = self.graph.below_one_another(roots, |class| {
+            let state = self.classes.of(class);
+            state.is_undecided() && state.undecided_below() > 0
+        });
         if groups.is_empty() {
             return false;
         }
@@ -428,11 +437,17 @@ where
                     self.commit_quotient(class, quotient);
                 } else {
                     // S4: expand the group to all undecided upper bound neighbors.
+                    // Making the group one with a single class above it
+                    // closes no cycle: a cycle would leave by a class above
+                    // that one and come back by a class below it, and so be
+                    // a cycle that was there. With two or more, one of them
+                    // may be below another.
+                    let is_cycle_possible = undecided_above.len() > 1;
                     let mut group = class;
                     for upper in undecided_above {
                         group = self.merge_undecided(group, upper);
                     }
-                    if !self.graph.below(group).is_empty() {
+                    if is_cycle_possible && !self.graph.below(group).is_empty() {
                         self.mark_cycle_root(group);
                     }
                     self.enqueue_if_ready(group);
