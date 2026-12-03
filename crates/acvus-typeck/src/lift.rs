@@ -28,6 +28,8 @@
 //! constructors nothing but `!` below and the error above.
 
 #[cfg(test)]
+mod scripts;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
