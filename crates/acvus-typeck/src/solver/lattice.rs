@@ -1,44 +1,47 @@
-//! Join and meet: the operation of a semilattice, each as a trait.
+//! Join and meet: the semilattice operations of a [`TypeModel`].
 
-/// What can be joined: two come to the least that is above both.
+use crate::model::{Draw, TypeModel};
+
+/// Join-semilattice operation on [`TypeModel::Quotient`].
 ///
-/// `self` is what was joined so far, and is used up; `other` is read.
+/// `self` is the accumulated join so far and is consumed; `other` is read.
 ///
 /// # Laws
 ///
-/// As values, for every `a`, `b` and `c`:
+/// Up to the names of freshly drawn variables, for every `a`, `b`, and `c`:
 ///
-/// - joining `a` with `b` is joining `b` with `a`;
-/// - joining `a` with `b` and then with `c` is joining `a` with what `b`
-///   and `c` join to;
-/// - joining `a` with `a` is `a`.
-///
-/// So what several join to is of them alone: not of the order they were
-/// joined in, nor of how often one of them was. Nothing checks the laws.
-pub trait SemiLatticeJoin {
-    /// What `self` and `other` are together: the least that is above both.
+/// - `a.join(&b)` equals `b.join(&a)` (commutativity);
+/// - `a.join(&b).join(&c)` equals `a.join(&b.join(&c))` (associativity);
+/// - `a.join(&a)` equals `a` (idempotence).
+pub trait SemiLatticeJoin<M>
+where
+    M: TypeModel,
+{
+    /// Returns the least upper bound of `self` and `other`.
     #[must_use]
-    fn join(self, other: &Self) -> Self;
+    fn join<D>(self, other: &Self, draw: &mut D, context: &M::Context) -> Self
+    where
+        D: Draw<M>;
 }
 
-/// What can be met: two come to the greatest that is below both.
+/// Meet-semilattice operation on [`TypeModel::Domain`].
 ///
-/// `self` is what was met so far, and is used up; `other` is read.
+/// `self` is the accumulated meet so far and is consumed; `other` is read.
 ///
 /// # Laws
 ///
-/// As values, for every `a`, `b` and `c`:
+/// Up to the names of freshly drawn variables, for every `a`, `b`, and `c`:
 ///
-/// - meeting `a` with `b` is meeting `b` with `a`;
-/// - meeting `a` with `b` and then with `c` is meeting `a` with what `b`
-///   and `c` meet at;
-/// - meeting `a` with `a` is `a`.
-///
-/// So what several meet at is of them alone: not of the order they were met
-/// in, nor of how often one of them was. Nothing checks the laws.
-pub trait SemiLatticeMeet {
-    /// What `self` and `other` have in common: the greatest that is below
-    /// both.
+/// - `a.meet(&b)` equals `b.meet(&a)` (commutativity);
+/// - `a.meet(&b).meet(&c)` equals `a.meet(&b.meet(&c))` (associativity);
+/// - `a.meet(&a)` equals `a` (idempotence).
+pub trait SemiLatticeMeet<M>
+where
+    M: TypeModel,
+{
+    /// Returns the greatest lower bound of `self` and `other`.
     #[must_use]
-    fn meet(self, other: &Self) -> Self;
+    fn meet<D>(self, other: &Self, draw: &mut D, context: &M::Context) -> Self
+    where
+        D: Draw<M>;
 }

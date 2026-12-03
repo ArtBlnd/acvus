@@ -1,105 +1,66 @@
 //! Constraint-graph solver driven by a [`TypeModel`].
 //!
-//! # State layout (primary state vs. derived indices)
+//! # Relations and phase order
 //!
-//! | Owner | Primary state | Derived indices (avoid scanning) |
+//! Variables ([`ClassId`]) are linked by four relations:
+//!
+//! - `bound(l, u)`: within a phase. `u` waits for `l`; if `l` does not decide
+//!   alone, `l` expands upward into `u` as a group (S3–S5). Strongly connected
+//!   components of undecided `bound` edges collapse into one class (S1).
+//! - `apply(mapping, l, u)`: across phases. Once `l` is decided,
+//!   [`TypeModel::apply`] places a quotient on `u`'s `below` side (S6).
+//! - `expect(demand, l, u)`: across phases. Once `u` is decided,
+//!   [`TypeModel::expect`] places a domain on `l`'s `above` side (S6).
+//! - `part(v, p)`: across phases. `p` waits until every variable in `v`'s
+//!   `bound`-connected component (phase) is decided (S2, S7).
+//!
+//! # State layout
+//!
+//! | Owner | Primary state | Derived O(1) indices |
 //! |---|---|---|
-//! | [`Graph`] | equivalence classes, lower/upper bounds, node parts | — |
-//! | [`ClassTable`] / [`ClassState`](class::ClassState) | member ring & current quotient, `DecideState`, `signatures`, `dirty_for_cycles` | `below` (counts of the classes below: without a signature, lower bounds of the value, undecided ones), `pending_instances`, `ready_instances`, `pending_generalizations`, `readers` |
-//! | [`Instances`] & [`Generalizations`] ([`Task`](task::Task)) | permanent [`InstanceId`](task::InstanceId) / [`GeneralizeId`](task::GeneralizeId), [`Phase`], payload, watched `reads` | — |
-//! | [`Worklist`] | FIFO queues (`to_decide`, `to_ask`) and fixpoint/cycle buffers | lazily deduplicated against `ClassState` and `Task` on pop |
-//!
-//! All fields of [`ClassState`](class::ClassState) and [`Task`](task::Task)
-//! are private to their modules so coupled updates stay localized. Both asking
-//! paths funnel through single O(1) gates that re-verify ordering preconditions
-//! before calling [`TypeModel`]:
-//! - [`Solver::try_ask_instance`] checks `all_below_signed()`.
-//! - [`Solver::try_ask_generalize`] checks `can_generalize()`.
-//!
-//! # What is below a class
-//!
-//! A class that is below another is a lower bound of that one's value, or
-//! what that one is instantiated from: a class a signature is of is the
-//! second, and any other the first. [`below`] says which, in one place, and
-//! whatever goes through the lower bounds of a value asks it.
-//!
-//! # Signatures and merging
-//!
-//! Signatures are attached explicitly via [`Solver::signature`] (symmetric to
-//! [`Solver::instance`]). Each pending generalization advances through
-//! `Stage::Infer` / `Fixpoint` / `AtLastFixpoint` via [`crate::Generalized`]
-//! until it returns [`crate::Generalized::Ready`], at which point the signature
-//! is permanent and never re-asked. Merging two classes preserves both their
-//! ready signatures and their pending generalizations.
-//!
-//! # Complexity
-//!
-//! - Merging two classes moves the bounds of the lower-degree class (in
-//!   [`Graph::union`]), joins member rings in O(1), small-to-large merges
-//!   `pending_instances`, `ready_instances`, `pending_generalizations`, and
-//!   `signatures`, updates the counts of what is below on affected upper
-//!   classes, and wakes readers of both classes.
-//! - Each `ClassId` is passed to [`TypeModel::decide`] at most once; committing
-//!   a quotient collapses its member ring to that single id.
-//! - Whether every class below a class has a ready signature, whether the
-//!   value of a class has a lower bound, and whether each of those has its
-//!   quotient, are O(1) counters ([`below`]).
-//! - Restarting or waking instances on lower-bound changes visits only
-//!   `ready_instances` (and `pending_instances` / `pending_generalizations`
-//!   when preconditions hold), reusing existing ids with no tombstone buildup.
-//! - Forgetting a task's reads touches only the classes it read during its
-//!   previous callback.
-//! - Cycle merging searches downward only through unsigned classes reachable
-//!   from `cycle_roots` (classes whose lower bounds changed since the last
-//!   check).
-//!
-//! # Termination
-//!
-//! A task is re-asked only after a monotonic change (two classes merged, a
-//! quotient committed, a signature committed, or an instance completed), or
-//! once per fixpoint stage (`Fixpoint`, then `AtLastFixpoint`). Two classes
-//! merge fewer times than there are ids; a class is decided at most once per
-//! added id, merge, or where clause; and each `Solver::signature` commits at
-//! most once. Solving therefore terminates whenever every instance emits
-//! finitely many where clauses across all calls (see [`TypeModel`]). Nothing
-//! that is asked adds an id or a bound to the graph.
+//! | [`Graph`] | equivalence classes (`Classes`), `bound` edges (`Bounds`), Tarjan SCC | — |
+//! | [`BoundComponents`] | `bound`-connected components (phase quotient graph) | per-component `undecided_count`, `waiting_parts` |
+//! | [`Edges`] | `apply` and `expect` edge arenas (consumed once on firing) | — |
+//! | [`ClassTable`] / [`ClassState`](class::ClassState) | `quotient`, `joined`, buffered `below`/`above`, outgoing `apply`/`expect` | `undecided_below`, `pending_incoming_apply`, `pending_incoming_expect`, `pending_part_components` |
+//! | [`Worklist`] | `pending_within`, `ready_applies`, `ready_expects`, `cycle_roots`, `ready_to_decide` | lazily deduplicated against [`ClassState`](class::ClassState) |
 
-mod ask;
-mod below;
 mod class;
-mod fixpoint;
+mod components;
+mod edges;
 mod lattice;
-mod members;
 mod per_class;
-mod task;
+#[cfg(test)]
+mod tests;
 mod worklist;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-use class::{ClassTable, DecideSchedule, DecideState, MergeOutcome};
+use class::ClassTable;
+use components::BoundComponents;
+use edges::{ApplyId, Edges, ExpectId};
 pub use lattice::{SemiLatticeJoin, SemiLatticeMeet};
-use task::{Fixpoint, Generalizations, GeneralizeId, InstanceId, Instances, Phase, Task, TaskId};
 use worklist::Worklist;
 
 use crate::graph::{ClassId, Graph, Merged};
-use crate::model::{Decided, Node, Stage, TypeModel};
+use crate::model::{Draw, Step, TypeModel};
 
 /// A constraint graph over [`ClassId`]s and the solver state for a [`TypeModel`].
 ///
-/// Build a graph with [`Solver::domain`], [`Solver::value`], [`Solver::same`],
-/// [`Solver::flow`], [`Solver::instance`], and [`Solver::signature`], then run
-/// [`Solver::solve`]. A solved graph can be extended and solved again.
+/// Build a graph using [`Draw`] methods (`variable`, `below`, `above`, `bound`,
+/// `apply`, `expect`), then run [`Solver::solve`]. A solved graph can be
+/// extended via [`Draw`] and solved again; already-decided quotients remain
+/// unchanged.
 pub struct Solver<M>
 where
     M: TypeModel,
 {
     graph: Graph,
-    /// Immutable creation node for each allocated `ClassId`.
-    nodes: Vec<Node<M>>,
-    classes: ClassTable<M::Signature>,
-    instances: Instances<M::Instance>,
-    generalizations: Generalizations<M::Signature>,
+    classes: ClassTable<M>,
+    components: BoundComponents,
+    edges: Edges<M>,
     worklist: Worklist,
+    /// Number of live undecided equivalence classes.
+    undecided_total: usize,
 }
 
 impl<M> Default for Solver<M>
@@ -109,11 +70,103 @@ where
     fn default() -> Self {
         Self {
             graph: Graph::default(),
-            nodes: Vec::new(),
             classes: ClassTable::default(),
-            instances: Instances::default(),
-            generalizations: Generalizations::default(),
+            components: BoundComponents::default(),
+            edges: Edges::default(),
             worklist: Worklist::default(),
+            undecided_total: 0,
+        }
+    }
+}
+
+impl<M> Draw<M> for Solver<M>
+where
+    M: TypeModel,
+{
+    fn variable(&mut self) -> ClassId {
+        let id = self.graph.add();
+        self.classes.add(id);
+        self.components.add(id);
+        self.undecided_total += 1;
+        self.enqueue_if_ready(id);
+        id
+    }
+
+    fn below(&mut self, variable: ClassId, quotient: M::Quotient) {
+        let class = self.graph.find(variable);
+        if self.classes.of(class).is_decided() {
+            return;
+        }
+        self.place_below_on_undecided(class, quotient);
+    }
+
+    fn above(&mut self, variable: ClassId, domain: M::Domain) {
+        let class = self.graph.find(variable);
+        if self.classes.of(class).is_decided() {
+            return;
+        }
+        self.classes.of_mut(class).push_above(domain);
+    }
+
+    fn bound(&mut self, lower: ClassId, upper: ClassId) {
+        let (lower, upper) = (self.graph.find(lower), self.graph.find(upper));
+        if !self.graph.put_below(lower, upper) {
+            return;
+        }
+        let lower_decided = self.classes.of(lower).is_decided();
+        let upper_decided = self.classes.of(upper).is_decided();
+        match (lower_decided, upper_decided) {
+            (false, false) => {
+                let deduplicated = self.components.union(lower, upper);
+                for part in deduplicated {
+                    self.release_part_wait(part);
+                }
+                self.classes.of_mut(upper).inc_undecided_below();
+                self.mark_cycle_root(upper);
+            }
+            (true, false) => {
+                let quotient = self
+                    .classes
+                    .of(lower)
+                    .quotient()
+                    .expect("decided class has a quotient")
+                    .clone();
+                self.place_below_on_undecided(upper, quotient);
+            }
+            (false, true) => {
+                self.worklist.push_within(lower, upper);
+            }
+            (true, true) => {}
+        }
+    }
+
+    fn apply(&mut self, mapping: M::Mapping, lower: ClassId, upper: ClassId) {
+        let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
+        let id = self.edges.add_apply(mapping, lower, upper);
+        if self.classes.of(upper_class).is_undecided() {
+            self.classes
+                .of_mut(upper_class)
+                .inc_pending_incoming_apply();
+        }
+        if self.classes.of(lower_class).is_decided() {
+            self.worklist.push_apply(id);
+        } else {
+            self.classes.of_mut(lower_class).add_outgoing_apply(id);
+        }
+    }
+
+    fn expect(&mut self, demand: M::Demand, lower: ClassId, upper: ClassId) {
+        let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
+        let id = self.edges.add_expect(demand, lower, upper);
+        if self.classes.of(lower_class).is_undecided() {
+            self.classes
+                .of_mut(lower_class)
+                .inc_pending_incoming_expect();
+        }
+        if self.classes.of(upper_class).is_decided() {
+            self.worklist.push_expect(id);
+        } else {
+            self.classes.of_mut(upper_class).add_outgoing_expect(id);
         }
     }
 }
@@ -122,83 +175,6 @@ impl<M> Solver<M>
 where
     M: TypeModel,
 {
-    // -- Building a graph ----------------------------------------------------
-
-    /// Adds a valueless node with `domain` as its own equivalence class.
-    pub fn domain(&mut self, domain: M::Domain) -> ClassId {
-        self.add(Node::Domain(domain))
-    }
-
-    /// Adds a constructor node with `value` and `parts` as its own class.
-    pub fn value(&mut self, value: M::Quotient, parts: Vec<ClassId>) -> ClassId {
-        let id = self.add(Node::Value(value));
-        self.graph.set_parts(id, parts);
-        id
-    }
-
-    /// Merges the equivalence classes of `a` and `b`.
-    pub fn same(&mut self, a: ClassId, b: ClassId) {
-        self.union(a, b);
-    }
-
-    /// Attaches `instance` to the class of `id`.
-    ///
-    /// [`TypeModel::instantiate`] is invoked once every class below this class
-    /// has a ready signature, and re-invoked with its returned state whenever
-    /// its lower bounds or watched classes change.
-    pub fn instance(&mut self, id: ClassId, instance: M::Instance) {
-        let class = self.graph.find(id);
-        let inst = self.instances.add(class, instance);
-        let state = self.classes.of_mut(class);
-        state.add_pending_instance(inst);
-        if state.all_below_signed() {
-            self.worklist.push_ask(TaskId::Instance(inst));
-        } else {
-            self.instances.get_mut(inst).set_blocked();
-        }
-    }
-
-    /// Attaches an initial `signature` to the class of `id`.
-    ///
-    /// [`TypeModel::generalize`] is invoked once every class below this class
-    /// has a ready signature and every instance of this class is ready, and
-    /// re-invoked with its returned [`Generalized::Pending`](crate::Generalized::Pending)
-    /// state whenever a class above this class gets its quotient, whenever a
-    /// watched class changes, or at fixpoint stages, until it returns
-    /// [`Generalized::Ready`](crate::Generalized::Ready). After that it is
-    /// never invoked again, whatever happens above.
-    pub fn signature(&mut self, id: ClassId, signature: M::Signature) {
-        let class = self.graph.find(id);
-        let sig = self.generalizations.add(class, signature);
-        self.classes.changing(&self.graph, class, |state| {
-            state.add_pending_generalization(sig)
-        });
-        if self.classes.of(class).can_generalize() {
-            self.worklist.push_ask(TaskId::Generalize(sig));
-        } else {
-            self.generalizations.get_mut(sig).set_blocked();
-        }
-        // The class is read as what a signature is of from now on: a class
-        // above it may thereby have every lower bound of its value decided.
-        self.queue_decide_above(class);
-    }
-
-    /// Records a directed lower-bound edge from `lower` to `upper`.
-    pub fn flow(&mut self, lower: ClassId, upper: ClassId) {
-        let (lower, upper) = (self.graph.find(lower), self.graph.find(upper));
-        if !self.graph.put_below(lower, upper) {
-            return;
-        }
-
-        self.classes.count_below(lower, upper);
-
-        self.mark_cycle_root(upper);
-        self.notify_lower_changed(upper);
-        // A class is asked with all that is below it: also where what is
-        // below it was decided before it was put there.
-        self.queue_decide_once_below_is_decided(upper);
-    }
-
     // -- Reading a graph -----------------------------------------------------
 
     /// Returns the canonical representative of `id`'s equivalence class.
@@ -206,245 +182,399 @@ where
         self.graph.find(id)
     }
 
-    /// Returns the current quotient and parts of `id`'s equivalence class.
-    pub fn quotient(&mut self, id: ClassId) -> Option<(&M::Quotient, &[ClassId])> {
+    /// Returns the decided quotient of `id`'s equivalence class, if decided.
+    pub fn quotient(&mut self, id: ClassId) -> Option<&M::Quotient> {
         let class = self.graph.find(id);
-        let quotient = self.classes.of(class).members().quotient()?;
-        Some((
-            node_value(&self.nodes, quotient),
-            self.graph.parts(quotient),
-        ))
+        self.classes.of(class).quotient()
     }
 
     // -- Solving -------------------------------------------------------------
 
-    /// Runs the solver to a global fixpoint.
+    /// Runs the solver to completion.
     ///
-    /// A solved graph can be extended and solved again.
-    pub fn solve(&mut self, context: &mut M::Context) {
+    /// Returns `Ok(())` when every variable has been decided. Returns
+    /// `Err(remaining)` (canonical [`ClassId`]s in ascending id order) when
+    /// undecided variables remain with no runnable variable or edge, which by
+    /// rule S8 / Argument A.6 indicates a cycle in `apply`, `expect`, or
+    /// `part`.
+    ///
+    /// A solved graph can be extended via [`Draw`] and solved again.
+    pub fn solve(&mut self, context: &M::Context) -> Result<(), Vec<ClassId>> {
         loop {
-            self.infer(context);
-            let changed = self.merge_cycles()
-                || self.ask_tasks_at_fixpoint(context)
-                || self.decide_at_fixpoint(context)
-                || self.generalize_at_last_fixpoint(context)
-                || self.instantiate_at_last_fixpoint(context)
-                || self.decide_at_last_fixpoint(context);
-            if !changed {
-                break;
+            if self.drain_edges(context) {
+                continue;
             }
+            if self.merge_bound_cycles() {
+                continue;
+            }
+            if let Some(class) = self.pop_ready_to_decide() {
+                self.step_decide(class, context);
+                continue;
+            }
+            break;
         }
+
         debug_assert!(self.is_coherent(), "solver state must remain coherent");
+
+        if self.undecided_total == 0 {
+            return Ok(());
+        }
+
+        let mut remaining = Vec::with_capacity(self.undecided_total);
+        for id in self.graph.ids() {
+            if self.classes.is_class(id) && self.classes.of(id).is_undecided() {
+                remaining.push(id);
+            }
+        }
+        Err(remaining)
     }
 
-    /// Drains `to_decide` before each item on `to_ask` until both are empty.
-    fn infer(&mut self, context: &mut M::Context) {
-        loop {
-            if let Some(class) = self.next_class_to_decide() {
-                self.decide(class, None, context);
-            } else if let Some(task) = self.worklist.pop_ask() {
-                match task {
-                    TaskId::Instance(inst) => self.run_queued_instance(inst, context),
-                    TaskId::Generalize(sig) => self.run_queued_generalize(sig, context),
+    // -- Edge evaluation (S6 & §5.7 downward bound) --------------------------
+
+    /// Evaluates all queued `within`, `apply`, and `expect` transfers.
+    /// Returns `true` if any work was performed.
+    fn drain_edges(&mut self, context: &M::Context) -> bool {
+        let mut progressed = false;
+
+        if self.worklist.has_pending_within() {
+            for (lower, upper) in self.worklist.take_within() {
+                let (lower, upper) = (self.graph.find(lower), self.graph.find(upper));
+                if self.classes.of(lower).is_undecided()
+                    && let Some(upper_quotient) = self.classes.of(upper).quotient()
+                {
+                    let domain = M::within(upper_quotient, context);
+                    self.classes.of_mut(lower).push_above(domain);
                 }
-            } else {
-                break;
+            }
+            progressed = true;
+        }
+
+        while let Some(id) = self.worklist.pop_apply() {
+            self.eval_apply(id, context);
+            progressed = true;
+        }
+
+        while let Some(id) = self.worklist.pop_expect() {
+            self.eval_expect(id, context);
+            progressed = true;
+        }
+
+        progressed
+    }
+
+    fn eval_apply(&mut self, id: ApplyId, context: &M::Context) {
+        let edge = self.edges.apply_mut(id);
+        let Some(mapping) = edge.take_mapping() else {
+            return;
+        };
+        let (lower, upper) = (edge.lower(), edge.upper());
+        let lower_class = self.graph.find(lower);
+        let lower_quotient = self
+            .classes
+            .of(lower_class)
+            .quotient()
+            .expect("ready apply edge must have a decided lower source")
+            .clone();
+
+        let produced = M::apply(&mapping, &lower_quotient, self, context);
+
+        let upper_class = self.graph.find(upper);
+        if self.classes.of(upper_class).is_undecided() {
+            self.place_below_on_undecided(upper_class, produced);
+            let state = self.classes.of_mut(upper_class);
+            state.dec_pending_incoming_apply();
+            if state.is_ready() {
+                self.enqueue_if_ready(upper_class);
             }
         }
     }
 
-    fn next_class_to_decide(&mut self) -> Option<ClassId> {
+    fn eval_expect(&mut self, id: ExpectId, context: &M::Context) {
+        let edge = self.edges.expect_mut(id);
+        let Some(demand) = edge.take_demand() else {
+            return;
+        };
+        let (lower, upper) = (edge.lower(), edge.upper());
+        let upper_class = self.graph.find(upper);
+        let upper_quotient = self
+            .classes
+            .of(upper_class)
+            .quotient()
+            .expect("ready expect edge must have a decided upper source")
+            .clone();
+
+        let produced = M::expect(&demand, &upper_quotient, self, context);
+
+        let lower_class = self.graph.find(lower);
+        if self.classes.of(lower_class).is_undecided() {
+            let state = self.classes.of_mut(lower_class);
+            state.push_above(produced);
+            state.dec_pending_incoming_expect();
+            if state.is_ready() {
+                self.enqueue_if_ready(lower_class);
+            }
+        }
+    }
+
+    // -- S1: bound SCC merging -----------------------------------------------
+
+    /// Collapses strongly connected components of undecided `bound` edges
+    /// reachable downward from `cycle_roots`. Returns `true` if any classes
+    /// were merged.
+    fn merge_bound_cycles(&mut self) -> bool {
+        if !self.worklist.has_cycle_roots() {
+            return false;
+        }
+        let mut roots = Vec::new();
+        for id in self.worklist.take_cycle_roots() {
+            let class = self.graph.find(id);
+            if self.classes.of_mut(class).take_dirty_for_cycles()
+                && self.classes.of(class).is_undecided()
+            {
+                roots.push(class);
+            }
+        }
+        if roots.is_empty() {
+            return false;
+        }
+
+        let groups = self
+            .graph
+            .below_one_another(roots, |class| self.classes.of(class).is_undecided());
+        if groups.is_empty() {
+            return false;
+        }
+
+        for group in groups {
+            let mut members = group.into_iter();
+            let Some(mut representative) = members.next() else {
+                continue;
+            };
+            for member in members {
+                representative = self.merge_undecided(representative, member);
+            }
+            self.enqueue_if_ready(representative);
+        }
+        true
+    }
+
+    // -- S3–S5: group decision, upward expansion, and fallback ---------------
+
+    fn pop_ready_to_decide(&mut self) -> Option<ClassId> {
         while let Some(id) = self.worklist.pop_decide() {
             let class = self.graph.find(id);
-            if self.classes.of_mut(class).take_queued_decide() {
+            if !self.classes.of_mut(class).take_queued_decide() {
+                continue;
+            }
+            if self.classes.of(class).is_ready() {
                 return Some(class);
             }
         }
         None
     }
 
-    fn run_queued_instance(&mut self, inst: InstanceId, context: &mut M::Context) {
-        if self.instances.get(inst).phase() != Phase::Queued {
+    fn step_decide(&mut self, class: ClassId, context: &M::Context) {
+        self.fold_class(class, context);
+        let class = self.graph.find(class);
+        if !self.classes.of(class).is_ready() {
             return;
         }
-        if let Some(answer) = self.try_ask_instance(inst, Stage::Infer, context) {
-            self.apply_instance(inst, answer, context);
+
+        let joined = self.classes.of_mut(class).take_joined();
+        let step = M::decide(&joined, self, context);
+        let class = self.graph.find(class);
+
+        match step {
+            Step::Decide(quotient) => {
+                self.commit_quotient(class, quotient);
+            }
+            Step::Next => {
+                self.classes.of_mut(class).restore_joined(joined);
+                let undecided_above: Vec<ClassId> = self
+                    .graph
+                    .above(class)
+                    .iter()
+                    .copied()
+                    .filter(|&upper| self.classes.of(upper).is_undecided())
+                    .collect();
+
+                if undecided_above.is_empty() {
+                    // S5: top of the bound chain with Next -> fallback.
+                    self.fold_class(class, context);
+                    let joined = self.classes.of_mut(class).take_joined();
+                    let quotient = M::fallback(&joined, self, context);
+                    let class = self.graph.find(class);
+                    self.commit_quotient(class, quotient);
+                } else {
+                    // S4: expand the group to all undecided upper bound neighbors.
+                    let mut group = class;
+                    for upper in undecided_above {
+                        group = self.merge_undecided(group, upper);
+                    }
+                    if !self.graph.below(group).is_empty() {
+                        self.mark_cycle_root(group);
+                    }
+                    self.enqueue_if_ready(group);
+                }
+            }
         }
     }
 
-    fn run_queued_generalize(&mut self, sig: GeneralizeId, context: &mut M::Context) {
-        if self.generalizations.get(sig).phase() != Phase::Queued {
-            return;
-        }
-        if let Some(signature) = self.try_ask_generalize(sig, Stage::Infer, context) {
-            let class = self.graph.find(self.generalizations.get(sig).class());
-            self.commit_signature(class, signature);
+    /// Folds all buffered `below` quotients (via `join`) and `above` domains
+    /// (via `meet`) into `class`'s [`Joined`].
+    fn fold_class(&mut self, class: ClassId, context: &M::Context) {
+        while self.classes.of(class).has_pending_constraints() {
+            let pending_below = self.classes.of_mut(class).take_pending_below();
+            let pending_above = self.classes.of_mut(class).take_pending_above();
+            let mut joined = self.classes.of_mut(class).take_joined();
+
+            for quotient in pending_below {
+                joined.below = Some(match joined.below {
+                    None => quotient,
+                    Some(acc) => {
+                        let combined = acc.join(&quotient, self, context);
+                        let parts: Vec<ClassId> = M::parts(&combined).collect();
+                        for part in parts {
+                            self.register_part(class, part);
+                        }
+                        combined
+                    }
+                });
+            }
+
+            for domain in pending_above {
+                joined.above = Some(match joined.above {
+                    None => domain,
+                    Some(acc) => acc.meet(&domain, self, context),
+                });
+            }
+
+            self.classes.of_mut(class).restore_joined(joined);
         }
     }
 
-    // -- Core graph mutations ------------------------------------------------
+    // -- Core mutations ------------------------------------------------------
 
-    fn add(&mut self, node: Node<M>) -> ClassId {
-        let is_value = matches!(node, Node::Value(_));
-        let id = self.graph.add();
-        self.nodes.push(node);
-        self.classes.add(id, is_value);
-        self.schedule_decide(id);
-        id
-    }
-
-    fn union(&mut self, a: ClassId, b: ClassId) -> bool {
+    /// Merges two undecided classes `a` and `b` belonging to the same
+    /// `bound`-connected component, returning the surviving canonical id.
+    fn merge_undecided(&mut self, a: ClassId, b: ClassId) -> ClassId {
         let classes = &mut self.classes;
         let merged = self
             .graph
-            .union(a, b, |graph, merged| classes.merge(graph, merged));
-        let Some((Merged { into, .. }, outcome)) = merged else {
-            return false;
+            .union(a, b, |graph, merged| classes.merge_undecided(graph, merged));
+        let Some((Merged { into, .. }, newly_ready_above)) = merged else {
+            return self.graph.find(a);
         };
 
-        let MergeOutcome {
-            readers_into,
-            readers_from,
-            signed_for,
-            became_unblocked,
-        } = outcome;
+        debug_assert!(self.undecided_total > 0);
+        self.undecided_total -= 1;
 
-        self.schedule_decide(into);
-        if !self.graph.below(into).is_empty() {
-            self.mark_cycle_root(into);
-        }
-
-        for task in readers_into {
-            self.wake_task(task);
-        }
-        for task in readers_from {
-            self.wake_task(task);
-        }
-        if became_unblocked {
-            let pending_instances: Vec<InstanceId> = self
-                .classes
-                .of(into)
-                .pending_instances()
-                .iter()
-                .copied()
-                .collect();
-            for inst in pending_instances {
-                if self.instances.get(inst).phase() == Phase::Blocked {
-                    self.wake_task(TaskId::Instance(inst));
-                }
-            }
-            if self.classes.of(into).can_generalize() {
-                let pending_gens: Vec<GeneralizeId> = self
-                    .classes
-                    .of(into)
-                    .pending_generalizations()
-                    .iter()
-                    .copied()
-                    .collect();
-                for sig in pending_gens {
-                    if self.generalizations.get(sig).phase() == Phase::Blocked {
-                        self.wake_task(TaskId::Generalize(sig));
-                    }
-                }
-            }
-        }
-        for upper in signed_for {
-            self.notify_lower_changed(upper);
-        }
-        true
-    }
-
-    /// Commits a newly decided quotient for `class`, wakes its readers, and
-    /// merges the part classes at each position.
-    fn commit_quotient(&mut self, class: ClassId, decided: Decided<M::Quotient>) {
-        let Decided { quotient, parts } = decided;
-        let id = self.graph.add();
-        self.nodes.push(Node::Value(quotient));
-        self.graph
-            .set_parts(id, parts.iter().map(|same| same.first).collect());
-        let linked = self.graph.union(class, id, |_, _| ());
+        let released = self.components.dec_undecided(into);
         debug_assert!(
-            linked.is_some_and(|(merged, ())| merged.into == class),
-            "fresh quotient node has degree 0, so class keeps its representative"
+            released.is_empty(),
+            "merging two undecided classes leaves at least one undecided class in the component"
         );
-        self.classes.commit_quotient(&self.graph, class, id);
 
-        self.wake_readers(class);
-        self.notify_upper_decided(class);
-        self.queue_decide_above(class);
-        for same in parts {
-            for other in same.rest {
-                self.union(same.first, other);
+        for upper in newly_ready_above {
+            self.enqueue_if_ready(upper);
+        }
+        into
+    }
+
+    /// Commits `quotient` as the permanent quotient of `class`, updates its
+    /// `bound`-component (S2), registers its parts (S7), propagates upward
+    /// along `bound` (§5.7), and queues outgoing `apply`/`expect` edges (S6).
+    fn commit_quotient(&mut self, class: ClassId, quotient: M::Quotient) {
+        let class = self.graph.find(class);
+        debug_assert!(
+            self.graph
+                .below(class)
+                .iter()
+                .all(|lower| self.classes.of(*lower).is_decided()),
+            "every bound lower bound must be decided when committing a quotient"
+        );
+
+        let parts: Vec<ClassId> = M::parts(&quotient).collect();
+        let (outgoing_apply, outgoing_expect) =
+            self.classes.of_mut(class).commit_quotient(quotient.clone());
+
+        debug_assert!(self.undecided_total > 0);
+        self.undecided_total -= 1;
+
+        // S2: mark this class decided within its bound-connected component.
+        let released_parts = self.components.dec_undecided(class);
+        for part in released_parts {
+            self.release_part_wait(part);
+        }
+
+        // S7: register the decided quotient's parts on this variable's component.
+        for part in parts {
+            self.register_part(class, part);
+        }
+
+        // §5.7 upward bound: copy quotient to undecided upper neighbors.
+        let undecided_above: Vec<ClassId> = self
+            .graph
+            .above(class)
+            .iter()
+            .copied()
+            .filter(|&upper| self.classes.of(upper).is_undecided())
+            .collect();
+        for upper in undecided_above {
+            self.place_below_on_undecided(upper, quotient.clone());
+            let state = self.classes.of_mut(upper);
+            state.dec_undecided_below();
+            if state.is_ready() {
+                self.enqueue_if_ready(upper);
             }
         }
-    }
 
-    /// Fast-path commitment of a singleton value class without calling `decide`.
-    fn commit_singleton(&mut self, class: ClassId) -> bool {
-        let is_committed = self
-            .classes
-            .changing(&self.graph, class, |state| state.commit_singleton());
-        if !is_committed {
-            return false;
+        // S6: queue outgoing apply and expect edges for evaluation.
+        for id in outgoing_apply {
+            self.worklist.push_apply(id);
         }
-        self.wake_readers(class);
-        self.notify_upper_decided(class);
-        self.queue_decide_above(class);
-        true
-    }
-
-    /// Installs a ready `signature` on `class` and notifies every class above `class`.
-    fn commit_signature(&mut self, class: ClassId, signature: M::Signature) {
-        self.classes.record_signature(&self.graph, class, signature);
-        let above: Vec<ClassId> = self.graph.above(class).iter().copied().collect();
-        for upper in above {
-            self.notify_lower_changed(upper);
+        for id in outgoing_expect {
+            self.worklist.push_expect(id);
         }
     }
 
-    // -- Scheduling helpers --------------------------------------------------
-
-    /// Schedules `class` for `decide` in `Infer` (if it has a value) or
-    /// `Fixpoint` (if valueless).
-    fn schedule_decide(&mut self, class: ClassId) {
-        match self.classes.of_mut(class).schedule_decide() {
-            Some(DecideSchedule::Infer) => self.worklist.push_decide(class),
-            Some(DecideSchedule::Fixpoint) => self.worklist.push_valueless(Fixpoint::Next, class),
-            None => {}
+    fn place_below_on_undecided(&mut self, class: ClassId, quotient: M::Quotient) {
+        let parts: Vec<ClassId> = M::parts(&quotient).collect();
+        self.classes.of_mut(class).push_below(quotient);
+        for part in parts {
+            self.register_part(class, part);
         }
     }
 
-    /// Handles `class` having got its quotient, as the lower bound it is of
-    /// every class above it: queues for `decide` in `Infer` each of those
-    /// that has no quotient and whose lower bounds have now all got theirs.
-    /// One that has its quotient is decided, and is not asked again. One
-    /// that still has a lower bound without a quotient waits for that one,
-    /// or for the fixpoint.
-    fn queue_decide_above(&mut self, class: ClassId) {
-        let above: Vec<ClassId> = self.graph.above(class).iter().copied().collect();
-        for upper in above {
-            self.queue_decide_once_below_is_decided(upper);
-        }
-    }
-
-    /// Queues `class` for `decide` in `Infer` if it has no quotient, has a
-    /// lower bound of its value, and every one of those has its quotient.
-    fn queue_decide_once_below_is_decided(&mut self, class: ClassId) {
-        if self.classes.of(class).members().quotient().is_some() {
+    fn register_part(&mut self, owner: ClassId, part: ClassId) {
+        let part_class = self.graph.find(part);
+        if self.classes.of(part_class).is_decided() {
             return;
         }
-        let below = self.below(class);
-        if !below.has_value() || !below.is_every_value_decided() {
-            return;
+        if self.components.add_waiting_part(owner, part) {
+            self.classes
+                .of_mut(part_class)
+                .inc_pending_part_components();
         }
-        if self.classes.of_mut(class).queue_decide() {
+    }
+
+    fn release_part_wait(&mut self, part: ClassId) {
+        let part_class = self.graph.find(part);
+        debug_assert!(
+            self.classes.of(part_class).is_undecided(),
+            "a part waiting on an unfinished component cannot already be decided"
+        );
+        let state = self.classes.of_mut(part_class);
+        state.dec_pending_part_components();
+        if state.is_ready() {
+            self.enqueue_if_ready(part_class);
+        }
+    }
+
+    fn enqueue_if_ready(&mut self, class: ClassId) {
+        let state = self.classes.of_mut(class);
+        if state.is_ready() && state.mark_queued_decide() {
             self.worklist.push_decide(class);
-        }
-    }
-
-    fn schedule_decide_at_last(&mut self, class: ClassId) {
-        if self.classes.of_mut(class).schedule_decide_at_last() {
-            self.worklist.push_valueless(Fixpoint::Last, class);
         }
     }
 
@@ -454,562 +584,154 @@ where
         }
     }
 
-    fn task_phase(&self, task: TaskId) -> Phase {
-        match task {
-            TaskId::Instance(inst) => self.instances.get(inst).phase(),
-            TaskId::Generalize(sig) => self.generalizations.get(sig).phase(),
-        }
-    }
-
-    /// Wakes every task currently watching `class`.
-    fn wake_readers(&mut self, class: ClassId) {
-        let readers = self.classes.of_mut(class).take_readers();
-        for task in readers {
-            self.wake_task(task);
-        }
-    }
-
-    /// Removes `task` from every class's `readers` set and clears `task.reads`.
-    fn forget_reads(&mut self, task: TaskId) {
-        let reads = match task {
-            TaskId::Instance(inst) => self.instances.get_mut(inst).take_reads(),
-            TaskId::Generalize(sig) => self.generalizations.get_mut(sig).take_reads(),
-        };
-        for id in reads {
-            let class = self.graph.find(id);
-            self.classes.of_mut(class).remove_reader(task);
-        }
-    }
-
-    /// Moves a `Blocked`, `Resting`, or `Stalled` task to `Queued` (if its
-    /// precondition holds) or `Blocked` (otherwise). Idempotent if `Queued`.
-    fn wake_task(&mut self, task: TaskId) {
-        if self.task_phase(task) == Phase::Queued {
-            return;
-        }
-        self.forget_reads(task);
-        match task {
-            TaskId::Instance(inst) => {
-                let class = self.graph.find(self.instances.get(inst).class());
-                if self.classes.of(class).all_below_signed() {
-                    if self.instances.get_mut(inst).set_queued() {
-                        self.worklist.push_ask(task);
-                    }
-                } else {
-                    self.instances.get_mut(inst).set_blocked();
-                }
-            }
-            TaskId::Generalize(sig) => {
-                let class = self.graph.find(self.generalizations.get(sig).class());
-                if self.classes.of(class).can_generalize() {
-                    if self.generalizations.get_mut(sig).set_queued() {
-                        self.worklist.push_ask(task);
-                    }
-                } else {
-                    self.generalizations.get_mut(sig).set_blocked();
-                }
-            }
-        }
-    }
-
-    /// Wakes every pending generalization of `class` when `can_generalize()` holds.
-    fn wake_generalizations_if_ready(&mut self, class: ClassId) {
-        if !self.classes.of(class).can_generalize() {
-            return;
-        }
-        let pending: Vec<GeneralizeId> = self
-            .classes
-            .of(class)
-            .pending_generalizations()
-            .iter()
-            .copied()
-            .collect();
-        for sig in pending {
-            self.wake_task(TaskId::Generalize(sig));
-        }
-    }
-
-    /// Handles `class` having got its quotient, as the upper bound it is of
-    /// every class below it: wakes the pending generalizations of each of
-    /// those, the twin of [`Solver::notify_lower_changed`]. A generalization
-    /// that is ready is not pending, and is never asked again.
-    fn notify_upper_decided(&mut self, class: ClassId) {
-        let below: Vec<ClassId> = self.graph.below(class).iter().copied().collect();
-        for lower in below {
-            self.wake_generalizations_if_ready(lower);
-        }
-    }
-
-    /// Handles a change to `class`'s lower bounds (a new lower bound was added
-    /// or a lower bound gained a signature):
-    ///
-    /// - Restarts every `Ready` instance of `class` (reusing its `InstanceId`).
-    /// - If every class below `class` now has a signature, wakes all pending
-    ///   instances of `class` and any pending generalizations if `can_generalize()`.
-    fn notify_lower_changed(&mut self, class: ClassId) {
-        let ready = self.classes.of_mut(class).restart_ready_instances();
-        let unblocked = self.classes.of(class).all_below_signed();
-
-        for inst in ready {
-            if unblocked {
-                if self.instances.get_mut(inst).set_queued() {
-                    self.worklist.push_ask(TaskId::Instance(inst));
-                }
-            } else {
-                self.instances.get_mut(inst).set_blocked();
-            }
-        }
-
-        if unblocked {
-            let pending: Vec<InstanceId> = self
-                .classes
-                .of(class)
-                .pending_instances()
-                .iter()
-                .copied()
-                .collect();
-            for inst in pending {
-                self.wake_task(TaskId::Instance(inst));
-            }
-            self.wake_generalizations_if_ready(class);
-        }
-    }
-
     // -- Coherence verification (debug builds) -------------------------------
 
-    /// Verifies every internal state-machine invariant at a quiescent point.
+    /// Verifies every solver state-machine invariant at a quiescent point.
     fn is_coherent(&mut self) -> bool {
-        let mut names = Vec::new();
+        if self.worklist.has_pending_within()
+            || self.worklist.has_ready_applies()
+            || self.worklist.has_ready_expects()
+            || self.worklist.has_cycle_roots()
+        {
+            return false;
+        }
+
+        let mut live_classes = Vec::new();
+        let mut undecided_classes = Vec::new();
         for id in self.graph.ids() {
             let is_rep = self.graph.find(id) == id;
             if self.classes.is_class(id) != is_rep {
                 return false;
             }
             if is_rep {
-                names.push(id);
+                live_classes.push(id);
+                if self.classes.of(id).is_undecided() {
+                    undecided_classes.push(id);
+                }
             }
         }
+        if undecided_classes.len() != self.undecided_total {
+            return false;
+        }
 
-        let is_value = |id: ClassId| matches!(self.nodes[id.index()], Node::Value(_));
+        // No undecided bound SCC of size >= 2 may remain.
         if !self
-            .classes
-            .is_members_and_counts_coherent(&self.graph, &names, is_value)
+            .graph
+            .below_one_another(undecided_classes.iter().copied(), |class| {
+                self.classes.of(class).is_undecided()
+            })
+            .is_empty()
         {
             return false;
         }
 
-        let queued_decide: HashSet<ClassId> = self
-            .worklist
-            .decide_entries()
-            .map(|id| self.graph.find(id))
-            .collect();
-        let valueless_next: HashSet<ClassId> = self
-            .worklist
-            .valueless_entries(Fixpoint::Next)
-            .map(|id| self.graph.find(id))
-            .collect();
-        let valueless_last: HashSet<ClassId> = self
-            .worklist
-            .valueless_entries(Fixpoint::Last)
-            .map(|id| self.graph.find(id))
-            .collect();
-        let queued_tasks: HashSet<TaskId> = self.worklist.ask_entries().collect();
-        let resting_next: HashSet<TaskId> = self.worklist.resting_entries(Fixpoint::Next).collect();
-        let resting_last: HashSet<TaskId> = self.worklist.resting_entries(Fixpoint::Last).collect();
-        let cycle_roots: HashSet<ClassId> = self
-            .worklist
-            .cycle_root_entries()
-            .map(|id| self.graph.find(id))
-            .collect();
-
-        // Check per-class invariants.
-        let mut total_pending_instances = 0usize;
-        let mut total_ready_instances = 0usize;
-        let mut total_pending_gens = 0usize;
-        let mut total_signatures = 0usize;
-        for &class in &names {
-            let state = self.classes.of(class);
-            total_pending_instances += state.pending_instances().len();
-            total_ready_instances += state.ready_instances().len();
-            total_pending_gens += state.pending_generalizations().len();
-            total_signatures += state.signatures().len();
-
-            if state.is_dirty_for_cycles() && !cycle_roots.contains(&class) {
+        // Recount pending incoming applies and expects.
+        let mut expected_incoming_apply: HashMap<ClassId, usize> = HashMap::new();
+        let mut expected_outgoing_apply: HashMap<ClassId, usize> = HashMap::new();
+        for (_, edge) in self.edges.applies() {
+            if !edge.is_pending() {
+                continue;
+            }
+            let lower = self.graph.find(edge.lower());
+            let upper = self.graph.find(edge.upper());
+            if self.classes.of(lower).is_decided() {
                 return false;
             }
+            *expected_outgoing_apply.entry(lower).or_default() += 1;
+            if self.classes.of(upper).is_undecided() {
+                *expected_incoming_apply.entry(upper).or_default() += 1;
+            }
+        }
 
-            let decide_ok = match state.decide_state() {
-                DecideState::Idle => true,
-                DecideState::Queued => queued_decide.contains(&class),
-                DecideState::AtFixpoint => valueless_next.contains(&class),
-                DecideState::AtLastFixpoint => valueless_last.contains(&class),
-            };
-            if !decide_ok {
+        let mut expected_incoming_expect: HashMap<ClassId, usize> = HashMap::new();
+        let mut expected_outgoing_expect: HashMap<ClassId, usize> = HashMap::new();
+        for (_, edge) in self.edges.expects() {
+            if !edge.is_pending() {
+                continue;
+            }
+            let lower = self.graph.find(edge.lower());
+            let upper = self.graph.find(edge.upper());
+            if self.classes.of(upper).is_decided() {
                 return false;
             }
+            *expected_outgoing_expect.entry(upper).or_default() += 1;
+            if self.classes.of(lower).is_undecided() {
+                *expected_incoming_expect.entry(lower).or_default() += 1;
+            }
+        }
 
-            for &reader in state.readers() {
-                let (watching, reads) = match reader {
-                    TaskId::Instance(id) => {
-                        let task = self.instances.get(id);
-                        (task.is_watching_reads(), task.reads())
-                    }
-                    TaskId::Generalize(id) => {
-                        let task = self.generalizations.get(id);
-                        (task.is_watching_reads(), task.reads())
-                    }
-                };
-                if !watching || !reads.iter().any(|&id| self.graph.find(id) == class) {
+        // Recount per-component undecided counts and part wait counts.
+        let mut expected_comp_undecided: HashMap<ClassId, usize> = HashMap::new();
+        for &class in &undecided_classes {
+            let comp = self.components.find(class);
+            *expected_comp_undecided.entry(comp).or_default() += 1;
+        }
+
+        let mut expected_part_waits: HashMap<ClassId, usize> = HashMap::new();
+        for id in self.graph.ids() {
+            if !self.components.is_canonical(id) {
+                continue;
+            }
+            let expected = expected_comp_undecided.get(&id).copied().unwrap_or(0);
+            if self.components.undecided_count(id) != expected {
+                return false;
+            }
+            let waiting = self.components.waiting_parts(id);
+            if expected == 0 {
+                if !waiting.is_empty() {
                     return false;
                 }
+            } else {
+                for &part in waiting {
+                    let part_class = self.graph.find(part);
+                    *expected_part_waits.entry(part_class).or_default() += 1;
+                }
             }
         }
 
-        // Check per-instance invariants.
-        let mut actual_pending_instances = 0usize;
-        let mut actual_ready_instances = 0usize;
-        for (id, inst) in self.instances.iter() {
-            let class = self.graph.find(inst.class());
+        // Verify per-class counters and quiescence.
+        for &class in &live_classes {
             let state = self.classes.of(class);
-            match inst.phase() {
-                Phase::Ready => {
-                    actual_ready_instances += 1;
-                    if !inst.reads().is_empty() || !state.ready_instances().contains(&id) {
-                        return false;
-                    }
+            if state.is_decided() {
+                if !state.outgoing_apply().is_empty() || !state.outgoing_expect().is_empty() {
+                    return false;
                 }
-                Phase::InFlight => return false,
-                _ => {
-                    actual_pending_instances += 1;
-                    if !state.pending_instances().contains(&id) {
-                        return false;
-                    }
-                    let gate_holds = state.all_below_signed();
-                    if !is_pending_task_coherent(
-                        &mut self.graph,
-                        &self.classes,
-                        TaskId::Instance(id),
-                        inst,
-                        class,
-                        gate_holds,
-                        &queued_tasks,
-                        &resting_next,
-                        &resting_last,
-                    ) {
-                        return false;
-                    }
-                }
+                continue;
             }
-        }
-
-        // Check per-generalization invariants.
-        let mut actual_pending_gens = 0usize;
-        let mut actual_ready_gens = 0usize;
-        for (id, sig) in self.generalizations.iter() {
-            let class = self.graph.find(sig.class());
-            let state = self.classes.of(class);
-            match sig.phase() {
-                Phase::Ready => {
-                    actual_ready_gens += 1;
-                    if !sig.reads().is_empty() || state.pending_generalizations().contains(&id) {
-                        return false;
-                    }
-                }
-                Phase::InFlight => return false,
-                _ => {
-                    actual_pending_gens += 1;
-                    if !state.pending_generalizations().contains(&id) {
-                        return false;
-                    }
-                    let gate_holds = state.can_generalize();
-                    if !is_pending_task_coherent(
-                        &mut self.graph,
-                        &self.classes,
-                        TaskId::Generalize(id),
-                        sig,
-                        class,
-                        gate_holds,
-                        &queued_tasks,
-                        &resting_next,
-                        &resting_last,
-                    ) {
-                        return false;
-                    }
-                }
+            if state.is_ready() || state.is_queued_decide() || state.is_dirty_for_cycles() {
+                return false;
             }
-        }
-
-        actual_pending_instances == total_pending_instances
-            && actual_ready_instances == total_ready_instances
-            && actual_pending_gens == total_pending_gens
-            && actual_ready_gens == total_signatures
-    }
-}
-
-/// Shared coherence check for any non-`Ready`, non-`InFlight` task.
-#[allow(clippy::too_many_arguments)]
-fn is_pending_task_coherent<P, S>(
-    graph: &mut Graph,
-    classes: &ClassTable<S>,
-    task_id: TaskId,
-    task: &Task<P>,
-    class: ClassId,
-    gate_holds: bool,
-    queued_tasks: &HashSet<TaskId>,
-    resting_next: &HashSet<TaskId>,
-    resting_last: &HashSet<TaskId>,
-) -> bool {
-    let state = classes.of(class);
-    let phase_ok = match task.phase() {
-        Phase::Queued => task.reads().is_empty() && queued_tasks.contains(&task_id),
-        Phase::Blocked => task.reads().is_empty() && !gate_holds,
-        Phase::Resting(Fixpoint::Next) => {
-            resting_next.contains(&task_id) && state.readers().contains(&task_id)
-        }
-        Phase::Resting(Fixpoint::Last) => {
-            resting_last.contains(&task_id) && state.readers().contains(&task_id)
-        }
-        Phase::Stalled => state.readers().contains(&task_id),
-        Phase::InFlight | Phase::Ready => unreachable!(),
-    };
-    if !phase_ok {
-        return false;
-    }
-    if task.is_watching_reads() {
-        let watches_own_class = task
-            .reads()
-            .iter()
-            .any(|&read_id| graph.find(read_id) == class);
-        if !watches_own_class {
-            return false;
-        }
-        for &read_id in task.reads() {
-            let target = graph.find(read_id);
-            if !classes.of(target).readers().contains(&task_id) {
+            let undecided_below = self
+                .graph
+                .below(class)
+                .iter()
+                .filter(|lower| self.classes.of(**lower).is_undecided())
+                .count();
+            if state.undecided_below() != undecided_below {
+                return false;
+            }
+            let incoming_apply = expected_incoming_apply.get(&class).copied().unwrap_or(0);
+            if state.pending_incoming_apply() != incoming_apply {
+                return false;
+            }
+            let outgoing_apply = expected_outgoing_apply.get(&class).copied().unwrap_or(0);
+            if state.outgoing_apply().len() != outgoing_apply {
+                return false;
+            }
+            let incoming_expect = expected_incoming_expect.get(&class).copied().unwrap_or(0);
+            if state.pending_incoming_expect() != incoming_expect {
+                return false;
+            }
+            let outgoing_expect = expected_outgoing_expect.get(&class).copied().unwrap_or(0);
+            if state.outgoing_expect().len() != outgoing_expect {
+                return false;
+            }
+            let part_waits = expected_part_waits.get(&class).copied().unwrap_or(0);
+            if state.pending_part_components() != part_waits {
                 return false;
             }
         }
-    }
-    true
-}
 
-/// Extracts the [`TypeModel::Quotient`] stored in a `Node::Value`.
-fn node_value<M>(nodes: &[Node<M>], id: ClassId) -> &M::Quotient
-where
-    M: TypeModel,
-{
-    match &nodes[id.index()] {
-        Node::Value(value) => value,
-        Node::Domain(_) => unreachable!("a quotient node must be a value"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::{Generalized, Held, Instantiated, Read, ReadAbove, Stage};
-
-    /// Minimal model tracking generalization and instantiation calls.
-    struct Counter;
-
-    #[derive(Default)]
-    struct Counts {
-        generalized: Vec<(ClassId, Stage, u32)>,
-        instantiated: Vec<(ClassId, Stage, usize)>,
-        /// Classes whose instance stays pending until `Stage::Fixpoint`.
-        late_instance: HashSet<ClassId>,
-        /// Classes whose generalization stays pending until `Stage::Fixpoint`.
-        late_generalize: HashSet<ClassId>,
-        /// Classes whose instance never completes (reaches `Stalled`).
-        never_instance: HashSet<ClassId>,
-        /// Classes whose generalization never completes (reaches `Stalled`).
-        never_generalize: HashSet<ClassId>,
-    }
-
-    impl TypeModel for Counter {
-        type Domain = ();
-        type Quotient = u32;
-        type Signature = u32;
-        type Instance = u32;
-        type WhereClause = ();
-        type Context = Counts;
-
-        fn decide<'g, N, R>(
-            nodes: N,
-            _: Option<()>,
-            _: &mut R,
-            _: Stage,
-            _: &mut Counts,
-        ) -> Option<Decided<u32>>
-        where
-            N: Iterator<Item = Held<'g, Counter>>,
-            R: Read<'g, Counter>,
-        {
-            let quotient = nodes
-                .filter_map(|held| match held.node {
-                    Node::Value(v) => Some(*v),
-                    Node::Domain(()) => None,
-                })
-                .reduce(|a, b| a + b)?;
-            Some(Decided {
-                quotient,
-                parts: Vec::new(),
-            })
-        }
-
-        fn instantiate<'g, S, R>(
-            so_far: u32,
-            signatures: S,
-            read: &mut R,
-            stage: Stage,
-            counts: &mut Counts,
-        ) -> Instantiated<Counter>
-        where
-            S: Iterator<Item = (ClassId, &'g u32)>,
-            R: Read<'g, Counter>,
-        {
-            let me = read.class();
-            let sig_count = signatures.count();
-            counts.instantiated.push((me, stage, sig_count));
-            let is_never = counts.never_instance.iter().any(|&id| read.find(id) == me);
-            let is_late = counts.late_instance.iter().any(|&id| read.find(id) == me);
-            if is_never || (is_late && stage == Stage::Infer) {
-                return Instantiated::Pending {
-                    so_far,
-                    where_clauses: Vec::new(),
-                };
-            }
-            Instantiated::Ready {
-                so_far,
-                where_clauses: Vec::new(),
-            }
-        }
-
-        fn generalize<'g, R>(
-            so_far: u32,
-            read: &mut R,
-            stage: Stage,
-            counts: &mut Counts,
-        ) -> Generalized<u32>
-        where
-            R: ReadAbove<'g, Counter>,
-        {
-            let me = read.class();
-            counts.generalized.push((me, stage, so_far));
-            let is_never = counts
-                .never_generalize
-                .iter()
-                .any(|&id| read.find(id) == me);
-            let is_late = counts.late_generalize.iter().any(|&id| read.find(id) == me);
-            if is_never || (is_late && stage == Stage::Infer) {
-                return Generalized::Pending(so_far + 1);
-            }
-            Generalized::Ready(so_far + read.instances(me).sum::<u32>())
-        }
-    }
-
-    #[test]
-    fn blocked_instance_unblocks_when_merged_with_its_unsigned_lower_bound() {
-        let mut solver = Solver::<Counter>::default();
-        let mut counts = Counts::default();
-        let [lower, upper] = [(); 2].map(|()| solver.domain(()));
-        solver.instance(lower, 1);
-        solver.signature(lower, 0);
-        solver.instance(upper, 2);
-        counts.late_instance.insert(lower);
-        solver.flow(lower, upper);
-        solver.same(lower, upper);
-
-        solver.solve(&mut counts);
-
-        let merged = solver.find(upper);
-        assert_eq!(solver.classes.of(merged).ready_instances().len(), 2);
-        assert!(solver.classes.of(merged).pending_instances().is_empty());
-    }
-
-    #[test]
-    fn resting_instance_blocks_on_new_unsigned_lower_and_resumes_when_signed() {
-        let mut solver = Solver::<Counter>::default();
-        let mut counts = Counts::default();
-        let [target, late_lower] = [(); 2].map(|()| solver.domain(()));
-        solver.instance(target, 1);
-        counts.late_instance.insert(target);
-        solver.infer(&mut counts);
-        let target_inst = *solver
-            .classes
-            .of(target)
-            .pending_instances()
-            .iter()
-            .next()
-            .expect("target has one pending instance");
-        assert_eq!(
-            solver.instances.get(target_inst).phase(),
-            Phase::Resting(Fixpoint::Next)
-        );
-
-        solver.instance(late_lower, 2);
-        solver.signature(late_lower, 0);
-        counts.late_instance.insert(late_lower);
-        solver.flow(late_lower, target);
-
-        solver.solve(&mut counts);
-
-        assert!(
-            counts
-                .instantiated
-                .iter()
-                .any(|&(c, _, sigs)| c == target && sigs == 1)
-        );
-        assert!(solver.classes.of(target).pending_instances().is_empty());
-        assert_eq!(solver.classes.of(target).ready_instances().len(), 1);
-    }
-
-    #[test]
-    fn coherence_requires_stalled_instance_and_generalization_to_watch_own_class() {
-        let mut solver = Solver::<Counter>::default();
-        let mut counts = Counts::default();
-        let [inst_class, gen_class] = [(); 2].map(|()| solver.domain(()));
-        solver.instance(inst_class, 1);
-        solver.signature(gen_class, 0);
-        counts.never_instance.insert(inst_class);
-        counts.never_generalize.insert(gen_class);
-        solver.solve(&mut counts);
-
-        let inst = *solver
-            .classes
-            .of(inst_class)
-            .pending_instances()
-            .iter()
-            .next()
-            .expect("one stalled instance");
-        let sig = *solver
-            .classes
-            .of(gen_class)
-            .pending_generalizations()
-            .iter()
-            .next()
-            .expect("one stalled generalization");
-        assert_eq!(solver.instances.get(inst).phase(), Phase::Stalled);
-        assert_eq!(solver.generalizations.get(sig).phase(), Phase::Stalled);
-        assert!(solver.is_coherent());
-
-        solver
-            .classes
-            .of_mut(inst_class)
-            .remove_reader(TaskId::Instance(inst));
-        assert!(!solver.is_coherent());
-        assert!(
-            solver
-                .classes
-                .of_mut(inst_class)
-                .add_reader(TaskId::Instance(inst))
-        );
-        assert!(solver.is_coherent());
-
-        solver
-            .classes
-            .of_mut(gen_class)
-            .remove_reader(TaskId::Generalize(sig));
-        assert!(!solver.is_coherent());
+        true
     }
 }

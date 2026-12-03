@@ -1,265 +1,255 @@
-//! Unified per-class state and lower-bound signature accounting.
+//! Per-class state and O(1) readiness accounting.
 //!
-//! Every equivalence class has a single [`ClassState`] entry indexed by its
-//! canonical representative [`ClassId`] inside [`ClassTable`]. All fields of
-//! [`ClassState`] are private so coupled updates stay localized in this module.
+//! Every live equivalence class in [`Graph`] has one [`ClassState`] entry
+//! indexed by its canonical [`ClassId`] inside [`ClassTable`]. While undecided,
+//! a class tracks:
+//!
+//! - its accumulated `below` quotients and `above` domains (both already folded
+//!   into [`Joined`] and newly buffered waiting to be folded with `context`),
+//! - outgoing `apply` and `expect` edges to fire once decided (S6),
+//! - four O(1) wait counters that must all be `0` before the class may be asked
+//!   in [`TypeModel::decide`]:
+//!   1. `undecided_below`: undecided `bound`-lower-bounds (S3),
+//!   2. `pending_incoming_apply`: unevaluated incoming `apply` edges (§3, §4),
+//!   3. `pending_incoming_expect`: unevaluated incoming `expect` edges (§3, §4),
+//!   4. `pending_part_components`: unfinished `bound`-components owning a
+//!      `part` in this class (S2).
 
-use std::collections::HashSet;
 use std::mem;
 
-use super::below::{BelowCounts, Counted};
-use super::members::{ClassMembers, Ring, Rings};
+use super::edges::{ApplyId, ExpectId};
 use super::per_class::PerClass;
-use super::task::{Fixpoint, GeneralizeId, InstanceId, TaskId};
 use crate::graph::{ClassId, Graph, Merged};
+use crate::model::{Joined, TypeModel};
 
-/// Scheduling state of `TypeModel::decide` for one equivalence class.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DecideState {
-    /// Not scheduled on any queue or fixpoint list.
-    Idle,
-    /// On the `to_decide` queue (has at least one value, decided in `Stage::Infer`).
-    Queued,
-    /// Valueless; waiting to be asked at the next `Stage::Fixpoint`.
-    AtFixpoint,
-    /// Valueless and undecided at `Stage::Fixpoint`; waiting for `Stage::AtLastFixpoint`.
-    AtLastFixpoint,
-}
-
-impl DecideState {
-    pub(super) fn for_fixpoint(fixpoint: Fixpoint) -> Self {
-        match fixpoint {
-            Fixpoint::Next => Self::AtFixpoint,
-            Fixpoint::Last => Self::AtLastFixpoint,
-        }
-    }
-}
-
-/// Which worklist [`ClassState::schedule_decide`] transitioned a class onto.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DecideSchedule {
-    /// Enqueue on `to_decide` (`Stage::Infer`).
-    Infer,
-    /// Enqueue on `valueless_next` (`Stage::Fixpoint`).
-    Fixpoint,
-}
-
-/// Complete solver state kept for one equivalence class representative.
-pub(super) struct ClassState<S> {
-    members: ClassMembers,
-    decide_state: DecideState,
-    /// Derived counts of the classes strictly below this class: see
-    /// [`BelowCounts`].
-    below: BelowCounts,
-    /// Whether a signature was ever asked of this class.
-    is_generalized: bool,
-    /// Ready signatures committed for this class (permanent; merged classes keep both).
-    signatures: Vec<S>,
-    /// Derived index: instances of this class whose phase is not `Ready`.
-    pending_instances: HashSet<InstanceId>,
-    /// Derived index: instances of this class whose phase is `Ready`.
-    ready_instances: Vec<InstanceId>,
-    /// Derived index: generalizations of this class whose phase is not `Ready`.
-    pending_generalizations: HashSet<GeneralizeId>,
-    /// Derived index: `Resting` or `Stalled` tasks currently watching this class.
-    readers: HashSet<TaskId>,
-    /// Whether this class is queued as a starting point for SCC cycle detection.
+/// Solver state owned by one live equivalence class representative.
+pub(super) struct ClassState<M>
+where
+    M: TypeModel,
+{
+    /// Decided quotient of this class. Once `Some`, it never changes (§5.2).
+    quotient: Option<M::Quotient>,
+    /// Folded lower/upper accumulation while undecided.
+    joined: Joined<M>,
+    /// Quotients placed on the lower side not yet folded via `join`.
+    pending_below: Vec<M::Quotient>,
+    /// Domains placed on the upper side not yet folded via `meet`.
+    pending_above: Vec<M::Domain>,
+    /// Unevaluated `apply` edges whose source is this class.
+    outgoing_apply: Vec<ApplyId>,
+    /// Unevaluated `expect` edges whose source (`upper`) is this class.
+    outgoing_expect: Vec<ExpectId>,
+    /// Count of undecided `bound`-lower-bounds of this class.
+    undecided_below: usize,
+    /// Count of unevaluated `apply` edges targeting this class.
+    pending_incoming_apply: usize,
+    /// Count of unevaluated `expect` edges targeting this class.
+    pending_incoming_expect: usize,
+    /// Count of `(unfinished bound-component, raw part id)` pairs targeting
+    /// this class.
+    pending_part_components: usize,
+    /// Lazy deduplication flag for `Worklist::ready_to_decide`.
+    queued_decide: bool,
+    /// Lazy deduplication flag for `Worklist::cycle_roots`.
     dirty_for_cycles: bool,
 }
 
-impl<S> ClassState<S> {
-    fn new(id: ClassId, is_value: bool) -> Self {
+impl<M> Default for ClassState<M>
+where
+    M: TypeModel,
+{
+    fn default() -> Self {
         Self {
-            members: ClassMembers::singleton(id, is_value),
-            decide_state: DecideState::Idle,
-            below: BelowCounts::default(),
-            is_generalized: false,
-            signatures: Vec::new(),
-            pending_instances: HashSet::new(),
-            ready_instances: Vec::new(),
-            pending_generalizations: HashSet::new(),
-            readers: HashSet::new(),
+            quotient: None,
+            joined: Joined::default(),
+            pending_below: Vec::new(),
+            pending_above: Vec::new(),
+            outgoing_apply: Vec::new(),
+            outgoing_expect: Vec::new(),
+            undecided_below: 0,
+            pending_incoming_apply: 0,
+            pending_incoming_expect: 0,
+            pending_part_components: 0,
+            queued_decide: false,
             dirty_for_cycles: false,
         }
     }
+}
 
+impl<M> ClassState<M>
+where
+    M: TypeModel,
+{
     // -- Read-only accessors -------------------------------------------------
 
-    pub(super) fn members(&self) -> &ClassMembers {
-        &self.members
+    pub(super) fn quotient(&self) -> Option<&M::Quotient> {
+        self.quotient.as_ref()
     }
 
-    pub(super) fn decide_state(&self) -> DecideState {
-        self.decide_state
+    pub(super) fn is_decided(&self) -> bool {
+        self.quotient.is_some()
     }
 
-    pub(super) fn has_signature(&self) -> bool {
-        !self.signatures.is_empty()
+    pub(super) fn is_undecided(&self) -> bool {
+        self.quotient.is_none()
     }
 
-    pub(super) fn signatures(&self) -> &[S] {
-        &self.signatures
+    /// Whether this class is undecided and all four wait conditions are clear.
+    pub(super) fn is_ready(&self) -> bool {
+        self.is_undecided()
+            && self.undecided_below == 0
+            && self.pending_incoming_apply == 0
+            && self.pending_incoming_expect == 0
+            && self.pending_part_components == 0
     }
 
-    /// Whether a signature is of this class: one it has, or one that is
-    /// still to answer. Such a class is made of what is above it.
-    pub(super) fn is_generalized(&self) -> bool {
-        self.is_generalized
+    pub(super) fn undecided_below(&self) -> usize {
+        self.undecided_below
     }
 
-    pub(super) fn below_counts(&self) -> &BelowCounts {
-        &self.below
+    pub(super) fn pending_incoming_apply(&self) -> usize {
+        self.pending_incoming_apply
     }
 
-    pub(super) fn below_counts_mut(&mut self) -> &mut BelowCounts {
-        &mut self.below
+    pub(super) fn pending_incoming_expect(&self) -> usize {
+        self.pending_incoming_expect
     }
 
-    pub(super) fn all_below_signed(&self) -> bool {
-        self.below.of(Counted::Unsigned) == 0
+    pub(super) fn pending_part_components(&self) -> usize {
+        self.pending_part_components
     }
 
-    pub(super) fn can_generalize(&self) -> bool {
-        self.all_below_signed() && self.pending_instances.is_empty()
+    pub(super) fn outgoing_apply(&self) -> &[ApplyId] {
+        &self.outgoing_apply
     }
 
-    pub(super) fn pending_instances(&self) -> &HashSet<InstanceId> {
-        &self.pending_instances
+    pub(super) fn outgoing_expect(&self) -> &[ExpectId] {
+        &self.outgoing_expect
     }
 
-    pub(super) fn ready_instances(&self) -> &[InstanceId] {
-        &self.ready_instances
-    }
-
-    pub(super) fn pending_generalizations(&self) -> &HashSet<GeneralizeId> {
-        &self.pending_generalizations
-    }
-
-    pub(super) fn readers(&self) -> &HashSet<TaskId> {
-        &self.readers
+    pub(super) fn is_queued_decide(&self) -> bool {
+        self.queued_decide
     }
 
     pub(super) fn is_dirty_for_cycles(&self) -> bool {
         self.dirty_for_cycles
     }
 
-    // -- Decide transitions --------------------------------------------------
-
-    /// Transitions `decide_state` to `Queued` (if this class has a value) or
-    /// `AtFixpoint` (if valueless). Returns `Some` iff the state changed and
-    /// the caller should enqueue this class on the corresponding worklist.
-    #[must_use]
-    pub(super) fn schedule_decide(&mut self) -> Option<DecideSchedule> {
-        if self.members.has_value() {
-            if self.decide_state != DecideState::Queued {
-                self.decide_state = DecideState::Queued;
-                return Some(DecideSchedule::Infer);
-            }
-        } else if self.decide_state != DecideState::AtFixpoint {
-            self.decide_state = DecideState::AtFixpoint;
-            return Some(DecideSchedule::Fixpoint);
-        }
-        None
+    pub(super) fn has_pending_constraints(&self) -> bool {
+        !self.pending_below.is_empty() || !self.pending_above.is_empty()
     }
 
-    /// Transitions `decide_state` to `Queued` whatever the class holds: a
-    /// class below it was decided. Returns `true` iff the state changed and
-    /// the caller should enqueue this class on `to_decide`.
-    #[must_use]
-    pub(super) fn queue_decide(&mut self) -> bool {
-        if self.decide_state == DecideState::Queued {
-            return false;
+    // -- Accumulation & decision transitions ---------------------------------
+
+    pub(super) fn push_below(&mut self, quotient: M::Quotient) {
+        if self.is_undecided() {
+            self.pending_below.push(quotient);
         }
-        self.decide_state = DecideState::Queued;
-        true
     }
 
-    /// Transitions `decide_state` to `AtLastFixpoint`, returning `true` iff
-    /// the state changed and the caller should enqueue it.
-    #[must_use]
-    pub(super) fn schedule_decide_at_last(&mut self) -> bool {
-        if self.decide_state == DecideState::AtLastFixpoint {
-            return false;
+    pub(super) fn push_above(&mut self, domain: M::Domain) {
+        if self.is_undecided() {
+            self.pending_above.push(domain);
         }
-        self.decide_state = DecideState::AtLastFixpoint;
-        true
     }
 
-    /// Consumes `DecideState::Queued` -> `Idle`; returns `true` iff it was queued.
+    pub(super) fn take_pending_below(&mut self) -> Vec<M::Quotient> {
+        mem::take(&mut self.pending_below)
+    }
+
+    pub(super) fn take_pending_above(&mut self) -> Vec<M::Domain> {
+        mem::take(&mut self.pending_above)
+    }
+
+    pub(super) fn take_joined(&mut self) -> Joined<M> {
+        mem::take(&mut self.joined)
+    }
+
+    pub(super) fn restore_joined(&mut self, joined: Joined<M>) {
+        debug_assert!(
+            self.joined.below.is_none() && self.joined.above.is_none(),
+            "joined must be empty while checked out"
+        );
+        self.joined = joined;
+    }
+
+    /// Commits `quotient` as the permanent quotient of this class and returns
+    /// its outgoing `apply` and `expect` edges to fire under S6.
+    pub(super) fn commit_quotient(
+        &mut self,
+        quotient: M::Quotient,
+    ) -> (Vec<ApplyId>, Vec<ExpectId>) {
+        debug_assert!(self.is_undecided(), "a class is decided at most once");
+        self.quotient = Some(quotient);
+        self.joined = Joined::default();
+        self.pending_below.clear();
+        self.pending_above.clear();
+        self.queued_decide = false;
+        self.dirty_for_cycles = false;
+        (
+            mem::take(&mut self.outgoing_apply),
+            mem::take(&mut self.outgoing_expect),
+        )
+    }
+
+    // -- Edge and wait-counter transitions -----------------------------------
+
+    pub(super) fn add_outgoing_apply(&mut self, id: ApplyId) {
+        debug_assert!(self.is_undecided());
+        self.outgoing_apply.push(id);
+    }
+
+    pub(super) fn add_outgoing_expect(&mut self, id: ExpectId) {
+        debug_assert!(self.is_undecided());
+        self.outgoing_expect.push(id);
+    }
+
+    pub(super) fn inc_undecided_below(&mut self) {
+        self.undecided_below += 1;
+    }
+
+    pub(super) fn dec_undecided_below(&mut self) {
+        debug_assert!(self.undecided_below > 0);
+        self.undecided_below -= 1;
+    }
+
+    pub(super) fn inc_pending_incoming_apply(&mut self) {
+        self.pending_incoming_apply += 1;
+    }
+
+    pub(super) fn dec_pending_incoming_apply(&mut self) {
+        debug_assert!(self.pending_incoming_apply > 0);
+        self.pending_incoming_apply -= 1;
+    }
+
+    pub(super) fn inc_pending_incoming_expect(&mut self) {
+        self.pending_incoming_expect += 1;
+    }
+
+    pub(super) fn dec_pending_incoming_expect(&mut self) {
+        debug_assert!(self.pending_incoming_expect > 0);
+        self.pending_incoming_expect -= 1;
+    }
+
+    pub(super) fn inc_pending_part_components(&mut self) {
+        self.pending_part_components += 1;
+    }
+
+    pub(super) fn dec_pending_part_components(&mut self) {
+        debug_assert!(self.pending_part_components > 0);
+        self.pending_part_components -= 1;
+    }
+
+    // -- Worklist flags ------------------------------------------------------
+
+    #[must_use]
+    pub(super) fn mark_queued_decide(&mut self) -> bool {
+        !mem::replace(&mut self.queued_decide, true)
+    }
+
     #[must_use]
     pub(super) fn take_queued_decide(&mut self) -> bool {
-        if self.decide_state != DecideState::Queued {
-            return false;
-        }
-        self.decide_state = DecideState::Idle;
-        true
-    }
-
-    /// Consumes `DecideState::for_fixpoint(fixpoint)` -> `Idle`; returns `true`
-    /// iff this class was waiting for that fixpoint stage.
-    #[must_use]
-    pub(super) fn take_fixpoint_decide(&mut self, fixpoint: Fixpoint) -> bool {
-        if self.decide_state != DecideState::for_fixpoint(fixpoint) {
-            return false;
-        }
-        self.decide_state = DecideState::Idle;
-        true
-    }
-
-    /// Fast-path commitment of a singleton value class without calling `decide`.
-    #[must_use]
-    pub(super) fn commit_singleton(&mut self) -> bool {
-        self.members.commit_singleton()
-    }
-
-    // -- Lower-bound, instance, and generalization indices -------------------
-
-    pub(super) fn add_pending_instance(&mut self, inst: InstanceId) {
-        self.pending_instances.insert(inst);
-    }
-
-    pub(super) fn finish_instance(&mut self, inst: InstanceId) {
-        let was_pending = self.pending_instances.remove(&inst);
-        debug_assert!(was_pending, "completed instance must have been pending");
-        self.ready_instances.push(inst);
-    }
-
-    #[must_use]
-    pub(super) fn restart_ready_instances(&mut self) -> Vec<InstanceId> {
-        let ready = mem::take(&mut self.ready_instances);
-        if !ready.is_empty() {
-            self.pending_instances.extend(ready.iter().copied());
-        }
-        ready
-    }
-
-    pub(super) fn add_pending_generalization(&mut self, sig: GeneralizeId) {
-        self.pending_generalizations.insert(sig);
-        self.is_generalized = true;
-    }
-
-    pub(super) fn finish_generalization(&mut self, sig: GeneralizeId) {
-        let was_pending = self.pending_generalizations.remove(&sig);
-        debug_assert!(
-            was_pending,
-            "completed generalization must have been pending"
-        );
-    }
-
-    // -- Readers and cycle roots ---------------------------------------------
-
-    #[must_use]
-    pub(super) fn add_reader(&mut self, task: TaskId) -> bool {
-        self.readers.insert(task)
-    }
-
-    pub(super) fn remove_reader(&mut self, task: TaskId) {
-        self.readers.remove(&task);
-    }
-
-    #[must_use]
-    pub(super) fn take_readers(&mut self) -> HashSet<TaskId> {
-        mem::take(&mut self.readers)
+        mem::replace(&mut self.queued_decide, false)
     }
 
     #[must_use]
@@ -271,166 +261,114 @@ impl<S> ClassState<S> {
     pub(super) fn take_dirty_for_cycles(&mut self) -> bool {
         mem::replace(&mut self.dirty_for_cycles, false)
     }
-
-    pub(super) fn clear_dirty_for_cycles(&mut self) {
-        self.dirty_for_cycles = false;
-    }
 }
 
-/// Information produced by merging two classes inside `Graph::union`'s pre-merge hook.
-pub(super) struct MergeOutcome {
-    /// Tasks that were watching either of the two merged classes.
-    pub(super) readers_into: HashSet<TaskId>,
-    pub(super) readers_from: HashSet<TaskId>,
-    /// Upper classes that gained at least one ready signature below them due to this merge.
-    pub(super) signed_for: Vec<ClassId>,
-    /// Whether either side had a class without a signature below it before
-    /// the merge and the merged class now has none.
-    pub(super) became_unblocked: bool,
+/// Table of [`ClassState`] indexed by live canonical [`ClassId`].
+pub(super) struct ClassTable<M>
+where
+    M: TypeModel,
+{
+    classes: PerClass<ClassState<M>>,
 }
 
-/// Owns the per-class state table and the shared member [`Rings`].
-pub(super) struct ClassTable<S> {
-    rings: Rings,
-    classes: PerClass<ClassState<S>>,
-}
-
-impl<S> Default for ClassTable<S> {
+impl<M> Default for ClassTable<M>
+where
+    M: TypeModel,
+{
     fn default() -> Self {
         Self {
-            rings: Rings::default(),
             classes: PerClass::default(),
         }
     }
 }
 
-impl<S> ClassTable<S> {
-    pub(super) fn add(&mut self, id: ClassId, is_value: bool) {
-        self.rings.add(id);
-        self.classes.add(id, ClassState::new(id, is_value));
+impl<M> ClassTable<M>
+where
+    M: TypeModel,
+{
+    pub(super) fn add(&mut self, id: ClassId) {
+        self.classes.add(id, ClassState::default());
     }
 
     pub(super) fn is_class(&self, id: ClassId) -> bool {
         self.classes.is_class(id)
     }
 
-    pub(super) fn of(&self, class: ClassId) -> &ClassState<S> {
+    pub(super) fn of(&self, class: ClassId) -> &ClassState<M> {
         self.classes.of(class)
     }
 
-    pub(super) fn of_mut(&mut self, class: ClassId) -> &mut ClassState<S> {
+    pub(super) fn of_mut(&mut self, class: ClassId) -> &mut ClassState<M> {
         self.classes.of_mut(class)
     }
 
-    pub(super) fn member_ids(&self, class: ClassId) -> Ring<'_> {
-        self.rings.iter(self.classes.of(class).members.head())
-    }
-
-    pub(super) fn commit_quotient(&mut self, graph: &Graph, class: ClassId, quotient: ClassId) {
-        let held = self.held(class);
-        let state = self.classes.of_mut(class);
-        state.members.commit_quotient(&mut self.rings, quotient);
-        state.decide_state = DecideState::Idle;
-        self.uncount_lost(graph, class, held);
-    }
-
-    /// Updates the counts of what is below and merges `from`'s [`ClassState`] into `into`.
+    /// Merges two undecided classes `from` into `into` inside [`Graph::union`]'s
+    /// pre-merge hook, updating `undecided_below` on affected upper classes and
+    /// on `into`.
     ///
-    /// Must be called from [`Graph::union`]'s `before` callback while `graph`'s
-    /// bounds still reflect the pre-merge state.
+    /// Returns the undecided upper classes whose `undecided_below` dropped to
+    /// `0` and are now ready to decide.
     #[must_use]
-    pub(super) fn merge(&mut self, graph: &Graph, merged: Merged) -> MergeOutcome {
+    pub(super) fn merge_undecided(&mut self, graph: &Graph, merged: Merged) -> Vec<ClassId> {
         let Merged { into, from } = merged;
-        let into_signed = self.classes.of(into).has_signature();
-        let from_signed = self.classes.of(from).has_signature();
-        let had_unsigned_below =
-            !self.classes.of(into).all_below_signed() || !self.classes.of(from).all_below_signed();
+        debug_assert!(
+            self.of(into).is_undecided() && self.of(from).is_undecided(),
+            "only undecided classes are merged"
+        );
 
-        let signed_for = newly_signed_above(graph, merged, into_signed, from_signed);
-        let below = self.counts_once_merged(graph, merged);
+        let (above_into, above_from) = (graph.above(into), graph.above(from));
+        let (below_into, below_from) = (graph.below(into), graph.below(from));
+
+        // Any undecided upper class above both `into` and `from` counted them
+        // twice; after the merge it sees only one undecided class (`into`).
+        let shared_above: Vec<ClassId> = above_from
+            .iter()
+            .filter(|upper| above_into.contains(*upper) && self.of(**upper).is_undecided())
+            .copied()
+            .collect();
+        let mut newly_ready_above = Vec::new();
+        for upper in shared_above {
+            let state = self.of_mut(upper);
+            state.dec_undecided_below();
+            if state.is_ready() {
+                newly_ready_above.push(upper);
+            }
+        }
+
+        // Compute `into`'s post-merge `undecided_below`: shared undecided lower
+        // bounds are deduplicated, and internal edges between `into` and `from`
+        // vanish.
+        let shared_undecided_below = below_from
+            .iter()
+            .filter(|lower| below_into.contains(*lower) && self.of(**lower).is_undecided())
+            .count();
+        let internal_edges =
+            usize::from(below_into.contains(&from)) + usize::from(below_from.contains(&into));
+        let new_undecided_below = self.of(into).undecided_below + self.of(from).undecided_below
+            - shared_undecided_below
+            - internal_edges;
 
         let (kept, mut moved) = self.classes.merge(merged);
-        kept.below = below;
-        kept.is_generalized |= moved.is_generalized;
-        kept.members.merge(&mut self.rings, moved.members);
-
-        merge_hash_set(&mut kept.pending_instances, moved.pending_instances);
-        merge_vec(&mut kept.ready_instances, &mut moved.ready_instances);
-        merge_hash_set(
-            &mut kept.pending_generalizations,
-            moved.pending_generalizations,
-        );
-        merge_vec(&mut kept.signatures, &mut moved.signatures);
-
-        let readers_into = mem::take(&mut kept.readers);
-        let readers_from = moved.readers;
-        let became_unblocked = had_unsigned_below && kept.all_below_signed();
-
-        MergeOutcome {
-            readers_into,
-            readers_from,
-            signed_for,
-            became_unblocked,
+        kept.undecided_below = new_undecided_below;
+        if let Some(q) = moved.joined.below.take() {
+            kept.pending_below.push(q);
         }
-    }
+        merge_vec(&mut kept.pending_below, &mut moved.pending_below);
+        if let Some(d) = moved.joined.above.take() {
+            kept.pending_above.push(d);
+        }
+        merge_vec(&mut kept.pending_above, &mut moved.pending_above);
+        merge_vec(&mut kept.outgoing_apply, &mut moved.outgoing_apply);
+        merge_vec(&mut kept.outgoing_expect, &mut moved.outgoing_expect);
+        kept.pending_incoming_apply += moved.pending_incoming_apply;
+        kept.pending_incoming_expect += moved.pending_incoming_expect;
+        kept.pending_part_components += moved.pending_part_components;
 
-    /// Records a newly committed ready signature for `class`.
-    pub(super) fn record_signature(&mut self, graph: &Graph, class: ClassId, signature: S) {
-        self.changing(graph, class, |state| state.signatures.push(signature));
-    }
-
-    /// Verifies `members` and the counts of what is below for all live classes.
-    pub(super) fn is_members_and_counts_coherent<F>(
-        &self,
-        graph: &Graph,
-        names: &[ClassId],
-        is_value: F,
-    ) -> bool
-    where
-        F: Fn(ClassId) -> bool,
-    {
-        names.iter().all(|&class| {
-            let state = self.classes.of(class);
-            state.members.is_coherent(&self.rings, &is_value)
-                && state.below == self.recounted(graph.below(class))
-        })
+        newly_ready_above
     }
 }
 
-/// The classes above `into` or `from` that see a signature below them once
-/// the two are one class, and saw none before. `graph` is as before the merge.
-fn newly_signed_above(
-    graph: &Graph,
-    Merged { into, from }: Merged,
-    into_signed: bool,
-    from_signed: bool,
-) -> Vec<ClassId> {
-    let (above_into, above_from) = (graph.above(into), graph.above(from));
-    let is_neither = |class: &&ClassId| **class != into && **class != from;
-    match (into_signed, from_signed) {
-        (true, true) => above_into
-            .symmetric_difference(above_from)
-            .filter(is_neither)
-            .copied()
-            .collect(),
-        (true, false) => above_from.iter().filter(is_neither).copied().collect(),
-        (false, true) => above_into.iter().filter(is_neither).copied().collect(),
-        (false, false) => Vec::new(),
-    }
-}
-
-/// Small-to-large merge of two `HashSet`s.
-fn merge_hash_set<T>(kept: &mut HashSet<T>, mut moved: HashSet<T>)
-where
-    T: Eq + std::hash::Hash,
-{
-    if kept.len() < moved.len() {
-        mem::swap(kept, &mut moved);
-    }
-    kept.extend(moved);
-}
-
-/// Small-to-large merge of two `Vec`s.
+/// Small-to-large append of two vectors.
 fn merge_vec<T>(kept: &mut Vec<T>, moved: &mut Vec<T>) {
     if kept.len() < moved.len() {
         mem::swap(kept, moved);
@@ -440,193 +378,90 @@ fn merge_vec<T>(kept: &mut Vec<T>, moved: &mut Vec<T>) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use super::super::task::Generalizations;
     use super::*;
+    use crate::model::{Draw, Step};
+    use crate::solver::{SemiLatticeJoin, SemiLatticeMeet};
 
-    struct Fixture {
-        graph: Graph,
-        classes: ClassTable<u8>,
+    struct UnitModel;
+
+    impl SemiLatticeJoin<UnitModel> for () {
+        fn join<D>(self, _other: &Self, _draw: &mut D, _context: &()) -> Self
+        where
+            D: Draw<UnitModel>,
+        {
+        }
     }
 
-    fn setup<const N: usize>(below: &[(usize, usize)]) -> (Fixture, [ClassId; N]) {
-        let mut fixture = Fixture {
-            graph: Graph::default(),
-            classes: ClassTable::default(),
-        };
-        let ids = [(); N].map(|()| {
-            let id = fixture.graph.add();
-            fixture.classes.add(id, false);
+    impl SemiLatticeMeet<UnitModel> for () {
+        fn meet<D>(self, _other: &Self, _draw: &mut D, _context: &()) -> Self
+        where
+            D: Draw<UnitModel>,
+        {
+        }
+    }
+
+    impl TypeModel for UnitModel {
+        type Quotient = ();
+        type Domain = ();
+        type Mapping = ();
+        type Demand = ();
+        type Context = ();
+
+        fn apply<D>(_m: &(), _l: &(), _d: &mut D, _c: &())
+        where
+            D: Draw<Self>,
+        {
+        }
+
+        fn expect<D>(_d: &(), _u: &(), _dr: &mut D, _c: &())
+        where
+            D: Draw<Self>,
+        {
+        }
+
+        fn within(_u: &(), _c: &()) {}
+
+        fn decide<D>(_j: &Joined<Self>, _d: &mut D, _c: &()) -> Step<()>
+        where
+            D: Draw<Self>,
+        {
+            Step::Decide(())
+        }
+
+        fn fallback<D>(_j: &Joined<Self>, _d: &mut D, _c: &())
+        where
+            D: Draw<Self>,
+        {
+        }
+
+        fn parts(_q: &()) -> impl Iterator<Item = ClassId> {
+            std::iter::empty()
+        }
+    }
+
+    #[test]
+    fn merge_undecided_deduplicates_shared_bounds_and_drops_internal_edges() {
+        let mut graph = Graph::default();
+        let mut classes = ClassTable::<UnitModel>::default();
+        let [lower, a, b, upper] = [(); 4].map(|()| {
+            let id = graph.add();
+            classes.add(id);
             id
         });
-        for &(lower, upper) in below {
-            fixture.put_below(ids[lower], ids[upper]);
+        for (l, u) in [(lower, a), (lower, b), (a, b), (a, upper), (b, upper)] {
+            assert!(graph.put_below(l, u));
+            classes.of_mut(u).inc_undecided_below();
         }
-        (fixture, ids)
-    }
+        assert_eq!(classes.of(a).undecided_below(), 1);
+        assert_eq!(classes.of(b).undecided_below(), 2);
+        assert_eq!(classes.of(upper).undecided_below(), 2);
 
-    impl Fixture {
-        fn put_below(&mut self, lower: ClassId, upper: ClassId) {
-            assert!(self.graph.put_below(lower, upper));
-            self.classes.count_below(lower, upper);
-        }
+        let (Merged { into, .. }, newly_ready) = graph
+            .union(a, b, |g, m| classes.merge_undecided(g, m))
+            .expect("distinct classes");
 
-        fn sign(&mut self, class: ClassId) {
-            self.classes.record_signature(&self.graph, class, 1);
-        }
-
-        fn merge(&mut self, a: ClassId, b: ClassId) -> (ClassId, HashSet<ClassId>) {
-            let classes = &mut self.classes;
-            let (Merged { into, .. }, outcome) = self
-                .graph
-                .union(a, b, |graph, merged| classes.merge(graph, merged))
-                .expect("two distinct classes");
-            let unique: HashSet<ClassId> = outcome.signed_for.iter().copied().collect();
-            assert_eq!(unique.len(), outcome.signed_for.len());
-            (into, unique)
-        }
-
-        /// Whether the counts kept of each of `names` are what going
-        /// through the classes below it gives.
-        fn are_counts_as_recounted(&self, names: &[ClassId]) -> bool {
-            names.iter().all(|class| {
-                let recounted = self.classes.recounted(self.graph.below(*class));
-                *self.classes.of(*class).below_counts() == recounted
-            })
-        }
-
-        fn is_coherent(&self, names: &[ClassId]) -> bool {
-            self.classes
-                .is_members_and_counts_coherent(&self.graph, names, |_| false)
-        }
-    }
-
-    #[test]
-    fn unsigned_below_tracks_first_signature_of_each_lower_bound() {
-        let (mut f, [a, b, upper]) = setup(&[(0, 2), (1, 2)]);
-        assert!(!f.classes.of(upper).all_below_signed());
-
-        f.sign(a);
-        assert!(!f.classes.of(upper).all_below_signed());
-        f.sign(b);
-        assert!(f.classes.of(upper).all_below_signed());
-        assert!(f.is_coherent(&[a, b, upper]));
-    }
-
-    /// `a` and `b` are below `upper`. A class that gets its quotient is no
-    /// longer waited for by the value above, and one that a signature is
-    /// asked of is no lower bound of that value at all.
-    #[test]
-    fn the_counts_of_the_value_follow_a_quotient_and_a_signature_that_is_asked() {
-        let (mut f, [a, b, upper]) = setup(&[(0, 2), (1, 2)]);
-        let counts = |f: &Fixture| {
-            let below = f.classes.of(upper).below_counts();
-            (below.of(Counted::Value), below.of(Counted::UndecidedValue))
-        };
-        assert_eq!(counts(&f), (2, 2));
-
-        let quotient = f.graph.add();
-        f.classes.commit_quotient(&f.graph, a, quotient);
-        assert_eq!(counts(&f), (2, 1));
-
-        let asked = Generalizations::default().add(b, 1);
-        f.classes.changing(&f.graph, b, |state| {
-            state.add_pending_generalization(asked);
-        });
-        assert_eq!(counts(&f), (1, 0));
-        assert!(f.are_counts_as_recounted(&[a, b, upper]));
-    }
-
-    /// `a`, which has its quotient, and `b`, which has none, are below
-    /// `both`, and `a` is below `only_a`. Made one class, they are one lower
-    /// bound of each, and it is decided.
-    #[test]
-    fn merging_a_decided_class_with_an_undecided_one_leaves_one_decided_lower_bound() {
-        for decided_first in [true, false] {
-            let (mut f, [a, b, both, only_a]) = setup(&[(0, 2), (1, 2), (0, 3)]);
-            let quotient = f.graph.add();
-            f.classes.commit_quotient(&f.graph, a, quotient);
-
-            let (class, _) = if decided_first {
-                f.merge(a, b)
-            } else {
-                f.merge(b, a)
-            };
-
-            for upper in [both, only_a] {
-                let below = f.classes.of(upper).below_counts();
-                assert_eq!(below.of(Counted::Value), 1);
-                assert_eq!(below.of(Counted::UndecidedValue), 0);
-            }
-            assert!(f.are_counts_as_recounted(&[class, both, only_a]));
-        }
-    }
-
-    #[test]
-    fn merging_two_unsigned_classes_deduplicates_shared_upper_counts() {
-        let (mut f, [a, b, both, only_a]) = setup(&[(0, 2), (1, 2), (0, 3)]);
-
-        let (class, gained) = f.merge(a, b);
-        assert!(gained.is_empty());
-        assert!(f.is_coherent(&[class, both, only_a]));
-
-        f.sign(class);
-        assert!(f.classes.of(both).all_below_signed());
-        assert!(f.classes.of(only_a).all_below_signed());
-    }
-
-    #[test]
-    fn merging_signed_with_unsigned_decrements_and_reports_above_unsigned() {
-        for signed_first in [true, false] {
-            let (mut f, [a, b, both, only_a]) = setup(&[(0, 2), (1, 2), (0, 3)]);
-            f.sign(b);
-
-            let (class, gained) = if signed_first {
-                f.merge(b, a)
-            } else {
-                f.merge(a, b)
-            };
-
-            assert_eq!(gained, HashSet::from([both, only_a]));
-            assert!(f.classes.of(both).all_below_signed());
-            assert!(f.classes.of(only_a).all_below_signed());
-            assert!(f.is_coherent(&[class, both, only_a]));
-        }
-    }
-
-    #[test]
-    fn merging_two_signed_classes_reports_symmetric_difference_above() {
-        let (mut f, [a, b, both, only_a, only_b]) = setup(&[(0, 2), (1, 2), (0, 3), (1, 4)]);
-        f.sign(a);
-        f.sign(b);
-
-        let (class, gained) = f.merge(a, b);
-        assert_eq!(gained, HashSet::from([only_a, only_b]));
-        assert!(f.is_coherent(&[class, both, only_a, only_b]));
-    }
-
-    #[test]
-    fn merging_classes_with_shared_and_internal_lower_bounds_stays_coherent() {
-        let (mut f, [lower, a, b]) = setup(&[(0, 1), (0, 2), (1, 2)]);
-
-        let (class, gained) = f.merge(a, b);
-        assert!(gained.is_empty());
-        assert!(f.is_coherent(&[lower, class]));
-
-        f.sign(lower);
-        assert!(f.classes.of(class).all_below_signed());
-    }
-
-    #[test]
-    fn merging_signed_lower_into_unsigned_upper_removes_internal_edge() {
-        let (mut f, [a, b, upper]) = setup(&[(0, 1), (1, 2)]);
-        f.sign(a);
-
-        let (class, gained) = f.merge(a, b);
-        assert_eq!(gained, HashSet::from([upper]));
-        assert!(f.classes.of(class).all_below_signed());
-        assert!(f.classes.of(upper).all_below_signed());
-        assert!(f.is_coherent(&[class, upper]));
+        assert!(newly_ready.is_empty());
+        assert_eq!(classes.of(into).undecided_below(), 1);
+        assert_eq!(classes.of(upper).undecided_below(), 1);
     }
 }
