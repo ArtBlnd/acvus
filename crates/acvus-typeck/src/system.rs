@@ -1,36 +1,27 @@
-//! A type system as it says itself: a list of facts and one-layer rules.
+//! A type system as a set of constructors.
 //!
 //! [`TypeModel`](crate::TypeModel) is what the solver asks, and says nothing
-//! of what a type is. [`TypeSystem`] is the signature above it: what a type
-//! system has to say for a `TypeModel` to be made of it, and no more.
+//! of what a type is. A [`TypeSystem`] says what a type is, and nothing of
+//! solving: it is a set of [`Constructor`]s. [`Lift`](crate::Lift) is the
+//! homomorphism from a `TypeSystem` to a `TypeModel`.
 //!
-//! A type system says two kinds of thing:
-//!
-//! - **Facts**, which are finite tables: which heads there are and what two
-//!   of them are together ([`TypeSystem::join`]), how each place of a head
-//!   relates the parts of two types ([`TypeSystem::variance`]), which heads a
-//!   range has ([`TypeSystem::meet`], [`TypeSystem::contains`]) and which it
-//!   is by default ([`TypeSystem::default`]), which scope is within which
-//!   ([`TypeSystem::encloses`]), and which places of a function are its
-//!   parameters and its result ([`TypeSystem::signature`]).
-//! - **Rules**, each of which looks at one layer of a type and either answers
-//!   or puts a rule on the next layer ([`TypeSystem::step`]). A rule such as
-//!   "a reference of any depth to `T` goes where a `T` is taken" is not a
-//!   table: it has an instance for each depth. Said of one layer, with the
-//!   part of the layer as a variable, it is one line, and it is unfolded as
-//!   far as the type it is asked of goes.
-//!
-//! What is the same for every type system is not said here: the bottom and
-//! the error, what a parameter of a function is inside the function and what
-//! it is at a call, a call, and how the parts of a decided type are bound.
-//! Those are of the `TypeModel` that is made of a `TypeSystem`.
+//! A type is one layer at a time: a constructor, an index of the
+//! constructor, and a variable at each of its places. Between two
+//! constructors there is no order but through `!` (the bottom, below every
+//! type) and the error (the top, above every type): that is the separated sum
+//! of the constructors (`INITIAL_DESIGN.md` T2), and it is the same for every
+//! type system, so it is in [`Lift`](crate::Lift) and not here. What a type
+//! system says is the order within each constructor, the [`Range`]s that a
+//! variable with no type yet may be within (what a literal may be), and its
+//! [`Rule`]s: what a call, or any other step from a type to a type, makes of
+//! one layer.
 
 use std::collections::BTreeMap;
 
 use crate::graph::ClassId;
 
-/// How a place of a head relates the parts that two types of the head have
-/// at it.
+/// How a place of a type relates the parts that two types have at it, where
+/// one is below the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variance {
     /// The part of the lower type is below the part of the upper type.
@@ -39,385 +30,175 @@ pub enum Variance {
     Invariant,
 }
 
-/// One decided layer of a type: its head, and the variable at each of its
-/// places.
-pub struct Layer<'a, S>
+/// One constructor: the lattice of its indices, and how its places relate
+/// parts (`INITIAL_DESIGN.md` T1, T4).
+///
+/// A value of the type that implements this is one constructor. Its methods
+/// are said of indices of that constructor only: an index of another
+/// constructor is never given to them.
+///
+/// # Laws
+///
+/// For each constructor, its indices with [`join`](Self::join) and
+/// [`meet`](Self::meet) are a lattice:
+///
+/// 1. Each is commutative, associative and idempotent.
+/// 2. They absorb each other: `join(a, meet(a, b)) == a` and
+///    `meet(a, join(a, b)) == a`.
+///
+/// So `a` is below `b` exactly where `join(a, b) == b`.
+///
+/// The places of a type are given with the type, not by its index. Where two
+/// types are joined, the places of the join are the places of either; where
+/// they are met, those of both. An index whose join or meet has other places
+/// than these is not said by this trait.
+pub trait Constructor
 where
-    S: TypeSystem,
+    Self: Clone + Eq,
 {
-    pub head: &'a S::Head,
-    pub places: &'a BTreeMap<S::Place, ClassId>,
+    /// An index of the constructor: the mutability of a reference, the set of
+    /// fields of a record.
+    type Index: Clone + Eq;
+
+    /// The name of a place: the referent, a field, the nth element.
+    type Place: Clone + Ord;
+
+    /// The least index above both.
+    fn join(&self, a: &Self::Index, b: &Self::Index) -> Self::Index;
+
+    /// The greatest index below both.
+    fn meet(&self, a: &Self::Index, b: &Self::Index) -> Self::Index;
+
+    /// How `place` of a type of this constructor at `index` relates parts.
+    fn variance(&self, index: &Self::Index, place: &Self::Place) -> Variance;
 }
 
-/// Which places of a function head are its parameters, in their order, and
-/// which is its result.
-pub struct Signature<S>
+/// The constructors that a variable may be of, and the one it is where
+/// nothing else says: what a literal is (`INITIAL_DESIGN.md` T5).
+///
+/// A range has constructors, not indices: of each constructor it has every
+/// index or none. So what is within a range and below a layer is that layer,
+/// where the range has its constructor, and nothing otherwise.
+///
+/// # Laws
+///
+/// 1. [`meet`](Self::meet) is commutative, associative and idempotent.
+/// 2. A constructor is in what two ranges meet at exactly where it is in
+///    both, and two ranges meet at none exactly where no constructor is in
+///    both.
+/// 3. The [`default`](Self::default) of a range is of a constructor in it,
+///    and a type of it has no places.
+pub trait Range
 where
-    S: TypeSystem,
+    Self: Clone + Eq,
 {
-    pub parameters: Vec<S::Place>,
-    pub result: S::Place,
+    type Constructor: Constructor;
+
+    /// The range of the constructors in both, if there is any.
+    fn meet(&self, other: &Self) -> Option<Self>;
+
+    /// Whether `constructor` is in the range.
+    fn contains(&self, constructor: &Self::Constructor) -> bool;
+
+    /// The type a variable of this range is where nothing else says, if it
+    /// has one.
+    fn default(&self) -> Option<(Self::Constructor, <Self::Constructor as Constructor>::Index)>;
 }
 
-/// What a rule answers of the layer it is asked of.
-pub enum Stepped<S>
+/// One decided layer of a type, as a [`Rule`] reads it: a constructor, an
+/// index of it, and the one variable at each of its places.
+pub struct Shape<'a, C>
 where
-    S: TypeSystem,
+    C: Constructor,
 {
-    /// The variable the rule is put to is at least of this head, with these
-    /// variables at its places.
+    pub constructor: &'a C,
+    pub index: &'a C::Index,
+    pub places: &'a BTreeMap<C::Place, ClassId>,
+}
+
+/// What a [`Rule`] makes of a layer: what the variable it is put to is at
+/// least.
+pub enum Stepped<C>
+where
+    C: Constructor,
+{
+    /// A layer of this constructor and index, with these variables at its
+    /// places.
     Is {
-        head: S::Head,
-        places: BTreeMap<S::Place, ClassId>,
+        constructor: C,
+        index: C::Index,
+        places: BTreeMap<C::Place, ClassId>,
     },
     /// The rule does not hold of the layer.
     Error,
 }
 
-/// What a rule draws for the layers after the one it is asked of.
-pub trait Rules<S>
+/// What a [`Rule`] may draw while it reads a layer.
+///
+/// It never binds two variables that are there already to each other: it
+/// relates them through a variable between them
+/// ([`bound_between`](Self::bound_between)), or across a phase, where what
+/// one is crosses to the other once it is decided ([`apply`](Self::apply),
+/// [`expect`](Self::expect), [`rule`](Self::rule)).
+///
+/// A variable that is part of a decided layer is of the layer's phase, and a
+/// use of it is of another: what a use takes of it crosses a phase. So a
+/// call takes the parameters of the function it reads by `expect`, not by a
+/// bound, and two calls of one function are decided apart.
+pub trait Rules<R>
 where
-    S: TypeSystem,
+    R: Rule,
 {
-    /// A fresh variable.
-    fn variable(&mut self) -> ClassId;
+    /// A variable that every one of `lowers` is below and every one of
+    /// `uppers` is above (`Draw::bound_between`).
+    fn bound_between<L, U>(&mut self, lowers: L, uppers: U) -> ClassId
+    where
+        L: IntoIterator<Item = ClassId>,
+        U: IntoIterator<Item = ClassId>;
 
-    /// `lower` is below `upper`.
-    fn bound(&mut self, lower: ClassId, upper: ClassId);
+    /// Puts `rule` on `of`: once `of` is decided, `rule` reads its layer, and
+    /// what it makes is below `to`.
+    fn rule(&mut self, rule: R, of: ClassId, to: ClassId);
 
-    /// Puts `rule` on `of`: once `of` has its layer, the rule is asked of
-    /// it, and what it answers is placed below `to`.
-    fn rule(&mut self, rule: S::Rule, of: ClassId, to: ClassId);
+    /// Once `lower` is decided, what it is is below `upper`.
+    fn apply(&mut self, lower: ClassId, upper: ClassId);
 
-    /// Calls `function` with `arguments` for `result`, and places what the
-    /// call is below `to`.
-    fn call(&mut self, function: ClassId, arguments: &[ClassId], result: ClassId, to: ClassId);
+    /// Once `upper` is decided, `lower` is within what it is.
+    fn expect(&mut self, lower: ClassId, upper: ClassId);
 }
 
-/// A type system, as a list of facts and one-layer rules.
+/// A step from a type to a type that reads one layer: a call reads a
+/// function, a dereference reads a reference.
+///
+/// A rule that would read many layers reads one, and puts a rule on a part
+/// of it for the next: what is unbounded in depth is said of one layer, with
+/// the part as a variable.
 ///
 /// # Laws
 ///
-/// 1. For each constructor, [`join`](Self::join) is commutative,
-///    associative and idempotent where it answers, and it answers for no two
-///    heads of different constructors.
-/// 2. [`meet`](Self::meet) is commutative, associative and idempotent, and a
-///    head is in what two ranges meet at exactly where it is in both.
-/// 3. [`default`](Self::default) of a range is in the range.
-/// 4. [`encloses`](Self::encloses) is a partial order in which the scopes
-///    that enclose a scope are a chain.
-/// 5. [`step`](Self::step) is a function of the rule and the layer, and
-///    every chain of rules it puts is finite.
-/// 6. Each function is a function of its arguments and of what they name in
-///    the context.
-pub trait TypeSystem
+/// 1. [`step`](Self::step) is a function of the rule and the layer.
+/// 2. Every chain of rules that it puts is finite.
+pub trait Rule
 where
-    Self: Sized,
+    Self: Clone,
 {
-    /// A constructor together with its index.
-    type Head: Clone + Eq;
+    type Constructor: Constructor;
 
-    /// The name of a place of a head: the referent, a field, the nth
-    /// element.
-    type Place: Clone + Ord;
-
-    /// A set of heads that a variable without a type may come to be: a
-    /// literal.
-    type Range: Clone;
-
-    /// A lexical scope.
-    type Scope: Clone + Eq;
-
-    /// A one-layer rule and what it is given.
-    type Rule: Clone;
-
-    /// What heads, ranges, scopes and rules name. It is read.
-    type Context;
-
-    // -- Facts ---------------------------------------------------------------
-
-    /// The least head above both, if they are of one constructor.
-    fn join(a: &Self::Head, b: &Self::Head, context: &Self::Context) -> Option<Self::Head>;
-
-    /// How `place` of `head` relates the parts of two types of `head`.
-    fn variance(head: &Self::Head, place: &Self::Place, context: &Self::Context) -> Variance;
-
-    /// The heads that are in both ranges, if there is any.
-    fn meet(a: &Self::Range, b: &Self::Range, context: &Self::Context) -> Option<Self::Range>;
-
-    /// Whether `head` is in `range`.
-    fn contains(range: &Self::Range, head: &Self::Head, context: &Self::Context) -> bool;
-
-    /// The head a variable of `range` is where nothing else says.
-    fn default(range: &Self::Range, context: &Self::Context) -> Option<Self::Head>;
-
-    /// Whether `outer` is `inner` or a scope `inner` is within.
-    fn encloses(outer: &Self::Scope, inner: &Self::Scope, context: &Self::Context) -> bool;
-
-    /// The places of the parameters and of the result of `head`, if it is a
-    /// function.
-    fn signature(head: &Self::Head, context: &Self::Context) -> Option<Signature<Self>>;
-
-    // -- Rules ---------------------------------------------------------------
-
-    /// Asks `rule` of one layer.
-    ///
-    /// It answers what the variable the rule was put to is, and draws what
-    /// is to hold of the layers after this one with `rules`: for a rule that
-    /// goes on, it puts itself, or another rule, on a part of the layer.
+    /// What the variable this rule is put to is at least, by the layer
+    /// below it; and what holds of the layers after it, drawn with `rules`.
     fn step<R>(
-        rule: &Self::Rule,
-        layer: Layer<'_, Self>,
+        &self,
+        layer: Shape<'_, Self::Constructor>,
         rules: &mut R,
-        context: &Self::Context,
-    ) -> Stepped<Self>
+    ) -> Stepped<Self::Constructor>
     where
         R: Rules<Self>;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::graph::Graph;
-
-    /// A type system of two scalars and references, with one rule: a value is
-    /// brought to a place by taking references off it.
-    struct Small;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Head {
-        U8,
-        Str,
-        Ref {
-            is_mut: bool,
-        },
-        /// What a rule did at a layer.
-        Matched,
-        Dereferenced,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-    enum Place {
-        Referent,
-        /// Where the rule went on, in what it did at a layer.
-        Rest,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Range {
-        Integer,
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    enum Rule {
-        /// Reads the place a value goes to, and goes on to the value with
-        /// what the place is.
-        To { value: ClassId, to: ClassId },
-        /// Reads the value, knowing whether the place is a reference.
-        From { is_place_a_reference: bool },
-    }
-
-    impl TypeSystem for Small {
-        type Head = Head;
-        type Place = Place;
-        type Range = Range;
-        type Scope = u32;
-        type Rule = Rule;
-        type Context = ();
-
-        fn join(a: &Head, b: &Head, (): &()) -> Option<Head> {
-            match (a, b) {
-                (Head::Ref { is_mut: a }, Head::Ref { is_mut: b }) => {
-                    Some(Head::Ref { is_mut: *a && *b })
-                }
-                (a, b) if a == b => Some(*a),
-                _ => None,
-            }
-        }
-
-        fn variance(head: &Head, _: &Place, (): &()) -> Variance {
-            match head {
-                Head::Ref { is_mut: true } => Variance::Invariant,
-                _ => Variance::Covariant,
-            }
-        }
-
-        fn meet(a: &Range, _: &Range, (): &()) -> Option<Range> {
-            Some(*a)
-        }
-
-        fn contains(Range::Integer: &Range, head: &Head, (): &()) -> bool {
-            *head == Head::U8
-        }
-
-        fn default(Range::Integer: &Range, (): &()) -> Option<Head> {
-            Some(Head::U8)
-        }
-
-        fn encloses(outer: &u32, inner: &u32, (): &()) -> bool {
-            outer <= inner
-        }
-
-        fn signature(_: &Head, (): &()) -> Option<Signature<Self>> {
-            None
-        }
-
-        fn step<R>(rule: &Rule, layer: Layer<'_, Self>, rules: &mut R, (): &()) -> Stepped<Self>
-        where
-            R: Rules<Self>,
-        {
-            let is_reference = matches!(layer.head, Head::Ref { .. });
-            match rule {
-                Rule::To { value, to } => {
-                    let from = Rule::From {
-                        is_place_a_reference: is_reference,
-                    };
-                    rules.rule(from, *value, *to);
-                    Stepped::Is {
-                        head: Head::Matched,
-                        places: BTreeMap::new(),
-                    }
-                }
-                Rule::From {
-                    is_place_a_reference,
-                } if is_reference && !is_place_a_reference => {
-                    // One reference is taken off, and the rule goes on to
-                    // what it referred to.
-                    let rest = rules.variable();
-                    rules.rule(*rule, layer.places[&Place::Referent], rest);
-                    Stepped::Is {
-                        head: Head::Dereferenced,
-                        places: BTreeMap::from([(Place::Rest, rest)]),
-                    }
-                }
-                Rule::From {
-                    is_place_a_reference,
-                } if is_reference == *is_place_a_reference => Stepped::Is {
-                    head: Head::Matched,
-                    places: BTreeMap::new(),
-                },
-                Rule::From { .. } => Stepped::Error,
-            }
-        }
-    }
-
-    /// What a rule drew, and the graph its variables are of.
-    #[derive(Default)]
-    struct Drawn {
-        graph: Graph,
-        rules: Vec<(Rule, ClassId, ClassId)>,
-    }
-
-    impl Rules<Small> for Drawn {
-        fn variable(&mut self) -> ClassId {
-            self.graph.add()
-        }
-
-        fn bound(&mut self, _: ClassId, _: ClassId) {}
-
-        fn rule(&mut self, rule: Rule, of: ClassId, to: ClassId) {
-            self.rules.push((rule, of, to));
-        }
-
-        fn call(&mut self, _: ClassId, _: &[ClassId], _: ClassId, _: ClassId) {}
-    }
-
-    const HEADS: [Head; 4] = [
-        Head::U8,
-        Head::Str,
-        Head::Ref { is_mut: true },
-        Head::Ref { is_mut: false },
-    ];
-
-    #[test]
-    fn the_join_of_heads_is_a_semilattice_for_each_constructor() {
-        let join = |a: &Head, b: &Head| Small::join(a, b, &());
-        for a in &HEADS {
-            assert_eq!(join(a, a), Some(*a));
-            for b in &HEADS {
-                assert_eq!(join(a, b), join(b, a));
-                for c in &HEADS {
-                    let left = join(a, b).and_then(|ab| join(&ab, c));
-                    let right = join(b, c).and_then(|bc| join(a, &bc));
-                    assert_eq!(left, right);
-                }
-            }
-        }
-        assert_eq!(join(&Head::U8, &Head::Str), None);
-    }
-
-    #[test]
-    fn the_default_of_a_range_is_in_the_range() {
-        let default = Small::default(&Range::Integer, &()).expect("an integer has a default");
-        assert!(Small::contains(&Range::Integer, &default, &()));
-    }
-
-    #[test]
-    fn a_rule_takes_one_reference_off_and_goes_on_to_the_referent() {
-        let mut drawn = Drawn::default();
-        let referent = drawn.graph.add();
-        let places = BTreeMap::from([(Place::Referent, referent)]);
-        let layer = Layer {
-            head: &Head::Ref { is_mut: false },
-            places: &places,
-        };
-        let rule = Rule::From {
-            is_place_a_reference: false,
-        };
-
-        let stepped = Small::step(&rule, layer, &mut drawn, &());
-
-        let Stepped::Is { head, places } = stepped else {
-            panic!("a reference is taken off for a place that is none");
-        };
-        assert_eq!(head, Head::Dereferenced);
-        // It went on: the same rule is on the referent, for a fresh variable.
-        let [(Rule::From { .. }, of, to)] = drawn.rules.as_slice() else {
-            panic!("the rule goes on once");
-        };
-        assert_eq!(*of, referent);
-        assert_eq!(places[&Place::Rest], *to);
-    }
-
-    #[test]
-    fn a_rule_of_two_things_reads_one_and_goes_on_to_the_other() {
-        let mut drawn = Drawn::default();
-        let [value, to] = [(); 2].map(|()| drawn.graph.add());
-        let places = BTreeMap::new();
-        // The place is a reference: the rule goes on to the value knowing so.
-        let layer = Layer {
-            head: &Head::Ref { is_mut: false },
-            places: &places,
-        };
-
-        let stepped = Small::step(&Rule::To { value, to }, layer, &mut drawn, &());
-
-        assert!(matches!(stepped, Stepped::Is { .. }));
-        let [(rule, of, target)] = drawn.rules.as_slice() else {
-            panic!("the rule goes on once");
-        };
-        assert!(matches!(
-            rule,
-            Rule::From {
-                is_place_a_reference: true
-            }
-        ));
-        assert_eq!((*of, *target), (value, to));
-    }
-
-    #[test]
-    fn a_rule_that_does_not_hold_of_a_layer_is_an_error() {
-        let places = BTreeMap::new();
-        let layer = Layer {
-            head: &Head::U8,
-            places: &places,
-        };
-        let rule = Rule::From {
-            is_place_a_reference: true,
-        };
-
-        let stepped = Small::step(&rule, layer, &mut Drawn::default(), &());
-
-        assert!(matches!(stepped, Stepped::Error));
-    }
+/// A type system: the set of its constructors, which are the values of
+/// [`TypeSystem::Constructor`], its ranges and its rules.
+pub trait TypeSystem {
+    type Constructor: Constructor;
+    type Range: Range<Constructor = Self::Constructor>;
+    type Rule: Rule<Constructor = Self::Constructor>;
 }
