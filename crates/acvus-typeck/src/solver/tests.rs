@@ -76,12 +76,7 @@ impl SemiLatticeJoin<Proto> for Ty {
             // §11: `&y ⊔ &z` draws fresh `v` with `bound(y, v)` and `bound(z, v)`.
             (Ty::Ref(y), Ty::Ref(z))
             | (Ty::Ref(y), Ty::RefMut(z))
-            | (Ty::RefMut(y), Ty::Ref(z)) => {
-                let v = draw.variable();
-                draw.bound(y, v);
-                draw.bound(*z, v);
-                Ty::Ref(v)
-            }
+            | (Ty::RefMut(y), Ty::Ref(z)) => Ty::Ref(draw.join_of([y, *z])),
             // §11: `&mut y ⊔ &mut z` draws `bound(y, z)` and `bound(z, y)`.
             (Ty::RefMut(y), Ty::RefMut(z)) => {
                 draw.bound(y, *z);
@@ -89,13 +84,7 @@ impl SemiLatticeJoin<Proto> for Ty {
                 Ty::RefMut(y)
             }
             (Ty::Tuple(a1, b1), Ty::Tuple(a2, b2)) => {
-                let a = draw.variable();
-                let b = draw.variable();
-                draw.bound(a1, a);
-                draw.bound(*a2, a);
-                draw.bound(b1, b);
-                draw.bound(*b2, b);
-                Ty::Tuple(a, b)
+                Ty::Tuple(draw.join_of([a1, *a2]), draw.join_of([b1, *b2]))
             }
             _ => Ty::Conflict,
         }
@@ -792,4 +781,34 @@ fn s2_part_created_during_join_waits_for_rest_of_bound_component() {
     assert!(stuck.contains(&solver.find(y)));
     assert!(stuck.contains(&solver.find(z)));
     assert!(stuck.contains(&solver.find(w)));
+}
+
+#[test]
+fn join_of_one_id_is_that_id_and_of_several_is_a_variable_above_them() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, b] = [(); 2].map(|()| solver.variable());
+    solver.below(a, Ty::I32);
+    solver.below(b, Ty::I32);
+
+    // One id, however often it is given: nothing is drawn.
+    assert_eq!(solver.join_of([a]), a);
+    assert_eq!(solver.join_of([a, a, a]), a);
+
+    // Several: a fresh variable that each is bound below.
+    let above = solver.join_of([a, b, a]);
+    assert_ne!(above, a);
+    assert_ne!(above, b);
+
+    solver.solve(&trace).expect("every variable is decided");
+    assert_eq!(solver.quotient(above), Some(&Ty::I32));
+    assert_ne!(solver.find(above), solver.find(a));
+    assert_ne!(solver.find(above), solver.find(b));
+}
+
+#[test]
+#[should_panic(expected = "a variable is the join of at least one variable")]
+fn join_of_nothing_is_no_variable() {
+    let mut solver = Solver::<Proto>::default();
+    let _ = solver.join_of([]);
 }

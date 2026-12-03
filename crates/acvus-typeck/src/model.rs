@@ -152,4 +152,36 @@ where
 
     /// Draws `expect(demand, lower, upper)`.
     fn expect(&mut self, demand: M::Demand, lower: ClassId, upper: ClassId);
+
+    /// Returns a variable that every one of `lowers` is `bound` below.
+    ///
+    /// Where `lowers` are one id, however often it is given, that id is
+    /// returned and nothing is drawn. Otherwise a fresh variable is allocated
+    /// and `bound(lower, variable)` is drawn for each. It is shorthand for
+    /// [`variable`](Self::variable) and [`bound`](Self::bound), and draws
+    /// nothing they would not.
+    ///
+    /// Ids are compared as they are given: two ids of one class are two.
+    ///
+    /// # Panics
+    /// `lowers` is empty.
+    fn join_of<I>(&mut self, lowers: I) -> ClassId
+    where
+        I: IntoIterator<Item = ClassId>,
+    {
+        let mut lowers = lowers.into_iter();
+        let first = lowers
+            .next()
+            .expect("a variable is the join of at least one variable");
+        let rest: Vec<ClassId> = lowers.filter(|lower| *lower != first).collect();
+        if rest.is_empty() {
+            return first;
+        }
+        let upper = self.variable();
+        self.bound(first, upper);
+        for lower in rest {
+            self.bound(lower, upper);
+        }
+        upper
+    }
 }
