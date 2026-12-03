@@ -153,15 +153,47 @@ where
     /// Draws `expect(demand, lower, upper)`.
     fn expect(&mut self, demand: M::Demand, lower: ClassId, upper: ClassId);
 
-    /// Returns a variable that every one of `lowers` is `bound` below.
+    /// Returns a variable that every one of `lowers` is `bound` below and
+    /// every one of `uppers` is `bound` above.
     ///
-    /// Where `lowers` are one id, however often it is given, that id is
-    /// returned and nothing is drawn. Otherwise a fresh variable is allocated
-    /// and `bound(lower, variable)` is drawn for each. It is shorthand for
-    /// [`variable`](Self::variable) and [`bound`](Self::bound), and draws
-    /// nothing they would not.
+    /// Where `lowers` and `uppers` together are one id, however often it is
+    /// given, that id is returned and nothing is drawn: it is below and above
+    /// itself. Otherwise a fresh variable is allocated, and `bound(lower,
+    /// variable)` and `bound(variable, upper)` are drawn for each.
     ///
-    /// Ids are compared as they are given: two ids of one class are two.
+    /// So two variables that are there already are never bound to each other
+    /// directly: what relates them is the fresh variable between them, onto
+    /// which nothing has been placed. A variable on both sides is the
+    /// variable itself, which is how an invariant place is drawn.
+    ///
+    /// Ids are compared as they are given: two ids of one class are two. It
+    /// is shorthand for [`variable`](Self::variable) and
+    /// [`bound`](Self::bound), and draws nothing they would not.
+    fn bound_between<L, U>(&mut self, lowers: L, uppers: U) -> ClassId
+    where
+        L: IntoIterator<Item = ClassId>,
+        U: IntoIterator<Item = ClassId>,
+    {
+        let lowers = distinct(lowers);
+        let uppers = distinct(uppers);
+        let mut ends = lowers.iter().chain(&uppers);
+        if let Some(&only) = ends.next()
+            && ends.all(|end| *end == only)
+        {
+            return only;
+        }
+        let between = self.variable();
+        for lower in lowers {
+            self.bound(lower, between);
+        }
+        for upper in uppers {
+            self.bound(between, upper);
+        }
+        between
+    }
+
+    /// Returns a variable that every one of `lowers` is `bound` below:
+    /// [`bound_between`](Self::bound_between) with nothing above.
     ///
     /// # Panics
     /// `lowers` is empty.
@@ -169,19 +201,25 @@ where
     where
         I: IntoIterator<Item = ClassId>,
     {
-        let mut lowers = lowers.into_iter();
-        let first = lowers
-            .next()
-            .expect("a variable is the join of at least one variable");
-        let rest: Vec<ClassId> = lowers.filter(|lower| *lower != first).collect();
-        if rest.is_empty() {
-            return first;
-        }
-        let upper = self.variable();
-        self.bound(first, upper);
-        for lower in rest {
-            self.bound(lower, upper);
-        }
-        upper
+        let lowers = distinct(lowers);
+        assert!(
+            !lowers.is_empty(),
+            "a variable is the join of at least one variable"
+        );
+        self.bound_between(lowers, [])
     }
+}
+
+/// `ids` in the order given, each once.
+fn distinct<I>(ids: I) -> Vec<ClassId>
+where
+    I: IntoIterator<Item = ClassId>,
+{
+    let mut seen = Vec::new();
+    for id in ids {
+        if !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    seen
 }
