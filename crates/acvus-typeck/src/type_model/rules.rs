@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use super::*;
 
 /// [`Rules`] as the solver's [`Draw`]: a rule that is put is an `apply` edge,
-/// and what it takes across a phase an `apply` or an `expect` edge.
+/// and what it takes across a phase an `apply` edge.
 pub(super) struct DrawRules<'d, S, D>
 where
     S: TypeSystem,
@@ -41,9 +41,5 @@ where
 
     fn apply(&mut self, lower: ClassId, upper: ClassId) {
         self.draw.apply(Mapping::Identity, lower, upper);
-    }
-
-    fn expect(&mut self, lower: ClassId, upper: ClassId) {
-        self.draw.expect(Demand::Identity, lower, upper);
     }
 }

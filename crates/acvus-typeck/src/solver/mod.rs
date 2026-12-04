@@ -14,8 +14,10 @@
 //!   it is decided.
 //! - `apply(mapping, l, u)`: across phases. Once `l` is decided,
 //!   [`TypeModel::apply`] places a quotient on `u`'s `below` side (S6).
-//! - `expect(demand, l, u)`: across phases. Once `u` is decided,
-//!   [`TypeModel::expect`] places a domain on `l`'s `above` side (S6).
+//! - `settle(demand, of, onto)`: across phases. `onto` waits until `of` is
+//!   decided as far in as `demand` asks ([`TypeModel::settle`], asked each
+//!   time more of `of` is decided); then the variable it is settled at is
+//!   `bound` below `onto`.
 //! - `part(v, p)`: across phases. `p` waits until every variable in `v`'s
 //!   `bound`-connected component (phase) is decided (S2, S7).
 //!
@@ -25,9 +27,9 @@
 //! |---|---|---|
 //! | [`Graph`] | equivalence classes (`Classes`), `bound` edges (`Bounds`), Tarjan SCC | — |
 //! | [`BoundComponents`] | `bound`-connected components (phase quotient graph) | per-component `undecided_count`, `waiting_parts` |
-//! | [`Edges`] | `apply` and `expect` edge arenas (consumed once on firing) | — |
-//! | [`ClassTable`] / [`ClassState`](class::ClassState) | `quotient`, `joined`, buffered `below`/`above`, outgoing `apply`/`expect` | `undecided_below`, `pending_incoming_apply`, `pending_incoming_expect`, `pending_part_components` |
-//! | [`Worklist`] | `pending_within`, `ready_applies`, `ready_expects`, `cycle_roots`, `ready_to_decide` | lazily deduplicated against [`ClassState`](class::ClassState) |
+//! | [`Edges`] | `apply` edge arena (consumed once on firing) and `settle` edge arena (asked until ready) | — |
+//! | [`ClassTable`] / [`ClassState`](class::ClassState) | `quotient`, `joined`, buffered `below`/`above`, outgoing `apply`/`settle` | `undecided_below`, `pending_incoming_apply`, `pending_incoming_settle`, `pending_part_components` |
+//! | [`Worklist`] | `ready_applies`, `ready_settles`, `cycle_roots`, `ready_components` | lazily deduplicated against [`ClassState`](class::ClassState) |
 
 mod class;
 mod components;
@@ -43,18 +45,18 @@ use std::collections::{HashMap, HashSet};
 
 use class::ClassTable;
 use components::BoundComponents;
-use edges::{ApplyId, Edges, ExpectId};
+use edges::{ApplyId, Edges, SettleId};
 pub use lattice::{SemiLatticeJoin, SemiLatticeMeet};
-pub use prefix::{Observed, Prefix};
+pub use prefix::{Decided, Observed, Prefix};
 use worklist::Worklist;
 
 use crate::graph::{ClassId, Graph, Merged};
-use crate::model::{Draw, Step, TypeModel};
+use crate::model::{Draw, Settled, Step, TypeModel};
 
 /// A constraint graph over [`ClassId`]s and the solver state for a [`TypeModel`].
 ///
 /// Build a graph using [`Draw`] methods (`variable`, `below`, `above`, `bound`,
-/// `apply`, `expect`), then run [`Solver::solve`]. A solved graph can be
+/// `apply`, `settle`), then run [`Solver::solve`]. A solved graph can be
 /// extended via [`Draw`] and solved again; already-decided quotients remain
 /// unchanged.
 ///
@@ -64,8 +66,8 @@ use crate::model::{Draw, Step, TypeModel};
 /// [`Draw`] methods panic where what is drawn would be placed on one:
 ///
 /// - `below` and `above` on a decided variable;
-/// - `apply` whose upper variable is decided, and `expect` whose lower
-///   variable is decided;
+/// - `apply` whose upper variable is decided, and `settle` onto a decided
+///   variable;
 /// - `bound` between two decided variables.
 ///
 /// A `bound` with one decided end places on the undecided end only, and is
@@ -196,22 +198,23 @@ where
         }
     }
 
-    fn expect(&mut self, demand: M::Demand, lower: ClassId, upper: ClassId) {
-        self.guard(lower, "an expect");
-        let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
+    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId) {
+        self.guard(onto, "a settle");
+        let (of_class, onto_class) = (self.graph.find(of), self.graph.find(onto));
         assert!(
-            self.classes.of(lower_class).is_undecided(),
-            "an expect is drawn to {lower:?}, which is decided"
+            self.classes.of(onto_class).is_undecided(),
+            "a settle is drawn onto {onto:?}, which is decided"
         );
-        let id = self.edges.add_expect(demand, lower, upper);
+        let id = self.edges.add_settle(demand, of, onto);
         self.classes
-            .of_mut(lower_class)
-            .inc_pending_incoming_expect();
-        self.sync_blocked(lower_class);
-        if self.classes.of(upper_class).is_decided() {
-            self.worklist.push_expect(id);
+            .of_mut(onto_class)
+            .inc_pending_incoming_settle();
+        self.sync_blocked(onto_class);
+        if self.classes.of(of_class).is_decided() {
+            self.worklist.push_settle(id);
         } else {
-            self.classes.of_mut(upper_class).add_outgoing_expect(id);
+            self.edges.settle_mut(id).wait_on(of_class);
+            self.classes.of_mut(of_class).add_outgoing_settle(id);
         }
     }
 }
@@ -240,7 +243,7 @@ where
     /// Returns `Ok(())` when every variable has been decided. Returns
     /// `Err(remaining)` (canonical [`ClassId`]s in ascending id order) when
     /// undecided variables remain with no runnable variable or edge, which by
-    /// rule S8 / Argument A.6 indicates a cycle in `apply`, `expect`, or
+    /// rule S8 / Argument A.6 indicates a cycle in `apply`, `settle`, or
     /// `part`.
     ///
     /// A solved graph can be extended via [`Draw`] and solved again.
@@ -276,7 +279,7 @@ where
 
     // -- Edge evaluation (S6) ------------------------------------------------
 
-    /// Evaluates all queued `apply` and `expect` transfers.
+    /// Evaluates all queued `apply` and `settle` edges.
     /// Returns `true` if any work was performed.
     fn drain_edges(&mut self, context: &M::Context) -> bool {
         let mut progressed = false;
@@ -286,8 +289,8 @@ where
             progressed = true;
         }
 
-        while let Some(id) = self.worklist.pop_expect() {
-            self.eval_expect(id, context);
+        while let Some(id) = self.worklist.pop_settle() {
+            self.eval_settle(id, context);
             progressed = true;
         }
 
@@ -320,29 +323,86 @@ where
         self.sync_blocked(upper_class);
     }
 
-    fn eval_expect(&mut self, id: ExpectId, context: &M::Context) {
-        let edge = self.edges.expect_mut(id);
+    /// Asks a `settle` edge, a variable it waits on being decided. Where it
+    /// is ready, the variable it is settled at is bound below the one it is
+    /// onto, which waits for it no more. Where it is pending, it is asked
+    /// again once any of what is not decided of the variable and its parts
+    /// is.
+    fn eval_settle(&mut self, id: SettleId, context: &M::Context) {
+        let edge = self.edges.settle_mut(id);
         let Some(demand) = edge.take_demand() else {
             return;
         };
-        let (lower, upper) = (edge.lower(), edge.upper());
-        let upper_class = self.graph.find(upper);
-        let upper_quotient = self
-            .classes
-            .of(upper_class)
-            .quotient()
-            .expect("ready expect edge must have a decided upper source")
-            .clone();
+        let (of, onto) = (edge.of(), edge.onto());
+        // What it waited on that is decided now is waited on no more.
+        let waited = edge.take_waits_on();
+        let mut waits_on: Vec<ClassId> = Vec::new();
+        for class in waited {
+            let class = self.graph.find(class);
+            if self.classes.of(class).is_undecided() {
+                waits_on.push(class);
+            }
+        }
+        let settled = {
+            let decided = Decided::new(&mut self.graph, &self.classes);
+            M::settle(&demand, of, &decided, context)
+        };
+        let (within, undecided) = self.read_of(of);
+        match settled {
+            Settled::Pending => {
+                assert!(
+                    !undecided.is_empty(),
+                    "the settle of {of:?} is pending, and all of it is decided"
+                );
+                for class in undecided {
+                    if !waits_on.contains(&class) {
+                        waits_on.push(class);
+                        self.classes.of_mut(class).add_outgoing_settle(id);
+                    }
+                }
+                let edge = self.edges.settle_mut(id);
+                edge.put_demand(demand);
+                edge.set_waits_on(waits_on);
+            }
+            Settled::Ready(at) => {
+                let at_class = self.graph.find(at);
+                assert!(
+                    within.contains(&at_class),
+                    "the settle of {of:?} is ready at {at:?}, which is neither it nor a part of it"
+                );
+                for class in waits_on {
+                    self.classes.of_mut(class).remove_outgoing_settle(id);
+                }
+                // The target waited for this edge, so it is undecided.
+                debug_assert!(self.classes.of(self.graph.find(onto)).is_undecided());
+                self.bound(at, onto);
+                let onto_class = self.graph.find(onto);
+                self.classes
+                    .of_mut(onto_class)
+                    .dec_pending_incoming_settle();
+                self.sync_blocked(onto_class);
+            }
+        }
+    }
 
-        let produced = M::expect(&demand, &upper_quotient, self, context);
-
-        // The target waited for this edge, so it is undecided.
-        let lower_class = self.graph.find(lower);
-        debug_assert!(self.classes.of(lower_class).is_undecided());
-        let state = self.classes.of_mut(lower_class);
-        state.push_above(produced);
-        state.dec_pending_incoming_expect();
-        self.sync_blocked(lower_class);
+    /// What a `settle` of `of` may read: the class of `of` and of every part
+    /// reached through what is decided, and those of them that are not
+    /// decided.
+    fn read_of(&mut self, of: ClassId) -> (HashSet<ClassId>, Vec<ClassId>) {
+        let mut within: HashSet<ClassId> = HashSet::new();
+        let mut undecided: Vec<ClassId> = Vec::new();
+        let mut next = vec![of];
+        while let Some(id) = next.pop() {
+            let class = self.graph.find(id);
+            if !within.insert(class) {
+                continue;
+            }
+            match self.classes.of(class).quotient() {
+                Some(quotient) => next.extend(M::parts(quotient)),
+                None => undecided.push(class),
+            }
+        }
+        (within, undecided)
     }
 
     // -- S1: bound SCC merging -----------------------------------------------
@@ -601,7 +661,7 @@ where
 
     /// Commits `quotient` as the permanent quotient of `class`, updates its
     /// `bound`-component (S2), registers its parts (S7), propagates upward
-    /// along `bound` (§5.7), and queues outgoing `apply`/`expect` edges (S6).
+    /// along `bound` (§5.7), and queues outgoing `apply`/`settle` edges (S6).
     fn commit_quotient(&mut self, class: ClassId, quotient: M::Quotient) {
         let class = self.graph.find(class);
         debug_assert!(
@@ -613,7 +673,7 @@ where
         );
 
         let parts: Vec<ClassId> = M::parts(&quotient).collect();
-        let (outgoing_apply, outgoing_expect) =
+        let (outgoing_apply, outgoing_settle) =
             self.classes.of_mut(class).commit_quotient(quotient.clone());
 
         debug_assert!(self.undecided_total > 0);
@@ -643,12 +703,13 @@ where
             self.classes.of_mut(upper).dec_undecided_below();
         }
 
-        // S6: queue outgoing apply and expect edges for evaluation.
+        // S6: queue outgoing apply edges for evaluation, and settle edges to
+        // ask.
         for id in outgoing_apply {
             self.worklist.push_apply(id);
         }
-        for id in outgoing_expect {
-            self.worklist.push_expect(id);
+        for id in outgoing_settle {
+            self.worklist.push_settle(id);
         }
     }
 
@@ -735,8 +796,8 @@ where
 
     /// Verifies every solver state-machine invariant at a quiescent point.
     fn is_coherent(&mut self) -> bool {
-        if self.worklist.has_ready_applies()
-            || self.worklist.has_ready_expects()
+        if self.worklist.has_ready_settles()
+            || self.worklist.has_ready_applies()
             || self.worklist.has_cycle_roots()
         {
             return false;
@@ -771,7 +832,7 @@ where
             return false;
         }
 
-        // Recount pending incoming applies and expects.
+        // Recount pending incoming applies.
         let mut expected_incoming_apply: HashMap<ClassId, usize> = HashMap::new();
         let mut expected_outgoing_apply: HashMap<ClassId, usize> = HashMap::new();
         for (_, edge) in self.edges.applies() {
@@ -789,20 +850,24 @@ where
             }
         }
 
-        let mut expected_incoming_expect: HashMap<ClassId, usize> = HashMap::new();
-        let mut expected_outgoing_expect: HashMap<ClassId, usize> = HashMap::new();
-        for (_, edge) in self.edges.expects() {
+        // Recount the `settle` edges not ready: each waits on an undecided
+        // class, and its target waits for it.
+        let mut expected_incoming_settle: HashMap<ClassId, usize> = HashMap::new();
+        let mut expected_outgoing_settle: HashMap<ClassId, usize> = HashMap::new();
+        for (_, edge) in self.edges.settles() {
             if !edge.is_pending() {
                 continue;
             }
-            let lower = self.graph.find(edge.lower());
-            let upper = self.graph.find(edge.upper());
-            if self.classes.of(upper).is_decided() {
-                return false;
+            let onto = self.graph.find(edge.onto());
+            for waits_on in edge.waits_on() {
+                let waits_on = self.graph.find(*waits_on);
+                if self.classes.of(waits_on).is_decided() {
+                    return false;
+                }
+                *expected_outgoing_settle.entry(waits_on).or_default() += 1;
             }
-            *expected_outgoing_expect.entry(upper).or_default() += 1;
-            if self.classes.of(lower).is_undecided() {
-                *expected_incoming_expect.entry(lower).or_default() += 1;
+            if self.classes.of(onto).is_undecided() {
+                *expected_incoming_settle.entry(onto).or_default() += 1;
             }
         }
 
@@ -844,7 +909,7 @@ where
         for &class in &live_classes {
             let state = self.classes.of(class);
             if state.is_decided() {
-                if !state.outgoing_apply().is_empty() || !state.outgoing_expect().is_empty() {
+                if !state.outgoing_apply().is_empty() || !state.outgoing_settle().is_empty() {
                     return false;
                 }
                 continue;
@@ -869,12 +934,12 @@ where
             if state.outgoing_apply().len() != outgoing_apply {
                 return false;
             }
-            let incoming_expect = expected_incoming_expect.get(&class).copied().unwrap_or(0);
-            if state.pending_incoming_expect() != incoming_expect {
+            let incoming_settle = expected_incoming_settle.get(&class).copied().unwrap_or(0);
+            if state.pending_incoming_settle() != incoming_settle {
                 return false;
             }
-            let outgoing_expect = expected_outgoing_expect.get(&class).copied().unwrap_or(0);
-            if state.outgoing_expect().len() != outgoing_expect {
+            let outgoing_settle = expected_outgoing_settle.get(&class).copied().unwrap_or(0);
+            if state.outgoing_settle().len() != outgoing_settle {
                 return false;
             }
             let part_waits = expected_part_waits.get(&class).copied().unwrap_or(0);

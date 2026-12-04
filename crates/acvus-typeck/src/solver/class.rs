@@ -6,20 +6,21 @@
 //!
 //! - its accumulated `below` quotients and `above` domains (both already folded
 //!   into [`Joined`] and newly buffered waiting to be folded with `context`),
-//! - outgoing `apply` and `expect` edges to fire once decided (S6),
+//! - outgoing `apply` edges to fire once decided (S6), and `settle` edges to
+//!   ask,
 //! - `undecided_below`: undecided `bound`-lower-bounds, all of the same
 //!   component, for finding cycles (S1);
 //! - three O(1) wait counters, of what comes from outside its component, that
 //!   must all be `0` for every class of a component before the component is
 //!   decided:
 //!   1. `pending_incoming_apply`: unevaluated incoming `apply` edges (§3, §4),
-//!   2. `pending_incoming_expect`: unevaluated incoming `expect` edges (§3, §4),
+//!   2. `pending_incoming_settle`: `settle` edges onto this class not ready,
 //!   3. `pending_part_components`: unfinished `bound`-components owning a
 //!      `part` in this class (S2).
 
 use std::mem;
 
-use super::edges::{ApplyId, ExpectId};
+use super::edges::{ApplyId, SettleId};
 use super::per_class::PerClass;
 use crate::graph::{ClassId, Graph, Merged};
 use crate::model::{Joined, TypeModel};
@@ -39,14 +40,14 @@ where
     pending_above: Vec<M::Domain>,
     /// Unevaluated `apply` edges whose source is this class.
     outgoing_apply: Vec<ApplyId>,
-    /// Unevaluated `expect` edges whose source (`upper`) is this class.
-    outgoing_expect: Vec<ExpectId>,
+    /// `settle` edges not ready that are asked once this class is decided.
+    outgoing_settle: Vec<SettleId>,
     /// Count of undecided `bound`-lower-bounds of this class.
     undecided_below: usize,
     /// Count of unevaluated `apply` edges targeting this class.
     pending_incoming_apply: usize,
-    /// Count of unevaluated `expect` edges targeting this class.
-    pending_incoming_expect: usize,
+    /// Count of `settle` edges onto this class that are not ready.
+    pending_incoming_settle: usize,
     /// Count of `(unfinished bound-component, raw part id)` pairs targeting
     /// this class.
     pending_part_components: usize,
@@ -67,10 +68,10 @@ where
             pending_below: Vec::new(),
             pending_above: Vec::new(),
             outgoing_apply: Vec::new(),
-            outgoing_expect: Vec::new(),
+            outgoing_settle: Vec::new(),
             undecided_below: 0,
             pending_incoming_apply: 0,
-            pending_incoming_expect: 0,
+            pending_incoming_settle: 0,
             pending_part_components: 0,
             counted_blocked: false,
             dirty_for_cycles: false,
@@ -100,7 +101,7 @@ where
     pub(super) fn is_blocked(&self) -> bool {
         self.is_undecided()
             && (self.pending_incoming_apply > 0
-                || self.pending_incoming_expect > 0
+                || self.pending_incoming_settle > 0
                 || self.pending_part_components > 0)
     }
 
@@ -125,8 +126,8 @@ where
         self.pending_incoming_apply
     }
 
-    pub(super) fn pending_incoming_expect(&self) -> usize {
-        self.pending_incoming_expect
+    pub(super) fn pending_incoming_settle(&self) -> usize {
+        self.pending_incoming_settle
     }
 
     pub(super) fn pending_part_components(&self) -> usize {
@@ -137,8 +138,8 @@ where
         &self.outgoing_apply
     }
 
-    pub(super) fn outgoing_expect(&self) -> &[ExpectId] {
-        &self.outgoing_expect
+    pub(super) fn outgoing_settle(&self) -> &[SettleId] {
+        &self.outgoing_settle
     }
 
     pub(super) fn is_dirty_for_cycles(&self) -> bool {
@@ -184,11 +185,12 @@ where
     }
 
     /// Commits `quotient` as the permanent quotient of this class and returns
-    /// its outgoing `apply` and `expect` edges to fire under S6.
+    /// its outgoing `apply` edges to fire under S6, and the `settle` edges to
+    /// ask.
     pub(super) fn commit_quotient(
         &mut self,
         quotient: M::Quotient,
-    ) -> (Vec<ApplyId>, Vec<ExpectId>) {
+    ) -> (Vec<ApplyId>, Vec<SettleId>) {
         debug_assert!(self.is_undecided(), "a class is decided at most once");
         self.quotient = Some(quotient);
         self.joined = Joined::default();
@@ -198,7 +200,7 @@ where
         self.dirty_for_cycles = false;
         (
             mem::take(&mut self.outgoing_apply),
-            mem::take(&mut self.outgoing_expect),
+            mem::take(&mut self.outgoing_settle),
         )
     }
 
@@ -209,9 +211,16 @@ where
         self.outgoing_apply.push(id);
     }
 
-    pub(super) fn add_outgoing_expect(&mut self, id: ExpectId) {
+    pub(super) fn add_outgoing_settle(&mut self, id: SettleId) {
         debug_assert!(self.is_undecided());
-        self.outgoing_expect.push(id);
+        self.outgoing_settle.push(id);
+    }
+
+    /// Takes `id` out once: the edge no longer waits on this class.
+    pub(super) fn remove_outgoing_settle(&mut self, id: SettleId) {
+        if let Some(at) = self.outgoing_settle.iter().position(|other| *other == id) {
+            self.outgoing_settle.swap_remove(at);
+        }
     }
 
     pub(super) fn inc_undecided_below(&mut self) {
@@ -232,13 +241,13 @@ where
         self.pending_incoming_apply -= 1;
     }
 
-    pub(super) fn inc_pending_incoming_expect(&mut self) {
-        self.pending_incoming_expect += 1;
+    pub(super) fn inc_pending_incoming_settle(&mut self) {
+        self.pending_incoming_settle += 1;
     }
 
-    pub(super) fn dec_pending_incoming_expect(&mut self) {
-        debug_assert!(self.pending_incoming_expect > 0);
-        self.pending_incoming_expect -= 1;
+    pub(super) fn dec_pending_incoming_settle(&mut self) {
+        debug_assert!(self.pending_incoming_settle > 0);
+        self.pending_incoming_settle -= 1;
     }
 
     pub(super) fn inc_pending_part_components(&mut self) {
@@ -354,9 +363,9 @@ where
         }
         merge_vec(&mut kept.pending_above, &mut moved.pending_above);
         merge_vec(&mut kept.outgoing_apply, &mut moved.outgoing_apply);
-        merge_vec(&mut kept.outgoing_expect, &mut moved.outgoing_expect);
+        merge_vec(&mut kept.outgoing_settle, &mut moved.outgoing_settle);
         kept.pending_incoming_apply += moved.pending_incoming_apply;
-        kept.pending_incoming_expect += moved.pending_incoming_expect;
+        kept.pending_incoming_settle += moved.pending_incoming_settle;
         kept.pending_part_components += moved.pending_part_components;
 
         counted
@@ -374,8 +383,8 @@ fn merge_vec<T>(kept: &mut Vec<T>, moved: &mut Vec<T>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Draw, Step};
-    use crate::solver::{Prefix, SemiLatticeJoin, SemiLatticeMeet};
+    use crate::model::{Draw, Settled, Step};
+    use crate::solver::{Decided, Prefix, SemiLatticeJoin, SemiLatticeMeet};
 
     struct UnitModel;
 
@@ -400,10 +409,8 @@ mod tests {
         {
         }
 
-        fn expect<D>(_d: &(), _u: &(), _dr: &mut D, _c: &())
-        where
-            D: Draw<Self>,
-        {
+        fn settle(_d: &(), of: ClassId, _decided: &Decided<'_, Self>, _c: &()) -> Settled {
+            Settled::Ready(of)
         }
 
         fn decide<'c>(prefix: &Prefix<'c, Self>, _c: &()) -> Step<'c, Self> {

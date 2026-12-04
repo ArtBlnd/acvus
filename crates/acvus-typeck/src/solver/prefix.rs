@@ -133,3 +133,31 @@ where
         self.classes.of(class).quotient()
     }
 }
+
+/// What is decided, as [`TypeModel::settle`] reads it: the quotient of a
+/// variable that is decided, and nothing of one that is not.
+pub struct Decided<'a, M>
+where
+    M: TypeModel,
+{
+    graph: RefCell<&'a mut Graph>,
+    classes: &'a ClassTable<M>,
+}
+
+impl<'a, M> Decided<'a, M>
+where
+    M: TypeModel,
+{
+    pub(super) fn new(graph: &'a mut Graph, classes: &'a ClassTable<M>) -> Self {
+        Self {
+            graph: RefCell::new(graph),
+            classes,
+        }
+    }
+
+    /// The quotient of `id`, where it is decided.
+    pub fn quotient(&self, id: ClassId) -> Option<&'a M::Quotient> {
+        let class = self.graph.borrow_mut().find(id);
+        self.classes.of(class).quotient()
+    }
+}

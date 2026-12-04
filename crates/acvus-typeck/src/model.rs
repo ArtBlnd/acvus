@@ -7,9 +7,10 @@
 //!   side of a variable and held by a decided variable;
 //! - [`TypeModel::Domain`], a meet-semilattice element gathered on the upper
 //!   side of a variable;
-//! - edge evaluations ([`TypeModel::apply`], [`TypeModel::expect`]) that
-//!   produce a quotient or domain on a target from a decided source's
-//!   quotient;
+//! - [`TypeModel::apply`], which produces a quotient on a target from a
+//!   decided source's quotient across an `apply` edge;
+//! - [`TypeModel::settle`], which says where a variable is decided as far in
+//!   as a `settle` edge asks;
 //! - the deciding of a `bound`-connected component ([`TypeModel::decide`]),
 //!   which the solver walks in order and the model cuts into partitions;
 //! - [`TypeModel::connect`], which draws what relates the parts of a decided
@@ -22,7 +23,7 @@
 //! from the first of its steps to the last.
 
 use crate::graph::ClassId;
-use crate::solver::{Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet};
+use crate::solver::{Decided, Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet};
 
 /// A type model as seen by the solver.
 ///
@@ -30,7 +31,7 @@ use crate::solver::{Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet};
 ///
 /// 1. [`SemiLatticeJoin::join`] and [`SemiLatticeMeet::meet`] are commutative,
 ///    associative, and idempotent.
-/// 2. [`apply`](Self::apply), [`expect`](Self::expect),
+/// 2. [`apply`](Self::apply), [`settle`](Self::settle),
 ///    [`decide`](Self::decide), [`connect`](Self::connect), and
 ///    [`parts`](Self::parts) are pure functions of their arguments.
 /// 3. [`decide`](Self::decide) decides where [`Prefix::is_last`] holds.
@@ -52,7 +53,7 @@ where
     /// Label carried by an `apply` edge.
     type Mapping;
 
-    /// Label carried by an `expect` edge.
+    /// Label carried by a `settle` edge.
     type Demand;
 
     /// Read-only context passed throughout solving.
@@ -69,16 +70,24 @@ where
     where
         D: Draw<Self>;
 
-    /// Produces a domain for the lower variable's upper side from `upper`'s
-    /// decided quotient across an `expect` edge.
-    fn expect<D>(
+    /// Whether `of` is decided as far in as `demand` asks, reading what is
+    /// decided of it and of its parts: the variable that is to be below the
+    /// variable the `settle` edge is onto, or that more of `of` is to be
+    /// decided before it can be said. Nothing is drawn.
+    ///
+    /// It is asked once `of` is decided, and again, of the same `of`, each
+    /// time a part of it that was not decided is.
+    ///
+    /// # Panics
+    /// The solver panics where it is pending and `of` and every part of it
+    /// are decided: what is all decided is to be settled. It panics where it
+    /// is ready at a variable that is neither `of` nor a part of it.
+    fn settle(
         demand: &Self::Demand,
-        upper: &Self::Quotient,
-        draw: &mut D,
+        of: ClassId,
+        decided: &Decided<'_, Self>,
         context: &Self::Context,
-    ) -> Self::Domain
-    where
-        D: Draw<Self>;
+    ) -> Settled;
 
     /// One step of deciding a `bound`-connected component: what is observed
     /// of it so far, in order, is given; the model decides every variable of
@@ -131,6 +140,17 @@ where
     }
 }
 
+/// Answer of [`TypeModel::settle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    /// More of the variable is to be decided: asked again once more of it
+    /// is.
+    Pending,
+    /// It is settled: this variable, the one asked of or a part of it, is
+    /// below the variable the edge is onto.
+    Ready(ClassId),
+}
+
 /// Answer of [`TypeModel::decide`] for what is observed of a component.
 pub enum Step<'c, M>
 where
@@ -163,8 +183,10 @@ where
     /// Draws `apply(mapping, lower, upper)`.
     fn apply(&mut self, mapping: M::Mapping, lower: ClassId, upper: ClassId);
 
-    /// Draws `expect(demand, lower, upper)`.
-    fn expect(&mut self, demand: M::Demand, lower: ClassId, upper: ClassId);
+    /// Draws `settle(demand, of, onto)`: `onto` is not decided until `of` is
+    /// decided as far in as `demand` asks ([`TypeModel::settle`]); then the
+    /// variable it is settled at is `bound` below `onto`.
+    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId);
 
     /// Returns a variable that every one of `lowers` is `bound` below and
     /// every one of `uppers` is `bound` above.

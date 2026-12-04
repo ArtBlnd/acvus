@@ -64,8 +64,8 @@ use rules::DrawRules;
 pub use vars::Vars;
 
 use crate::graph::ClassId;
-use crate::model::{Draw, Joined, Step, TypeModel};
-use crate::solver::{Prefix, SemiLatticeJoin, SemiLatticeMeet};
+use crate::model::{Draw, Joined, Settled, Step, TypeModel};
+use crate::solver::{Decided, Prefix, SemiLatticeJoin, SemiLatticeMeet};
 use crate::system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
 
 type ConstructorOf<S> = <S as TypeSystem>::Constructor;
@@ -136,28 +136,27 @@ where
         step_one(rule, operands, layer, draw)
     }
 
-    fn expect<D>(demand: &Demand, upper: &Quotient<S>, draw: &mut D, (): &()) -> Domain<S>
-    where
-        D: Draw<Self>,
-    {
+    fn settle(demand: &Demand, of: ClassId, decided: &Decided<'_, Self>, (): &()) -> Settled {
         match demand {
-            // What is above says nothing of the head below it but that what
-            // is below `!` is `!`: a type is not said downward as a domain.
-            Demand::Identity if upper.is_never() => Domain::Bottom,
-            Demand::Identity => Domain::Any,
-            // What is above is where the generic may end, and is decided:
-            // where it is of the generic, it is below the variable of the
-            // signature that is of it.
-            Demand::Generic { of, name } => {
-                if upper.names().any(|other| other == *name) {
-                    draw.below(*of, upper.clone());
+            Demand::BelowStack => {
+                let mut at = of;
+                loop {
+                    let Some(quotient) = decided.quotient(at) else {
+                        return Settled::Pending;
+                    };
+                    // A layer of a stack goes on below at a covariant place;
+                    // at an invariant one it is what is below the stack.
+                    let below = quotient.as_layer().and_then(|layer| {
+                        let place = layer.constructor.stacked(&layer.index)?;
+                        let covariant =
+                            layer.constructor.variance(&layer.index, &place) == Variance::Covariant;
+                        covariant.then(|| layer.at(&place)).flatten()
+                    });
+                    match below {
+                        Some(part) => at = part,
+                        None => return Settled::Ready(at),
+                    }
                 }
-                Domain::Any
-            }
-            // What the body gives is below the result of the signature.
-            Demand::Gives { of } => {
-                draw.below(*of, upper.clone());
-                Domain::Any
             }
         }
     }

@@ -148,20 +148,12 @@ where
 /// relates them through a variable between them
 /// ([`bound_between`](Self::bound_between)), or across a phase, where what
 /// one is crosses to the other once it is decided ([`apply`](Self::apply),
-/// [`expect`](Self::expect), [`rule`](Self::rule)).
+/// [`rule`](Self::rule)).
 ///
 /// A variable that is part of a decided layer is of the layer's phase, and a
 /// use of it is of another: what a use takes of it crosses a phase. So a
-/// call takes the parameters of the function it reads by `expect`, not by a
+/// call takes the parameters of the function it reads by `apply`, not by a
 /// bound, and two calls of one function are decided apart.
-///
-/// So a rule reaches a part of what it reads by these two alone: what it
-/// gives a part by `expect(operand, part)`, and what it takes from a part by
-/// `apply(part, operand)`. Where what it reads is a function of generics,
-/// the type model takes each generic to stand for what is given by `expect`
-/// to the parameter it is the type of, and each `apply` to say what the use
-/// gives, the first being where the use breaks. A rule that reached a part
-/// otherwise would not be instantiated.
 pub trait Rules<R>
 where
     R: Rule,
@@ -179,10 +171,6 @@ where
 
     /// Once `lower` is decided, what it is is below `upper`.
     fn apply(&mut self, lower: ClassId, upper: ClassId);
-
-    /// `lower` is decided after `upper` is. What `upper` is says nothing of
-    /// `lower` yet: no domain is the types below a type.
-    fn expect(&mut self, lower: ClassId, upper: ClassId);
 }
 
 /// A step from a type to a type that reads one layer: a call reads a

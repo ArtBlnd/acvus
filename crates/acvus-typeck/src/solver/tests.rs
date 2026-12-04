@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::*;
-use crate::model::{Draw, Joined, Step, TypeModel};
+use crate::model::{Draw, Joined, Settled, Step, TypeModel};
 
 // -- Test model: rich enough to exercise every TypeModel callback ------------
 
@@ -48,7 +48,6 @@ enum Ty {
     Str,
     Ref(Ids),
     RefMut(Ids),
-    Tuple(Ids, Ids),
     Top,
     Conflict,
 }
@@ -86,11 +85,10 @@ enum Map {
     WrapRef,
 }
 
+/// The one demand of a `settle`: what is below the references of a variable.
 #[derive(Debug, Clone, Copy)]
 enum Dem {
-    Exact,
-    IntIfI32,
-    SpawnFreshPair,
+    BelowReferences,
 }
 
 #[derive(Default)]
@@ -107,6 +105,10 @@ struct Trace {
     connect_onto: Cell<Option<ClassId>>,
     /// A variable whose visibility each step of deciding records.
     watch: Cell<Option<ClassId>>,
+    /// If true, `settle` is always pending.
+    settle_always_pending: bool,
+    /// A variable `settle` says it is ready at, whatever it is asked of.
+    settle_at: Cell<Option<ClassId>>,
 }
 
 impl Trace {
@@ -138,7 +140,6 @@ fn join_ty(this: Ty, other: &Ty) -> Ty {
             Ty::Ref(y.union(z))
         }
         (Ty::RefMut(y), Ty::RefMut(z)) => Ty::RefMut(y.union(z)),
-        (Ty::Tuple(a1, b1), Ty::Tuple(a2, b2)) => Ty::Tuple(a1.union(a2), b1.union(b2)),
         _ => Ty::Conflict,
     }
 }
@@ -226,23 +227,27 @@ impl TypeModel for Proto {
         }
     }
 
-    fn expect<D>(demand: &Dem, upper: &Ty, draw: &mut D, context: &Trace) -> Dom
-    where
-        D: Draw<Self>,
-    {
-        context.record(format!("expect:{demand:?}"));
-        match demand {
-            Dem::Exact => Dom::Exact(Box::new(upper.clone())),
-            Dem::IntIfI32 => match upper {
-                Ty::I32 => Dom::Int,
-                _ => Dom::Exact(Box::new(upper.clone())),
-            },
-            Dem::SpawnFreshPair => {
-                let a = draw.variable();
-                let b = draw.variable();
-                draw.above(a, Dom::Exact(Box::new(upper.clone())));
-                draw.above(b, Dom::Int);
-                Dom::Exact(Box::new(Ty::Tuple(Ids::one(a), Ids::one(b))))
+    /// Settled at what is below the references of `of`: pending on a
+    /// reference's pointee while that is not decided.
+    fn settle(_demand: &Dem, of: ClassId, decided: &Decided<'_, Self>, context: &Trace) -> Settled {
+        context.record("settle");
+        if context.settle_always_pending {
+            return Settled::Pending;
+        }
+        if let Some(at) = context.settle_at.get() {
+            return Settled::Ready(at);
+        }
+        let mut at = of;
+        loop {
+            let Some(ty) = decided.quotient(at) else {
+                return Settled::Pending;
+            };
+            match ty {
+                Ty::Ref(_) => match ty.pointee() {
+                    Some(pointee) => at = pointee,
+                    None => return Settled::Ready(at),
+                },
+                _ => return Settled::Ready(at),
             }
         }
     }
@@ -409,9 +414,6 @@ impl TypeModel for Proto {
         match quotient {
             Ty::Ref(Ids(ids)) => Ty::reference(draw.join_of(ids)),
             Ty::RefMut(Ids(ids)) => Ty::reference_mut(draw.bound_between(ids.clone(), ids)),
-            Ty::Tuple(Ids(a), Ids(b)) => {
-                Ty::Tuple(Ids::one(draw.join_of(a)), Ids::one(draw.join_of(b)))
-            }
             other => other,
         }
     }
@@ -419,7 +421,6 @@ impl TypeModel for Proto {
     fn parts(quotient: &Ty) -> impl Iterator<Item = ClassId> {
         let parts: Vec<ClassId> = match quotient {
             Ty::Ref(Ids(ids)) | Ty::RefMut(Ids(ids)) => ids.clone(),
-            Ty::Tuple(Ids(a), Ids(b)) => a.iter().chain(b).copied().collect(),
             Ty::I32 | Ty::U8 | Ty::Str | Ty::Top | Ty::Conflict => Vec::new(),
         };
         parts.into_iter()
@@ -827,49 +828,35 @@ fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
     assert_eq!(stuck, HashSet::from([y, z, v1, v2, u, top, blocker]));
 }
 
-// -- S6 (`apply`, `expect`) ---------------------------------------------------
+// -- S6 (`apply`) ---------------------------------------------------------------
 
 #[test]
-fn s6_apply_and_expect_combine_in_decide_and_keep_distinct_classes() {
+fn s6_apply_puts_what_it_makes_below_and_keeps_distinct_classes() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
-    let [src, mid, dst] = [(); 3].map(|()| solver.variable());
+    let [src, mid] = [(); 2].map(|()| solver.variable());
     solver.below(src, Ty::U8);
-    solver.below(dst, Ty::I32);
     solver.apply(Map::Identity, src, mid);
-    solver.expect(Dem::IntIfI32, mid, dst);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_ne!(solver.find(src), solver.find(mid));
-    assert_ne!(solver.find(mid), solver.find(dst));
     assert_eq!(solver.quotient(src), Some(&Ty::U8));
-    // `mid` received `below = U8` from apply and `above = Int` from expect -> U8.
     assert_eq!(solver.quotient(mid), Some(&Ty::U8));
-    assert_eq!(solver.quotient(dst), Some(&Ty::I32));
 }
 
 #[test]
-fn s6_apply_and_expect_can_draw_new_variables_for_later_phases() {
+fn s6_apply_can_draw_new_variables_for_later_phases() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
-    let [src, wrapped, demanded, upper] = [(); 4].map(|()| solver.variable());
+    let [src, wrapped] = [(); 2].map(|()| solver.variable());
     solver.below(src, Ty::Str);
     solver.apply(Map::WrapRef, src, wrapped);
-
-    solver.below(upper, Ty::U8);
-    solver.expect(Dem::SpawnFreshPair, demanded, upper);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     let Some(inner) = solver.quotient(wrapped).and_then(Ty::pointee) else {
         panic!("expected wrapped to be a reference to one variable");
     };
     assert_eq!(solver.quotient(inner), Some(&Ty::Str));
-
-    let Some(Ty::Tuple(Ids(a), Ids(b))) = solver.quotient(demanded).cloned() else {
-        panic!("expected demanded to be a tuple");
-    };
-    assert_eq!(solver.quotient(a[0]), Some(&Ty::U8));
-    assert_eq!(solver.quotient(b[0]), Some(&Ty::I32));
 }
 
 #[test]
@@ -899,7 +886,7 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
     let [b, c, d] = [(); 3].map(|()| solver.variable());
     solver.bound(a, b);
     solver.apply(Map::ToU8, a, c);
-    solver.expect(Dem::Exact, d, a);
+    solver.settle(Dem::BelowReferences, a, d);
     assert_eq!(solver.solve(&trace), Ok(()));
 
     assert_eq!(solver.quotient(b), Some(&Ty::I32));
@@ -910,12 +897,12 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
 // -- S8 / Argument A.6: cycle detection --------------------------------------
 
 #[test]
-fn s8_detects_apply_and_expect_self_loops() {
+fn s8_detects_apply_and_settle_self_loops() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b, ok] = [(); 3].map(|()| solver.variable());
     solver.apply(Map::Identity, a, a);
-    solver.expect(Dem::Exact, b, b);
+    solver.settle(Dem::BelowReferences, b, b);
     solver.below(ok, Ty::Str);
 
     let stuck: HashSet<ClassId> = solver
@@ -928,17 +915,17 @@ fn s8_detects_apply_and_expect_self_loops() {
 }
 
 #[test]
-fn s8_detects_mutual_apply_expect_cycle() {
+fn s8_detects_mutual_apply_settle_cycle() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b] = [(); 2].map(|()| solver.variable());
-    // `b` waits for `a` via apply, and `a` waits for `b` via expect.
+    // `b` waits for `a` via apply, and `a` waits for `b` via settle.
     solver.apply(Map::Identity, a, b);
-    solver.expect(Dem::Exact, a, b);
+    solver.settle(Dem::BelowReferences, b, a);
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
-        .expect_err("apply+expect cycle must be reported")
+        .expect_err("apply+settle cycle must be reported")
         .into_iter()
         .collect();
     assert_eq!(stuck, HashSet::from([a, b]));
@@ -967,7 +954,7 @@ fn s8_an_apply_between_classes_of_one_component_waits_for_ever() {
 /// now, so an edge from one of its classes to another waits for ever; what
 /// to do with an edge within a component is open.
 #[test]
-#[ignore = "open: an apply or expect between classes of one component"]
+#[ignore = "open: an apply between classes of one component"]
 fn an_apply_from_a_class_decided_alone_to_another_of_its_component_is_put() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
@@ -1105,8 +1092,79 @@ fn apply_to_a_decided_variable_panics() {
 }
 
 #[test]
-#[should_panic(expected = "an expect is drawn to")]
-fn expect_to_a_decided_variable_panics() {
+#[should_panic(expected = "a settle is drawn onto")]
+fn settle_onto_a_decided_variable_panics() {
     let (mut solver, a, b) = two_decided();
-    solver.expect(Dem::Exact, a, b);
+    solver.settle(Dem::BelowReferences, a, b);
+}
+
+// -- `settle` ------------------------------------------------------------------------
+
+/// `&&u8`: the variable `settle` is onto waits until what is below both
+/// references is decided, and is above it.
+#[test]
+fn settle_waits_for_what_is_below_the_references_and_binds_it_below_the_target() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [byte, inner, outer, target] = [(); 4].map(|()| solver.variable());
+    solver.below(byte, Ty::U8);
+    solver.below(inner, Ty::reference(byte));
+    solver.below(outer, Ty::reference(inner));
+    solver.settle(Dem::BelowReferences, outer, target);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(target), Some(&Ty::U8));
+    assert_ne!(solver.find(target), solver.find(byte));
+    // Asked once for each layer it could read no further than.
+    let asked = trace
+        .events
+        .borrow()
+        .iter()
+        .filter(|event| *event == "settle")
+        .count();
+    assert_eq!(asked, 3);
+}
+
+/// What is not a reference is settled at itself, at once.
+#[test]
+fn settle_of_what_is_no_reference_is_ready_at_once() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [byte, target] = [(); 2].map(|()| solver.variable());
+    solver.below(byte, Ty::U8);
+    solver.settle(Dem::BelowReferences, byte, target);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(target), Some(&Ty::U8));
+}
+
+/// Once the variable and every part of it are decided, there is nothing more
+/// to wait for: a model that is still pending is stopped.
+#[test]
+#[should_panic(expected = "is pending, and all of it is decided")]
+fn settle_pending_on_what_is_all_decided_panics() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace {
+        settle_always_pending: true,
+        ..Trace::default()
+    };
+    let [byte, target] = [(); 2].map(|()| solver.variable());
+    solver.below(byte, Ty::U8);
+    solver.settle(Dem::BelowReferences, byte, target);
+    let _ = solver.solve(&trace);
+}
+
+/// A model may be ready at the variable it is asked of or at a part of it,
+/// and at nothing else.
+#[test]
+#[should_panic(expected = "which is neither it nor a part of it")]
+fn settle_ready_at_what_is_no_part_of_the_variable_panics() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [byte, other, target] = [(); 3].map(|()| solver.variable());
+    solver.below(byte, Ty::U8);
+    solver.below(other, Ty::Str);
+    trace.settle_at.set(Some(other));
+    solver.settle(Dem::BelowReferences, byte, target);
+    let _ = solver.solve(&trace);
 }

@@ -12,7 +12,7 @@ mod system;
 mod type_model;
 
 pub use graph::ClassId;
-pub use model::{Draw, Joined, Step, TypeModel};
-pub use solver::{SemiLatticeJoin, SemiLatticeMeet, Solver};
+pub use model::{Draw, Joined, Settled, Step, TypeModel};
+pub use solver::{Decided, SemiLatticeJoin, SemiLatticeMeet, Solver};
 pub use system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
 pub use type_model::{Demand, Domain, Forall, Layer, Lift, Mapping, Name, Quotient, Vars};

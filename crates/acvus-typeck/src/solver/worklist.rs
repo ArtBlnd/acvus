@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use super::edges::{ApplyId, ExpectId};
+use super::edges::{ApplyId, SettleId};
 use crate::graph::ClassId;
 
 /// Pure worklist buffers for [`super::Solver`].
@@ -14,8 +14,8 @@ use crate::graph::ClassId;
 pub(super) struct Worklist {
     /// `apply` edges whose source is decided and that await evaluation (S6).
     ready_applies: VecDeque<ApplyId>,
-    /// `expect` edges whose source is decided and that await evaluation (S6).
-    ready_expects: VecDeque<ExpectId>,
+    /// `settle` edges to ask: the variable each waits on is decided.
+    ready_settles: VecDeque<SettleId>,
     /// Classes whose lower bounds changed since the last S1 SCC check.
     cycle_roots: Vec<ClassId>,
     /// Components every class of which waits for nothing from outside it.
@@ -31,12 +31,16 @@ impl Worklist {
         self.ready_applies.pop_front()
     }
 
-    pub(super) fn push_expect(&mut self, id: ExpectId) {
-        self.ready_expects.push_back(id);
+    pub(super) fn push_settle(&mut self, id: SettleId) {
+        self.ready_settles.push_back(id);
     }
 
-    pub(super) fn pop_expect(&mut self) -> Option<ExpectId> {
-        self.ready_expects.pop_front()
+    pub(super) fn pop_settle(&mut self) -> Option<SettleId> {
+        self.ready_settles.pop_front()
+    }
+
+    pub(super) fn has_ready_settles(&self) -> bool {
+        !self.ready_settles.is_empty()
     }
 
     pub(super) fn push_cycle_root(&mut self, class: ClassId) {
@@ -57,10 +61,6 @@ impl Worklist {
 
     pub(super) fn has_ready_applies(&self) -> bool {
         !self.ready_applies.is_empty()
-    }
-
-    pub(super) fn has_ready_expects(&self) -> bool {
-        !self.ready_expects.is_empty()
     }
 
     pub(super) fn has_cycle_roots(&self) -> bool {
