@@ -1,4 +1,4 @@
-//! What an `apply` and a `settle` edge carry.
+//! What a `gather` and a `settle` edge carry.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,7 +16,7 @@ pub enum Demand {
     BelowStack,
 }
 
-/// What an `apply` edge makes of the layer below it.
+/// What a `gather` edge makes of the variable it reads.
 pub enum Mapping<S>
 where
     S: TypeSystem,
@@ -28,9 +28,20 @@ where
         rule: RuleOf<S>,
         operands: BTreeMap<OperandOf<S>, ClassId>,
     },
-    /// Nothing: the variable it is to is decided after the one it is from
-    /// is, and that is all it says.
-    After,
+    /// The signature of a function is made of the variables of its body, all
+    /// decided: the function is `layer`, a variable of the signature at each
+    /// place, and `binders` are its generics, each with the variable of the
+    /// signature that is of it.
+    ///
+    /// The variable of the signature of a generic is what the variables of
+    /// the body that are of the generic are, joined; the variable at the
+    /// result, `gives.1`, is what the body gives, the `gives.0`-th variable
+    /// read. The function is below the first variable the edge is onto.
+    Signature {
+        binders: Vec<(Name, ClassId)>,
+        layer: Layer<S>,
+        gives: (usize, ClassId),
+    },
 }
 
 impl<S> Clone for Mapping<S>
@@ -44,7 +55,15 @@ where
                 rule: rule.clone(),
                 operands: operands.clone(),
             },
-            Self::After => Self::After,
+            Self::Signature {
+                binders,
+                layer,
+                gives,
+            } => Self::Signature {
+                binders: binders.clone(),
+                layer: layer.clone(),
+                gives: *gives,
+            },
         }
     }
 }
@@ -58,7 +77,10 @@ where
         match self {
             Self::Identity => f.write_str("Identity"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),
-            Self::After => f.write_str("After"),
+            Self::Signature { binders, .. } => f
+                .debug_struct("Signature")
+                .field("binders", binders)
+                .finish(),
         }
     }
 }

@@ -93,47 +93,52 @@ where
     type Demand = Demand;
     type Context = ();
 
-    fn apply<D>(mapping: &Mapping<S>, lower: &Quotient<S>, draw: &mut D, (): &()) -> Quotient<S>
-    where
+    fn gather<D>(
+        mapping: &Mapping<S>,
+        from: &[&Quotient<S>],
+        onto: &[ClassId],
+        draw: &mut D,
+        (): &(),
+    ) where
         D: Draw<Self>,
     {
-        let (rule, operands) = match mapping {
-            // The layer of the head crosses with parts of its own, whatever
-            // generics are joined with it; a function of generics is what it
-            // is, its binders its parameters.
-            Mapping::Identity => {
-                let Some(layer) = lower.head_layer() else {
-                    return lower.clone();
-                };
-                let crossed = across(layer, draw, |draw, part, copy| {
-                    draw.apply(Mapping::Identity, part, copy);
-                });
-                return lower.with_head_layer(crossed);
+        if let Mapping::Signature {
+            binders,
+            layer,
+            gives: (given, result),
+        } = mapping
+        {
+            // What a generic is where it ends: what every variable of the
+            // body that is of it is, joined.
+            for (name, of) in binders {
+                let ended = from
+                    .iter()
+                    .filter(|quotient| quotient.names().any(|other| other == *name))
+                    .fold(Quotient::never(), |joined, quotient| joined.join(quotient));
+                draw.below(*of, ended);
             }
-            // Nothing crosses: the variable it is to waits for it.
-            Mapping::After => return Quotient::never(),
-            Mapping::Rule { rule, operands } => (rule, operands),
-        };
-        // What is never there is read as nothing: the step never happens.
-        if lower.is_never() {
-            return Quotient::never();
+            draw.below(*result, from[*given].clone());
+            let Some(function) = onto.first() else {
+                panic!("a signature is onto no variable");
+            };
+            let forall = Forall {
+                binders: binders.clone(),
+                layer: layer.clone(),
+            };
+            draw.below(*function, Quotient::of_functions([forall]));
+            return;
         }
-        if *lower == Quotient::Error {
-            return Quotient::Error;
-        }
-        // A rule is put on what is read as a function or a layer: a call the
-        // drawing knows the function of, or a call of a value, drawn as a
-        // where clause and put once the value is read as a function. A
-        // generic is never one, and a function of generics is read where it
-        // is instantiated, which is not defined yet.
-        assert!(
-            !lower.is_generic(),
-            "a rule is put on what is not read as a function or a layer"
-        );
-        let Some(layer) = lower.as_layer() else {
-            panic!("a rule reads a function of generics: instantiation is not defined yet");
+        // Each other mapping reads one variable, and what it makes is below
+        // the first variable it is onto; the rest of them are what it draws
+        // onto, which wait for it.
+        let [lower] = from else {
+            panic!("a mapping reads one variable, and is given {}", from.len());
         };
-        step_one(rule, operands, layer, draw)
+        let Some(to) = onto.first() else {
+            panic!("a mapping is onto no variable");
+        };
+        let made = made_of(mapping, lower, draw);
+        draw.below(*to, made);
     }
 
     fn settle(demand: &Demand, of: ClassId, decided: &Decided<'_, Self>, (): &()) -> Settled {
@@ -221,4 +226,46 @@ where
         } => Quotient::of_layer(Layer::new(constructor, index, places)),
         Stepped::Error => Quotient::Error,
     }
+}
+
+/// What `mapping` makes of one variable, which is `lower`.
+fn made_of<S, D>(mapping: &Mapping<S>, lower: &Quotient<S>, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
+    let (rule, operands) = match mapping {
+        // The layer of the head crosses with parts of its own, whatever
+        // generics are joined with it; a function of generics is what it is,
+        // its binders its parameters.
+        Mapping::Identity => {
+            let Some(layer) = lower.head_layer() else {
+                return lower.clone();
+            };
+            let crossed = across(layer, draw, |draw, part, copy| {
+                draw.gather(Mapping::Identity, [part], [copy]);
+            });
+            return lower.with_head_layer(crossed);
+        }
+        Mapping::Rule { rule, operands } => (rule, operands),
+        Mapping::Signature { .. } => panic!("a signature is made of every variable it reads"),
+    };
+    // What is never there is read as nothing: the step never happens.
+    if lower.is_never() {
+        return Quotient::never();
+    }
+    if *lower == Quotient::Error {
+        return Quotient::Error;
+    }
+    // A rule is put on what is read as a function or a layer. A generic is
+    // never one, and a function of generics is read where it is
+    // instantiated, which is not defined yet.
+    assert!(
+        !lower.is_generic(),
+        "a rule is put on what is not read as a function or a layer"
+    );
+    let Some(layer) = lower.as_layer() else {
+        panic!("a rule reads a function of generics: instantiation is not defined yet");
+    };
+    step_one(rule, operands, layer, draw)
 }

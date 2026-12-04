@@ -2,7 +2,7 @@
 //!
 //! A [`Solver`] solves a graph of variables ([`ClassId`]), the quotients and
 //! domains accumulated on them, and the four relations between them (`bound`,
-//! `apply`, `expect`, and `part`). It is polymorphic over every
+//! `gather`, `settle`, and `part`). It is polymorphic over every
 //! [`TypeModel`] and treats quotients and domains as opaque.
 
 mod graph;

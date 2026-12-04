@@ -1,9 +1,11 @@
-//! Storage for one-way phase-connecting edges: `apply` and `settle`.
+//! Storage for one-way phase-connecting edges: `gather` and `settle`.
 //!
-//! Each `apply` edge fires at most once, when its source variable receives
-//! its quotient (rule S6). Taking its `Mapping` on firing guarantees single
-//! evaluation and lets the solver pass `&mut Solver` as `Draw<M>` without
-//! borrow conflicts.
+//! Each `gather` edge fires at most once, when the last of its source
+//! variables receives its quotient (rule S6): it counts those that have not,
+//! so that a variable being decided costs each edge it is a source of one
+//! step, and no edge looks at all its sources again. Taking its `Mapping` on
+//! firing guarantees single evaluation and lets the solver pass
+//! `&mut Solver` as `Draw<M>` without borrow conflicts.
 //!
 //! A `settle` edge is asked each time a variable it waits on is decided,
 //! until it is ready: its `Demand` is taken once it is.
@@ -11,9 +13,9 @@
 use crate::graph::ClassId;
 use crate::model::TypeModel;
 
-/// Index of an `apply` edge in [`Edges`].
+/// Index of a `gather` edge in [`Edges`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct ApplyId(usize);
+pub(super) struct GatherId(usize);
 
 /// Index of a `settle` edge in [`Edges`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,26 +75,40 @@ where
     }
 }
 
-/// An `apply(mapping, lower, upper)` edge.
-pub(super) struct ApplyEdge<M>
+/// A `gather(mapping, from, onto)` edge.
+pub(super) struct GatherEdge<M>
 where
     M: TypeModel,
 {
     mapping: Option<M::Mapping>,
-    lower: ClassId,
-    upper: ClassId,
+    from: Vec<ClassId>,
+    onto: Vec<ClassId>,
+    /// How many of `from`, each as often as it is given, are not decided.
+    waiting: usize,
 }
 
-impl<M> ApplyEdge<M>
+impl<M> GatherEdge<M>
 where
     M: TypeModel,
 {
-    pub(super) fn lower(&self) -> ClassId {
-        self.lower
+    pub(super) fn from(&self) -> &[ClassId] {
+        &self.from
     }
 
-    pub(super) fn upper(&self) -> ClassId {
-        self.upper
+    pub(super) fn onto(&self) -> &[ClassId] {
+        &self.onto
+    }
+
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting
+    }
+
+    /// One of `from` is decided: whether none is left that is not.
+    #[must_use]
+    pub(super) fn one_decided(&mut self) -> bool {
+        debug_assert!(self.waiting > 0);
+        self.waiting -= 1;
+        self.waiting == 0
     }
 
     pub(super) fn is_pending(&self) -> bool {
@@ -104,12 +120,12 @@ where
     }
 }
 
-/// Arena of `apply` and `settle` edges.
+/// Arena of `gather` and `settle` edges.
 pub(super) struct Edges<M>
 where
     M: TypeModel,
 {
-    applies: Vec<ApplyEdge<M>>,
+    gathers: Vec<GatherEdge<M>>,
     settles: Vec<SettleEdge<M>>,
 }
 
@@ -119,7 +135,7 @@ where
 {
     fn default() -> Self {
         Self {
-            applies: Vec::new(),
+            gathers: Vec::new(),
             settles: Vec::new(),
         }
     }
@@ -129,17 +145,20 @@ impl<M> Edges<M>
 where
     M: TypeModel,
 {
-    pub(super) fn add_apply(
+    /// `waiting` is how many of `from` are not decided as it is drawn.
+    pub(super) fn add_gather(
         &mut self,
         mapping: M::Mapping,
-        lower: ClassId,
-        upper: ClassId,
-    ) -> ApplyId {
-        let id = ApplyId(self.applies.len());
-        self.applies.push(ApplyEdge {
+        from: Vec<ClassId>,
+        onto: Vec<ClassId>,
+        waiting: usize,
+    ) -> GatherId {
+        let id = GatherId(self.gathers.len());
+        self.gathers.push(GatherEdge {
             mapping: Some(mapping),
-            lower,
-            upper,
+            from,
+            onto,
+            waiting,
         });
         id
     }
@@ -166,14 +185,14 @@ where
             .map(|(index, edge)| (SettleId(index), edge))
     }
 
-    pub(super) fn apply_mut(&mut self, id: ApplyId) -> &mut ApplyEdge<M> {
-        &mut self.applies[id.0]
+    pub(super) fn gather_mut(&mut self, id: GatherId) -> &mut GatherEdge<M> {
+        &mut self.gathers[id.0]
     }
 
-    pub(super) fn applies(&self) -> impl Iterator<Item = (ApplyId, &ApplyEdge<M>)> {
-        self.applies
+    pub(super) fn gathers(&self) -> impl Iterator<Item = (GatherId, &GatherEdge<M>)> {
+        self.gathers
             .iter()
             .enumerate()
-            .map(|(index, edge)| (ApplyId(index), edge))
+            .map(|(index, edge)| (GatherId(index), edge))
     }
 }

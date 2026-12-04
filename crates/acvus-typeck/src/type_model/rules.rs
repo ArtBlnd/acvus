@@ -5,8 +5,8 @@ use std::marker::PhantomData;
 
 use super::*;
 
-/// [`Rules`] as the solver's [`Draw`]: a rule that is put is an `apply` edge,
-/// and what it takes across a phase an `apply` edge.
+/// [`Rules`] as the solver's [`Draw`]: a rule that is put is a `gather` edge
+/// of one variable, and so is what it takes across a phase.
 pub(super) struct DrawRules<'d, S, D>
 where
     S: TypeSystem,
@@ -36,10 +36,11 @@ where
         of: ClassId,
         to: ClassId,
     ) {
-        self.draw.apply(Mapping::Rule { rule, operands }, of, to);
+        self.draw
+            .gather(Mapping::Rule { rule, operands }, [of], [to]);
     }
 
     fn apply(&mut self, lower: ClassId, upper: ClassId) {
-        self.draw.apply(Mapping::Identity, lower, upper);
+        self.draw.gather(Mapping::Identity, [lower], [upper]);
     }
 }

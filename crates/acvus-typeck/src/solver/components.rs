@@ -2,7 +2,7 @@
 //! and `part` waiting sets for rule S2.
 //!
 //! By §4.5 and §6.8 of the solver definition, `bound` lives strictly inside a
-//! phase while `apply`, `expect`, and `part` connect phases. Taking the
+//! phase while `gather`, `settle`, and `part` connect phases. Taking the
 //! quotient graph over the equivalence closure of `bound` collapses each
 //! `bound`-connected component ("줄(위아래의 bound 전부)") into a single phase
 //! vertex.

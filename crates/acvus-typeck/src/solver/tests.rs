@@ -83,6 +83,8 @@ enum Map {
     Identity,
     ToU8,
     WrapRef,
+    /// The join of every variable it is from.
+    Join,
 }
 
 /// The one demand of a `settle`: what is below the references of a variable.
@@ -211,12 +213,15 @@ impl TypeModel for Proto {
     type Demand = Dem;
     type Context = Trace;
 
-    fn apply<D>(mapping: &Map, lower: &Ty, draw: &mut D, context: &Trace) -> Ty
+    /// What `mapping` makes of the first variable is below the first it is
+    /// onto; `Map::Join` makes the join of all of them.
+    fn gather<D>(mapping: &Map, from: &[&Ty], onto: &[ClassId], draw: &mut D, context: &Trace)
     where
         D: Draw<Self>,
     {
-        context.record(format!("apply:{mapping:?}"));
-        match mapping {
+        context.record(format!("gather:{mapping:?}:{}", from.len()));
+        let lower = from[0];
+        let made = match mapping {
             Map::Identity => lower.clone(),
             Map::ToU8 => Ty::U8,
             Map::WrapRef => {
@@ -224,7 +229,11 @@ impl TypeModel for Proto {
                 draw.below(p, lower.clone());
                 Ty::reference(p)
             }
-        }
+            Map::Join => from[1..]
+                .iter()
+                .fold(lower.clone(), |joined, other| join_ty(joined, other)),
+        };
+        draw.below(onto[0], made);
     }
 
     /// Settled at what is below the references of `of`: pending on a
@@ -744,7 +753,7 @@ fn s2_s7_mut_ref_join_draws_mutual_bounds_on_parts_for_next_phase() {
 }
 
 /// S2: `p` is a part of `x`, whose component `{x, v, w}` waits for `w`'s
-/// incoming `apply`, which never comes. The component is decided as one
+/// incoming `gather`, which never comes. The component is decided as one
 /// step, so none of it is, and `p` waits with it.
 #[test]
 fn s2_part_waits_for_entire_bound_connected_component() {
@@ -754,8 +763,8 @@ fn s2_part_waits_for_entire_bound_connected_component() {
     solver.below(x, Ty::reference(p));
     solver.bound(x, v);
     solver.bound(x, w);
-    solver.apply(Map::Identity, trigger, trigger);
-    solver.apply(Map::Identity, trigger, w);
+    solver.gather(Map::Identity, [trigger], [trigger]);
+    solver.gather(Map::Identity, [trigger], [w]);
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
@@ -805,7 +814,7 @@ fn s2_s7_multi_phase_nested_parts_solve_outer_to_inner() {
 }
 
 /// A part connected as its owner is decided waits for the rest of the
-/// owner's component, which waits here for `top`'s incoming `apply`.
+/// owner's component, which waits here for `top`'s incoming `gather`.
 #[test]
 fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
     let mut solver = Solver::<Proto>::default();
@@ -817,8 +826,8 @@ fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
     solver.bound(v1, u);
     solver.bound(v2, u);
     solver.bound(u, top);
-    solver.apply(Map::Identity, blocker, blocker);
-    solver.apply(Map::Identity, blocker, top);
+    solver.gather(Map::Identity, [blocker], [blocker]);
+    solver.gather(Map::Identity, [blocker], [top]);
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
@@ -828,15 +837,15 @@ fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
     assert_eq!(stuck, HashSet::from([y, z, v1, v2, u, top, blocker]));
 }
 
-// -- S6 (`apply`) ---------------------------------------------------------------
+// -- S6 (`gather`) --------------------------------------------------------------
 
 #[test]
-fn s6_apply_puts_what_it_makes_below_and_keeps_distinct_classes() {
+fn s6_gather_of_one_puts_what_it_makes_below_and_keeps_distinct_classes() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [src, mid] = [(); 2].map(|()| solver.variable());
     solver.below(src, Ty::U8);
-    solver.apply(Map::Identity, src, mid);
+    solver.gather(Map::Identity, [src], [mid]);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_ne!(solver.find(src), solver.find(mid));
@@ -845,12 +854,12 @@ fn s6_apply_puts_what_it_makes_below_and_keeps_distinct_classes() {
 }
 
 #[test]
-fn s6_apply_can_draw_new_variables_for_later_phases() {
+fn s6_gather_can_draw_new_variables_for_later_phases() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [src, wrapped] = [(); 2].map(|()| solver.variable());
     solver.below(src, Ty::Str);
-    solver.apply(Map::WrapRef, src, wrapped);
+    solver.gather(Map::WrapRef, [src], [wrapped]);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     let Some(inner) = solver.quotient(wrapped).and_then(Ty::pointee) else {
@@ -885,7 +894,7 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
 
     let [b, c, d] = [(); 3].map(|()| solver.variable());
     solver.bound(a, b);
-    solver.apply(Map::ToU8, a, c);
+    solver.gather(Map::ToU8, [a], [c]);
     solver.settle(Dem::BelowReferences, a, d);
     assert_eq!(solver.solve(&trace), Ok(()));
 
@@ -897,11 +906,11 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
 // -- S8 / Argument A.6: cycle detection --------------------------------------
 
 #[test]
-fn s8_detects_apply_and_settle_self_loops() {
+fn s8_detects_gather_and_settle_self_loops() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b, ok] = [(); 3].map(|()| solver.variable());
-    solver.apply(Map::Identity, a, a);
+    solver.gather(Map::Identity, [a], [a]);
     solver.settle(Dem::BelowReferences, b, b);
     solver.below(ok, Ty::Str);
 
@@ -915,53 +924,53 @@ fn s8_detects_apply_and_settle_self_loops() {
 }
 
 #[test]
-fn s8_detects_mutual_apply_settle_cycle() {
+fn s8_detects_mutual_gather_settle_cycle() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b] = [(); 2].map(|()| solver.variable());
-    // `b` waits for `a` via apply, and `a` waits for `b` via settle.
-    solver.apply(Map::Identity, a, b);
+    // `b` waits for `a` via gather, and `a` waits for `b` via settle.
+    solver.gather(Map::Identity, [a], [b]);
     solver.settle(Dem::BelowReferences, b, a);
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
-        .expect_err("apply+settle cycle must be reported")
+        .expect_err("gather+settle cycle must be reported")
         .into_iter()
         .collect();
     assert_eq!(stuck, HashSet::from([a, b]));
 }
 
-/// `a ≤ b` and `apply(a, b)`: `b` waits for the `apply`, which waits for `a`
+/// `a ≤ b` and `gather(a, b)`: `b` waits for the `gather`, which waits for `a`
 /// to be decided, which is with `b`, in one step of their component.
 #[test]
-fn s8_an_apply_between_classes_of_one_component_waits_for_ever() {
+fn s8_a_gather_between_classes_of_one_component_waits_for_ever() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b] = [(); 2].map(|()| solver.variable());
     solver.bound(a, b);
-    solver.apply(Map::Identity, a, b);
+    solver.gather(Map::Identity, [a], [b]);
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
-        .expect_err("an apply within one component cycles")
+        .expect_err("a gather within one component cycles")
         .into_iter()
         .collect();
     assert_eq!(stuck, HashSet::from([a, b]));
 }
 
 /// Where `a` is decided by what is below it alone, the old solver decided it
-/// first and then put the `apply` to `b`. A component is decided as one step
+/// first and then put the `gather` to `b`. A component is decided as one step
 /// now, so an edge from one of its classes to another waits for ever; what
 /// to do with an edge within a component is open.
 #[test]
-#[ignore = "open: an apply between classes of one component"]
-fn an_apply_from_a_class_decided_alone_to_another_of_its_component_is_put() {
+#[ignore = "open: a gather between classes of one component"]
+fn a_gather_from_a_class_decided_alone_to_another_of_its_component_is_put() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b] = [(); 2].map(|()| solver.variable());
     solver.below(a, Ty::I32);
     solver.bound(a, b);
-    solver.apply(Map::Identity, a, b);
+    solver.gather(Map::Identity, [a], [b]);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(a), Some(&Ty::I32));
@@ -981,7 +990,7 @@ fn s8_detects_direct_and_indirect_part_cycles() {
         assert_eq!(err, vec![v]);
     }
 
-    // Indirect part cycle: `v` has `&p`, `bound(v, u)`, and `apply(p, u)`:
+    // Indirect part cycle: `v` has `&p`, `bound(v, u)`, and `gather(p, u)`:
     // `u` waits for `p`, which waits for the component of `v` and `u`.
     {
         let mut solver = Solver::<Proto>::default();
@@ -989,11 +998,11 @@ fn s8_detects_direct_and_indirect_part_cycles() {
         let [v, u, p] = [(); 3].map(|()| solver.variable());
         solver.below(v, Ty::reference(p));
         solver.bound(v, u);
-        solver.apply(Map::Identity, p, u);
+        solver.gather(Map::Identity, [p], [u]);
 
         let stuck: HashSet<ClassId> = solver
             .solve(&trace)
-            .expect_err("part->apply->bound cycle must be reported")
+            .expect_err("part->gather->bound cycle must be reported")
             .into_iter()
             .collect();
         assert_eq!(stuck, HashSet::from([v, u, p]));
@@ -1085,10 +1094,10 @@ fn bound_between_two_decided_variables_panics() {
 }
 
 #[test]
-#[should_panic(expected = "an apply is drawn to")]
-fn apply_to_a_decided_variable_panics() {
+#[should_panic(expected = "a gather is drawn onto")]
+fn gather_onto_a_decided_variable_panics() {
     let (mut solver, a, b) = two_decided();
-    solver.apply(Map::Identity, a, b);
+    solver.gather(Map::Identity, [a], [b]);
 }
 
 #[test]
@@ -1167,4 +1176,57 @@ fn settle_ready_at_what_is_no_part_of_the_variable_panics() {
     trace.settle_at.set(Some(other));
     solver.settle(Dem::BelowReferences, byte, target);
     let _ = solver.solve(&trace);
+}
+
+// -- `gather` of several ----------------------------------------------------------------
+
+/// A `gather` of several variables is evaluated once, when the last of them
+/// is decided, and the model is given what each is at once, in the order
+/// they were given.
+#[test]
+fn gather_of_several_is_evaluated_once_with_what_each_is() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, b, held, target] = [(); 4].map(|()| solver.variable());
+    solver.below(a, Ty::U8);
+    // `b` is decided after `held`, which is decided after `a`.
+    solver.below(held, Ty::Str);
+    solver.gather(Map::ToU8, [held], [b]);
+    solver.gather(Map::Join, [a, b], [target]);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(target), Some(&Ty::U8));
+    assert_eq!(trace.events_starting("gather:Join"), ["gather:Join:2"]);
+}
+
+/// Every variable a `gather` is onto waits for it, whichever it draws onto.
+#[test]
+fn every_variable_a_gather_is_onto_waits_for_it() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [source, first, second] = [(); 3].map(|()| solver.variable());
+    // `source` is never decided: it waits for itself.
+    solver.gather(Map::Identity, [source], [source]);
+    solver.gather(Map::Identity, [source], [first, second]);
+
+    let stuck: HashSet<ClassId> = solver
+        .solve(&trace)
+        .expect_err("what the gather is onto waits")
+        .into_iter()
+        .collect();
+    assert_eq!(stuck, HashSet::from([source, first, second]));
+}
+
+/// A variable given twice to a `gather` is two of what it is from.
+#[test]
+fn a_variable_given_twice_to_a_gather_is_read_twice() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, target] = [(); 2].map(|()| solver.variable());
+    solver.below(a, Ty::U8);
+    solver.gather(Map::Join, [a, a], [target]);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(target), Some(&Ty::U8));
+    assert_eq!(trace.events_starting("gather:Join"), ["gather:Join:2"]);
 }

@@ -240,7 +240,7 @@ fn call(solver: &mut Solver<Model>, function: ClassId, args: &[ClassId]) -> (Cla
     let result = solver.variable();
     let c = solver.variable();
     hold(solver, c, &uses, result);
-    solver.apply(call_of(&uses, result), function, c);
+    solver.gather(call_of(&uses, result), [function], [c]);
     (result, c)
 }
 
@@ -747,7 +747,7 @@ fn c11_a_variable_below_two_constructors_makes_them_one_partition_with_the_error
 
 /// `let a; g(a); h(a);` as a program is drawn, in one phase: a call does not
 /// bound `a` below the declared parameter, but below a variable of the call,
-/// which the parameter is taken across onto by `apply`.
+/// which the parameter is taken across onto by a `gather`.
 #[test]
 fn c11_drawn_in_one_phase_errs_at_the_calls_and_leaves_the_declarations() {
     let mut solver = Solver::<Model>::default();
@@ -755,8 +755,8 @@ fn c11_drawn_in_one_phase_errs_at_the_calls_and_leaves_the_declarations() {
     let h_parameter = written(&mut solver, scalar(C::U16));
     let a = solver.variable();
     let [at_g, at_h] = [(); 2].map(|()| solver.variable());
-    solver.apply(Mapping::Identity, g_parameter, at_g);
-    solver.apply(Mapping::Identity, h_parameter, at_h);
+    solver.gather(Mapping::Identity, [g_parameter], [at_g]);
+    solver.gather(Mapping::Identity, [h_parameter], [at_h]);
     solver.bound(a, at_g);
     solver.bound(a, at_h);
     solved(&mut solver);
@@ -862,7 +862,7 @@ fn id_of_a_literal(held: bool) -> Vec<(String, String)> {
                 Step::Hold if held => hold(&mut solver, c, &[one], r),
                 Step::Hold => {}
                 Step::Call => {
-                    solver.apply(call_of(&[one], r), id, c);
+                    solver.gather(call_of(&[one], r), [id], [c]);
                 }
             }
         }
@@ -937,7 +937,7 @@ fn what_is_taken_across_a_phase_has_its_own_parts() {
     let field = value(&mut solver, function(&[], result));
     let source = value(&mut solver, record(&[("a", field)]));
     let taken = solver.variable();
-    solver.apply(Mapping::Identity, source, taken);
+    solver.gather(Mapping::Identity, [source], [taken]);
     let used = solver.variable();
     solver.bound(taken, used);
     let (called, _) = call(&mut solver, field, &[]);
@@ -957,7 +957,7 @@ fn identity_apply_carries_a_type_across_a_phase() {
     let mut solver = Solver::<Model>::default();
     let source = value(&mut solver, scalar(C::U8));
     let carried = solver.variable();
-    solver.apply(Mapping::Identity, source, carried);
+    solver.gather(Mapping::Identity, [source], [carried]);
     solved(&mut solver);
     assert_eq!(show(&mut solver, carried, 4), "u8");
     assert_ne!(solver.find(carried), solver.find(source));
@@ -1131,7 +1131,7 @@ fn outcome(count: usize, stmts: &[Stmt], creation: &[usize]) -> (Vec<String>, Ve
             } => {
                 let c = solver.variable();
                 hold(&mut solver, c, &[ids[*arg]], ids[*result]);
-                solver.apply(call_of(&[ids[*arg]], ids[*result]), ids[*function], c);
+                solver.gather(call_of(&[ids[*arg]], ids[*result]), [ids[*function]], [c]);
             }
         }
     }

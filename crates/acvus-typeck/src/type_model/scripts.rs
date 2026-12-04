@@ -165,18 +165,28 @@ struct Body {
     solver: Solver<Lift<Script>>,
     /// The script's result: what its tail and each `return` are below.
     result: ClassId,
+    /// Every variable drawn, in the order drawn: one for each node of the
+    /// program. The variables of a lambda's body are those drawn from its
+    /// first parameter to its end.
+    drawn: Vec<ClassId>,
 }
 
 impl Body {
     fn new() -> Self {
         let mut solver = Solver::default();
         let result = solver.variable();
-        Self { solver, result }
+        Self {
+            solver,
+            result,
+            drawn: vec![result],
+        }
     }
 
     /// A variable for a node of the program.
     fn variable(&mut self) -> ClassId {
-        self.solver.variable()
+        let id = self.solver.variable();
+        self.drawn.push(id);
+        id
     }
 
     /// A value whose type is known: at least it.
@@ -301,9 +311,6 @@ impl Body {
             .collect();
         let result = self.variable();
         let c = self.variable();
-        for var in uses.iter().chain([&result]) {
-            self.solver.apply(Mapping::After, c, *var);
-        }
         let operands = uses
             .iter()
             .enumerate()
@@ -314,7 +321,10 @@ impl Body {
             rule: Call { arity: args.len() },
             operands,
         };
-        self.solver.apply(call, function, c);
+        // What the rule makes is below `c`; the uses and the result are what
+        // it draws onto, and wait for it.
+        let onto = [c].into_iter().chain(uses.iter().copied()).chain([result]);
+        self.solver.gather(call, [function], onto);
         (result, c, uses)
     }
 
@@ -372,29 +382,47 @@ impl Body {
         self.lambda_at(parameters, 1, given)
     }
 
-    /// A lambda `level` deep: the function of its parameters' generics, from
-    /// its parameters to its result, which what the body gives is below.
+    /// A lambda `level` deep, as the program draws it at the end of its body.
     ///
-    /// The signature is of the variables of the body as they are: what a
-    /// generic is where it ends is not gathered into it yet.
+    /// Its signature is of variables of its own, not of its body, and is
+    /// made once every variable of the body (those drawn since the lambda's
+    /// first parameter) is decided, by one `gather` of them all
+    /// (`Mapping::Signature`): the variable of the signature for a parameter
+    /// is what the variables of the body that are of its generic are,
+    /// joined, and the variable at the result is what the body gives. The
+    /// function is made by that `gather` too, and so after its body.
     fn lambda_at(&mut self, parameters: &[(u32, ClassId)], level: u32, given: ClassId) -> ClassId {
         let result = self.variable();
         self.solver.bound(given, result);
-        let places = parameters
+        // The variables of the body: drawn since the first parameter.
+        let from = parameters
+            .iter()
+            .filter_map(|(_, parameter)| self.drawn.iter().position(|id| id == parameter))
+            .min()
+            .unwrap_or(self.drawn.len() - 1);
+        let of_body: Vec<ClassId> = self.drawn[from..].to_vec();
+        let gives_at = of_body.len() - 1;
+        let taken: Vec<ClassId> = parameters.iter().map(|_| self.variable()).collect();
+        let gives = self.variable();
+        let places = taken
             .iter()
             .enumerate()
-            .map(|(at, (_, parameter))| (P::Param(at), *parameter))
-            .chain([(P::Result, result)]);
-        let forall = Forall {
-            binders: parameters
-                .iter()
-                .map(|(name, parameter)| (Name { id: *name, level }, *parameter))
-                .collect(),
-            layer: Layer::new(C::Fn(parameters.len()), I::Unit, places),
-        };
+            .map(|(at, of)| (P::Param(at), *of))
+            .chain([(P::Result, gives)]);
+        let layer = Layer::new(C::Fn(parameters.len()), I::Unit, places);
+        let binders: Vec<(Name, ClassId)> = parameters
+            .iter()
+            .zip(&taken)
+            .map(|((name, _), of)| (Name { id: *name, level }, *of))
+            .collect();
         let function = self.variable();
-        self.solver
-            .below(function, Quotient::of_functions([forall]));
+        let signature = Mapping::Signature {
+            binders,
+            layer,
+            gives: (gives_at, gives),
+        };
+        let onto = [function].into_iter().chain(taken).chain([gives]);
+        self.solver.gather(signature, of_body, onto);
         function
     }
 
@@ -672,8 +700,6 @@ fn a_call_of_a_function_that_takes_another_type_is_the_error_at_the_argument() {
 // -- Lambdas -------------------------------------------------------------------------------
 
 #[test]
-#[ignore = "typeck: a lambda's signature is not yet gathered from where its generics end, so \
-            what `x` is at its two uses does not meet at the parameter"]
 fn bounds_that_no_type_meets_are_the_error_in_the_lambda() {
     // Not in `tests/script.rs`.
     // let f = |x| { take_u8(x); take_str(x) };
@@ -1035,8 +1061,6 @@ fn a_string_on_either_side_of_an_operator_is_the_error_where_it_is() {
 /// `|x| x + 1`: nothing says what `1` is but that it meets `x` at the place
 /// of the operand, so it is of the generic of `x`, within the integers.
 #[test]
-#[ignore = "typeck: a lambda's signature is not yet gathered from where its generics end, so \
-            the parameter of the signature is the generic without what it is within"]
 fn a_literal_that_meets_a_generic_is_of_the_generic() {
     let mut body = Body::new();
     let x = body.parameter(0);

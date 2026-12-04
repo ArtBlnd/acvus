@@ -7,8 +7,8 @@
 //!   side of a variable and held by a decided variable;
 //! - [`TypeModel::Domain`], a meet-semilattice element gathered on the upper
 //!   side of a variable;
-//! - [`TypeModel::apply`], which produces a quotient on a target from a
-//!   decided source's quotient across an `apply` edge;
+//! - [`TypeModel::gather`], which draws what is made of several decided
+//!   variables at once, across a `gather` edge;
 //! - [`TypeModel::settle`], which says where a variable is decided as far in
 //!   as a `settle` edge asks;
 //! - the deciding of a `bound`-connected component ([`TypeModel::decide`]),
@@ -31,7 +31,7 @@ use crate::solver::{Decided, Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet}
 ///
 /// 1. [`SemiLatticeJoin::join`] and [`SemiLatticeMeet::meet`] are commutative,
 ///    associative, and idempotent.
-/// 2. [`apply`](Self::apply), [`settle`](Self::settle),
+/// 2. [`gather`](Self::gather), [`settle`](Self::settle),
 ///    [`decide`](Self::decide), [`connect`](Self::connect), and
 ///    [`parts`](Self::parts) are pure functions of their arguments.
 /// 3. [`decide`](Self::decide) decides where [`Prefix::is_last`] holds.
@@ -50,7 +50,7 @@ where
     /// What accumulates on the upper side of a variable.
     type Domain: SemiLatticeMeet<Self> + Clone;
 
-    /// Label carried by an `apply` edge.
+    /// Label carried by a `gather` edge.
     type Mapping;
 
     /// Label carried by a `settle` edge.
@@ -59,15 +59,17 @@ where
     /// Read-only context passed throughout solving.
     type Context;
 
-    /// Produces a quotient for the upper variable's lower side from `lower`'s
-    /// decided quotient across an `apply` edge.
-    fn apply<D>(
+    /// What `mapping` makes of the variables of a `gather` edge, all of
+    /// them decided: `from` is what each is, in the order they were given,
+    /// and what is made is drawn, onto the variables `onto` and onto fresh
+    /// ones. It is asked once.
+    fn gather<D>(
         mapping: &Self::Mapping,
-        lower: &Self::Quotient,
+        from: &[&Self::Quotient],
+        onto: &[ClassId],
         draw: &mut D,
         context: &Self::Context,
-    ) -> Self::Quotient
-    where
+    ) where
         D: Draw<Self>;
 
     /// Whether `of` is decided as far in as `demand` asks, reading what is
@@ -180,8 +182,14 @@ where
     /// Draws `bound(lower, upper)`.
     fn bound(&mut self, lower: ClassId, upper: ClassId);
 
-    /// Draws `apply(mapping, lower, upper)`.
-    fn apply(&mut self, mapping: M::Mapping, lower: ClassId, upper: ClassId);
+    /// Draws `gather(mapping, from, onto)`: once every variable of `from` is
+    /// decided, the model is given what each is, at once, and draws what
+    /// `mapping` makes of them ([`TypeModel::gather`]). No variable of `onto`
+    /// is decided before that.
+    fn gather<F, O>(&mut self, mapping: M::Mapping, from: F, onto: O)
+    where
+        F: IntoIterator<Item = ClassId>,
+        O: IntoIterator<Item = ClassId>;
 
     /// Draws `settle(demand, of, onto)`: `onto` is not decided until `of` is
     /// decided as far in as `demand` asks ([`TypeModel::settle`]); then the

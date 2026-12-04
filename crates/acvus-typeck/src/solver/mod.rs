@@ -12,8 +12,9 @@
 //!   is observed into partitions, deciding each at once, and never reads what
 //!   is not observed yet. Nothing is drawn onto a class of the component while
 //!   it is decided.
-//! - `apply(mapping, l, u)`: across phases. Once `l` is decided,
-//!   [`TypeModel::apply`] places a quotient on `u`'s `below` side (S6).
+//! - `gather(mapping, from, onto)`: across phases. Once every variable of
+//!   `from` is decided, [`TypeModel::gather`] is given what each is, at
+//!   once, and draws; no variable of `onto` is decided before (S6).
 //! - `settle(demand, of, onto)`: across phases. `onto` waits until `of` is
 //!   decided as far in as `demand` asks ([`TypeModel::settle`], asked each
 //!   time more of `of` is decided); then the variable it is settled at is
@@ -27,9 +28,9 @@
 //! |---|---|---|
 //! | [`Graph`] | equivalence classes (`Classes`), `bound` edges (`Bounds`), Tarjan SCC | — |
 //! | [`BoundComponents`] | `bound`-connected components (phase quotient graph) | per-component `undecided_count`, `waiting_parts` |
-//! | [`Edges`] | `apply` edge arena (consumed once on firing) and `settle` edge arena (asked until ready) | — |
-//! | [`ClassTable`] / [`ClassState`](class::ClassState) | `quotient`, `joined`, buffered `below`/`above`, outgoing `apply`/`settle` | `undecided_below`, `pending_incoming_apply`, `pending_incoming_settle`, `pending_part_components` |
-//! | [`Worklist`] | `ready_applies`, `ready_settles`, `cycle_roots`, `ready_components` | lazily deduplicated against [`ClassState`](class::ClassState) |
+//! | [`Edges`] | `gather` edge arena (consumed once on firing, counting its undecided sources) and `settle` edge arena (asked until ready) | — |
+//! | [`ClassTable`] / [`ClassState`](class::ClassState) | `quotient`, `joined`, buffered `below`/`above`, outgoing `gather`/`settle` | `undecided_below`, `pending_incoming_gather`, `pending_incoming_settle`, `pending_part_components` |
+//! | [`Worklist`] | `ready_gathers`, `ready_settles`, `cycle_roots`, `ready_components` | lazily deduplicated against [`ClassState`](class::ClassState) |
 
 mod class;
 mod components;
@@ -45,7 +46,7 @@ use std::collections::{HashMap, HashSet};
 
 use class::ClassTable;
 use components::BoundComponents;
-use edges::{ApplyId, Edges, SettleId};
+use edges::{Edges, GatherId, SettleId};
 pub use lattice::{SemiLatticeJoin, SemiLatticeMeet};
 pub use prefix::{Decided, Observed, Prefix};
 use worklist::Worklist;
@@ -56,7 +57,7 @@ use crate::model::{Draw, Settled, Step, TypeModel};
 /// A constraint graph over [`ClassId`]s and the solver state for a [`TypeModel`].
 ///
 /// Build a graph using [`Draw`] methods (`variable`, `below`, `above`, `bound`,
-/// `apply`, `settle`), then run [`Solver::solve`]. A solved graph can be
+/// `gather`, `settle`), then run [`Solver::solve`]. A solved graph can be
 /// extended via [`Draw`] and solved again; already-decided quotients remain
 /// unchanged.
 ///
@@ -66,8 +67,7 @@ use crate::model::{Draw, Settled, Step, TypeModel};
 /// [`Draw`] methods panic where what is drawn would be placed on one:
 ///
 /// - `below` and `above` on a decided variable;
-/// - `apply` whose upper variable is decided, and `settle` onto a decided
-///   variable;
+/// - `gather` and `settle` onto a decided variable;
 /// - `bound` between two decided variables.
 ///
 /// A `bound` with one decided end places on the undecided end only, and is
@@ -179,22 +179,43 @@ where
         }
     }
 
-    fn apply(&mut self, mapping: M::Mapping, lower: ClassId, upper: ClassId) {
-        self.guard(upper, "an apply");
-        let (lower_class, upper_class) = (self.graph.find(lower), self.graph.find(upper));
-        assert!(
-            self.classes.of(upper_class).is_undecided(),
-            "an apply is drawn to {upper:?}, which is decided"
-        );
-        let id = self.edges.add_apply(mapping, lower, upper);
-        self.classes
-            .of_mut(upper_class)
-            .inc_pending_incoming_apply();
-        self.sync_blocked(upper_class);
-        if self.classes.of(lower_class).is_decided() {
-            self.worklist.push_apply(id);
-        } else {
-            self.classes.of_mut(lower_class).add_outgoing_apply(id);
+    fn gather<F, O>(&mut self, mapping: M::Mapping, from: F, onto: O)
+    where
+        F: IntoIterator<Item = ClassId>,
+        O: IntoIterator<Item = ClassId>,
+    {
+        let from: Vec<ClassId> = from.into_iter().collect();
+        let onto: Vec<ClassId> = onto.into_iter().collect();
+        for &target in &onto {
+            self.guard(target, "a gather");
+            let target_class = self.graph.find(target);
+            assert!(
+                self.classes.of(target_class).is_undecided(),
+                "a gather is drawn onto {target:?}, which is decided"
+            );
+        }
+        // The sources not decided, each as often as it is given: the edge
+        // is told once for each as it is decided.
+        let undecided: Vec<ClassId> = from
+            .iter()
+            .map(|source| self.graph.find(*source))
+            .filter(|source| self.classes.of(*source).is_undecided())
+            .collect();
+        let id = self
+            .edges
+            .add_gather(mapping, from, onto.clone(), undecided.len());
+        for target in onto {
+            let target_class = self.graph.find(target);
+            self.classes
+                .of_mut(target_class)
+                .inc_pending_incoming_gather();
+            self.sync_blocked(target_class);
+        }
+        if undecided.is_empty() {
+            self.worklist.push_gather(id);
+        }
+        for source in undecided {
+            self.classes.of_mut(source).add_outgoing_gather(id);
         }
     }
 
@@ -243,7 +264,7 @@ where
     /// Returns `Ok(())` when every variable has been decided. Returns
     /// `Err(remaining)` (canonical [`ClassId`]s in ascending id order) when
     /// undecided variables remain with no runnable variable or edge, which by
-    /// rule S8 / Argument A.6 indicates a cycle in `apply`, `settle`, or
+    /// rule S8 / Argument A.6 indicates a cycle in `gather`, `settle`, or
     /// `part`.
     ///
     /// A solved graph can be extended via [`Draw`] and solved again.
@@ -279,13 +300,13 @@ where
 
     // -- Edge evaluation (S6) ------------------------------------------------
 
-    /// Evaluates all queued `apply` and `settle` edges.
+    /// Evaluates all queued `gather` and `settle` edges.
     /// Returns `true` if any work was performed.
     fn drain_edges(&mut self, context: &M::Context) -> bool {
         let mut progressed = false;
 
-        while let Some(id) = self.worklist.pop_apply() {
-            self.eval_apply(id, context);
+        while let Some(id) = self.worklist.pop_gather() {
+            self.eval_gather(id, context);
             progressed = true;
         }
 
@@ -297,30 +318,44 @@ where
         progressed
     }
 
-    fn eval_apply(&mut self, id: ApplyId, context: &M::Context) {
-        let edge = self.edges.apply_mut(id);
+    /// Evaluates a `gather` edge, every source of it decided: the model is
+    /// given what each is, at once, and draws. Its targets wait for it no
+    /// more.
+    fn eval_gather(&mut self, id: GatherId, context: &M::Context) {
+        let edge = self.edges.gather_mut(id);
         let Some(mapping) = edge.take_mapping() else {
             return;
         };
-        let (lower, upper) = (edge.lower(), edge.upper());
-        let lower_class = self.graph.find(lower);
-        let lower_quotient = self
-            .classes
-            .of(lower_class)
-            .quotient()
-            .expect("ready apply edge must have a decided lower source")
-            .clone();
+        debug_assert_eq!(
+            edge.waiting(),
+            0,
+            "a gather is evaluated with a source undecided"
+        );
+        let (from, onto) = (edge.from().to_vec(), edge.onto().to_vec());
+        let quotients: Vec<M::Quotient> = from
+            .iter()
+            .map(|source| {
+                let class = self.graph.find(*source);
+                self.classes
+                    .of(class)
+                    .quotient()
+                    .expect("every source of a ready gather is decided")
+                    .clone()
+            })
+            .collect();
+        let read: Vec<&M::Quotient> = quotients.iter().collect();
 
-        let produced = M::apply(&mapping, &lower_quotient, self, context);
+        M::gather(&mapping, &read, &onto, self, context);
 
-        // The target waited for this edge, so it is undecided.
-        let upper_class = self.graph.find(upper);
-        debug_assert!(self.classes.of(upper_class).is_undecided());
-        self.place_below_on_undecided(upper_class, produced);
-        self.classes
-            .of_mut(upper_class)
-            .dec_pending_incoming_apply();
-        self.sync_blocked(upper_class);
+        // Each target waited for this edge, so it is undecided.
+        for target in onto {
+            let target_class = self.graph.find(target);
+            debug_assert!(self.classes.of(target_class).is_undecided());
+            self.classes
+                .of_mut(target_class)
+                .dec_pending_incoming_gather();
+            self.sync_blocked(target_class);
+        }
     }
 
     /// Asks a `settle` edge, a variable it waits on being decided. Where it
@@ -661,7 +696,7 @@ where
 
     /// Commits `quotient` as the permanent quotient of `class`, updates its
     /// `bound`-component (S2), registers its parts (S7), propagates upward
-    /// along `bound` (§5.7), and queues outgoing `apply`/`settle` edges (S6).
+    /// along `bound` (§5.7), and tells its `gather` and `settle` edges (S6).
     fn commit_quotient(&mut self, class: ClassId, quotient: M::Quotient) {
         let class = self.graph.find(class);
         debug_assert!(
@@ -673,7 +708,7 @@ where
         );
 
         let parts: Vec<ClassId> = M::parts(&quotient).collect();
-        let (outgoing_apply, outgoing_settle) =
+        let (outgoing_gather, outgoing_settle) =
             self.classes.of_mut(class).commit_quotient(quotient.clone());
 
         debug_assert!(self.undecided_total > 0);
@@ -703,10 +738,13 @@ where
             self.classes.of_mut(upper).dec_undecided_below();
         }
 
-        // S6: queue outgoing apply edges for evaluation, and settle edges to
-        // ask.
-        for id in outgoing_apply {
-            self.worklist.push_apply(id);
+        // S6: each gather edge this class is a source of is told, once for
+        // each time it is one; one with no source left is evaluated. And the
+        // settle edges are asked.
+        for id in outgoing_gather {
+            if self.edges.gather_mut(id).one_decided() {
+                self.worklist.push_gather(id);
+            }
         }
         for id in outgoing_settle {
             self.worklist.push_settle(id);
@@ -797,7 +835,7 @@ where
     /// Verifies every solver state-machine invariant at a quiescent point.
     fn is_coherent(&mut self) -> bool {
         if self.worklist.has_ready_settles()
-            || self.worklist.has_ready_applies()
+            || self.worklist.has_ready_gathers()
             || self.worklist.has_cycle_roots()
         {
             return false;
@@ -832,21 +870,32 @@ where
             return false;
         }
 
-        // Recount pending incoming applies.
-        let mut expected_incoming_apply: HashMap<ClassId, usize> = HashMap::new();
-        let mut expected_outgoing_apply: HashMap<ClassId, usize> = HashMap::new();
-        for (_, edge) in self.edges.applies() {
+        // Recount the `gather` edges not evaluated: each counts its sources
+        // that are not decided, which hold it once for each time they are
+        // one, and its targets wait for it.
+        let mut expected_incoming_gather: HashMap<ClassId, usize> = HashMap::new();
+        let mut expected_outgoing_gather: HashMap<ClassId, usize> = HashMap::new();
+        for (_, edge) in self.edges.gathers() {
             if !edge.is_pending() {
                 continue;
             }
-            let lower = self.graph.find(edge.lower());
-            let upper = self.graph.find(edge.upper());
-            if self.classes.of(lower).is_decided() {
+            let mut waiting = 0;
+            for source in edge.from() {
+                let source = self.graph.find(*source);
+                if self.classes.of(source).is_undecided() {
+                    waiting += 1;
+                    *expected_outgoing_gather.entry(source).or_default() += 1;
+                }
+            }
+            // One with no source undecided would have been evaluated.
+            if waiting == 0 || edge.waiting() != waiting {
                 return false;
             }
-            *expected_outgoing_apply.entry(lower).or_default() += 1;
-            if self.classes.of(upper).is_undecided() {
-                *expected_incoming_apply.entry(upper).or_default() += 1;
+            for target in edge.onto() {
+                let target = self.graph.find(*target);
+                if self.classes.of(target).is_undecided() {
+                    *expected_incoming_gather.entry(target).or_default() += 1;
+                }
             }
         }
 
@@ -909,7 +958,7 @@ where
         for &class in &live_classes {
             let state = self.classes.of(class);
             if state.is_decided() {
-                if !state.outgoing_apply().is_empty() || !state.outgoing_settle().is_empty() {
+                if !state.outgoing_gather().is_empty() || !state.outgoing_settle().is_empty() {
                     return false;
                 }
                 continue;
@@ -926,12 +975,12 @@ where
             if state.undecided_below() != undecided_below {
                 return false;
             }
-            let incoming_apply = expected_incoming_apply.get(&class).copied().unwrap_or(0);
-            if state.pending_incoming_apply() != incoming_apply {
+            let incoming_gather = expected_incoming_gather.get(&class).copied().unwrap_or(0);
+            if state.pending_incoming_gather() != incoming_gather {
                 return false;
             }
-            let outgoing_apply = expected_outgoing_apply.get(&class).copied().unwrap_or(0);
-            if state.outgoing_apply().len() != outgoing_apply {
+            let outgoing_gather = expected_outgoing_gather.get(&class).copied().unwrap_or(0);
+            if state.outgoing_gather().len() != outgoing_gather {
                 return false;
             }
             let incoming_settle = expected_incoming_settle.get(&class).copied().unwrap_or(0);

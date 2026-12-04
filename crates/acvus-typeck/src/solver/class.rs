@@ -6,21 +6,21 @@
 //!
 //! - its accumulated `below` quotients and `above` domains (both already folded
 //!   into [`Joined`] and newly buffered waiting to be folded with `context`),
-//! - outgoing `apply` edges to fire once decided (S6), and `settle` edges to
-//!   ask,
+//! - the `gather` edges it is a source of, each told once it is decided
+//!   (S6), and `settle` edges to ask,
 //! - `undecided_below`: undecided `bound`-lower-bounds, all of the same
 //!   component, for finding cycles (S1);
 //! - three O(1) wait counters, of what comes from outside its component, that
 //!   must all be `0` for every class of a component before the component is
 //!   decided:
-//!   1. `pending_incoming_apply`: unevaluated incoming `apply` edges (§3, §4),
+//!   1. `pending_incoming_gather`: unevaluated `gather` edges onto it (§3, §4),
 //!   2. `pending_incoming_settle`: `settle` edges onto this class not ready,
 //!   3. `pending_part_components`: unfinished `bound`-components owning a
 //!      `part` in this class (S2).
 
 use std::mem;
 
-use super::edges::{ApplyId, SettleId};
+use super::edges::{GatherId, SettleId};
 use super::per_class::PerClass;
 use crate::graph::{ClassId, Graph, Merged};
 use crate::model::{Joined, TypeModel};
@@ -38,14 +38,15 @@ where
     pending_below: Vec<M::Quotient>,
     /// Domains placed on the upper side not yet folded via `meet`.
     pending_above: Vec<M::Domain>,
-    /// Unevaluated `apply` edges whose source is this class.
-    outgoing_apply: Vec<ApplyId>,
+    /// Unevaluated `gather` edges this class is a source of, each as often
+    /// as it is one.
+    outgoing_gather: Vec<GatherId>,
     /// `settle` edges not ready that are asked once this class is decided.
     outgoing_settle: Vec<SettleId>,
     /// Count of undecided `bound`-lower-bounds of this class.
     undecided_below: usize,
-    /// Count of unevaluated `apply` edges targeting this class.
-    pending_incoming_apply: usize,
+    /// Count of unevaluated `gather` edges onto this class.
+    pending_incoming_gather: usize,
     /// Count of `settle` edges onto this class that are not ready.
     pending_incoming_settle: usize,
     /// Count of `(unfinished bound-component, raw part id)` pairs targeting
@@ -67,10 +68,10 @@ where
             joined: Joined::default(),
             pending_below: Vec::new(),
             pending_above: Vec::new(),
-            outgoing_apply: Vec::new(),
+            outgoing_gather: Vec::new(),
             outgoing_settle: Vec::new(),
             undecided_below: 0,
-            pending_incoming_apply: 0,
+            pending_incoming_gather: 0,
             pending_incoming_settle: 0,
             pending_part_components: 0,
             counted_blocked: false,
@@ -100,7 +101,7 @@ where
     /// Whether this class waits for something from outside its component.
     pub(super) fn is_blocked(&self) -> bool {
         self.is_undecided()
-            && (self.pending_incoming_apply > 0
+            && (self.pending_incoming_gather > 0
                 || self.pending_incoming_settle > 0
                 || self.pending_part_components > 0)
     }
@@ -122,8 +123,8 @@ where
         self.undecided_below
     }
 
-    pub(super) fn pending_incoming_apply(&self) -> usize {
-        self.pending_incoming_apply
+    pub(super) fn pending_incoming_gather(&self) -> usize {
+        self.pending_incoming_gather
     }
 
     pub(super) fn pending_incoming_settle(&self) -> usize {
@@ -134,8 +135,8 @@ where
         self.pending_part_components
     }
 
-    pub(super) fn outgoing_apply(&self) -> &[ApplyId] {
-        &self.outgoing_apply
+    pub(super) fn outgoing_gather(&self) -> &[GatherId] {
+        &self.outgoing_gather
     }
 
     pub(super) fn outgoing_settle(&self) -> &[SettleId] {
@@ -185,12 +186,12 @@ where
     }
 
     /// Commits `quotient` as the permanent quotient of this class and returns
-    /// its outgoing `apply` edges to fire under S6, and the `settle` edges to
-    /// ask.
+    /// the `gather` edges it is a source of, to tell under S6, and the
+    /// `settle` edges to ask.
     pub(super) fn commit_quotient(
         &mut self,
         quotient: M::Quotient,
-    ) -> (Vec<ApplyId>, Vec<SettleId>) {
+    ) -> (Vec<GatherId>, Vec<SettleId>) {
         debug_assert!(self.is_undecided(), "a class is decided at most once");
         self.quotient = Some(quotient);
         self.joined = Joined::default();
@@ -199,16 +200,16 @@ where
         self.counted_blocked = false;
         self.dirty_for_cycles = false;
         (
-            mem::take(&mut self.outgoing_apply),
+            mem::take(&mut self.outgoing_gather),
             mem::take(&mut self.outgoing_settle),
         )
     }
 
     // -- Edge and wait-counter transitions -----------------------------------
 
-    pub(super) fn add_outgoing_apply(&mut self, id: ApplyId) {
+    pub(super) fn add_outgoing_gather(&mut self, id: GatherId) {
         debug_assert!(self.is_undecided());
-        self.outgoing_apply.push(id);
+        self.outgoing_gather.push(id);
     }
 
     pub(super) fn add_outgoing_settle(&mut self, id: SettleId) {
@@ -232,13 +233,13 @@ where
         self.undecided_below -= 1;
     }
 
-    pub(super) fn inc_pending_incoming_apply(&mut self) {
-        self.pending_incoming_apply += 1;
+    pub(super) fn inc_pending_incoming_gather(&mut self) {
+        self.pending_incoming_gather += 1;
     }
 
-    pub(super) fn dec_pending_incoming_apply(&mut self) {
-        debug_assert!(self.pending_incoming_apply > 0);
-        self.pending_incoming_apply -= 1;
+    pub(super) fn dec_pending_incoming_gather(&mut self) {
+        debug_assert!(self.pending_incoming_gather > 0);
+        self.pending_incoming_gather -= 1;
     }
 
     pub(super) fn inc_pending_incoming_settle(&mut self) {
@@ -362,9 +363,9 @@ where
             kept.pending_above.push(d);
         }
         merge_vec(&mut kept.pending_above, &mut moved.pending_above);
-        merge_vec(&mut kept.outgoing_apply, &mut moved.outgoing_apply);
+        merge_vec(&mut kept.outgoing_gather, &mut moved.outgoing_gather);
         merge_vec(&mut kept.outgoing_settle, &mut moved.outgoing_settle);
-        kept.pending_incoming_apply += moved.pending_incoming_apply;
+        kept.pending_incoming_gather += moved.pending_incoming_gather;
         kept.pending_incoming_settle += moved.pending_incoming_settle;
         kept.pending_part_components += moved.pending_part_components;
 
@@ -403,7 +404,7 @@ mod tests {
         type Demand = ();
         type Context = ();
 
-        fn apply<D>(_m: &(), _l: &(), _d: &mut D, _c: &())
+        fn gather<D>(_m: &(), _f: &[&()], _o: &[ClassId], _d: &mut D, _c: &())
         where
             D: Draw<Self>,
         {
