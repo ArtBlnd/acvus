@@ -6,10 +6,11 @@
 //! it below are, checked against what is met above it. A variable that
 //! nothing below says anything of (a hole) is what is met above it, with the
 //! way down of each variable of the component above it that has a value
-//! ([`TypeModel::within`]); where that says nothing either, a hole with no
-//! hole above it is of the generics of the variables above it, joined, and
-//! where they are of none it is given the default of what is met above it
-//! and above the holes below it, which take it. Nothing is drawn while a component is
+//! ([`TypeModel::within`]); where that says no layer, a hole is of the
+//! generics of the variables above it that have a value, joined; and where
+//! they are of none, a hole with no hole above it is given the default of
+//! what is met above it and above the holes below it, which take it.
+//! Nothing is drawn while a component is
 //! decided; the parts of each are connected as it is committed
 //! ([`connect`]).
 
@@ -72,11 +73,33 @@ where
         if took {
             continue;
         }
-        // Nothing above says: a hole with no hole above it is of the generics
-        // of the variables above it, where they are of any; otherwise it is
-        // the default of what is met above it and above every hole below
-        // it, which take what it is. The bounds among the holes have no
-        // cycle (S1), so one has no hole above it.
+        // No layer is met above any hole: a hole is of the generics of the
+        // variables above it that have a value, joined, each within what is
+        // met above the hole. The holes above it are what is joined below
+        // them, and so of the same generics.
+        for &hole in &holes {
+            let generics = prefix
+                .uppers(hole)
+                .into_iter()
+                .filter_map(|upper| values[&upper].as_ref())
+                .flat_map(|value| value.names())
+                .fold(Quotient::never(), |joined, name| {
+                    joined.join(&Quotient::of_name(name))
+                });
+            if generics.is_generic() {
+                let value = value_of(Some(&generics), above_of(hole).as_ref())
+                    .expect("a variable with a generic below it is said");
+                given.insert(hole, value);
+                took = true;
+            }
+        }
+        if took {
+            continue;
+        }
+        // Nothing above says: a hole with no hole above it is the default of
+        // what is met above it and above every hole below it, which take
+        // what it is. The bounds among the holes have no cycle (S1), so one
+        // has no hole above it.
         let is_top = |hole: Observed<'c>| {
             prefix
                 .uppers(hole)
@@ -89,22 +112,6 @@ where
             "holes are left, and each of them has a hole above it"
         );
         for top in tops {
-            // The generics of the variables above it: it is of them, joined,
-            // each within what is met above it.
-            let generics = prefix
-                .uppers(top)
-                .into_iter()
-                .filter_map(|upper| values[&upper].as_ref())
-                .flat_map(|value| value.names())
-                .fold(Quotient::never(), |joined, name| {
-                    joined.join(&Quotient::of_name(name))
-                });
-            if generics.is_generic() {
-                let value = value_of(Some(&generics), above_of(top).as_ref())
-                    .expect("a variable with a generic below it is said");
-                given.insert(top, value);
-                continue;
-            }
             let mut met = above_of(top);
             for hole in holes_below(prefix, top, &holes) {
                 if let Some(above) = above_of(hole) {

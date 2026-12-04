@@ -1614,3 +1614,23 @@ fn a_literal_in_a_lambda_that_meets_no_generic_is_its_default() {
     assert_eq!(body.show(one), "i32");
     assert_eq!(body.show(pair), "(i32, T0)");
 }
+
+/// `|x| { let y = 1; let z = y; x + y }`: `y` meets the generic of `x` and
+/// has `z` above it, which nothing decides: `y` is of the generic, and `z`
+/// is what is below it.
+#[test]
+fn a_literal_that_meets_a_generic_is_of_it_whatever_is_above_it() {
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let literal = body.integer();
+    let y = body.bind(literal);
+    let z = body.bind(y);
+    let (_, place, sum) = body.add_at(x, y);
+    let lambda = body.lambda(&[(0, x)], sum);
+    let left = body.finish_left(lambda);
+
+    assert_eq!(left, Vec::<ClassId>::new());
+    for id in [literal, y, z, place] {
+        assert_eq!(body.show(id), "T0 where integer");
+    }
+}
