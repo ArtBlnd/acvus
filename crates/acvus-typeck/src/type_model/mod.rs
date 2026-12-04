@@ -149,15 +149,29 @@ where
         step_one(rule, operands, layer, draw)
     }
 
-    fn expect<D>(demand: &Demand, upper: &Quotient<S>, _draw: &mut D, (): &()) -> Domain<S>
+    fn expect<D>(demand: &Demand, upper: &Quotient<S>, draw: &mut D, (): &()) -> Domain<S>
     where
         D: Draw<Self>,
     {
-        // What is above says nothing of the head below it but that what is
-        // below `!` is `!`: a type is not said downward as a domain.
         match demand {
+            // What is above says nothing of the head below it but that what
+            // is below `!` is `!`: a type is not said downward as a domain.
             Demand::Identity if upper.is_never() => Domain::Bottom,
             Demand::Identity => Domain::Any,
+            // What is above is where the generic may end, and is decided:
+            // where it is of the generic, it is below the variable of the
+            // signature that is of it.
+            Demand::Generic { of, name } => {
+                if upper.names().any(|other| other == *name) {
+                    draw.below(*of, upper.clone());
+                }
+                Domain::Any
+            }
+            // What the body gives is below the result of the signature.
+            Demand::Gives { of } => {
+                draw.below(*of, upper.clone());
+                Domain::Any
+            }
         }
     }
 

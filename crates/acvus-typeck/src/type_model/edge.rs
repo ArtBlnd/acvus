@@ -11,6 +11,15 @@ pub enum Demand {
     /// What is below is decided after what is above. Nothing of what is
     /// above is said of it yet but that what is below `!` is `!`.
     Identity,
+    /// A variable of a function's signature is made of what is above, a
+    /// variable of the function's body where the generic `name` may end:
+    /// once that is decided, where it is of `name` it is below `of`, the
+    /// variable of the signature that is of the generic. So `of` is what
+    /// every end of its generic is, joined.
+    Generic { of: ClassId, name: Name },
+    /// What a function's body gives is above: once it is decided, it is
+    /// below `of`, the variable of the signature at the result.
+    Gives { of: ClassId },
 }
 
 /// What an `apply` edge makes of the layer below it.

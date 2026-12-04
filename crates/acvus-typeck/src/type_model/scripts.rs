@@ -139,8 +139,9 @@ impl Rule for Call {
         if *layer.constructor != C::Fn(self.arity) {
             return Stepped::Error;
         }
+        // Each parameter is taken across onto what is given for it.
         for at in 0..self.arity {
-            rules.expect(operands[&Operand::Arg(at)], layer.places[&P::Param(at)]);
+            rules.apply(layer.places[&P::Param(at)], operands[&Operand::Arg(at)]);
         }
         rules.apply(layer.places[&P::Result], operands[&Operand::Result]);
         Stepped::Is {
@@ -172,18 +173,33 @@ struct Body {
     solver: Solver<Lift<Script>>,
     /// The script's result: what its tail and each `return` are below.
     result: ClassId,
+    /// Every variable drawn, in the order drawn: one for each node of the
+    /// program. The variables of a lambda's body are those drawn from its
+    /// first parameter to its end.
+    drawn: Vec<ClassId>,
 }
 
 impl Body {
     fn new() -> Self {
         let mut solver = Solver::default();
         let result = solver.variable();
-        Self { solver, result }
+        Self {
+            solver,
+            result,
+            drawn: vec![result],
+        }
+    }
+
+    /// A variable for a node of the program.
+    fn variable(&mut self) -> ClassId {
+        let id = self.solver.variable();
+        self.drawn.push(id);
+        id
     }
 
     /// A value whose type is known: at least it.
     fn written(&mut self, layer: Layer<Script>) -> ClassId {
-        let id = self.solver.variable();
+        let id = self.variable();
         self.solver.below(id, Quotient::of_layer(layer));
         id
     }
@@ -194,7 +210,7 @@ impl Body {
 
     /// `1`.
     fn integer(&mut self) -> ClassId {
-        let id = self.solver.variable();
+        let id = self.variable();
         self.solver.above(id, Domain::Range(Integer));
         id
     }
@@ -208,7 +224,7 @@ impl Body {
     /// `&e`, `&mut e`.
     fn borrow(&mut self, is_mut: bool, target: ClassId) -> ClassId {
         let layer = Layer::new(C::Ref, I::Ref { is_mut }, [(P::Referent, target)]);
-        let id = self.solver.variable();
+        let id = self.variable();
         self.solver.below(id, Quotient::of_layer(layer));
         id
     }
@@ -220,14 +236,14 @@ impl Body {
             .enumerate()
             .map(|(at, element)| (P::Element(at), *element));
         let layer = Layer::new(C::Tuple(elements.len()), I::Unit, places);
-        let id = self.solver.variable();
+        let id = self.variable();
         self.solver.below(id, Quotient::of_layer(layer));
         id
     }
 
     /// `let x = given`: the variable `x` names.
     fn bind(&mut self, given: ClassId) -> ClassId {
-        let place = self.solver.variable();
+        let place = self.variable();
         self.solver.bound(given, place);
         place
     }
@@ -241,7 +257,7 @@ impl Body {
     fn branch(&mut self, condition: ClassId, then: ClassId, otherwise: ClassId) -> ClassId {
         let truth = self.scalar(Scalar::Bool);
         self.solver.bound(condition, truth);
-        let met = self.solver.variable();
+        let met = self.variable();
         self.solver.bound(then, met);
         self.solver.bound(otherwise, met);
         met
@@ -250,7 +266,7 @@ impl Body {
     /// `return given`: it is `!`.
     fn ret(&mut self, given: ClassId) -> ClassId {
         self.solver.bound(given, self.result);
-        let never = self.solver.variable();
+        let never = self.variable();
         self.solver.below(never, Quotient::never());
         self.solver.above(never, Domain::Bottom);
         never
@@ -280,15 +296,36 @@ impl Body {
     /// `function(args..)`, and the call's own variable, where what breaks
     /// in the call is the error: what the drawing keeps for the call.
     fn call_at(&mut self, function: ClassId, args: &[ClassId]) -> (ClassId, ClassId) {
-        let result = self.solver.variable();
-        let c = self.solver.variable();
-        for var in args.iter().chain([&result]) {
+        let (result, c, _) = self.call_used(function, args);
+        (result, c)
+    }
+
+    /// `function(args..)`, the call's own variable, and the use of each
+    /// argument: a variable of its own above what is given, which the call
+    /// takes the parameter onto. What is given is as it is; where it is not
+    /// what the function takes, its use is the error.
+    fn call_used(
+        &mut self,
+        function: ClassId,
+        args: &[ClassId],
+    ) -> (ClassId, ClassId, Vec<ClassId>) {
+        let uses: Vec<ClassId> = args
+            .iter()
+            .map(|given| {
+                let used = self.variable();
+                self.solver.bound(*given, used);
+                used
+            })
+            .collect();
+        let result = self.variable();
+        let c = self.variable();
+        for var in uses.iter().chain([&result]) {
             self.solver.apply(Mapping::After, c, *var);
         }
-        let operands = args
+        let operands = uses
             .iter()
             .enumerate()
-            .map(|(at, arg)| (Operand::Arg(at), *arg))
+            .map(|(at, used)| (Operand::Arg(at), *used))
             .chain([(Operand::Result, result)])
             .collect();
         let call = Mapping::Rule {
@@ -296,7 +333,7 @@ impl Body {
             operands,
         };
         self.solver.apply(call, function, c);
-        (result, c)
+        (result, c, uses)
     }
 
     /// `name(args..)` of a function known by name, with these candidates in
@@ -315,25 +352,38 @@ impl Body {
         let uses: Vec<(ClassId, bool)> = args
             .iter()
             .map(|(given, is_literal)| {
-                let used = self.solver.variable();
+                let used = self.variable();
                 self.solver.bound(*given, used);
                 (used, *is_literal)
             })
             .collect();
-        let result = self.solver.variable();
-        let c = self.solver.variable();
+        let result = self.variable();
+        let c = self.variable();
+        // What each candidate takes at each place, as a variable of its
+        // declaration: a parameter written as a layer is a variable of that
+        // type.
+        let taken: Vec<Vec<ClassId>> = candidates
+            .iter()
+            .map(|(parameters, _)| {
+                parameters
+                    .iter()
+                    .map(|parameter| match parameter {
+                        Declared::Layer(layer) => self.written(layer.clone()),
+                        Declared::Var(var) => *var,
+                    })
+                    .collect()
+            })
+            .collect();
         let clause = Constraint::First(
             candidates
                 .iter()
-                .map(|(parameters, gives)| {
-                    // A parameter written as a layer says nothing of what
-                    // is given: no domain is the types below a layer.
+                .zip(&taken)
+                .map(|((_, gives), parameters)| {
                     let mut atoms: Vec<Constraint<Script>> = uses
                         .iter()
                         .zip(parameters.iter())
-                        .filter_map(|((used, _), parameter)| match parameter {
-                            Declared::Layer(_) => None,
-                            Declared::Var(var) => Some(Constraint::Atom(Atom::Below(*used, *var))),
+                        .map(|((used, _), parameter)| {
+                            Constraint::Atom(Atom::Below(*used, *parameter))
                         })
                         .collect();
                     atoms.push(Constraint::Atom(match gives {
@@ -388,14 +438,14 @@ impl Body {
     /// `receiver + operand`, and the use of the receiver and the place of
     /// the operand.
     fn add_at(&mut self, receiver: ClassId, operand: ClassId) -> (ClassId, ClassId, ClassId) {
-        let used = self.solver.variable();
+        let used = self.variable();
         self.solver.bound(receiver, used);
         self.solver.above(used, Domain::Range(Integer));
-        let place = self.solver.variable();
+        let place = self.variable();
         self.solver.bound(operand, place);
         self.solver.bound(used, place);
         self.solver.above(place, Domain::Range(Integer));
-        let result = self.solver.variable();
+        let result = self.variable();
         self.solver.bound(used, result);
         (used, place, result)
     }
@@ -445,13 +495,13 @@ impl Body {
         let uses: Vec<(ClassId, bool)> = [left, right]
             .into_iter()
             .map(|(given, is_literal)| {
-                let used = self.solver.variable();
+                let used = self.variable();
                 self.solver.bound(given, used);
                 (used, is_literal)
             })
             .collect();
-        let result = self.solver.variable();
-        let c = self.solver.variable();
+        let result = self.variable();
+        let c = self.variable();
         let clause = Constraint::First(
             candidates
                 .iter()
@@ -506,10 +556,10 @@ impl Body {
 
     /// `callee(args..)` of a value, and the call's own variable.
     fn call_value_at(&mut self, callee: ClassId, args: &[(ClassId, bool)]) -> (ClassId, ClassId) {
-        let used = self.solver.variable();
+        let used = self.variable();
         self.solver.bound(callee, used);
-        let result = self.solver.variable();
-        let c = self.solver.variable();
+        let result = self.variable();
+        let c = self.variable();
         let operands = args
             .iter()
             .enumerate()
@@ -543,7 +593,7 @@ impl Body {
 
     /// A parameter of a lambda `level` deep.
     fn parameter_at(&mut self, name: u32, level: u32) -> ClassId {
-        let id = self.solver.variable();
+        let id = self.variable();
         self.solver
             .below(id, Quotient::of_name(Name { id: name, level }));
         id
@@ -556,28 +606,53 @@ impl Body {
         self.lambda_at(parameters, 1, given)
     }
 
-    /// A lambda `level` deep.
+    /// A lambda `level` deep, as the program draws it at the end of its body.
+    ///
+    /// Its signature is of variables of its own, not of its body. The
+    /// variable of the signature for a parameter waits for every variable of
+    /// the body (those drawn since the lambda's first parameter), each of
+    /// which the parameter's generic may have ended at, and is what those
+    /// that are of the generic are, joined (`Demand::Generic`). The variable
+    /// at the result is what the body gives (`Demand::Gives`).
     fn lambda_at(&mut self, parameters: &[(u32, ClassId)], level: u32, given: ClassId) -> ClassId {
-        let result = self.solver.variable();
+        let result = self.variable();
         self.solver.bound(given, result);
-        let places = parameters
+        // The variables of the body: drawn since the first parameter.
+        let from = parameters
+            .iter()
+            .filter_map(|(_, parameter)| self.drawn.iter().position(|id| id == parameter))
+            .min()
+            .unwrap_or(self.drawn.len());
+        let of_body: Vec<ClassId> = self.drawn[from..].to_vec();
+        let taken: Vec<ClassId> = parameters.iter().map(|_| self.variable()).collect();
+        let gives = self.variable();
+        let places = taken
             .iter()
             .enumerate()
-            .map(|(at, (_, parameter))| (P::Param(at), *parameter))
-            .chain([(P::Result, result)]);
-        let forall = Forall {
-            binders: parameters
-                .iter()
-                .map(|(name, parameter)| {
-                    let name = Name { id: *name, level };
-                    (name, *parameter)
-                })
-                .collect(),
-            layer: Layer::new(C::Fn(parameters.len()), I::Unit, places),
-        };
-        let id = self.solver.variable();
-        self.solver.below(id, Quotient::of_functions([forall]));
-        id
+            .map(|(at, of)| (P::Param(at), *of))
+            .chain([(P::Result, gives)]);
+        let layer = Layer::new(C::Fn(parameters.len()), I::Unit, places);
+        let binders: Vec<(Name, ClassId)> = parameters
+            .iter()
+            .zip(&taken)
+            .map(|((name, _), of)| (Name { id: *name, level }, *of))
+            .collect();
+        for (name, of) in &binders {
+            for end in &of_body {
+                let demand = Demand::Generic {
+                    of: *of,
+                    name: *name,
+                };
+                self.solver.expect(demand, *of, *end);
+            }
+        }
+        self.solver
+            .expect(Demand::Gives { of: gives }, gives, result);
+        let function = self.variable();
+        let forall = Forall { binders, layer };
+        self.solver
+            .below(function, Quotient::of_functions([forall]));
+        function
     }
 
     /// The tail of the script, and solving it.
@@ -842,10 +917,12 @@ fn a_call_of_a_function_that_takes_another_type_is_the_error_at_the_argument() {
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let text = body.string();
     let a = body.bind(text);
-    let given = body.call(take_u8, &[a]);
+    let (given, _, uses) = body.call_used(take_u8, &[a]);
     body.finish(given);
 
-    assert_eq!(body.show(a), "Error");
+    // `a` is what it is; its use as the argument is the error.
+    assert_eq!(body.show(a), "&str");
+    assert_eq!(body.show(uses[0]), "Error");
     assert_eq!(body.show(given), "()");
 }
 
@@ -865,7 +942,10 @@ fn bounds_that_no_type_meets_are_the_error_in_the_lambda() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "Error");
+    // Each use is the generic with what the call takes; the parameter of the
+    // signature is what every end of the generic is, joined: no type.
+    assert_eq!(body.show(x), "T0");
+    assert_eq!(body.show(lambda), "for<T0> fn(Error) -> ()");
 }
 
 // -- Operators: where clauses -----------------------------------------------------------
@@ -1196,14 +1276,17 @@ fn a_generic_that_reaches_a_variable_outside_its_lambda_is_the_error() {
     let f = body.lambda(&[(0, x)], unit);
     body.finish(f);
 
-    assert_eq!(body.show(x), "Error");
+    // The variable the generic reached is the error; the parameter is of
+    // its generic.
+    assert_eq!(body.show(last), "Error");
+    assert_eq!(body.show(x), "T0");
 }
 
 #[test]
 fn a_generic_that_reaches_a_part_of_a_variable_outside_its_lambda_is_the_error() {
     // let mut last; let f = |x| { last = (x, 1u8); };
     let mut body = Body::new();
-    let last = body.solver.variable();
+    let last = body.variable();
     body.capture(last, 0);
     let x = body.parameter(0);
     let one = body.scalar(Scalar::U8);
@@ -1231,7 +1314,11 @@ fn a_generic_of_an_inner_lambda_may_not_reach_a_parameter_of_the_outer_one() {
     let outer = body.lambda_at(&[(0, x)], 1, x);
     body.finish(outer);
 
-    assert_eq!(body.show(y), "Error");
+    // The parameter of the outer lambda, which the generic of the inner one
+    // reached, is the error; the parameter of the inner one is of its
+    // generic.
+    assert_eq!(body.show(x), "Error");
+    assert_eq!(body.show(y), "T1");
 }
 
 #[test]
@@ -1311,7 +1398,8 @@ fn a_generic_given_to_a_known_function_value_is_bounded_by_what_it_takes() {
     let f = body.lambda(&[(0, x)], called);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where <= u8, one of []");
+    // `x` is given where `u8` is taken: its generic is one type with `u8`.
+    assert_eq!(body.show(x), "T0 | u8");
 }
 
 // -- What a lambda gives, with a generic inside ------------------------------------------
@@ -1552,9 +1640,9 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
     for id in [one, used, place, sum] {
         assert_eq!(body.show(id), "T0 where integer");
     }
-    // What the generic is within where it is used, it is within at the
-    // parameter too.
-    assert_eq!(body.show(x), "T0 where integer");
+    // The parameter of the body is its generic; the parameter of the
+    // signature is what the generic is where it ends.
+    assert_eq!(body.show(x), "T0");
     assert_eq!(
         body.show(lambda),
         "for<T0> fn(T0 where integer) -> T0 where integer"

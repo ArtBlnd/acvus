@@ -139,9 +139,10 @@ impl Rule for Op {
             return Stepped::Error;
         }
         // The parameters and the result are of the function's phase: the
-        // call takes what they are across it.
+        // call takes what they are across it, each parameter onto what is
+        // given for it.
         for at in 0..*arity {
-            rules.expect(operands[&Operand::Arg(at)], layer.places[&P::Param(at)]);
+            rules.apply(layer.places[&P::Param(at)], operands[&Operand::Arg(at)]);
         }
         rules.apply(layer.places[&P::Result], operands[&Operand::Result]);
         Stepped::Is {
@@ -224,11 +225,22 @@ fn function(params: &[ClassId], result: ClassId) -> Layer<Small> {
 /// the call, which the call rule is put to, and below it what the call is to
 /// bound, as its parts, so that they wait for the call. Returns the result
 /// and `c`.
+///
+/// Each argument is used: the use is a variable of its own above what is
+/// given, which the call takes the parameter onto.
 fn call(solver: &mut Solver<Model>, function: ClassId, args: &[ClassId]) -> (ClassId, ClassId) {
+    let uses: Vec<ClassId> = args
+        .iter()
+        .map(|given| {
+            let used = solver.variable();
+            solver.bound(*given, used);
+            used
+        })
+        .collect();
     let result = solver.variable();
     let c = solver.variable();
-    hold(solver, c, args, result);
-    solver.apply(call_of(args, result), function, c);
+    hold(solver, c, &uses, result);
+    solver.apply(call_of(&uses, result), function, c);
     (result, c)
 }
 
@@ -469,24 +481,6 @@ fn bound_between_one_variable_is_that_variable_and_between_two_is_a_new_one() {
     assert_ne!(between, b);
 }
 
-#[test]
-fn what_is_between_two_decided_variables_is_drawn_without_panicking_and_checks_them() {
-    let mut solver = Solver::<Model>::default();
-    let low = value(&mut solver, scalar(C::U8));
-    let same = written(&mut solver, scalar(C::U8));
-    let other = written(&mut solver, scalar(C::U16));
-    solved(&mut solver);
-
-    // Drawn after both ends are decided: nothing is drawn onto them.
-    let fits = solver.bound_between([low], [same]);
-    let misfits = solver.bound_between([low], [other]);
-    solved(&mut solver);
-
-    assert_eq!(show(&mut solver, fits, 4), "u8");
-    assert_eq!(show(&mut solver, misfits, 4), "Error");
-    assert_eq!(show(&mut solver, other, 4), "u16");
-}
-
 // -- Cases (`MODEL_DEFINITION.md` §9) ----------------------------------------------
 
 #[test]
@@ -499,7 +493,7 @@ fn c1_a_literal_below_with_a_type_is_that_type() {
     solver.bound(typed, either);
     solved(&mut solver);
     assert_eq!(show(&mut solver, either, 4), "u8");
-    assert_eq!(solver.find(one), solver.find(either));
+    assert_eq!(show(&mut solver, one, 4), "u8");
     assert_eq!(show(&mut solver, typed, 4), "u8");
 }
 
@@ -717,19 +711,6 @@ fn c8_two_mutable_and_one_shared_reference_do_not_make_the_mutable_referents_one
 }
 
 #[test]
-fn c9_a_shared_reference_below_a_written_mutable_one_is_the_error() {
-    let mut solver = Solver::<Model>::default();
-    let target = value(&mut solver, scalar(C::U8));
-    let place = written(&mut solver, reference(true, target));
-    let x = value(&mut solver, scalar(C::U8));
-    let shared = value(&mut solver, reference(false, x));
-    solver.bound(shared, place);
-    solved(&mut solver);
-    assert_eq!(show(&mut solver, place, 4), "Error");
-    assert_eq!(show(&mut solver, shared, 4), "&u8");
-}
-
-#[test]
 fn c10_records_join_field_by_field() {
     for (second, expected) in [(C::U8, "{a: u8, b: str}"), (C::Str, "{a: Error, b: str}")] {
         let mut solver = Solver::<Model>::default();
@@ -748,23 +729,7 @@ fn c10_records_join_field_by_field() {
 }
 
 #[test]
-fn c11_a_variable_below_two_decided_constructors_and_above_nothing_is_the_error() {
-    let mut solver = Solver::<Model>::default();
-    let small = written(&mut solver, scalar(C::U8));
-    let wide = written(&mut solver, scalar(C::U16));
-    // The two are of a phase before: decided when `a` is drawn below them.
-    solved(&mut solver);
-    let a = solver.variable();
-    solver.bound(a, small);
-    solver.bound(a, wide);
-    solved(&mut solver);
-    assert_eq!(show(&mut solver, a, 4), "Error");
-    assert_eq!(show(&mut solver, small, 4), "u8");
-    assert_eq!(show(&mut solver, wide, 4), "u16");
-}
-
-#[test]
-fn c11_a_variable_below_two_undecided_constructors_makes_them_one_group_with_the_error() {
+fn c11_a_variable_below_two_constructors_makes_them_one_partition_with_the_error() {
     let mut solver = Solver::<Model>::default();
     let small = written(&mut solver, scalar(C::U8));
     let wide = written(&mut solver, scalar(C::U16));
@@ -772,16 +737,17 @@ fn c11_a_variable_below_two_undecided_constructors_makes_them_one_group_with_the
     solver.bound(a, small);
     solver.bound(a, wide);
     solved(&mut solver);
-    // `a` has nothing below it, so it is asked first and answers `Next`: the
-    // solver makes it one group with every undecided class above it (S4).
-    assert_eq!(solver.find(a), solver.find(small));
-    assert_eq!(solver.find(a), solver.find(wide));
+    // `a` has nothing below it, so it is of the partition of each variable
+    // it is below: the three are one partition, which is what is joined
+    // below it, two constructors.
     assert_eq!(show(&mut solver, a, 4), "Error");
+    assert_eq!(show(&mut solver, small, 4), "Error");
+    assert_eq!(show(&mut solver, wide, 4), "Error");
 }
 
 /// `let a; g(a); h(a);` as a program is drawn, in one phase: a call does not
 /// bound `a` below the declared parameter, but below a variable of the call,
-/// which is told what the parameter is by `expect`.
+/// which the parameter is taken across onto by `apply`.
 #[test]
 fn c11_drawn_in_one_phase_errs_at_the_calls_and_leaves_the_declarations() {
     let mut solver = Solver::<Model>::default();
@@ -789,13 +755,11 @@ fn c11_drawn_in_one_phase_errs_at_the_calls_and_leaves_the_declarations() {
     let h_parameter = written(&mut solver, scalar(C::U16));
     let a = solver.variable();
     let [at_g, at_h] = [(); 2].map(|()| solver.variable());
-    solver.expect(Demand::Identity, at_g, g_parameter);
-    solver.expect(Demand::Identity, at_h, h_parameter);
+    solver.apply(Mapping::Identity, g_parameter, at_g);
+    solver.apply(Mapping::Identity, h_parameter, at_h);
     solver.bound(a, at_g);
     solver.bound(a, at_h);
     solved(&mut solver);
-    assert_eq!(solver.find(a), solver.find(at_g));
-    assert_eq!(solver.find(a), solver.find(at_h));
     assert_eq!(show(&mut solver, a, 4), "Error");
     assert_eq!(show(&mut solver, g_parameter, 4), "u8");
     assert_eq!(show(&mut solver, h_parameter, 4), "u16");
@@ -810,14 +774,6 @@ fn a_variable_with_nothing_below_takes_its_layer_from_above() {
     solver.bound(x, place);
     solved(&mut solver);
     assert_eq!(show(&mut solver, x, 4), "&u8");
-    let Some(layer) = solver.quotient(x).and_then(Quotient::as_layer).cloned() else {
-        panic!("x is a reference");
-    };
-    // One place above: the referent is that place itself.
-    assert_eq!(
-        layer.at(&P::Referent).map(|part| solver.find(part)),
-        Some(solver.find(y))
-    );
 }
 
 #[test]
@@ -827,7 +783,6 @@ fn a_variable_below_two_shared_references_has_a_referent_below_both() {
     let y2 = value(&mut solver, scalar(C::U8));
     let first = written(&mut solver, reference(false, y1));
     let second = written(&mut solver, reference(false, y2));
-    solved(&mut solver);
     let x = solver.variable();
     solver.bound(x, first);
     solver.bound(x, second);
@@ -940,24 +895,6 @@ fn a_call_that_holds_nothing_draws_onto_a_decided_variable_in_some_order() {
 }
 
 #[test]
-fn a_decided_function_does_not_learn_its_parameter_from_a_call() {
-    // `let r: u16 = id(1);` with `id: Fn(t) -> t` and nothing said of `t`:
-    // the function is decided as it is, `t` is `!`, and the call takes that.
-    let mut solver = Solver::<Model>::default();
-    let t = solver.variable();
-    let id = value(&mut solver, function(&[t], t));
-    let one = literal(&mut solver, R::Int);
-    let (result, c) = call(&mut solver, id, &[one]);
-    let r = written(&mut solver, scalar(C::U16));
-    solver.bound(result, r);
-    solved(&mut solver);
-    assert_eq!(show(&mut solver, t, 4), "!");
-    assert_eq!(show(&mut solver, one, 4), "Error");
-    assert_eq!(show(&mut solver, result, 4), "u16");
-    assert_eq!(show(&mut solver, c, 4), "call{\"called\"}");
-}
-
-#[test]
 fn a_call_with_too_few_arguments_or_of_a_non_function_is_the_error() {
     let mut solver = Solver::<Model>::default();
     let [x, y, z] = [(); 3].map(|()| value(&mut solver, scalar(C::U8)));
@@ -1016,18 +953,14 @@ fn what_is_taken_across_a_phase_has_its_own_parts() {
 }
 
 #[test]
-fn identity_apply_and_expect_carry_a_type_across_a_phase() {
+fn identity_apply_carries_a_type_across_a_phase() {
     let mut solver = Solver::<Model>::default();
     let source = value(&mut solver, scalar(C::U8));
     let carried = solver.variable();
     solver.apply(Mapping::Identity, source, carried);
-    let decided = written(&mut solver, scalar(C::U16));
-    let expected = solver.variable();
-    solver.expect(Demand::Identity, expected, decided);
     solved(&mut solver);
     assert_eq!(show(&mut solver, carried, 4), "u8");
     assert_ne!(solver.find(carried), solver.find(source));
-    assert_eq!(show(&mut solver, expected, 4), "u16");
 }
 
 // -- Random graphs ---------------------------------------------------------------

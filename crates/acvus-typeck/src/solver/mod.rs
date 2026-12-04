@@ -486,6 +486,14 @@ where
             };
             let Some(decided) = decided else {
                 assert!(!is_last, "a component is skipped at its last layer");
+                // A variable that a quotient is below is decided where it is
+                // observed: nothing is waited for to say what it is.
+                for &class in &pending {
+                    assert!(
+                        self.classes.of(class).joined().below.is_none(),
+                        "{class:?} is skipped, and a quotient is below it"
+                    );
+                }
                 continue;
             };
             self.commit_partition(component, &pending, decided, context);

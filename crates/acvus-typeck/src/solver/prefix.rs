@@ -97,11 +97,6 @@ where
         self.among_pending(|graph| graph.below(variable.class).clone())
     }
 
-    /// The variables above `variable` that are observed and not decided.
-    pub fn uppers(&self, variable: Observed<'c>) -> Vec<Observed<'c>> {
-        self.among_pending(|graph| graph.above(variable.class).clone())
-    }
-
     fn among_pending<F>(&self, of: F) -> Vec<Observed<'c>>
     where
         F: FnOnce(&Graph) -> HashSet<ClassId>,

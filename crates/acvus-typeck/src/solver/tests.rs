@@ -248,8 +248,9 @@ impl TypeModel for Proto {
     }
 
     /// Each variable observed is what is below it, with what is decided for
-    /// the observed ones below it; one with nothing below it takes what the
-    /// observed ones above it are. Where one is still nothing, it skips, and
+    /// the observed ones below it; one that nothing below says anything of
+    /// is of the partition of each observed one it is below, and is what is
+    /// joined below the partition. Where one is still nothing, it skips, and
     /// at the last layer it is the default of what is above it.
     fn decide<'c>(prefix: &Prefix<'c, Self>, context: &Trace) -> Step<'c, Self> {
         let pending: Vec<Observed<'c>> = prefix.undecided().collect();
@@ -290,29 +291,77 @@ impl TypeModel for Proto {
                 decided.insert(variable, quotient);
             }
         }
-        // Downward: one with nothing below takes what is above it.
-        for &variable in pending.iter().rev() {
-            if decided.contains_key(&variable) {
-                continue;
+        // Tied from below: a variable that nothing below says anything of is
+        // of the partition of each observed variable it is below, which finds
+        // it among what is below it; and is what is joined below the
+        // partition.
+        let at: HashMap<Observed<'c>, usize> = pending
+            .iter()
+            .enumerate()
+            .map(|(index, variable)| (*variable, index))
+            .collect();
+        let mut partition: Vec<usize> = (0..pending.len()).collect();
+        fn root(partition: &mut [usize], mut index: usize) -> usize {
+            while partition[index] != index {
+                index = partition[index];
             }
-            let mut above: Option<Ty> = None;
-            for upper in prefix.uppers(variable) {
-                if let Some(of_upper) = decided.get(&upper) {
-                    above = Some(match above {
-                        None => of_upper.clone(),
-                        Some(above) if above == *of_upper => above,
-                        Some(_) => Ty::Conflict,
-                    });
+            index
+        }
+        for (index, variable) in pending.iter().enumerate() {
+            for lower in prefix.lowers(*variable) {
+                if !decided.contains_key(&lower) {
+                    let (a, b) = (
+                        root(&mut partition, at[&lower]),
+                        root(&mut partition, index),
+                    );
+                    partition[a] = b;
                 }
             }
-            if let Some(above) = above {
-                let quotient = check(above, prefix.joined(variable).above.as_ref());
-                decided.insert(variable, quotient);
+        }
+        let mut joined_below: HashMap<usize, Ty> = HashMap::new();
+        for (index, variable) in pending.iter().enumerate() {
+            let Some(value) = decided.get(variable) else {
+                continue;
+            };
+            let of = root(&mut partition, index);
+            let joined = match joined_below.remove(&of) {
+                None => value.clone(),
+                Some(joined) => join_ty(joined, value),
+            };
+            joined_below.insert(of, joined);
+        }
+        for (index, variable) in pending.iter().enumerate() {
+            if decided.contains_key(variable) {
+                continue;
+            }
+            let of = root(&mut partition, index);
+            if let Some(value) = joined_below.get(&of) {
+                let quotient = check(value.clone(), prefix.joined(*variable).above.as_ref());
+                decided.insert(*variable, quotient);
             }
         }
         if decided.len() < pending.len() {
-            if !prefix.is_last() {
+            // Nothing is waited for where a quotient is below a variable
+            // observed: the solver stops a skip there.
+            let nothing_below = pending
+                .iter()
+                .all(|variable| prefix.joined(*variable).below.is_none());
+            if !prefix.is_last() && nothing_below {
                 return Step::Skip;
+            }
+            // One that nothing below says anything of is what is joined
+            // below the partition.
+            let below_partition = pending
+                .iter()
+                .filter_map(|variable| prefix.joined(*variable).below.clone())
+                .reduce(|joined, other| join_ty(joined, &other));
+            if let Some(below_partition) = below_partition {
+                for &variable in &pending {
+                    decided.entry(variable).or_insert_with(|| {
+                        let above = prefix.joined(variable).above.as_ref();
+                        check(below_partition.clone(), above)
+                    });
+                }
             }
             // Nothing more is to be seen: a default, lower ones first.
             for &variable in &pending {

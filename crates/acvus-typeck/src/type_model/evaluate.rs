@@ -182,13 +182,16 @@ where
             // Where it is of a generic of the candidate, it is one type with
             // what was taken for the generic: the generic is invariant.
             Atom::Below(_, declared) => match at_use(declared) {
+                // What was taken for the generic was read, and is decided:
+                // what it is is taken across onto this one, which is of
+                // another phase.
                 Some(taken) => {
-                    draw.bound_between([var, taken], [var, taken]);
+                    draw.apply(Mapping::Identity, taken, var);
                 }
                 // A generic of the candidate that no argument stands for is a
                 // fresh variable at this use, which bounds nothing.
                 None if generics.contains(&declared) => {}
-                None => draw.expect(Demand::Identity, var, declared),
+                None => draw.apply(Mapping::Identity, declared, var),
             },
             Atom::Above(_, declared) => match at_use(declared) {
                 Some(taken) => {
