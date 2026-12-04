@@ -12,9 +12,6 @@ use crate::graph::ClassId;
 /// Pure worklist buffers for [`super::Solver`].
 #[derive(Default)]
 pub(super) struct Worklist {
-    /// `bound(lower, upper)` pairs where `upper` was already decided and
-    /// `TypeModel::within` has not yet been evaluated onto `lower`'s `above`.
-    pending_within: Vec<(ClassId, ClassId)>,
     /// `apply` edges whose source is decided and that await evaluation (S6).
     ready_applies: VecDeque<ApplyId>,
     /// `expect` edges whose source is decided and that await evaluation (S6).
@@ -26,14 +23,6 @@ pub(super) struct Worklist {
 }
 
 impl Worklist {
-    pub(super) fn push_within(&mut self, lower: ClassId, upper: ClassId) {
-        self.pending_within.push((lower, upper));
-    }
-
-    pub(super) fn take_within(&mut self) -> Vec<(ClassId, ClassId)> {
-        mem::take(&mut self.pending_within)
-    }
-
     pub(super) fn push_apply(&mut self, id: ApplyId) {
         self.ready_applies.push_back(id);
     }
@@ -64,10 +53,6 @@ impl Worklist {
 
     pub(super) fn pop_component(&mut self) -> Option<ClassId> {
         self.ready_components.pop_front()
-    }
-
-    pub(super) fn has_pending_within(&self) -> bool {
-        !self.pending_within.is_empty()
     }
 
     pub(super) fn has_ready_applies(&self) -> bool {

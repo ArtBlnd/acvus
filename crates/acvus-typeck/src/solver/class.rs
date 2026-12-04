@@ -406,8 +406,6 @@ mod tests {
         {
         }
 
-        fn within(_u: &(), _c: &()) {}
-
         fn decide<'c>(prefix: &Prefix<'c, Self>, _c: &()) -> Step<'c, Self> {
             Step::Decide(prefix.undecided().map(|v| (v, ())).collect())
         }

@@ -168,11 +168,11 @@ where
                     .clone();
                 self.place_below_on_undecided(upper, quotient);
             }
-            (false, true) => {
-                self.worklist.push_within(lower, upper);
-            }
-            (true, true) => {
-                panic!("a bound is drawn from {lower:?} to {upper:?}, which are both decided")
+            // What is decided bounds nothing drawn after it: a variable that
+            // is to be below a type is bound to it before either is decided,
+            // and decided with it.
+            (_, true) => {
+                panic!("a bound is drawn from {lower:?} to {upper:?}, which is decided")
             }
         }
     }
@@ -274,25 +274,12 @@ where
         Err(remaining)
     }
 
-    // -- Edge evaluation (S6 & §5.7 downward bound) --------------------------
+    // -- Edge evaluation (S6) ------------------------------------------------
 
-    /// Evaluates all queued `within`, `apply`, and `expect` transfers.
+    /// Evaluates all queued `apply` and `expect` transfers.
     /// Returns `true` if any work was performed.
     fn drain_edges(&mut self, context: &M::Context) -> bool {
         let mut progressed = false;
-
-        if self.worklist.has_pending_within() {
-            for (lower, upper) in self.worklist.take_within() {
-                let (lower, upper) = (self.graph.find(lower), self.graph.find(upper));
-                if self.classes.of(lower).is_undecided()
-                    && let Some(upper_quotient) = self.classes.of(upper).quotient()
-                {
-                    let domain = M::within(upper_quotient, context);
-                    self.classes.of_mut(lower).push_above(domain);
-                }
-            }
-            progressed = true;
-        }
 
         while let Some(id) = self.worklist.pop_apply() {
             self.eval_apply(id, context);
@@ -740,8 +727,7 @@ where
 
     /// Verifies every solver state-machine invariant at a quiescent point.
     fn is_coherent(&mut self) -> bool {
-        if self.worklist.has_pending_within()
-            || self.worklist.has_ready_applies()
+        if self.worklist.has_ready_applies()
             || self.worklist.has_ready_expects()
             || self.worklist.has_cycle_roots()
         {

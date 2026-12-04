@@ -1,6 +1,6 @@
 //! Tests for [`Solver`] covering rules S1–S9, the deciding of a
 //! `bound`-connected component by layers, phase ordering, semilattice
-//! folding, `within`, incremental solving, and cycle detection.
+//! folding, incremental solving, and cycle detection.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -244,14 +244,6 @@ impl TypeModel for Proto {
                 draw.above(b, Dom::Int);
                 Dom::Exact(Box::new(Ty::Tuple(Ids::one(a), Ids::one(b))))
             }
-        }
-    }
-
-    fn within(upper: &Ty, context: &Trace) -> Dom {
-        context.record("within");
-        match upper {
-            Ty::Top => Dom::Any,
-            _ => Dom::Exact(Box::new(upper.clone())),
         }
     }
 
@@ -786,7 +778,7 @@ fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
     assert_eq!(stuck, HashSet::from([y, z, v1, v2, u, top, blocker]));
 }
 
-// -- S6 (`apply`, `expect`) and §5.7 (`within`) ------------------------------
+// -- S6 (`apply`, `expect`) ---------------------------------------------------
 
 #[test]
 fn s6_apply_and_expect_combine_in_decide_and_keep_distinct_classes() {
@@ -832,7 +824,8 @@ fn s6_apply_and_expect_can_draw_new_variables_for_later_phases() {
 }
 
 #[test]
-fn within_propagates_downward_from_decided_upper_without_merging() {
+#[should_panic(expected = "which is decided")]
+fn a_bound_to_a_decided_variable_is_refused() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let upper = solver.variable();
@@ -840,16 +833,10 @@ fn within_propagates_downward_from_decided_upper_without_merging() {
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(upper), Some(&Ty::U8));
 
-    // Incremental second phase: draw `bound(lower, upper)` into already-decided `upper`.
+    // What is decided bounds nothing drawn after it.
     let lower = solver.variable();
     solver.above(lower, Dom::Int);
     solver.bound(lower, upper);
-    assert_eq!(solver.solve(&trace), Ok(()));
-
-    assert_ne!(solver.find(lower), solver.find(upper));
-    assert_eq!(solver.quotient(upper), Some(&Ty::U8));
-    assert_eq!(solver.quotient(lower), Some(&Ty::U8));
-    assert!(trace.events.borrow().iter().any(|e| e == "within"));
 }
 
 #[test]
@@ -869,30 +856,6 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
     assert_eq!(solver.quotient(b), Some(&Ty::I32));
     assert_eq!(solver.quotient(c), Some(&Ty::U8));
     assert_eq!(solver.quotient(d), Some(&Ty::I32));
-}
-
-#[test]
-fn a_decided_upper_bounds_a_hole_by_within_and_an_undecided_upper_by_its_quotient() {
-    let mut solver = Solver::<Proto>::default();
-    let trace = Trace::default();
-    let decided_upper = solver.variable();
-    solver.below(decided_upper, Ty::Top);
-    assert_eq!(solver.solve(&trace), Ok(()));
-
-    let [x, undecided_upper] = [(); 2].map(|()| solver.variable());
-    // `within(Top)` yields `Dom::Any`, so `x` says nothing alone, and takes
-    // what `undecided_upper`, of its component, is.
-    solver.bound(x, decided_upper);
-    solver.bound(x, undecided_upper);
-    solver.below(undecided_upper, Ty::U8);
-
-    assert_eq!(solver.solve(&trace), Ok(()));
-    assert_ne!(solver.find(x), solver.find(undecided_upper));
-    assert_ne!(solver.find(x), solver.find(decided_upper));
-    assert_eq!(solver.quotient(decided_upper), Some(&Ty::Top));
-    assert_eq!(solver.quotient(x), Some(&Ty::U8));
-    assert_eq!(solver.quotient(undecided_upper), Some(&Ty::U8));
-    assert!(trace.events.borrow().iter().any(|e| e == "within"));
 }
 
 // -- S8 / Argument A.6: cycle detection --------------------------------------
@@ -1079,7 +1042,7 @@ fn above_on_a_decided_variable_panics() {
 }
 
 #[test]
-#[should_panic(expected = "which are both decided")]
+#[should_panic(expected = "which is decided")]
 fn bound_between_two_decided_variables_panics() {
     let (mut solver, a, b) = two_decided();
     solver.bound(a, b);

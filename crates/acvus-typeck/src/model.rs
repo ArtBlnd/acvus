@@ -7,9 +7,9 @@
 //!   side of a variable and held by a decided variable;
 //! - [`TypeModel::Domain`], a meet-semilattice element gathered on the upper
 //!   side of a variable;
-//! - edge evaluations ([`TypeModel::apply`], [`TypeModel::expect`],
-//!   [`TypeModel::within`]) that produce a quotient or domain on a target from
-//!   a decided source's quotient;
+//! - edge evaluations ([`TypeModel::apply`], [`TypeModel::expect`]) that
+//!   produce a quotient or domain on a target from a decided source's
+//!   quotient;
 //! - the deciding of a `bound`-connected component ([`TypeModel::decide`]),
 //!   which the solver walks in order and the model cuts into partitions;
 //! - [`TypeModel::connect`], which draws what relates the parts of a decided
@@ -31,9 +31,8 @@ use crate::solver::{Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet};
 /// 1. [`SemiLatticeJoin::join`] and [`SemiLatticeMeet::meet`] are commutative,
 ///    associative, and idempotent.
 /// 2. [`apply`](Self::apply), [`expect`](Self::expect),
-///    [`within`](Self::within), [`decide`](Self::decide),
-///    [`connect`](Self::connect), and [`parts`](Self::parts) are pure
-///    functions of their arguments.
+///    [`decide`](Self::decide), [`connect`](Self::connect), and
+///    [`parts`](Self::parts) are pure functions of their arguments.
 /// 3. [`decide`](Self::decide) decides where [`Prefix::is_last`] holds.
 /// 4. [`decide`](Self::decide) is a function of what the prefix gives: of
 ///    what is observed, and of nothing after it.
@@ -80,10 +79,6 @@ where
     ) -> Self::Domain
     where
         D: Draw<Self>;
-
-    /// Downward direction of a `bound` edge from a decided upper variable: the
-    /// domain pointing to `upper`'s quotient alone.
-    fn within(upper: &Self::Quotient, context: &Self::Context) -> Self::Domain;
 
     /// One step of deciding a `bound`-connected component: what is observed
     /// of it so far, in order, is given; the model decides every variable of

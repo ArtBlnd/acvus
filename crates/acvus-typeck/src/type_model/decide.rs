@@ -6,7 +6,7 @@
 //! it below are, checked against what is met above it. A variable that
 //! nothing below says anything of (a hole) is what is met above it, with the
 //! way down of each variable of the component above it that has a value
-//! ([`TypeModel::within`]); where that says no layer, a hole is of the
+//! ([`within`]); where that says no layer, a hole is of the
 //! generics of the variables above it that have a value, joined; and where
 //! they are of none, a hole with no hole above it is given the default of
 //! what is met above it and above the holes below it, which take it.
@@ -63,7 +63,7 @@ where
             let mut met = prefix.joined(hole).above.clone();
             for upper in prefix.uppers(hole) {
                 if let Some(value) = &values[&upper] {
-                    let down = <Lift<S> as TypeModel>::within(value, &());
+                    let down = within(value);
                     met = Some(match met {
                         None => down,
                         Some(met) => meet_of(met, &down),

@@ -23,7 +23,7 @@
 //!   and the parts above ([`Draw::bound_between`]), as the variance of the
 //!   place says, and it is decided later, as a part.
 //! - **Reverse**: what a decided variable is, said downward, is the same
-//!   layer as a bound ([`TypeModel::within`]). A layer is built from below by
+//!   layer as a bound ([`within`]). A layer is built from below by
 //!   join and from above by meet; the two meet at a variable, where the
 //!   lower join is to be below the upper meet.
 //! - **Generics**: `|x| ..` is `|x: T| ..`, and the generic `T` is below
@@ -167,19 +167,7 @@ where
                     draw.expect(Demand::Identity, copy, part);
                 }))
             }
-            (Demand::Identity, None) => Self::within(upper, &()),
-        }
-    }
-
-    fn within(upper: &Quotient<S>, (): &()) -> Domain<S> {
-        if upper.is_never() {
-            return Domain::Bottom;
-        }
-        // Every type is below the error: it bounds nothing. What a generic or
-        // a function of generics is below bounds nothing that is said here.
-        match upper.as_layer() {
-            Some(layer) => Domain::Within(layer.clone()),
-            None => Domain::Any,
+            (Demand::Identity, None) => within(upper),
         }
     }
 
@@ -242,5 +230,21 @@ where
             places,
         } => Quotient::of_layer(Layer::new(constructor, index, places)),
         Stepped::Error => Quotient::Error,
+    }
+}
+
+/// What a variable that is `upper` says of a variable below it: the layer it
+/// is. Every type is below the error, which bounds nothing, and what a
+/// generic or a function of generics is below bounds nothing said here.
+pub(super) fn within<S>(upper: &Quotient<S>) -> Domain<S>
+where
+    S: TypeSystem,
+{
+    if upper.is_never() {
+        return Domain::Bottom;
+    }
+    match upper.as_layer() {
+        Some(layer) => Domain::Within(layer.clone()),
+        None => Domain::Any,
     }
 }
