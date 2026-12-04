@@ -318,6 +318,53 @@ impl Body {
         (result, c, uses)
     }
 
+    /// `base` under `references`, the innermost first: `&&mut u8` is `u8`
+    /// under `[true, false]`.
+    fn stack(&mut self, base: Scalar, references: &[bool]) -> ClassId {
+        let mut value = self.scalar(base);
+        for is_mut in references {
+            value = self.borrow(*is_mut, value);
+        }
+        value
+    }
+
+    /// A function from outside whose one parameter, `self`, is written as
+    /// `references` over `of`, and which gives `gives`.
+    fn function_of_self(&mut self, references: &[bool], of: Scalar, gives: Scalar) -> ClassId {
+        let this = self.stack(of, references);
+        let result = self.scalar(gives);
+        self.written(Layer::new(
+            C::Fn(1),
+            I::Unit,
+            [(P::Param(0), this), (P::Result, result)],
+        ))
+    }
+
+    /// `receiver.function(args..)`, `function` known, its `self` written as
+    /// `references` over a type (the innermost first): the receiver is
+    /// adjusted to what `self` is written as. What is below the references
+    /// of the receiver is settled, the receiver decided first; the adjusted
+    /// receiver is the references of `self` over that, and is what the
+    /// function is called with. Returns the result, the call's own
+    /// variable, and the use of the adjusted receiver.
+    fn method(
+        &mut self,
+        function: ClassId,
+        references: &[bool],
+        receiver: ClassId,
+        args: &[ClassId],
+    ) -> (ClassId, ClassId, ClassId) {
+        let below = self.variable();
+        self.solver.settle(Demand::BelowStack, receiver, below);
+        let mut adjusted = below;
+        for is_mut in references {
+            adjusted = self.borrow(*is_mut, adjusted);
+        }
+        let given: Vec<ClassId> = [adjusted].into_iter().chain(args.iter().copied()).collect();
+        let (result, c, uses) = self.call_used(function, &given);
+        (result, c, uses[0])
+    }
+
     /// `left + right`: `core::add` at `u8` and at `i32`, of `Self × Self →
     /// Self`, chosen by the receiver, `left`. Drawn as bounds: the receiver's
     /// use is one of the candidates' `Self` (the range of the two), and is
@@ -1139,10 +1186,10 @@ fn what_is_below_the_references_of_a_value_is_settled_once_they_are_decided() {
     assert_eq!(body.show(below), "u8");
 }
 
-/// `&&mut u8`: the place of an exclusive reference is invariant, so the
-/// stack is gone through no further: what is below it is `&mut u8`.
+/// `&&mut u8`: an exclusive reference is a layer of the stack as a shared
+/// one is, and is gone through: what is below the stack is `u8`.
 #[test]
-fn an_exclusive_reference_is_what_is_below_the_stack() {
+fn an_exclusive_reference_is_gone_through_as_a_shared_one_is() {
     let mut body = Body::new();
     let byte = body.scalar(Scalar::U8);
     let inner = body.borrow(true, byte);
@@ -1151,7 +1198,7 @@ fn an_exclusive_reference_is_what_is_below_the_stack() {
     body.solver.settle(Demand::BelowStack, outer, below);
     body.finish(outer);
 
-    assert_eq!(body.show(below), "&mut u8");
+    assert_eq!(body.show(below), "u8");
 }
 
 /// `&1`: what is below the stack is the literal, which is decided as it
@@ -1167,4 +1214,82 @@ fn what_is_below_the_references_of_a_literal_is_the_literal() {
 
     assert_eq!(body.show(one), "i32");
     assert_eq!(body.show(below), "i32");
+}
+
+// -- Method receivers ----------------------------------------------------------------------
+
+/// `let x = 0u8; x.f()` with `f(&mut self)`: the receiver is given the
+/// reference `self` is written with. `x` is as it is.
+#[test]
+fn a_receiver_is_given_the_reference_self_is_written_with() {
+    let mut body = Body::new();
+    let f = body.function_of_self(&[true], Scalar::U8, Scalar::Unit);
+    let x = body.stack(Scalar::U8, &[]);
+    let (given, _, adjusted) = body.method(f, &[true], x, &[]);
+    body.finish(given);
+
+    assert_eq!(body.show(x), "u8");
+    assert_eq!(body.show(adjusted), "&mut u8");
+    assert_eq!(body.show(given), "()");
+}
+
+/// `x.f()` with `x: &&mut u8` and `f(&self) -> u8`: the references of the
+/// receiver are taken off, the exclusive one as the shared one, and the one
+/// `self` is written with is put on.
+#[test]
+fn the_references_of_a_receiver_are_taken_off_and_those_of_self_put_on() {
+    let mut body = Body::new();
+    let f = body.function_of_self(&[false], Scalar::U8, Scalar::U8);
+    let x = body.stack(Scalar::U8, &[true, false]);
+    let (given, _, adjusted) = body.method(f, &[false], x, &[]);
+    body.finish(given);
+
+    assert_eq!(body.show(x), "&&mut u8");
+    assert_eq!(body.show(adjusted), "&u8");
+    assert_eq!(body.show(given), "u8");
+}
+
+/// `x.f()` with `x: &&u8` and `f(self)`: `self` is written with no
+/// reference, and the receiver is given as what is below its own.
+#[test]
+fn a_receiver_under_references_is_given_by_value_where_self_is() {
+    let mut body = Body::new();
+    let f = body.function_of_self(&[], Scalar::U8, Scalar::Unit);
+    let x = body.stack(Scalar::U8, &[false, false]);
+    let (given, _, adjusted) = body.method(f, &[], x, &[]);
+    body.finish(given);
+
+    assert_eq!(body.show(x), "&&u8");
+    assert_eq!(body.show(adjusted), "u8");
+}
+
+/// `x.f()` with `x: &mut u8` and `f(&self)` of `str`: what is below the
+/// references of the receiver is not what `self` is of. The error is at
+/// what the function is given; `x` is as it is.
+#[test]
+fn a_receiver_of_another_type_is_the_error_at_what_the_function_is_given() {
+    let mut body = Body::new();
+    let f = body.function_of_self(&[false], Scalar::Str, Scalar::Unit);
+    let x = body.stack(Scalar::U8, &[true]);
+    let (given, _, adjusted) = body.method(f, &[false], x, &[]);
+    body.finish(given);
+
+    assert_eq!(body.show(x), "&mut u8");
+    assert_eq!(body.show(adjusted), "&Error");
+    assert_eq!(body.show(given), "()");
+}
+
+/// `(&1).f()` with `f(&self)` of `u8`: the receiver is decided before it is
+/// adjusted, so the literal is its default, whatever `self` is of.
+#[test]
+fn a_receiver_is_decided_before_it_is_adjusted() {
+    let mut body = Body::new();
+    let f = body.function_of_self(&[false], Scalar::U8, Scalar::Unit);
+    let one = body.integer();
+    let x = body.borrow(false, one);
+    let (given, _, adjusted) = body.method(f, &[false], x, &[]);
+    body.finish(given);
+
+    assert_eq!(body.show(x), "&i32");
+    assert_eq!(body.show(adjusted), "&Error");
 }

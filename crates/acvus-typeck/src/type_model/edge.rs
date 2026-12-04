@@ -9,10 +9,10 @@ use super::*;
 /// it is settled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Demand {
-    /// What is below the stack of the variable. A layer of a stack (a
-    /// reference) whose place below is covariant is gone through, to the
-    /// variable at that place; what is no such layer is where it is settled
-    /// (`Constructor::stacked`).
+    /// What is below the stack of the variable: each layer of a stack (a
+    /// reference, shared or exclusive) is gone through to the variable at the
+    /// place below it (`Constructor::stacked`), and what is no such layer is
+    /// where it is settled.
     BelowStack,
 }
 

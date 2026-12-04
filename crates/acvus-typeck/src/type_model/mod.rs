@@ -120,13 +120,9 @@ where
                     let Some(quotient) = decided.quotient(at) else {
                         return Settled::Pending;
                     };
-                    // A layer of a stack goes on below at a covariant place;
-                    // at an invariant one it is what is below the stack.
                     let below = quotient.as_layer().and_then(|layer| {
                         let place = layer.constructor.stacked(&layer.index)?;
-                        let covariant =
-                            layer.constructor.variance(&layer.index, &place) == Variance::Covariant;
-                        covariant.then(|| layer.at(&place)).flatten()
+                        layer.at(&place)
                     });
                     match below {
                         Some(part) => at = part,
