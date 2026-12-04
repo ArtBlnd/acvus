@@ -38,11 +38,21 @@ where
             .filter(|variable| values[variable].is_none())
             .collect();
         if holes.is_empty() {
+            // A generic is one type: what it is within at any variable of
+            // the component, it is within at every variable that is of it.
+            let within = within_of_each_generic(&pending, &values);
             let decided = pending
                 .into_iter()
                 .map(|variable| {
                     let value = values[&variable].clone().expect("no hole is left");
-                    (variable, value)
+                    let tied = value
+                        .names()
+                        .filter_map(|name| {
+                            let (_, domain) = within.iter().find(|(of, _)| *of == name)?;
+                            Some(Quotient::of_bound(name, domain.clone()))
+                        })
+                        .fold(value.clone(), |tied, bound| tied.join(&bound));
+                    (variable, tied)
                 })
                 .collect();
             return Step::Decide(decided);
@@ -124,6 +134,36 @@ where
             given.insert(top, default_of(met.as_ref()));
         }
     }
+}
+
+/// What each generic is within in the component: the meet of what it is
+/// within at each variable that is of it.
+fn within_of_each_generic<'c, S>(
+    pending: &[Observed<'c>],
+    values: &HashMap<Observed<'c>, Option<Quotient<S>>>,
+) -> Vec<(Name, Domain<S>)>
+where
+    S: TypeSystem,
+{
+    let mut within: Vec<(Name, Domain<S>)> = Vec::new();
+    for variable in pending {
+        let Some(value) = &values[variable] else {
+            continue;
+        };
+        for (name, domain) in value.bounds() {
+            let Some(domain) = domain else {
+                continue;
+            };
+            match within.iter_mut().find(|(of, _)| *of == name) {
+                Some((_, met)) => {
+                    let taken = std::mem::replace(met, Domain::Any);
+                    *met = meet_of(taken, domain);
+                }
+                None => within.push((name, domain.clone())),
+            }
+        }
+    }
+    within
 }
 
 /// The holes below `top`, by way of holes.

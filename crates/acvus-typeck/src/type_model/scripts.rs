@@ -1556,7 +1556,13 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
     for id in [one, used, place, sum] {
         assert_eq!(body.show(id), "T0 where integer");
     }
-    assert_eq!(body.show(lambda), "for<T0> fn(T0) -> T0 where integer");
+    // What the generic is within where it is used, it is within at the
+    // parameter too.
+    assert_eq!(body.show(x), "T0 where integer");
+    assert_eq!(
+        body.show(lambda),
+        "for<T0> fn(T0 where integer) -> T0 where integer"
+    );
 }
 
 /// `|x| if true { x } else { 1 }`: the literal is of the generic of `x`,
