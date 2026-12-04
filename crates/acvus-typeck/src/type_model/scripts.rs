@@ -154,14 +154,6 @@ impl Rule for Call {
 
 struct Script;
 
-/// What a candidate takes at a place, or gives: a type written as a layer,
-/// or a variable of its declaration (its generic, where it is one).
-#[derive(Clone)]
-enum Declared {
-    Layer(Layer<Script>),
-    Var(ClassId),
-}
-
 impl TypeSystem for Script {
     type Constructor = C;
     type Range = Integer;
@@ -336,93 +328,6 @@ impl Body {
         (result, c, uses)
     }
 
-    /// `name(args..)` of a function known by name, with these candidates in
-    /// their order: one where clause, of every argument and the result at
-    /// once, drawn above each, and chosen by reading the arguments that are
-    /// not literals (the first argument where all are), the rest held until
-    /// it is chosen.
-    ///
-    /// Each argument is used: the use is a variable of its own above what is
-    /// given.
-    fn call_named(
-        &mut self,
-        candidates: &[(Vec<Declared>, Declared)],
-        args: &[(ClassId, bool)],
-    ) -> ClassId {
-        let uses: Vec<(ClassId, bool)> = args
-            .iter()
-            .map(|(given, is_literal)| {
-                let used = self.variable();
-                self.solver.bound(*given, used);
-                (used, *is_literal)
-            })
-            .collect();
-        let result = self.variable();
-        let c = self.variable();
-        // What each candidate takes at each place, as a variable of its
-        // declaration: a parameter written as a layer is a variable of that
-        // type.
-        let taken: Vec<Vec<ClassId>> = candidates
-            .iter()
-            .map(|(parameters, _)| {
-                parameters
-                    .iter()
-                    .map(|parameter| match parameter {
-                        Declared::Layer(layer) => self.written(layer.clone()),
-                        Declared::Var(var) => *var,
-                    })
-                    .collect()
-            })
-            .collect();
-        let clause = Constraint::First(
-            candidates
-                .iter()
-                .zip(&taken)
-                .map(|((_, gives), parameters)| {
-                    let mut atoms: Vec<Constraint<Script>> = uses
-                        .iter()
-                        .zip(parameters.iter())
-                        .map(|((used, _), parameter)| {
-                            Constraint::Atom(Atom::Below(*used, *parameter))
-                        })
-                        .collect();
-                    atoms.push(Constraint::Atom(match gives {
-                        Declared::Layer(layer) => {
-                            Atom::AtLeast(result, Quotient::of_layer(layer.clone()))
-                        }
-                        Declared::Var(var) => Atom::Above(result, *var),
-                    }));
-                    Constraint::All(atoms)
-                })
-                .collect(),
-        );
-        // What is read to choose: the arguments that are not literals, or
-        // the first where all are. The rest, and the result, are held until
-        // it is chosen, and what it says of them is drawn on them.
-        let mut read: Vec<ClassId> = uses
-            .iter()
-            .filter(|(_, is_literal)| !is_literal)
-            .map(|(used, _)| *used)
-            .collect();
-        if read.is_empty() {
-            read.push(uses[0].0);
-        }
-        let held: Vec<ClassId> = uses
-            .iter()
-            .map(|(used, _)| *used)
-            .filter(|used| !read.contains(used))
-            .chain([result])
-            .collect();
-        // What the clause draws on is decided after it is chosen: after `c`,
-        // which the choosing is to.
-        for var in &held {
-            self.solver.apply(Mapping::After, c, *var);
-        }
-        let evaluation = Evaluation::new(clause.alternatives(), held, c);
-        super::start(evaluation, &mut self.solver);
-        result
-    }
-
     /// `left + right`: `core::add` at `u8` and at `i32`, of `Self × Self →
     /// Self`, chosen by the receiver, `left`. Drawn as bounds: the receiver's
     /// use is one of the candidates' `Self` (the range of the two), and is
@@ -448,135 +353,6 @@ impl Body {
         let result = self.variable();
         self.solver.bound(used, result);
         (used, place, result)
-    }
-
-    /// A function taking `&of` at each of two places, as it is declared: the
-    /// referent is a variable of the declaration, written `of`.
-    fn by_reference(&mut self, of: Scalar, gives: Scalar) -> (Vec<Declared>, Declared) {
-        let referent = self.scalar(of);
-        self.by_reference_to(referent, gives)
-    }
-
-    /// A function taking `&referent` at each of two places, where `referent`
-    /// is a variable of its declaration.
-    fn by_reference_to(&mut self, referent: ClassId, gives: Scalar) -> (Vec<Declared>, Declared) {
-        let reference = Layer::new(C::Ref, I::Ref { is_mut: false }, [(P::Referent, referent)]);
-        let gives = Layer::new(C::Scalar(gives), I::Unit, []);
-        (
-            vec![
-                Declared::Layer(reference.clone()),
-                Declared::Layer(reference),
-            ],
-            Declared::Layer(gives),
-        )
-    }
-
-    /// A generic of a function declared elsewhere: a variable whose type is
-    /// that generic alone.
-    fn declared_generic(&mut self, name: u32) -> ClassId {
-        self.parameter(name)
-    }
-
-    /// `left == right`: `core::eq` at `&u8` giving `bool`, and at `&i32`
-    /// giving `char` (so that which is chosen shows), in that order. Each
-    /// operand is adjusted to the reference the candidate takes; a literal,
-    /// whose stack is empty, is put below what the candidate refers to.
-    fn compare(&mut self, left: (ClassId, bool), right: (ClassId, bool)) -> ClassId {
-        let mut candidates = Vec::new();
-        for (of, gives) in [(Scalar::U8, Scalar::Bool), (Scalar::I32, Scalar::Char)] {
-            let referent = self.scalar(of);
-            let taken = self.written(Layer::new(
-                C::Ref,
-                I::Ref { is_mut: false },
-                [(P::Referent, referent)],
-            ));
-            candidates.push((taken, referent, gives));
-        }
-        let uses: Vec<(ClassId, bool)> = [left, right]
-            .into_iter()
-            .map(|(given, is_literal)| {
-                let used = self.variable();
-                self.solver.bound(given, used);
-                (used, is_literal)
-            })
-            .collect();
-        let result = self.variable();
-        let c = self.variable();
-        let clause = Constraint::First(
-            candidates
-                .iter()
-                .map(|(taken, referent, gives)| {
-                    let mut atoms: Vec<Constraint<Script>> = uses
-                        .iter()
-                        .map(|(used, is_literal)| {
-                            Constraint::Atom(if *is_literal {
-                                Atom::Below(*used, *referent)
-                            } else {
-                                Atom::Adjusted(*used, *taken)
-                            })
-                        })
-                        .collect();
-                    atoms.push(Constraint::Atom(Atom::AtLeast(
-                        result,
-                        Quotient::of_layer(Layer::new(C::Scalar(*gives), I::Unit, [])),
-                    )));
-                    Constraint::All(atoms)
-                })
-                .collect(),
-        );
-        let read: Vec<ClassId> = uses
-            .iter()
-            .filter(|(_, is_literal)| !is_literal)
-            .map(|(used, _)| *used)
-            .collect();
-        let held: Vec<ClassId> = uses
-            .iter()
-            .map(|(used, _)| *used)
-            .filter(|used| !read.contains(used))
-            .chain([result])
-            .collect();
-        // What the clause draws on is decided after it is chosen: after `c`,
-        // which the choosing is to.
-        for var in &held {
-            self.solver.apply(Mapping::After, c, *var);
-        }
-        let evaluation = Evaluation::new(clause.alternatives(), held, c);
-        super::start(evaluation, &mut self.solver);
-        result
-    }
-
-    /// `callee(args..)` where `callee` is a value whose function the drawing
-    /// does not know: a parameter of a lambda, or what one reaches. The call
-    /// is a where clause on the use of the callee, of every argument and the
-    /// result at once: it is chosen once the callee is a function, which is
-    /// at each use of the lambda where the callee is a parameter of it.
-    fn call_value(&mut self, callee: ClassId, args: &[(ClassId, bool)]) -> ClassId {
-        self.call_value_at(callee, args).0
-    }
-
-    /// `callee(args..)` of a value, and the call's own variable.
-    fn call_value_at(&mut self, callee: ClassId, args: &[(ClassId, bool)]) -> (ClassId, ClassId) {
-        let used = self.variable();
-        self.solver.bound(callee, used);
-        let result = self.variable();
-        let c = self.variable();
-        let operands = args
-            .iter()
-            .enumerate()
-            .map(|(at, (arg, _))| (Operand::Arg(at), *arg))
-            .chain([(Operand::Result, result)])
-            .collect();
-        let rule = Call { arity: args.len() };
-        let clause = Constraint::Atom(Atom::Applies(used, rule, operands));
-        // What the call draws on is held until it is chosen: every argument
-        // and the result.
-        let held: Vec<ClassId> = args.iter().map(|(arg, _)| *arg).chain([result]).collect();
-        for var in &held {
-            self.solver.apply(Mapping::After, c, *var);
-        }
-        let evaluation = Evaluation::new(clause.alternatives(), held, c);
-        super::start(evaluation, &mut self.solver);
-        (result, c)
     }
 
     /// `name` read in a lambda `level` deep, where `name` is declared
@@ -1015,232 +791,13 @@ fn literals_alone_are_of_the_first_literal_s_default() {
 
 // -- Candidates that part only below their head ---------------------------------------------
 
-/// `eq(&u8, &u8)` and `eq(&i32, &i32)`, in that order, which give apart (`bool`
-/// and `char`) so that which is chosen shows.
-fn eq_candidates(body: &mut Body) -> Vec<(Vec<Declared>, Declared)> {
-    vec![
-        body.by_reference(Scalar::U8, Scalar::Bool),
-        body.by_reference(Scalar::I32, Scalar::Char),
-    ]
-}
-
-#[test]
-fn candidates_that_take_references_are_told_apart_by_what_is_referred_to() {
-    // Not in `tests/script.rs`. eq(&a, &b) with a, b: i32, and with u8.
-    for (of, chosen) in [(Scalar::I32, "char"), (Scalar::U8, "bool")] {
-        let mut body = Body::new();
-        let candidates = eq_candidates(&mut body);
-        let one = body.scalar(of);
-        let a = body.bind(one);
-        let two = body.scalar(of);
-        let b = body.bind(two);
-        let to_a = body.borrow(false, a);
-        let to_b = body.borrow(false, b);
-        let given = body.call_named(&candidates, &[(to_a, VALUE), (to_b, VALUE)]);
-        body.finish(given);
-
-        assert_eq!(body.show(given), chosen, "{of:?}");
-    }
-}
-
-#[test]
-fn no_candidate_takes_a_reference_to_one_type_and_one_to_another() {
-    // Not in `tests/script.rs`. eq(&1u8, &2i32)
-    let mut body = Body::new();
-    let candidates = eq_candidates(&mut body);
-    let one = body.scalar(Scalar::U8);
-    let two = body.scalar(Scalar::I32);
-    let to_one = body.borrow(false, one);
-    let to_two = body.borrow(false, two);
-    let given = body.call_named(&candidates, &[(to_one, VALUE), (to_two, VALUE)]);
-    body.finish(given);
-
-    assert_eq!(body.show(given), "Error");
-}
-
-#[test]
-fn a_reference_to_a_literal_is_of_what_the_candidate_chosen_refers_to() {
-    // Not in `tests/script.rs`. eq(&a, &2) with a: i32: the literal is held
-    // and is what the chosen candidate refers to.
-    let mut body = Body::new();
-    let candidates = eq_candidates(&mut body);
-    let one = body.scalar(Scalar::I32);
-    let a = body.bind(one);
-    let to_a = body.borrow(false, a);
-    let two = body.integer();
-    let to_two = body.borrow(false, two);
-    let given = body.call_named(&candidates, &[(to_a, VALUE), (to_two, LITERAL)]);
-    body.finish(given);
-
-    assert_eq!(body.show(given), "char");
-    assert_eq!(body.show(two), "i32");
-}
-
 // -- Candidates of generics ----------------------------------------------------------------
 
-/// `eq(&u8, &u8) -> bool`, then `eq<T>(&T, &T) -> char`.
-fn eq_then_generic(body: &mut Body) -> Vec<(Vec<Declared>, Declared)> {
-    let first = body.by_reference(Scalar::U8, Scalar::Bool);
-    let t = body.declared_generic(100);
-    let second = body.by_reference_to(t, Scalar::Char);
-    vec![first, second]
-}
-
-#[test]
-fn a_generic_candidate_takes_what_the_earlier_ones_do_not() {
-    // Not in `tests/script.rs`.
-    for (of, chosen) in [
-        (Scalar::U8, "bool"),
-        (Scalar::I32, "char"),
-        (Scalar::Bool, "char"),
-    ] {
-        let mut body = Body::new();
-        let candidates = eq_then_generic(&mut body);
-        let one = body.scalar(of);
-        let two = body.scalar(of);
-        let to_one = body.borrow(false, one);
-        let to_two = body.borrow(false, two);
-        let given = body.call_named(&candidates, &[(to_one, VALUE), (to_two, VALUE)]);
-        body.finish(given);
-
-        assert_eq!(body.show(given), chosen, "{of:?}");
-    }
-}
-
-#[test]
-fn a_generic_of_a_candidate_is_one_type_at_every_place_it_is_taken() {
-    // Not in `tests/script.rs`. eq<T>(&T, &T) given &i32 and &bool.
-    let mut body = Body::new();
-    let candidates = eq_then_generic(&mut body);
-    let one = body.scalar(Scalar::I32);
-    let two = body.scalar(Scalar::Bool);
-    let to_one = body.borrow(false, one);
-    let to_two = body.borrow(false, two);
-    let given = body.call_named(&candidates, &[(to_one, VALUE), (to_two, VALUE)]);
-    body.finish(given);
-
-    assert_eq!(body.show(given), "Error");
-}
-
-#[test]
-fn what_a_generic_candidate_gives_is_what_was_taken_for_its_generic() {
-    // Not in `tests/script.rs`. pick<T>(T, T) -> T given 1u8 and 2.
-    let mut body = Body::new();
-    let t = body.declared_generic(100);
-    let pick = vec![(vec![Declared::Var(t), Declared::Var(t)], Declared::Var(t))];
-    let one = body.scalar(Scalar::U8);
-    let two = body.integer();
-    let given = body.call_named(&pick, &[(one, VALUE), (two, LITERAL)]);
-    body.finish(given);
-
-    assert_eq!(body.show(given), "u8");
-    assert_eq!(body.show(two), "u8");
-    // The generic of the declaration is not what it is at this use.
-    assert_eq!(body.show(t), "T100");
-}
-
-#[test]
-fn a_generic_of_a_candidate_is_one_type_where_it_is_taken_twice() {
-    // Not in `tests/script.rs`. pick<T>(T, T) given &mut a and &b.
-    let mut body = Body::new();
-    let t = body.declared_generic(100);
-    let pick = vec![(vec![Declared::Var(t), Declared::Var(t)], Declared::Var(t))];
-    let zero = body.scalar(Scalar::U8);
-    let a = body.bind(zero);
-    let one = body.scalar(Scalar::U8);
-    let b = body.bind(one);
-    let to_a = body.borrow(true, a);
-    let to_b = body.borrow(false, b);
-    let given = body.call_named(&pick, &[(to_a, VALUE), (to_b, VALUE)]);
-    body.finish(given);
-
-    assert_eq!(body.show(given), "Error");
-}
-
 // -- Comparisons: adjustment ---------------------------------------------------------------
-
-#[test]
-fn an_operand_of_a_comparison_is_adjusted_to_the_reference_it_takes() {
-    // let a = 1u8; let r = &a; let rr = &r; let s = rr == a; s
-    // `&&u8` has one reference too many, and `u8` one too few.
-    let mut body = Body::new();
-    let one = body.scalar(Scalar::U8);
-    let a = body.bind(one);
-    let to_a = body.borrow(false, a);
-    let r = body.bind(to_a);
-    let to_r = body.borrow(false, r);
-    let rr = body.bind(to_r);
-    let compared = body.compare((rr, VALUE), (a, VALUE));
-    let s = body.bind(compared);
-    body.finish(s);
-
-    assert_eq!(body.show(s), "bool");
-}
-
-#[test]
-fn a_literal_operand_of_a_comparison_is_of_the_type_it_is_compared_with() {
-    // let a = 1u8; let s = a == 2; s  (ignored in `tests/script.rs`)
-    let mut body = Body::new();
-    let one = body.scalar(Scalar::U8);
-    let a = body.bind(one);
-    let two = body.integer();
-    let compared = body.compare((a, VALUE), (two, LITERAL));
-    let s = body.bind(compared);
-    body.finish(s);
-
-    assert_eq!(body.show(s), "bool");
-    assert_eq!(body.show(two), "u8");
-}
-
-#[test]
-fn an_exclusive_reference_is_no_operand_of_a_comparison() {
-    // let a = 1u8; let m = &mut a; let s = m == 2u8; s
-    // `&mut` is not a layer an adjustment takes off: what is below the
-    // stack is `&mut u8`, which is below no `u8`.
-    let mut body = Body::new();
-    let one = body.scalar(Scalar::U8);
-    let a = body.bind(one);
-    let to_a = body.borrow(true, a);
-    let m = body.bind(to_a);
-    let two = body.scalar(Scalar::U8);
-    let compared = body.compare((m, VALUE), (two, VALUE));
-    let s = body.bind(compared);
-    body.finish(s);
-
-    assert_eq!(body.show(s), "Error");
-}
-
-#[test]
-fn a_comparison_chooses_the_candidate_by_what_is_below_the_stack() {
-    // Not in `tests/script.rs`. let a = 1i32; let r = &a; r == a
-    let mut body = Body::new();
-    let one = body.scalar(Scalar::I32);
-    let a = body.bind(one);
-    let to_a = body.borrow(false, a);
-    let r = body.bind(to_a);
-    let compared = body.compare((r, VALUE), (a, VALUE));
-    body.finish(compared);
-
-    assert_eq!(body.show(compared), "char");
-}
 
 // -- A use copies the boundary of a function of generics --------------------------------
 
 // -- A call of a value ------------------------------------------------------------------
-
-#[test]
-fn a_value_that_is_a_known_function_is_called_where_it_is_drawn() {
-    // let f = take_u8; f(1)
-    let mut body = Body::new();
-    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
-    let f = body.bind(take_u8);
-    let one = body.integer();
-    let given = body.call_value(f, &[(one, LITERAL)]);
-    body.finish(given);
-
-    assert_eq!(body.show(given), "()");
-    assert_eq!(body.show(one), "u8");
-}
 
 // -- Functions joined --------------------------------------------------------------------
 
@@ -1338,110 +895,21 @@ fn a_generic_of_the_outer_lambda_may_reach_a_variable_of_the_inner_one() {
 
 // -- A function that takes itself ----------------------------------------------------------
 
-/// A call of a value holds its arguments until it is drawn, and it is drawn
-/// once the callee is decided. An argument that waits for the callee's group
-/// is one whose type has the callee's in it: a function that takes itself,
-/// which no type is (the occurs check). It is left undecided, as the
-/// waiting does not end.
-#[test]
-fn a_lambda_that_calls_its_parameter_with_itself_is_left_undecided() {
-    // let w = |f| f(f);
-    let mut body = Body::new();
-    let f = body.parameter(0);
-    let called = body.call_value(f, &[(f, VALUE)]);
-    let w = body.lambda(&[(0, f)], called);
-    let left = body.finish_left(w);
-
-    let f = body.solver.find(f);
-    assert!(left.contains(&f), "{left:?}");
-}
-
-#[test]
-fn a_lambda_that_calls_its_parameter_with_what_has_it_inside_is_left_undecided() {
-    // let w = |f| f((f, 1u8));
-    let mut body = Body::new();
-    let f = body.parameter(0);
-    let one = body.scalar(Scalar::U8);
-    let pair = body.tuple(&[f, one]);
-    let called = body.call_value(f, &[(pair, VALUE)]);
-    let w = body.lambda(&[(0, f)], called);
-    let left = body.finish_left(w);
-
-    let f = body.solver.find(f);
-    assert!(left.contains(&f), "{left:?}");
-}
-
-#[test]
-fn a_lambda_that_calls_its_parameter_with_what_has_another_inside_is_decided() {
-    // let w = |f, g| f((g, 1u8));
-    let mut body = Body::new();
-    let f = body.parameter(0);
-    let g = body.parameter(1);
-    let one = body.scalar(Scalar::U8);
-    let pair = body.tuple(&[g, one]);
-    let called = body.call_value(f, &[(pair, VALUE)]);
-    let w = body.lambda(&[(0, f), (1, g)], called);
-    let left = body.finish_left(w);
-
-    assert_eq!(left, Vec::new());
-    assert_eq!(body.show(f), "T0 where one of [callable with 1]");
-}
-
-#[test]
-fn a_generic_given_to_a_known_function_value_is_bounded_by_what_it_takes() {
-    // let k = take_u8; let f = |x| k(x);
-    let mut body = Body::new();
-    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
-    let k = body.bind(take_u8);
-    let x = body.parameter(0);
-    let called = body.call_value(k, &[(x, VALUE)]);
-    let f = body.lambda(&[(0, x)], called);
-    body.finish(f);
-
-    // `x` is given where `u8` is taken: its generic is one type with `u8`.
-    assert_eq!(body.show(x), "T0 | u8");
-}
-
 // -- What a lambda gives, with a generic inside ------------------------------------------
-
-#[test]
-fn a_generic_of_a_candidate_that_no_argument_stands_for_is_fresh_at_each_use() {
-    // make<T>(u8) -> T: let a: u8 = make(0u8); let b: &str = make(0u8);
-    let mut body = Body::new();
-    let t = body.declared_generic(100);
-    let byte_layer = Layer::new(C::Scalar(Scalar::U8), I::Unit, []);
-    let make = vec![(vec![Declared::Layer(byte_layer)], Declared::Var(t))];
-    let zero = body.scalar(Scalar::U8);
-    let a = body.call_named(&make, &[(zero, VALUE)]);
-    let byte = body.scalar(Scalar::U8);
-    body.solver.bound(a, byte);
-    let other = body.scalar(Scalar::U8);
-    let b = body.call_named(&make, &[(other, VALUE)]);
-    let text = body.string();
-    body.solver.bound(b, text);
-    body.finish(a);
-
-    assert_eq!(body.show(a), "u8");
-    assert_eq!(body.show(b), "&str");
-    assert_eq!(body.show(t), "T100");
-}
 
 // -- Where what breaks is said ------------------------------------------------------------
 
 #[test]
 fn a_call_of_what_is_not_a_function_is_the_error_at_the_call() {
-    // let n = 1u8; n(2u8); n(3u8) as a value
+    // let n = 1u8; n(2u8)
     let mut body = Body::new();
     let one = body.scalar(Scalar::U8);
     let n = body.bind(one);
     let two = body.scalar(Scalar::U8);
     let (_, direct) = body.call_at(n, &[two]);
-    let three = body.scalar(Scalar::U8);
-    let (_, valued) = body.call_value_at(n, &[(three, VALUE)]);
     body.finish(n);
 
     assert_eq!(body.show(direct), "Error");
-    assert_eq!(body.show(valued), "Error");
 }
 
 /// `x + "s"` and `"s" + x` break alike: no candidate takes `&str`. Each is
@@ -1481,36 +949,6 @@ fn a_clause_that_breaks_on_a_string_read_second_is_the_error() {
     assert_eq!(
         either_side_of_a_string(false),
         (Vec::new(), "Error".to_string())
-    );
-}
-
-/// `let w = |f| f(|x| f(x));`. Returns what is left undecided and `f`.
-fn calls_itself_through_a_lambda() -> (Vec<ClassId>, ClassId, Body) {
-    let mut body = Body::new();
-    let f = body.parameter_at(0, 1);
-    body.capture(f, 1);
-    let x = body.parameter_at(1, 2);
-    let inner = body.call_value(f, &[(x, VALUE)]);
-    let lam = body.lambda_at(&[(1, x)], 2, inner);
-    let outer = body.call_value(f, &[(lam, VALUE)]);
-    let w = body.lambda_at(&[(0, f)], 1, outer);
-    let w = body.bind(w);
-    let left = body.finish_left(w);
-    (left, f, body)
-}
-
-#[test]
-#[ignore = "typeck: two calls of one generic are two where clauses, related at a use alone: \
-            that `f` takes `x` and takes `|x| f(x)` is not met where `f` is drawn \
-            (SOLVER_GAPS.md, G6)"]
-fn a_function_given_itself_through_a_lambda_is_refused_where_it_is_drawn() {
-    // let w = |f| f(|x| f(x));  -- `α = α -> β`
-    let (left, f, mut body) = calls_itself_through_a_lambda();
-    let f = body.solver.find(f);
-    assert!(
-        left.contains(&f) || body.show(f) == "Error",
-        "{left:?} {}",
-        body.show(f)
     );
 }
 

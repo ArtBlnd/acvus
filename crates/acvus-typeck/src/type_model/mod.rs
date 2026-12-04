@@ -33,21 +33,15 @@
 //! | `domain.rs` | [`Domain`], and meet |
 //! | `layer.rs`, `vars.rs` | [`Layer`], [`Vars`] |
 //! | `edge.rs` | [`Mapping`], [`Demand`] |
-//! | `constraint.rs` | where clauses: [`Constraint`] |
-//! | `choose.rs` | which alternative of a where clause holds: [`Choice`], drawing nothing |
-//! | `evaluate.rs` | choosing on the graph: the edges that read, and drawing what is chosen |
 //! | `decide.rs` | what a component is decided as, and how the parts of each are connected |
 //! | `across.rs` | what is taken across a phase |
 //! | `rules.rs` | what a rule of the type system draws |
 //! | `mod.rs` | [`Lift`] and its [`TypeModel`] |
 
 mod across;
-mod choose;
-mod constraint;
 mod decide;
 mod domain;
 mod edge;
-mod evaluate;
 mod layer;
 mod quotient;
 mod rules;
@@ -61,15 +55,9 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use across::across;
-pub use choose::{Adjustment, Choice, Chosen, Outcome};
-pub use constraint::{Atom, Constraint};
 pub use domain::Domain;
 use domain::{is_within, meet_of};
 pub use edge::{Demand, Mapping};
-pub use evaluate::Evaluation;
-use evaluate::evaluate;
-#[cfg(test)]
-use evaluate::start;
 pub use layer::Layer;
 pub use quotient::{Forall, Name, Quotient};
 use rules::DrawRules;
@@ -124,7 +112,6 @@ where
             }
             // Nothing crosses: the variable it is to waits for it.
             Mapping::After => return Quotient::never(),
-            Mapping::Evaluate(evaluation) => return evaluate(evaluation, lower, draw),
             Mapping::Rule { rule, operands } => (rule, operands),
         };
         // What is never there is read as nothing: the step never happens.

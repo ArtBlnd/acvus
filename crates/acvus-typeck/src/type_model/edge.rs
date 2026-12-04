@@ -37,9 +37,6 @@ where
     /// Nothing: the variable it is to is decided after the one it is from
     /// is, and that is all it says.
     After,
-    /// A where clause being chosen: the layer below is the next variable
-    /// it reads.
-    Evaluate(Evaluation<S>),
 }
 
 impl<S> Clone for Mapping<S>
@@ -54,7 +51,6 @@ where
                 operands: operands.clone(),
             },
             Self::After => Self::After,
-            Self::Evaluate(evaluation) => Self::Evaluate(evaluation.clone()),
         }
     }
 }
@@ -69,10 +65,6 @@ where
             Self::Identity => f.write_str("Identity"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),
             Self::After => f.write_str("After"),
-            Self::Evaluate(evaluation) => f
-                .debug_struct("Evaluate")
-                .field("to", &evaluation.to())
-                .finish(),
         }
     }
 }

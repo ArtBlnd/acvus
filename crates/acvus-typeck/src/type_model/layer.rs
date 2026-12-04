@@ -46,13 +46,6 @@ where
         let id = ids.next()?;
         ids.next().is_none().then_some(id)
     }
-
-    /// Whether this layer's index is below `upper`'s, of the same
-    /// constructor.
-    pub(super) fn is_below(&self, upper: &Self) -> bool {
-        self.constructor == upper.constructor
-            && self.constructor.join(&self.index, &upper.index) == upper.index
-    }
 }
 
 impl<S> Clone for Layer<S>

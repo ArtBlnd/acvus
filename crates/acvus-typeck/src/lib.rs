@@ -15,7 +15,4 @@ pub use graph::ClassId;
 pub use model::{Draw, Joined, Step, TypeModel};
 pub use solver::{SemiLatticeJoin, SemiLatticeMeet, Solver};
 pub use system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
-pub use type_model::{
-    Adjustment, Atom, Choice, Chosen, Constraint, Demand, Domain, Evaluation, Forall, Layer, Lift,
-    Mapping, Name, Outcome, Quotient, Vars,
-};
+pub use type_model::{Demand, Domain, Forall, Layer, Lift, Mapping, Name, Quotient, Vars};
