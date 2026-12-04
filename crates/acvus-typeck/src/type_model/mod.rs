@@ -137,8 +137,11 @@ where
         }
     }
 
-    fn decide<'c>(prefix: &Prefix<'c, Self>, (): &()) -> Step<'c, Self> {
-        decide::decide(prefix)
+    fn decide<'c, D>(prefix: &Prefix<'c, Self>, draw: &mut D, (): &()) -> Step<'c, Self>
+    where
+        D: Draw<Self>,
+    {
+        decide::decide(prefix, draw)
     }
 
     fn parts(quotient: &Quotient<S>) -> impl Iterator<Item = ClassId> {
@@ -157,12 +160,15 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    // What is at a place is the join of the variables there: where there
-    // are several, the rule reads a variable above them all.
     let places: BTreeMap<PlaceOf<S>, ClassId> = layer
         .places
         .iter()
-        .map(|(place, vars)| (place.clone(), draw.join_of(vars.iter())))
+        .map(|(place, vars)| {
+            let id = layer.at(place).unwrap_or_else(|| {
+                panic!("a decided layer has one variable at each place, and has {vars:?}")
+            });
+            (place.clone(), id)
+        })
         .collect();
     let shape = Shape {
         constructor: &layer.constructor,

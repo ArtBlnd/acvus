@@ -16,7 +16,10 @@
 //! - [`TypeModel::parts`], which yields the part variables contained in a
 //!   quotient.
 //!
-//! Nothing is drawn while a component is decided.
+//! What `decide` draws is drawn once its step is decided, and onto no
+//! variable of the component: where the types below a variable have several
+//! variables at one place, the model draws one variable for the place, above
+//! them, and it is solved after the component, with them.
 
 use crate::graph::ClassId;
 use crate::solver::{Decided, Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet};
@@ -90,12 +93,20 @@ where
     /// One step of deciding a `bound`-connected component: what is observed
     /// of it so far, in order, is given; the model decides every variable of
     /// it that is not decided yet, or skips, to see one layer more and decide
-    /// them with it. Nothing is drawn.
+    /// them with it. What it draws is drawn once the step is decided: a
+    /// variable it makes may be put in what it decides.
     ///
     /// # Panics
-    /// The solver panics where it skips at the last layer, or decides other
+    /// The solver panics where it skips at the last layer, draws in a step
+    /// it skips, draws onto a variable of the component, or decides other
     /// than every variable observed and not decided.
-    fn decide<'c>(prefix: &Prefix<'c, Self>, context: &Self::Context) -> Step<'c, Self>;
+    fn decide<'c, D>(
+        prefix: &Prefix<'c, Self>,
+        draw: &mut D,
+        context: &Self::Context,
+    ) -> Step<'c, Self>
+    where
+        D: Draw<Self>;
 
     /// Yields the variables that are parts of `quotient`.
     fn parts(quotient: &Self::Quotient) -> impl Iterator<Item = ClassId>;

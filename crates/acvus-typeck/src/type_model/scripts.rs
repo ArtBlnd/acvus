@@ -484,23 +484,13 @@ impl Body {
     }
 
     fn show_layer(&mut self, layer: &Layer<Script>) -> String {
-        // What is at a place is the join of what the variables there are.
         let parts: Vec<String> = layer
             .places
-            .values()
-            .cloned()
+            .keys()
+            .map(|place| layer.at(place).expect("one variable at a place"))
             .collect::<Vec<_>>()
             .into_iter()
-            .map(|vars| {
-                let mut quotient = Quotient::never();
-                for id in vars.iter() {
-                    let Some(of) = self.solver.quotient(id).cloned() else {
-                        return "_".to_string();
-                    };
-                    quotient = quotient.join(&of);
-                }
-                self.show_quotient(quotient)
-            })
+            .map(|part| self.show(part))
             .collect();
         match (layer.constructor, &layer.index) {
             (C::Scalar(Scalar::Unit), _) => "()".to_string(),
@@ -687,15 +677,17 @@ fn bounds_that_no_type_meets_are_the_error_in_the_lambda() {
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let take_str = body.function(&[Scalar::Str], Scalar::Unit);
     let x = body.parameter(0);
-    body.call(take_u8, &[x]);
-    let given = body.call(take_str, &[x]);
+    let (_, _, at_u8) = body.call_used(take_u8, &[x]);
+    let (given, _, at_str) = body.call_used(take_str, &[x]);
     let lambda = body.lambda(&[(0, x)], given);
     let f = body.bind(lambda);
     body.finish(f);
 
-    // Each use is the generic with what the call takes; the parameter of the
-    // signature is what every end of the generic is, joined: no type.
-    assert_eq!(body.show(x), "T0");
+    // The parameter and its two uses are one type, which is to be what
+    // both calls take: no type is. The error is the parameter and each use.
+    for id in [x, at_u8[0], at_str[0]] {
+        assert_eq!(body.show(id), "Error");
+    }
     assert_eq!(body.show(lambda), "for<T0> fn(Error) -> ()");
 }
 
@@ -808,10 +800,10 @@ fn a_generic_that_reaches_a_variable_outside_its_lambda_is_the_error() {
     let f = body.lambda(&[(0, x)], unit);
     body.finish(f);
 
-    // The variable the generic reached is the error; the parameter is of
-    // its generic.
+    // The parameter and the variable its generic reached are one type, which
+    // no variable outside the lambda may be: the error, for both.
     assert_eq!(body.show(last), "Error");
-    assert_eq!(body.show(x), "T0");
+    assert_eq!(body.show(x), "Error");
 }
 
 #[test]
@@ -828,7 +820,10 @@ fn a_generic_that_reaches_a_part_of_a_variable_outside_its_lambda_is_the_error()
     let f = body.lambda(&[(0, x)], unit);
     body.finish(f);
 
+    // `last` is a pair, and what is at its places may no more be of the
+    // lambda's generic than `last` may.
     assert_eq!(body.show(x), "Error");
+    assert_eq!(body.show(last), "(Error, u8)");
 }
 
 #[test]
@@ -846,11 +841,11 @@ fn a_generic_of_an_inner_lambda_may_not_reach_a_parameter_of_the_outer_one() {
     let outer = body.lambda_at(&[(0, x)], 1, x);
     body.finish(outer);
 
-    // The parameter of the outer lambda, which the generic of the inner one
-    // reached, is the error; the parameter of the inner one is of its
-    // generic.
+    // The parameter of the inner lambda and that of the outer one, which
+    // its generic reached, are one type, which the outer one may not be: the
+    // error, for both.
     assert_eq!(body.show(x), "Error");
-    assert_eq!(body.show(y), "T1");
+    assert_eq!(body.show(y), "Error");
 }
 
 #[test]
@@ -911,18 +906,6 @@ fn a_clause_that_breaks_on_a_string_read_first_is_the_error() {
     // |x| if true { x } else { "s" + x }
     assert_eq!(
         either_side_of_a_string(true),
-        (Vec::new(), "Error".to_string())
-    );
-}
-
-#[test]
-#[ignore = "typeck: a where clause reads its variables one at a time, in order: it waits \
-            for `x`, which waits for what the clause holds, before it reads `\"s\"`, which \
-            breaks every alternative (SOLVER_GAPS.md, G4)"]
-fn a_clause_that_breaks_on_a_string_read_second_is_the_error() {
-    // |x| if true { x } else { x + "s" }
-    assert_eq!(
-        either_side_of_a_string(false),
         (Vec::new(), "Error".to_string())
     );
 }
@@ -1050,12 +1033,12 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
-    for id in [one, used, place, sum] {
+    // The parameter is of the partition its generic reaches, and says what
+    // the generic is within as each variable of it does: it is the
+    // parameter of the function itself.
+    for id in [x, one, used, place, sum] {
         assert_eq!(body.show(id), "T0 where integer");
     }
-    // The parameter of the body is its generic; the parameter of the
-    // signature is what the generic is where it ends.
-    assert_eq!(body.show(x), "T0");
     assert_eq!(
         body.show(lambda),
         "for<T0> fn(T0 where integer) -> T0 where integer"

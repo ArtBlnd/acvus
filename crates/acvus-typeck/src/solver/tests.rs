@@ -260,10 +260,13 @@ impl TypeModel for Proto {
 
     /// Each variable observed is what is below it, with what is decided for
     /// the observed ones below it; one that nothing below says anything of
-    /// is tied to each observed one it is below, and is what is joined
-    /// below those tied. Where one is still nothing, it skips, and at the
-    /// last layer it is the default of what is above it.
-    fn decide<'c>(prefix: &Prefix<'c, Self>, context: &Trace) -> Step<'c, Self> {
+    /// is of the partition of each observed one it is below, and is what is
+    /// joined below the partition. Where one is still nothing, it skips, and
+    /// at the last layer it is the default of what is above it.
+    fn decide<'c, D>(prefix: &Prefix<'c, Self>, draw: &mut D, context: &Trace) -> Step<'c, Self>
+    where
+        D: Draw<Self>,
+    {
         let pending: Vec<Observed<'c>> = prefix.undecided().collect();
         context.record(format!("decide:{}:{}", pending.len(), prefix.is_last()));
         if let Some(watched) = context.watch.get() {
@@ -352,9 +355,27 @@ impl TypeModel for Proto {
             }
         }
         if decided.len() < pending.len() {
-            // One is not said what it is: the partition is a layer longer.
-            if !prefix.is_last() {
+            // Nothing is waited for where a quotient is below a variable
+            // observed: the solver stops a skip there.
+            let nothing_below = pending
+                .iter()
+                .all(|variable| prefix.joined(*variable).below.is_none());
+            if !prefix.is_last() && nothing_below {
                 return Step::Skip;
+            }
+            // One that nothing below says anything of is what is joined
+            // below the partition.
+            let below_partition = pending
+                .iter()
+                .filter_map(|variable| prefix.joined(*variable).below.clone())
+                .reduce(|joined, other| join_ty(joined, &other));
+            if let Some(below_partition) = below_partition {
+                for &variable in &pending {
+                    decided.entry(variable).or_insert_with(|| {
+                        let above = prefix.joined(variable).above.as_ref();
+                        check(below_partition.clone(), above)
+                    });
+                }
             }
             // Nothing more is to be seen: a default, lower ones first.
             for &variable in &pending {
@@ -378,11 +399,20 @@ impl TypeModel for Proto {
                 decided.insert(variable, quotient);
             }
         }
+        // One variable at the place of a reference: a hole above those
+        // joined there, and below them too where the reference is mutable.
         Step::Decide(
             pending
                 .into_iter()
                 .map(|variable| {
                     let quotient = decided.remove(&variable).expect("every one is decided");
+                    let quotient = match quotient {
+                        Ty::Ref(Ids(ids)) if ids.len() > 1 => Ty::reference(draw.join_of(ids)),
+                        Ty::RefMut(Ids(ids)) if ids.len() > 1 => {
+                            Ty::reference_mut(draw.bound_between(ids.clone(), ids))
+                        }
+                        other => other,
+                    };
                     (variable, quotient)
                 })
                 .collect(),
@@ -656,43 +686,57 @@ fn s3_deciding_fewer_than_every_class_observed_panics() {
     let _ = solver.solve(&trace);
 }
 
-// -- Parts: of the component of what they are parts of, and before it ---------
+// -- S2 & S7: parts and phase ordering (§11 examples) ------------------------
 
-/// `y` and `z` are parts of `v1` and `v2`, which are below `u`: the five are
-/// one component, walked parts first. Nothing says what `y` is, so the
-/// partition goes on, a layer at a time, to the last: `y` is observed with
-/// what it is a part of, and decided with it.
+/// `&y ⊔ &z` is connected as `&w` with `y, z ≤ w` once `u` is decided.
+/// Neither `y` nor `z` is decided before `{v1, v2, u}` is.
 #[test]
-fn a_part_is_observed_before_what_it_is_a_part_of_and_decided_with_it() {
+fn s2_s7_shared_ref_join_draws_next_phase_bounds_before_parts_solve() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [y, z, v1, v2, u] = [(); 5].map(|()| solver.variable());
+    // `y` is a hole (would be `Top` if solved alone), `z` is `I32`.
     solver.below(z, Ty::I32);
     solver.below(v1, Ty::reference(y));
     solver.below(v2, Ty::reference(z));
     solver.bound(v1, u);
     solver.bound(v2, u);
-    trace.watch.set(Some(y));
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(
-        trace.events_starting("decide"),
-        ["decide:2:false", "decide:4:false", "decide:5:true"]
-    );
-    // `y` is of the partition, and not decided, at each of the three steps.
-    assert_eq!(
-        trace.events_starting("watch"),
-        ["watch:true:false", "watch:true:false", "watch:true:false"]
-    );
+    let Some(w) = solver.quotient(u).and_then(Ty::pointee) else {
+        panic!("expected u to decide as a reference to one variable");
+    };
+    assert_ne!(solver.find(w), solver.find(y));
     assert_eq!(solver.quotient(z), Some(&Ty::I32));
-    assert_eq!(solver.quotient(u), Some(&Ty::Ref(Ids(vec![y, z]))));
+    assert_eq!(solver.quotient(w), Some(&Ty::I32));
+    // `y` takes what `w` above it is, instead of `Top`.
+    assert_eq!(solver.quotient(y), Some(&Ty::I32));
 }
 
-/// `p` is a part of `x`, so of its component `{p, x, v, w}`, which waits for
-/// `w`'s incoming `gather`, which never comes. The component is decided as
-/// one step, so none of it is.
+/// `&mut y ⊔ &mut z` is connected with a variable below and above both, so
+/// `{y, z}` collapse into one class with `I32` (S1).
 #[test]
-fn a_part_waits_with_the_component_it_is_of() {
+fn s2_s7_mut_ref_join_draws_mutual_bounds_on_parts_for_next_phase() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [y, z, v1, v2, u] = [(); 5].map(|()| solver.variable());
+    solver.below(z, Ty::I32);
+    solver.below(v1, Ty::reference_mut(y));
+    solver.below(v2, Ty::reference_mut(z));
+    solver.bound(v1, u);
+    solver.bound(v2, u);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.find(y), solver.find(z));
+    assert_eq!(solver.quotient(y), Some(&Ty::I32));
+    assert_eq!(solver.quotient(z), Some(&Ty::I32));
+}
+
+/// S2: `p` is a part of `x`, whose component `{x, v, w}` waits for `w`'s
+/// incoming `gather`, which never comes. The component is decided as one
+/// step, so none of it is, and `p` waits with it.
+#[test]
+fn s2_part_waits_for_entire_bound_connected_component() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [p, x, v, w, trigger] = [(); 5].map(|()| solver.variable());
@@ -710,10 +754,8 @@ fn a_part_waits_with_the_component_it_is_of() {
     assert_eq!(stuck, HashSet::from([p, x, v, w, trigger]));
 }
 
-/// `p` is a part of `v1` and of `v2`: the three, and what they are below,
-/// are one component.
 #[test]
-fn a_part_of_two_variables_makes_them_one_component() {
+fn s2_part_owned_by_two_components_waits_for_both_and_handles_merge() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [p, v1, v2, u1, u2] = [(); 5].map(|()| solver.variable());
@@ -721,6 +763,7 @@ fn a_part_of_two_variables_makes_them_one_component() {
     solver.below(v2, Ty::reference(p));
     solver.bound(v1, u1);
     solver.bound(v2, u2);
+    // Merge the two components into one; deduplicates `p`'s wait count.
     solver.bound(u1, u2);
     solver.below(p, Ty::U8);
 
@@ -729,10 +772,8 @@ fn a_part_of_two_variables_makes_them_one_component() {
     assert!(matches!(solver.quotient(u2), Some(Ty::Ref(_))));
 }
 
-/// Parts of parts: the innermost are observed first, and each layer after
-/// is what they are parts of.
 #[test]
-fn nested_parts_are_observed_from_the_innermost() {
+fn s2_s7_multi_phase_nested_parts_solve_outer_to_inner() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [inner1, inner2, mid1, mid2, outer1, outer2, join_outer] =
@@ -747,22 +788,15 @@ fn nested_parts_are_observed_from_the_innermost() {
     solver.bound(outer2, join_outer);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(
-        trace.events_starting("decide"),
-        [
-            "decide:2:false",
-            "decide:4:false",
-            "decide:6:false",
-            "decide:7:true"
-        ]
-    );
-    assert_eq!(solver.quotient(inner2), Some(&Ty::I32));
+    assert_eq!(solver.find(mid1), solver.find(mid2));
+    assert_eq!(solver.find(inner1), solver.find(inner2));
+    assert_eq!(solver.quotient(inner1), Some(&Ty::I32));
 }
 
-/// The parts of a component wait while any of it does: here for `top`'s
-/// incoming `gather`.
+/// A part connected as its owner is decided waits for the rest of the
+/// owner's component, which waits here for `top`'s incoming `gather`.
 #[test]
-fn the_parts_of_a_component_wait_while_any_of_it_waits() {
+fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [y, z, v1, v2, u, top, blocker] = [(); 7].map(|()| solver.variable());
@@ -902,25 +936,6 @@ fn s8_a_gather_between_classes_of_one_component_waits_for_ever() {
         .into_iter()
         .collect();
     assert_eq!(stuck, HashSet::from([a, b]));
-}
-
-/// Where `a` is decided by what is below it alone, the old solver decided it
-/// first and then put the `gather` to `b`. A component is decided as one step
-/// now, so an edge from one of its classes to another waits for ever; what
-/// to do with an edge within a component is open.
-#[test]
-#[ignore = "open: a gather between classes of one component"]
-fn a_gather_from_a_class_decided_alone_to_another_of_its_component_is_put() {
-    let mut solver = Solver::<Proto>::default();
-    let trace = Trace::default();
-    let [a, b] = [(); 2].map(|()| solver.variable());
-    solver.below(a, Ty::I32);
-    solver.bound(a, b);
-    solver.gather(Map::Identity, [a], [b]);
-
-    assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(solver.quotient(a), Some(&Ty::I32));
-    assert_eq!(solver.quotient(b), Some(&Ty::I32));
 }
 
 #[test]
@@ -1070,14 +1085,14 @@ fn settle_waits_for_what_is_below_the_references_and_binds_it_below_the_target()
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(target), Some(&Ty::U8));
     assert_ne!(solver.find(target), solver.find(byte));
-    // Asked once: every part of a decided variable is decided with it.
+    // Asked once for each layer it could read no further than.
     let asked = trace
         .events
         .borrow()
         .iter()
         .filter(|event| *event == "settle")
         .count();
-    assert_eq!(asked, 1);
+    assert_eq!(asked, 3);
 }
 
 /// What is not a reference is settled at itself, at once.

@@ -1,8 +1,8 @@
 //! What the variables of a partition are decided as.
 //!
-//! The solver observes a component by layers, lower ones first and each part
-//! before what it is a part of, and the variables observed and not decided
-//! are a partition once they are decided ([`decide`]). A partition is
+//! The solver observes a component by layers, lower ones first, and the
+//! variables observed and not decided are a partition once they are decided
+//! ([`decide`]). A partition is
 //! decided where each variable of it is said what it is; while one is not,
 //! there is nothing to decide it by, the layer is skipped, and the partition
 //! is one layer longer.
@@ -10,19 +10,26 @@
 //! A variable is what is joined below it, with what the variables of the
 //! partition below it are, checked against what is met above it. One that
 //! this says nothing of (nothing is below it, or a generic alone, which says
-//! nothing of what a type is) is one type with what it is tied to:
+//! nothing of what a type is) is one type with each variable of the
+//! partition it is `bound` below: `c ≥ t`, where nothing says what `t` is,
+//! makes `t` what `c` is.
 //!
-//! - each variable of the partition it is `bound` below: `c ≥ t`, where
-//!   nothing says what `t` is, makes `t` what `c` is;
-//! - what is at a place of a type with it: where `&t` and `&u8` are joined,
-//!   `t` is what is joined at the referent, `u8`.
-//!
-//! The variables tied so are one type: what each of them says, joined. Where
+//! The variables tied so are one type: what each of them says, joined, and
+//! the error where that is not within what is met above one of them. Where
 //! none of them says anything and no layer is left, they are the default of
 //! what is met above them. What a generic is within is said once for the
 //! partition: every variable of it that is of the generic says what each of
-//! them says. Nothing above the partition is read, and nothing is drawn
-//! while it is decided.
+//! them says. Nothing above the partition is read.
+//!
+//! The parts of a type are not decided with it. Where the types below a
+//! variable have several variables at one place, the variable is decided
+//! with one at that place, a hole drawn above them: what is
+//! below the variable has its parts below the variable's part. At an
+//! invariant place the hole is below those of them not decided too, and is
+//! one class with them. The hole and what it is bound to are a component,
+//! decided after this one as any is: `&1` and `&u8` joined is `&?` with
+//! `? ≥ 1` and `? ≥ u8`. What is met above a variable that is of its parts
+//! too, the level of the lambda it is declared in, is drawn above them.
 
 use std::collections::HashMap;
 
@@ -31,12 +38,12 @@ use crate::solver::Observed;
 
 /// The variables observed and not decided, as one partition, where each of
 /// them is said what it is or no layer is left; skips otherwise.
-pub(super) fn decide<'c, S>(prefix: &Prefix<'c, Lift<S>>) -> Step<'c, Lift<S>>
+pub(super) fn decide<'c, S, D>(prefix: &Prefix<'c, Lift<S>>, draw: &mut D) -> Step<'c, Lift<S>>
 where
     S: TypeSystem,
+    D: Draw<Lift<S>>,
 {
-    // In the order observed: every variable below one, and every part of
-    // what is below it, is before it.
+    // In the order observed: every variable below one is before it.
     let pending: Vec<Observed<'c>> = prefix.undecided().collect();
     let at: HashMap<Observed<'c>, usize> = pending
         .iter()
@@ -81,31 +88,12 @@ where
         .collect();
 
     // The ties: a variable nothing is said of with each variable it is
-    // bound below, and with each place of a type it is at.
+    // bound below.
     let mut ties = Ties::new(pending.len());
     for (index, below) in lowers.iter().enumerate() {
         for &lower in below {
             if is_open[lower] {
                 ties.tie(lower, index);
-            }
-        }
-    }
-    // What is said at each place: by the variables there that are decided,
-    // and by those of the partition that something is said of.
-    let mut places: Vec<(usize, Vec<At<'c, S>>)> = Vec::new();
-    for below in said.iter().flatten() {
-        for layer in below.head_layers() {
-            for vars in layer.places.values().filter(|vars| vars.len() > 1) {
-                let place = ties.place();
-                let mut there = Vec::new();
-                for id in vars.iter() {
-                    match prefix.find(id) {
-                        Some(variable) if is_open[at[&variable]] => ties.tie(at[&variable], place),
-                        Some(variable) => there.push(At::Pending(at[&variable])),
-                        None => there.extend(prefix.quotient(id).map(At::Decided)),
-                    }
-                }
-                places.push((place, there));
             }
         }
     }
@@ -131,21 +119,12 @@ where
             let joined = joined_with(next.remove(&of), what);
             next.extend(joined.map(|joined| (of, joined)));
         };
+        // Each says what it is once it is checked against what is met above
+        // it: where the one type is not within that, it is the error, for
+        // every variable tied.
         for (index, below) in given.iter().enumerate() {
-            if let Some(below) = below {
-                say(ties.of(index), below);
-            }
-        }
-        for (place, there) in &places {
-            for at in there {
-                match at {
-                    At::Pending(index) => {
-                        if let Some(what) = &is[*index] {
-                            say(ties.of(*place), what);
-                        }
-                    }
-                    At::Decided(what) => say(ties.of(*place), what),
-                }
+            if let Some(said) = is[index].as_ref().or(below.as_ref()) {
+                say(ties.of(index), said);
             }
         }
         if next == tied {
@@ -186,6 +165,18 @@ where
             .fold(own[index].cloned(), joined_with);
         let value =
             value_of(below.as_ref(), above[index]).unwrap_or_else(|| default_of(met.get(&of)));
+        let value = with_holes(value, prefix, draw);
+        // What a variable of a level is has parts of that level: a generic
+        // of a deeper lambda may be at no place of it either.
+        if let Some(level) = above[index].and_then(Domain::level)
+            && let Some(layer) = value.head_layer()
+        {
+            for part in layer.places.values().flat_map(Vars::iter) {
+                if prefix.quotient(part).is_none() {
+                    draw.above(part, Domain::at_level(level));
+                }
+            }
+        }
         values.push(value);
     }
 
@@ -208,20 +199,48 @@ where
     Step::Decide(pending.iter().copied().zip(decided).collect())
 }
 
-/// What is at a place of a type, beside the variables nothing is said of.
-enum At<'c, S>
+/// `value` with one variable at each place of its layer: where a place has
+/// several, a hole above them, which at an invariant place is below those
+/// of them not decided too.
+fn with_holes<S, D>(value: Quotient<S>, prefix: &Prefix<'_, Lift<S>>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
+    D: Draw<Lift<S>>,
 {
-    /// A variable of the partition, by where it is in it.
-    Pending(usize),
-    Decided(&'c Quotient<S>),
+    let Some(layer) = value.head_layer() else {
+        return value;
+    };
+    if layer.places.values().all(|vars| vars.len() <= 1) {
+        return value;
+    }
+    let places = layer.places.iter().map(|(place, vars)| {
+        if vars.len() <= 1 {
+            return (place.clone(), vars.clone());
+        }
+        let uppers: Vec<ClassId> = match layer.constructor.variance(&layer.index, place) {
+            Variance::Invariant => vars
+                .iter()
+                .filter(|part| prefix.quotient(*part).is_none())
+                .collect(),
+            Variance::Covariant => Vec::new(),
+        };
+        (
+            place.clone(),
+            Vars::one(draw.bound_between(vars.iter(), uppers)),
+        )
+    });
+    let closed = Layer {
+        constructor: layer.constructor.clone(),
+        index: layer.index.clone(),
+        places: places.collect(),
+    };
+    value.with_head_layer(closed)
 }
 
-/// Which variables of a partition, and places of types, are tied: one type.
+/// Which variables of a partition are tied: one type.
 struct Ties {
     /// The one each is tied to, itself where it is the one its ties are
-    /// named by. The variables of the partition first, then the places.
+    /// named by.
     to: Vec<usize>,
 }
 
@@ -230,12 +249,6 @@ impl Ties {
         Self {
             to: (0..variables).collect(),
         }
-    }
-
-    /// A place, tied to nothing.
-    fn place(&mut self) -> usize {
-        self.to.push(self.to.len());
-        self.to.len() - 1
     }
 
     /// The one the ties of `index` are named by.

@@ -15,7 +15,7 @@ use std::marker::PhantomData;
 
 use super::class::ClassTable;
 use crate::graph::{ClassId, Graph};
-use crate::model::{Joined, TypeModel};
+use crate::model::{Draw, Joined, TypeModel};
 
 /// A variable observed and not decided yet, in one step of deciding a
 /// component. It lives as long as the step: it is not to be kept.
@@ -65,6 +65,12 @@ where
             position,
             is_last,
         }
+    }
+
+    /// The graph, for what the step draws: a variable it makes is an id of
+    /// it at once.
+    pub(super) fn graph(&self) -> &RefCell<&'c mut Graph> {
+        &self.graph
     }
 
     fn observed(&self, class: ClassId) -> Observed<'c> {
@@ -127,9 +133,12 @@ where
 
     /// The quotient of `id`, where it is decided: outside the component, or in
     /// it and observed. A variable of the component not observed is not
-    /// decided, and has none.
+    /// decided, and has none; nor has a variable the step has made.
     pub fn quotient(&self, id: ClassId) -> Option<&'c M::Quotient> {
         let class = self.graph.borrow_mut().find(id);
+        if !self.classes.is_class(class) {
+            return None;
+        }
         self.classes.of(class).quotient()
     }
 }
@@ -159,5 +168,82 @@ where
     pub fn quotient(&self, id: ClassId) -> Option<&'a M::Quotient> {
         let class = self.graph.borrow_mut().find(id);
         self.classes.of(class).quotient()
+    }
+}
+
+/// What one step of deciding draws ([`TypeModel::decide`]): kept in the
+/// order drawn, and drawn once the step is decided. A variable it makes is
+/// an id at once, so that it can be put in what is decided.
+pub(super) struct Drawn<'p, 'c, M>
+where
+    M: TypeModel,
+{
+    graph: &'p RefCell<&'c mut Graph>,
+    drawn: Vec<DrawnOne<M>>,
+}
+
+/// One thing a step of deciding draws.
+pub(super) enum DrawnOne<M>
+where
+    M: TypeModel,
+{
+    Variable(ClassId),
+    Below(ClassId, M::Quotient),
+    Above(ClassId, M::Domain),
+    Bound(ClassId, ClassId),
+    Gather(M::Mapping, Vec<ClassId>, Vec<ClassId>),
+    Settle(M::Demand, ClassId, ClassId),
+}
+
+impl<'p, 'c, M> Drawn<'p, 'c, M>
+where
+    M: TypeModel,
+{
+    pub(super) fn new(prefix: &'p Prefix<'c, M>) -> Self {
+        Self {
+            graph: prefix.graph(),
+            drawn: Vec::new(),
+        }
+    }
+
+    /// What was drawn, in the order drawn.
+    pub(super) fn into_drawn(self) -> Vec<DrawnOne<M>> {
+        self.drawn
+    }
+}
+
+impl<M> Draw<M> for Drawn<'_, '_, M>
+where
+    M: TypeModel,
+{
+    fn variable(&mut self) -> ClassId {
+        let id = self.graph.borrow_mut().add();
+        self.drawn.push(DrawnOne::Variable(id));
+        id
+    }
+
+    fn below(&mut self, variable: ClassId, quotient: M::Quotient) {
+        self.drawn.push(DrawnOne::Below(variable, quotient));
+    }
+
+    fn above(&mut self, variable: ClassId, domain: M::Domain) {
+        self.drawn.push(DrawnOne::Above(variable, domain));
+    }
+
+    fn bound(&mut self, lower: ClassId, upper: ClassId) {
+        self.drawn.push(DrawnOne::Bound(lower, upper));
+    }
+
+    fn gather<F, O>(&mut self, mapping: M::Mapping, from: F, onto: O)
+    where
+        F: IntoIterator<Item = ClassId>,
+        O: IntoIterator<Item = ClassId>,
+    {
+        let (from, onto) = (from.into_iter().collect(), onto.into_iter().collect());
+        self.drawn.push(DrawnOne::Gather(mapping, from, onto));
+    }
+
+    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId) {
+        self.drawn.push(DrawnOne::Settle(demand, of, onto));
     }
 }
