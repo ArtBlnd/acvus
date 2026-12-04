@@ -330,11 +330,6 @@ where
             }
             Obligation::Atom(atom) => {
                 let known = self.known(atom.subject());
-                if let (Atom::Within(_, domain), Some(layer)) = (atom, known.as_layer())
-                    && let Domain::Within(upper) = domain.inner()
-                {
-                    return Some(below_layer(layer, upper));
-                }
                 holds(atom, known).map(|holds| if holds { Ok(Vec::new()) } else { Err(()) })
             }
             // Below a generic of the candidate: the first variable taken where
@@ -371,13 +366,9 @@ where
                 }
                 match (below.as_layer(), above.as_layer()) {
                     (Some(lower), Some(upper)) => Some(below_layer(lower, upper)),
-                    (None, Some(upper)) if below.is_generic() => {
-                        let atom = Atom::Within(*lower, Domain::Within(upper.clone()));
-                        holds(&atom, below)
-                            .map(|holds| if holds { Ok(Vec::new()) } else { Err(()) })
-                    }
-                    // Below a generic that is not the candidate's, or a set
-                    // of functions: not said here yet.
+                    // A generic below a layer, below a generic that is not
+                    // the candidate's, or a set of functions: not said here
+                    // yet.
                     _ => None,
                 }
             }

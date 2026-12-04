@@ -10,22 +10,14 @@
 //!   Joined, the generics are united, the heads joined, and the bounds met
 //!   generic by generic; two constructors have the error above them.
 //! - **Domain** ([`Domain`]): the heads a variable may be. No bound, a range
-//!   of the type system, the types below a layer, `!` alone, or none. Met, a
-//!   layer is the meet of the indices and the places that both have, and a
-//!   range keeps a layer of a constructor it has. `!` is in no layer's or
-//!   range's domain: a variable that is to be below two constructors may be
-//!   no type, and is the error.
+//!   of the type system, `!` alone, or none. `!` is in no range's domain.
 //! - **Deciding**: a component is decided at its last layer, each variable
 //!   by what is below it and what is above it, one layer; a variable that
-//!   nothing below says anything of takes what is above it, or its default.
-//!   The parts of a layer are not decided here: as the variable is
-//!   committed, at each place a variable is drawn between the parts below
-//!   and the parts above ([`Draw::bound_between`]), as the variance of the
-//!   place says, and it is decided later, as a part.
-//! - **Reverse**: what a decided variable is, said downward, is the same
-//!   layer as a bound ([`within`]). A layer is built from below by
-//!   join and from above by meet; the two meet at a variable, where the
-//!   lower join is to be below the upper meet.
+//!   nothing below says anything of is of the generics above it, or its
+//!   default. The parts of a layer are not decided here: as the variable is
+//!   committed, at each place a variable is drawn above the parts below
+//!   ([`Draw::bound_between`]), as the variance of the place says, and it
+//!   is decided later, as a part.
 //! - **Generics**: `|x| ..` is `|x: T| ..`, and the generic `T` is below
 //!   `x`. What is met above a variable a generic reached is what the generic
 //!   is within there. A function of generics ([`Forall`]) binds them; it is
@@ -157,17 +149,15 @@ where
         step_one(rule, operands, layer, draw)
     }
 
-    fn expect<D>(demand: &Demand, upper: &Quotient<S>, draw: &mut D, (): &()) -> Domain<S>
+    fn expect<D>(demand: &Demand, upper: &Quotient<S>, _draw: &mut D, (): &()) -> Domain<S>
     where
         D: Draw<Self>,
     {
-        match (demand, upper.as_layer()) {
-            (Demand::Identity, Some(layer)) => {
-                Domain::Within(across(layer, draw, |draw, part, copy| {
-                    draw.expect(Demand::Identity, copy, part);
-                }))
-            }
-            (Demand::Identity, None) => within(upper),
+        // What is above says nothing of the head below it but that what is
+        // below `!` is `!`: a type is not said downward as a domain.
+        match demand {
+            Demand::Identity if upper.is_never() => Domain::Bottom,
+            Demand::Identity => Domain::Any,
         }
     }
 
@@ -230,21 +220,5 @@ where
             places,
         } => Quotient::of_layer(Layer::new(constructor, index, places)),
         Stepped::Error => Quotient::Error,
-    }
-}
-
-/// What a variable that is `upper` says of a variable below it: the layer it
-/// is. Every type is below the error, which bounds nothing, and what a
-/// generic or a function of generics is below bounds nothing said here.
-pub(super) fn within<S>(upper: &Quotient<S>) -> Domain<S>
-where
-    S: TypeSystem,
-{
-    if upper.is_never() {
-        return Domain::Bottom;
-    }
-    match upper.as_layer() {
-        Some(layer) => Domain::Within(layer.clone()),
-        None => Domain::Any,
     }
 }

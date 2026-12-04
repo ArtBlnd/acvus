@@ -8,7 +8,8 @@ use super::*;
 /// What an `expect` edge makes of the type above it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Demand {
-    /// What is above bounds as it is.
+    /// What is below is decided after what is above. Nothing of what is
+    /// above is said of it yet but that what is below `!` is `!`.
     Identity,
 }
 

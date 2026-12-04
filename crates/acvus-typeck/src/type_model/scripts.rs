@@ -181,11 +181,10 @@ impl Body {
         Self { solver, result }
     }
 
-    /// A value whose type is known: at least and at most it.
+    /// A value whose type is known: at least it.
     fn written(&mut self, layer: Layer<Script>) -> ClassId {
         let id = self.solver.variable();
-        self.solver.below(id, Quotient::of_layer(layer.clone()));
-        self.solver.above(id, Domain::Within(layer));
+        self.solver.below(id, Quotient::of_layer(layer));
         id
     }
 
@@ -327,16 +326,14 @@ impl Body {
             candidates
                 .iter()
                 .map(|(parameters, gives)| {
+                    // A parameter written as a layer says nothing of what
+                    // is given: no domain is the types below a layer.
                     let mut atoms: Vec<Constraint<Script>> = uses
                         .iter()
                         .zip(parameters.iter())
-                        .map(|((used, _), parameter)| {
-                            Constraint::Atom(match parameter {
-                                Declared::Layer(layer) => {
-                                    Atom::Within(*used, Domain::Within(layer.clone()))
-                                }
-                                Declared::Var(var) => Atom::Below(*used, *var),
-                            })
+                        .filter_map(|((used, _), parameter)| match parameter {
+                            Declared::Layer(_) => None,
+                            Declared::Var(var) => Some(Constraint::Atom(Atom::Below(*used, *var))),
                         })
                         .collect();
                     atoms.push(Constraint::Atom(match gives {
@@ -664,7 +661,6 @@ impl Body {
         match domain {
             Domain::Any => None,
             Domain::Range(Integer) => Some("integer".to_string()),
-            Domain::Within(layer) => Some(format!("<= {}", self.show_layer(&layer))),
             Domain::Bottom => Some("<= !".to_string()),
             Domain::Empty => Some("nothing".to_string()),
             Domain::AtLevel(inner, _) => self.show_domain(*inner),

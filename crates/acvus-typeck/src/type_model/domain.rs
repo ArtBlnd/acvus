@@ -8,9 +8,7 @@ use super::*;
 /// T5).
 ///
 /// `!` is the head of a variable with nothing that says what it is, and is
-/// in no domain but `Any` and `Bottom`. So the domains of two constructors
-/// have no head in common: they meet at `Empty`, and the variable is the
-/// error, as it is where they are decided at once.
+/// in no domain but `Any` and `Bottom`.
 pub enum Domain<S>
 where
     S: TypeSystem,
@@ -19,8 +17,6 @@ where
     Any,
     /// The heads of the constructors in this range.
     Range(RangeOf<S>),
-    /// The heads of this layer's constructor at an index below its.
-    Within(Layer<S>),
     /// `!` alone: what a variable below a variable decided as `!` may be.
     Bottom,
     /// No head.
@@ -79,7 +75,6 @@ where
         match self {
             Self::Any => Self::Any,
             Self::Range(range) => Self::Range(range.clone()),
-            Self::Within(layer) => Self::Within(layer.clone()),
             Self::Bottom => Self::Bottom,
             Self::Empty => Self::Empty,
             Self::AtLevel(inner, level) => Self::AtLevel(inner.clone(), *level),
@@ -97,7 +92,6 @@ where
                 true
             }
             (Self::Range(a), Self::Range(b)) => a == b,
-            (Self::Within(a), Self::Within(b)) => a == b,
             (Self::AtLevel(a, l), Self::AtLevel(b, m)) => a == b && l == m,
             _ => false,
         }
@@ -116,7 +110,6 @@ where
         match self {
             Self::Any => f.write_str("Any"),
             Self::Range(range) => f.debug_tuple("Range").field(range).finish(),
-            Self::Within(layer) => f.debug_tuple("Within").field(layer).finish(),
             Self::Bottom => f.write_str("Bottom"),
             Self::Empty => f.write_str("Empty"),
             Self::AtLevel(inner, level) => {
@@ -152,31 +145,14 @@ where
         (Domain::AtLevel(inner, level), other) => leveled(meet_of(*inner, other), level),
         (this, Domain::AtLevel(other, level)) => leveled(meet_of(this, other), *level),
         (Domain::Bottom, Domain::Bottom) => Domain::Bottom,
-        (Domain::Bottom, Domain::Within(_) | Domain::Range(_))
-        | (Domain::Within(_) | Domain::Range(_), Domain::Bottom) => Domain::Empty,
+        (Domain::Bottom, Domain::Range(_)) | (Domain::Range(_), Domain::Bottom) => Domain::Empty,
         (Domain::Range(a), Domain::Range(b)) => a.meet(b).map_or(Domain::Empty, Domain::Range),
-        (Domain::Range(range), Domain::Within(layer)) => range_within(&range, layer),
-        (Domain::Within(layer), Domain::Range(range)) => range_within(range, &layer),
-        (Domain::Within(a), Domain::Within(b)) if a.constructor == b.constructor => {
-            let index = a.constructor.meet(&a.index, &b.index);
-            let mut places = a.places;
-            places.retain(|place, _| b.places.contains_key(place));
-            for (place, vars) in &mut places {
-                vars.extend(&b.places[place]);
-            }
-            Domain::Within(Layer {
-                constructor: a.constructor,
-                index,
-                places,
-            })
-        }
-        (Domain::Within(_), Domain::Within(_)) => Domain::Empty,
     }
 }
 
 /// Whether the head of `quotient` is within `domain`: each layer of it of a
-/// constructor of the range, or below the layer, of its constructor at an
-/// index below it. What generics are joined with it is not looked at.
+/// constructor of the range. What generics are joined with it is not looked
+/// at.
 pub(super) fn is_within<S>(quotient: &Quotient<S>, domain: &Domain<S>) -> bool
 where
     S: TypeSystem,
@@ -194,20 +170,6 @@ where
     !layers.is_empty()
         && layers.into_iter().all(|layer| match domain {
             Domain::Range(range) => range.contains(&layer.constructor),
-            Domain::Within(upper) => layer.is_below(upper),
             _ => false,
         })
-}
-
-/// What is in `range` and below `layer`: the layer, where the range has its
-/// constructor, since a range has every index of a constructor or none.
-fn range_within<S>(range: &RangeOf<S>, layer: &Layer<S>) -> Domain<S>
-where
-    S: TypeSystem,
-{
-    if range.contains(&layer.constructor) {
-        Domain::Within(layer.clone())
-    } else {
-        Domain::Empty
-    }
 }

@@ -4,15 +4,14 @@
 //! A component is decided at its last layer, all its variables at once
 //! ([`decide`]): each is what is joined below it, with what the variables of
 //! it below are, checked against what is met above it. A variable that
-//! nothing below says anything of (a hole) is what is met above it, with the
-//! way down of each variable of the component above it that has a value
-//! ([`within`]); where that says no layer, a hole is of the
-//! generics of the variables above it that have a value, joined; and where
-//! they are of none, a hole with no hole above it is given the default of
-//! what is met above it and above the holes below it, which take it.
-//! Nothing is drawn while a component is
-//! decided; the parts of each are connected as it is committed
-//! ([`connect`]).
+//! nothing below says anything of (a hole) is what the variables of the
+//! component above it are, met: the layer of their constructor at the meet
+//! of their indices, and the error where they are of two constructors. Where
+//! none of them is a layer, it is of the generics of those that have a
+//! value, joined; and where they are of none, a hole with no hole above it
+//! is given the default of what is met above it and above the holes below
+//! it, which take it. Nothing is drawn while a component is decided; the
+//! parts of each are connected as it is committed ([`connect`]).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -57,25 +56,14 @@ where
                 .collect();
             return Step::Decide(decided);
         }
-        // What is met above a hole: what was gathered above it, and the way
-        // down of each variable of the component above it that has a value.
-        let above_of = |hole: Observed<'c>| -> Option<Domain<S>> {
-            let mut met = prefix.joined(hole).above.clone();
-            for upper in prefix.uppers(hole) {
-                if let Some(value) = &values[&upper] {
-                    let down = within(value);
-                    met = Some(match met {
-                        None => down,
-                        Some(met) => meet_of(met, &down),
-                    });
-                }
-            }
-            met
-        };
-        // A hole is what is met above it, where that says what it is.
+        // What is met above a hole: what was gathered above it.
+        let above_of =
+            |hole: Observed<'c>| -> Option<Domain<S>> { prefix.joined(hole).above.clone() };
+        // A hole is what the variables above it are, met, where any of them
+        // says what it is.
         let mut took = false;
         for &hole in &holes {
-            if let Some(value) = value_of(None, above_of(hole).as_ref()) {
+            if let Some(value) = met_above(prefix, hole, &values) {
                 given.insert(hole, value);
                 took = true;
             }
@@ -166,6 +154,83 @@ where
     within
 }
 
+/// What a hole is by what is above it: the meet of the layers that the
+/// variables of the component above it are, within what was gathered above
+/// the hole itself; `!` where one of them is `!` and none a layer. The error
+/// where no type is all of them. Nothing where none of them says.
+///
+/// The layer has no parts: the parts of the hole are below the parts of
+/// each variable above it as that one is connected, the hole below it.
+fn met_above<'c, S>(
+    prefix: &Prefix<'c, Lift<S>>,
+    hole: Observed<'c>,
+    values: &HashMap<Observed<'c>, Option<Quotient<S>>>,
+) -> Option<Quotient<S>>
+where
+    S: TypeSystem,
+{
+    let own = prefix.joined(hole).above.as_ref();
+    let inner = own.map_or(&Domain::Any, Domain::inner);
+    let mut is_never = false;
+    let mut met: Option<Layer<S>> = None;
+    for upper in prefix.uppers(hole) {
+        let Some(value) = &values[&upper] else {
+            continue;
+        };
+        if value.is_never() {
+            is_never = true;
+            continue;
+        }
+        let Some(layer) = value.as_layer() else {
+            continue;
+        };
+        let places =
+            |layer: &Layer<S>| -> Vec<PlaceOf<S>> { layer.places.keys().cloned().collect() };
+        met = Some(match met {
+            None => Layer {
+                constructor: layer.constructor.clone(),
+                index: layer.index.clone(),
+                places: places(layer)
+                    .into_iter()
+                    .map(|place| (place, Vars::default()))
+                    .collect(),
+            },
+            Some(met) if met.constructor == layer.constructor => Layer {
+                index: met.constructor.meet(&met.index, &layer.index),
+                places: met
+                    .places
+                    .into_iter()
+                    .filter(|(place, _)| layer.places.contains_key(place))
+                    .collect(),
+                constructor: met.constructor,
+            },
+            // Two constructors: no type is below both.
+            Some(_) => return Some(Quotient::Error),
+        });
+    }
+    match (met, is_never) {
+        // `!` and a layer: no head is both.
+        (Some(_), true) => Some(Quotient::Error),
+        (Some(layer), false) => {
+            let fits = match inner {
+                Domain::Any => true,
+                Domain::Range(range) => range.contains(&layer.constructor),
+                Domain::Bottom | Domain::Empty | Domain::AtLevel(..) => false,
+            };
+            Some(if fits {
+                Quotient::of_layer(layer)
+            } else {
+                Quotient::Error
+            })
+        }
+        (None, true) => Some(match inner {
+            Domain::Any | Domain::Bottom => Quotient::never(),
+            _ => Quotient::Error,
+        }),
+        (None, false) => value_of(None, own),
+    }
+}
+
 /// The holes below `top`, by way of holes.
 fn holes_below<'c, S>(
     prefix: &Prefix<'c, Lift<S>>,
@@ -235,11 +300,9 @@ where
     if matches!(below, Some(Quotient::Error)) || *inner == Domain::Empty {
         return Some(Quotient::Error);
     }
-    // Nothing below: a layer is taken from above, its places what is above;
-    // `!` alone is `!`; anything else says nothing yet.
+    // Nothing below: `!` alone is `!`; anything else says nothing yet.
     let Some(below) = below.filter(|below| !below.is_never()) else {
         return match inner {
-            Domain::Within(upper) => Some(Quotient::of_layer(upper.clone())),
             Domain::Bottom => Some(Quotient::never()),
             _ => None,
         };
@@ -288,13 +351,11 @@ where
 }
 
 /// The parts of a variable decided as `quotient`, connected: at each place
-/// one variable between the parts below and the parts above. A layer that
-/// came from below is connected to what is joined below now, the decided
-/// variables of the component below it with it; one taken from above, with
-/// nothing below, is below the parts it was taken with. It is the layer of
-/// the head that is connected, whatever generics are joined with it; a
-/// function of generics is kept as it is. What a type of a level has as its
-/// parts is of that level too.
+/// one variable above the parts joined below now, the decided variables of
+/// the component below it with them. It is the layer of the head that is
+/// connected, whatever generics are joined with it; a function of generics is
+/// kept as it is. What a type of a level has as its parts is of that level
+/// too.
 pub(super) fn connect<S, D>(
     quotient: Quotient<S>,
     joined: &Joined<Lift<S>>,
@@ -324,33 +385,23 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let above = joined.above.as_ref().map(Domain::inner);
-    let upper = match above {
-        Some(Domain::Within(upper)) => Some(upper),
-        _ => None,
+    // The parts below: of what is joined below, where it is of the layer's
+    // constructor; none where the layer is a default or was taken from the
+    // variables above, with nothing below.
+    let places = match below {
+        Some(below) if below.constructor == layer.constructor => below.places.clone(),
+        _ => layer
+            .places
+            .keys()
+            .map(|place| (place.clone(), Vars::default()))
+            .collect(),
     };
-    let connected = match below {
-        Some(below) if below.constructor == layer.constructor => {
-            let lower = Layer {
-                constructor: layer.constructor.clone(),
-                index: layer.index.clone(),
-                places: below.places.clone(),
-            };
-            wire(&lower, upper, draw)
-        }
-        _ => {
-            let taken = Layer {
-                constructor: layer.constructor.clone(),
-                index: layer.index.clone(),
-                places: layer
-                    .places
-                    .keys()
-                    .map(|place| (place.clone(), Vars::default()))
-                    .collect(),
-            };
-            wire(&taken, Some(layer), draw)
-        }
+    let lower = Layer {
+        constructor: layer.constructor.clone(),
+        index: layer.index.clone(),
+        places,
     };
+    let connected = wire(&lower, draw);
     if let Some(level) = joined.above.as_ref().and_then(Domain::level) {
         for part in connected.places.values().flat_map(Vars::iter) {
             draw.above(part, Domain::at_level(level));
@@ -360,13 +411,9 @@ where
 }
 
 /// The layer of a decided variable: the constructor and index of `lower`,
-/// and at each place of it the variable between the parts below and the
-/// parts above.
-///
-/// Where the variable's own place is invariant, the parts below are above
-/// it too; where the upper layer's place is invariant, the parts above are
-/// below it too.
-fn wire<S, D>(lower: &Layer<S>, upper: Option<&Layer<S>>, draw: &mut D) -> Layer<S>
+/// and at each place of it the variable above the parts below. Where the
+/// place is invariant, the parts below are above it too.
+fn wire<S, D>(lower: &Layer<S>, draw: &mut D) -> Layer<S>
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
@@ -374,22 +421,11 @@ where
     let mut places = BTreeMap::new();
     for (place, below) in &lower.places {
         let own = lower.constructor.variance(&lower.index, place);
-        let (above, outer) = match upper.and_then(|upper| {
-            let above = upper.places.get(place)?;
-            Some((above, upper.constructor.variance(&upper.index, place)))
-        }) {
-            Some((above, outer)) => (above.clone(), outer),
-            None => (Vars::default(), Variance::Covariant),
+        let uppers = match own {
+            Variance::Invariant => below.clone(),
+            Variance::Covariant => Vars::default(),
         };
-        let mut lowers = below.clone();
-        let mut uppers = above.clone();
-        if outer == Variance::Invariant {
-            lowers.extend(&above);
-        }
-        if own == Variance::Invariant {
-            uppers.extend(below);
-        }
-        let between = draw.bound_between(lowers.iter(), uppers.iter());
+        let between = draw.bound_between(below.iter(), uppers.iter());
         places.insert(place.clone(), Vars::one(between));
     }
     Layer {

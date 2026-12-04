@@ -170,11 +170,10 @@ fn value(solver: &mut Solver<Model>, layer: Layer<Small>) -> ClassId {
     id
 }
 
-/// A variable whose type is written: at least and at most `layer`.
+/// A variable whose type is written: at least `layer`.
 fn written(solver: &mut Solver<Model>, layer: Layer<Small>) -> ClassId {
     let id = solver.variable();
-    solver.below(id, Quotient::of_layer(layer.clone()));
-    solver.above(id, Domain::Within(layer));
+    solver.below(id, Quotient::of_layer(layer));
     id
 }
 
@@ -423,10 +422,10 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         Domain::at_level(1),
         Domain::at_level(2),
         Domain::AtLevel(Box::new(Domain::Range(R::Int)), 1),
-        Domain::AtLevel(Box::new(Domain::Within(scalar(C::U8))), 2),
+        Domain::AtLevel(Box::new(Domain::Range(R::Byte)), 2),
+        Domain::AtLevel(Box::new(Domain::Bottom), 2),
     ]
     .into_iter()
-    .chain(layers.iter().cloned().map(Domain::Within))
     .collect();
 
     let join = |a: &Quotient<Small>, b: &Quotient<Small>| a.clone().join(b);
@@ -900,7 +899,6 @@ fn id_of_a_literal(held: bool) -> Vec<(String, String)> {
             match steps[at] {
                 Step::WriteParameter => {
                     solver.below(parameter, Quotient::of_layer(scalar(C::U16)));
-                    solver.above(parameter, Domain::Within(scalar(C::U16)));
                 }
                 Step::Function => {
                     solver.below(id, Quotient::of_layer(function(&[parameter], parameter)))
@@ -1189,8 +1187,7 @@ fn outcome(count: usize, stmts: &[Stmt], creation: &[usize]) -> (Vec<String>, Ve
             Stmt::Value(at, shape) => solver.below(ids[*at], Quotient::of_layer(shape.layer(&ids))),
             Stmt::Written(at, shape) => {
                 let layer = shape.layer(&ids);
-                solver.below(ids[*at], Quotient::of_layer(layer.clone()));
-                solver.above(ids[*at], Domain::Within(layer));
+                solver.below(ids[*at], Quotient::of_layer(layer));
             }
             Stmt::Literal(at, range) => solver.above(ids[*at], Domain::Range(*range)),
             Stmt::Bound(lower, upper) => solver.bound(ids[*lower], ids[*upper]),
@@ -1249,8 +1246,8 @@ fn names_of<const N: usize>() -> [ClassId; N] {
     [(); N].map(|()| graph.add())
 }
 
-fn within(var: ClassId, layer: Layer<Small>) -> Atom<Small> {
-    Atom::Within(var, Domain::Within(layer))
+fn within(var: ClassId, range: R) -> Atom<Small> {
+    Atom::Within(var, Domain::Range(range))
 }
 
 fn index_of(outcome: Outcome<Small>) -> Option<usize> {
@@ -1265,43 +1262,15 @@ fn the_first_alternative_that_holds_is_chosen() {
     let [x] = names_of();
     let mut choice = Choice::new(
         vec![
-            vec![within(x, scalar(C::U16))],
-            vec![within(x, scalar(C::U8))],
+            vec![within(x, R::Byte)],
+            vec![within(x, R::Int)],
             vec![Atom::Within(x, Domain::Any)],
         ],
         Vec::new(),
     );
     assert!(matches!(choice.advance(), Outcome::Read(var) if var == x));
     assert_eq!(
-        index_of(choice.took(x, Quotient::of_layer(scalar(C::U8)))),
-        Some(1)
-    );
-}
-
-#[test]
-fn an_alternative_is_read_one_layer_at_a_time_below_its_head() {
-    // `&u16` and `&u8` part only below their head.
-    let [x, p, r16, r8] = names_of();
-    let mut choice = Choice::new(
-        vec![
-            vec![within(x, reference(false, r16))],
-            vec![within(x, reference(false, r8))],
-        ],
-        Vec::new(),
-    );
-    assert!(matches!(choice.advance(), Outcome::Read(var) if var == x));
-    // The heads are one: what each refers to is read next.
-    let read = choice.took(x, Quotient::of_layer(reference(false, p)));
-    assert!(matches!(read, Outcome::Read(var) if var == p));
-    assert!(
-        matches!(choice.took(p, Quotient::of_layer(scalar(C::U8))), Outcome::Read(var) if var == r16)
-    );
-    // `u8` is not below `u16`: the first breaks, and the second is read on.
-    assert!(
-        matches!(choice.took(r16, Quotient::of_layer(scalar(C::U16))), Outcome::Read(var) if var == r8)
-    );
-    assert_eq!(
-        index_of(choice.took(r8, Quotient::of_layer(scalar(C::U8)))),
+        index_of(choice.took(x, Quotient::of_layer(scalar(C::U16)))),
         Some(1)
     );
 }
@@ -1310,14 +1279,11 @@ fn an_alternative_is_read_one_layer_at_a_time_below_its_head() {
 fn an_earlier_alternative_not_yet_said_holds_back_every_later_one() {
     let [x] = names_of();
     let mut choice = Choice::new(
-        vec![
-            vec![within(x, scalar(C::U8))],
-            vec![Atom::Within(x, Domain::Any)],
-        ],
+        vec![vec![within(x, R::Byte)], vec![Atom::Within(x, Domain::Any)]],
         Vec::new(),
     );
     choice.advance();
-    // A generic bounded by nothing may be `u8` or may not.
+    // A generic bounded by nothing may be a byte or may not.
     assert!(matches!(
         choice.took(x, Quotient::of_name(Name { id: 0, level: 1 })),
         Outcome::Open
@@ -1328,10 +1294,7 @@ fn an_earlier_alternative_not_yet_said_holds_back_every_later_one() {
 fn none_is_chosen_where_no_alternative_holds() {
     let [x] = names_of();
     let mut choice = Choice::new(
-        vec![
-            vec![within(x, scalar(C::U8))],
-            vec![within(x, scalar(C::U16))],
-        ],
+        vec![vec![within(x, R::Byte)], vec![within(x, R::Int)]],
         Vec::new(),
     );
     choice.advance();
@@ -1344,10 +1307,7 @@ fn none_is_chosen_where_no_alternative_holds() {
 #[test]
 fn what_is_said_of_a_variable_not_read_is_not_checked() {
     let [x, y] = names_of();
-    let mut choice = Choice::new(
-        vec![vec![within(x, scalar(C::U8)), within(y, scalar(C::U16))]],
-        vec![y],
-    );
+    let mut choice = Choice::new(vec![vec![within(x, R::Byte), within(y, R::Int)]], vec![y]);
     choice.advance();
     // Chosen with `y` not read: what it says of `y` is what is drawn on it.
     assert_eq!(

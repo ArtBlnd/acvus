@@ -180,7 +180,8 @@ where
     /// Once `lower` is decided, what it is is below `upper`.
     fn apply(&mut self, lower: ClassId, upper: ClassId);
 
-    /// Once `upper` is decided, `lower` is within what it is.
+    /// `lower` is decided after `upper` is. What `upper` is says nothing of
+    /// `lower` yet: no domain is the types below a type.
     fn expect(&mut self, lower: ClassId, upper: ClassId);
 }
 

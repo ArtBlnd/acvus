@@ -171,9 +171,6 @@ where
             continue;
         }
         match atom {
-            Atom::Within(_, Domain::Within(layer)) => {
-                draw.above(var, Domain::Within(in_use(layer)));
-            }
             Atom::Within(_, domain) => draw.above(var, domain),
             Atom::AtLeast(_, quotient) => match quotient.as_layer() {
                 Some(layer) => draw.below(var, Quotient::of_layer(in_use(layer.clone()))),
