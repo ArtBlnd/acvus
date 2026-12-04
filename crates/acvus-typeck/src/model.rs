@@ -13,14 +13,10 @@
 //!   as a `settle` edge asks;
 //! - the deciding of a `bound`-connected component ([`TypeModel::decide`]),
 //!   which the solver walks in order and the model cuts into partitions;
-//! - [`TypeModel::connect`], which draws what relates the parts of a decided
-//!   variable;
 //! - [`TypeModel::parts`], which yields the part variables contained in a
 //!   quotient.
 //!
-//! Nothing is drawn while a component is decided but by `connect`, and that
-//! onto no variable of the component: a component's topology is the same
-//! from the first of its steps to the last.
+//! Nothing is drawn while a component is decided.
 
 use crate::graph::ClassId;
 use crate::solver::{Decided, Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet};
@@ -32,8 +28,8 @@ use crate::solver::{Decided, Observed, Prefix, SemiLatticeJoin, SemiLatticeMeet}
 /// 1. [`SemiLatticeJoin::join`] and [`SemiLatticeMeet::meet`] are commutative,
 ///    associative, and idempotent.
 /// 2. [`gather`](Self::gather), [`settle`](Self::settle),
-///    [`decide`](Self::decide), [`connect`](Self::connect), and
-///    [`parts`](Self::parts) are pure functions of their arguments.
+///    [`decide`](Self::decide), and [`parts`](Self::parts) are pure
+///    functions of their arguments.
 /// 3. [`decide`](Self::decide) decides where [`Prefix::is_last`] holds.
 /// 4. [`decide`](Self::decide) is a function of what the prefix gives: of
 ///    what is observed, and of nothing after it.
@@ -100,20 +96,6 @@ where
     /// The solver panics where it skips at the last layer, or decides other
     /// than every variable observed and not decided.
     fn decide<'c>(prefix: &Prefix<'c, Self>, context: &Self::Context) -> Step<'c, Self>;
-
-    /// Draws what relates the parts of a variable as it is decided as
-    /// `quotient`, with what was gathered on it, `joined`, and returns the
-    /// quotient it is decided as. It draws onto no variable of the component
-    /// being decided: onto parts, which wait for the component, and fresh
-    /// variables.
-    fn connect<D>(
-        quotient: Self::Quotient,
-        joined: &Joined<Self>,
-        draw: &mut D,
-        context: &Self::Context,
-    ) -> Self::Quotient
-    where
-        D: Draw<Self>;
 
     /// Yields the variables that are parts of `quotient`.
     fn parts(quotient: &Self::Quotient) -> impl Iterator<Item = ClassId>;

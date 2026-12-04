@@ -1,9 +1,7 @@
 //! Join and meet: the semilattice operations of a [`TypeModel`].
 //!
 //! Neither draws: what is joined or met is a value of the quotients or
-//! domains given, and nothing of the graph. What relates the parts of a
-//! joined quotient is drawn where the variable it is below is decided
-//! ([`TypeModel::connect`]).
+//! domains given, and nothing of the graph.
 
 use crate::model::TypeModel;
 

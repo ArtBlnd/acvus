@@ -14,10 +14,7 @@
 //! - **Deciding**: a component is decided at its last layer, each variable
 //!   by what is below it and what is above it, one layer; a variable that
 //!   nothing below says anything of is of the generics above it, or its
-//!   default. The parts of a layer are not decided here: as the variable is
-//!   committed, at each place a variable is drawn above the parts below
-//!   ([`Draw::bound_between`]), as the variance of the place says, and it
-//!   is decided later, as a part.
+//!   default. The parts of a layer are not decided here.
 //! - **Generics**: `|x| ..` is `|x: T| ..`, and the generic `T` is below
 //!   `x`. What is met above a variable a generic reached is what the generic
 //!   is within there. A function of generics ([`Forall`]) binds them; it is
@@ -33,7 +30,7 @@
 //! | `domain.rs` | [`Domain`], and meet |
 //! | `layer.rs`, `vars.rs` | [`Layer`], [`Vars`] |
 //! | `edge.rs` | [`Mapping`], [`Demand`] |
-//! | `decide.rs` | what a component is decided as, and how the parts of each are connected |
+//! | `decide.rs` | what a component is decided as |
 //! | `across.rs` | what is taken across a phase |
 //! | `rules.rs` | what a rule of the type system draws |
 //! | `mod.rs` | [`Lift`] and its [`TypeModel`] |
@@ -64,7 +61,7 @@ use rules::DrawRules;
 pub use vars::Vars;
 
 use crate::graph::ClassId;
-use crate::model::{Draw, Joined, Settled, Step, TypeModel};
+use crate::model::{Draw, Settled, Step, TypeModel};
 use crate::solver::{Decided, Prefix, SemiLatticeJoin, SemiLatticeMeet};
 use crate::system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
 
@@ -102,33 +99,7 @@ where
     ) where
         D: Draw<Self>,
     {
-        if let Mapping::Signature {
-            binders,
-            layer,
-            gives: (given, result),
-        } = mapping
-        {
-            // What a generic is where it ends: what every variable of the
-            // body that is of it is, joined.
-            for (name, of) in binders {
-                let ended = from
-                    .iter()
-                    .filter(|quotient| quotient.names().any(|other| other == *name))
-                    .fold(Quotient::never(), |joined, quotient| joined.join(quotient));
-                draw.below(*of, ended);
-            }
-            draw.below(*result, from[*given].clone());
-            let Some(function) = onto.first() else {
-                panic!("a signature is onto no variable");
-            };
-            let forall = Forall {
-                binders: binders.clone(),
-                layer: layer.clone(),
-            };
-            draw.below(*function, Quotient::of_functions([forall]));
-            return;
-        }
-        // Each other mapping reads one variable, and what it makes is below
+        // Each mapping reads one variable, and what it makes is below
         // the first variable it is onto; the rest of them are what it draws
         // onto, which wait for it.
         let [lower] = from else {
@@ -170,18 +141,6 @@ where
         decide::decide(prefix)
     }
 
-    fn connect<D>(
-        quotient: Quotient<S>,
-        joined: &Joined<Self>,
-        draw: &mut D,
-        (): &(),
-    ) -> Quotient<S>
-    where
-        D: Draw<Self>,
-    {
-        decide::connect(quotient, joined, draw)
-    }
-
     fn parts(quotient: &Quotient<S>) -> impl Iterator<Item = ClassId> {
         quotient.parts().into_iter()
     }
@@ -198,15 +157,12 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
+    // What is at a place is the join of the variables there: where there
+    // are several, the rule reads a variable above them all.
     let places: BTreeMap<PlaceOf<S>, ClassId> = layer
         .places
         .iter()
-        .map(|(place, vars)| {
-            let id = layer.at(place).unwrap_or_else(|| {
-                panic!("a decided layer has one variable at each place, and has {vars:?}")
-            });
-            (place.clone(), id)
-        })
+        .map(|(place, vars)| (place.clone(), draw.join_of(vars.iter())))
         .collect();
     let shape = Shape {
         constructor: &layer.constructor,
@@ -248,7 +204,6 @@ where
             return lower.with_head_layer(crossed);
         }
         Mapping::Rule { rule, operands } => (rule, operands),
-        Mapping::Signature { .. } => panic!("a signature is made of every variable it reads"),
     };
     // What is never there is read as nothing: the step never happens.
     if lower.is_never() {

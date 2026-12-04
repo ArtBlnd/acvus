@@ -1,79 +1,274 @@
-//! What the variables of a partition are decided as, and how the parts of
-//! each are connected as it is.
+//! What the variables of a partition are decided as.
 //!
-//! The solver observes a component by layers, lower ones first, and the
-//! variables observed and not decided are a partition once they are decided
-//! ([`decide`]). They are decided at the first layer where a quotient is
-//! below one of them, and before that there is nothing to decide by: the
-//! layer is skipped. Each variable of the partition is what is joined below
-//! it, with what the variables of the partition below it are, checked
-//! against what is met above it; one that nothing below says anything of is
-//! what is joined below the partition, and where that says nothing either,
-//! the default of what is met above it. Nothing above a variable is read.
-//! Nothing is drawn while a partition is decided; the parts of each variable
-//! are connected as it is committed ([`connect`]).
+//! The solver observes a component by layers, lower ones first and each part
+//! before what it is a part of, and the variables observed and not decided
+//! are a partition once they are decided ([`decide`]). A partition is
+//! decided where each variable of it is said what it is; while one is not,
+//! there is nothing to decide it by, the layer is skipped, and the partition
+//! is one layer longer.
+//!
+//! A variable is what is joined below it, with what the variables of the
+//! partition below it are, checked against what is met above it. One that
+//! this says nothing of (nothing is below it, or a generic alone, which says
+//! nothing of what a type is) is one type with what it is tied to:
+//!
+//! - each variable of the partition it is `bound` below: `c ≥ t`, where
+//!   nothing says what `t` is, makes `t` what `c` is;
+//! - what is at a place of a type with it: where `&t` and `&u8` are joined,
+//!   `t` is what is joined at the referent, `u8`.
+//!
+//! The variables tied so are one type: what each of them says, joined. Where
+//! none of them says anything and no layer is left, they are the default of
+//! what is met above them. What a generic is within is said once for the
+//! partition: every variable of it that is of the generic says what each of
+//! them says. Nothing above the partition is read, and nothing is drawn
+//! while it is decided.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use super::*;
 use crate::solver::Observed;
 
-/// The variables observed and not decided, as one partition, where a
-/// quotient is below one of them or no layer is left; skips otherwise.
+/// The variables observed and not decided, as one partition, where each of
+/// them is said what it is or no layer is left; skips otherwise.
 pub(super) fn decide<'c, S>(prefix: &Prefix<'c, Lift<S>>) -> Step<'c, Lift<S>>
 where
     S: TypeSystem,
 {
-    // In the order observed: every variable below one is before it.
+    // In the order observed: every variable below one, and every part of
+    // what is below it, is before it.
     let pending: Vec<Observed<'c>> = prefix.undecided().collect();
-    // What is joined below the partition.
-    let below_partition = pending
+    let at: HashMap<Observed<'c>, usize> = pending
         .iter()
-        .filter_map(|variable| prefix.joined(*variable).below.as_ref())
-        .fold(None, |below: Option<Quotient<S>>, other| {
-            Some(match below {
-                None => other.clone(),
-                Some(below) => below.join(other),
-            })
-        });
-    if below_partition.is_none() && !prefix.is_last() {
+        .enumerate()
+        .map(|(index, variable)| (*variable, index))
+        .collect();
+    let lowers: Vec<Vec<usize>> = pending
+        .iter()
+        .map(|variable| {
+            prefix
+                .lowers(*variable)
+                .into_iter()
+                .map(|lower| at[&lower])
+                .collect()
+        })
+        .collect();
+    let own: Vec<Option<&Quotient<S>>> = pending
+        .iter()
+        .map(|variable| prefix.joined(*variable).below.as_ref())
+        .collect();
+    let above: Vec<Option<&Domain<S>>> = pending
+        .iter()
+        .map(|variable| prefix.joined(*variable).above.as_ref())
+        .collect();
+
+    // What is below each variable, by what is placed below it and below the
+    // variables of the partition below it.
+    let mut said: Vec<Option<Quotient<S>>> = Vec::with_capacity(pending.len());
+    for index in 0..pending.len() {
+        let below = lowers[index]
+            .iter()
+            .filter_map(|lower| said[*lower].as_ref())
+            .fold(own[index].cloned(), joined_with);
+        said.push(below);
+    }
+    // One that this says nothing of is tied.
+    let is_open: Vec<bool> = (0..pending.len())
+        .map(|index| {
+            said[index].as_ref().is_none_or(is_generic_alone)
+                || value_of(said[index].as_ref(), above[index]).is_none()
+        })
+        .collect();
+
+    // The ties: a variable nothing is said of with each variable it is
+    // bound below, and with each place of a type it is at.
+    let mut ties = Ties::new(pending.len());
+    for (index, below) in lowers.iter().enumerate() {
+        for &lower in below {
+            if is_open[lower] {
+                ties.tie(lower, index);
+            }
+        }
+    }
+    // What is said at each place: by the variables there that are decided,
+    // and by those of the partition that something is said of.
+    let mut places: Vec<(usize, Vec<At<'c, S>>)> = Vec::new();
+    for below in said.iter().flatten() {
+        for layer in below.head_layers() {
+            for vars in layer.places.values().filter(|vars| vars.len() > 1) {
+                let place = ties.place();
+                let mut there = Vec::new();
+                for id in vars.iter() {
+                    match prefix.find(id) {
+                        Some(variable) if is_open[at[&variable]] => ties.tie(at[&variable], place),
+                        Some(variable) => there.push(At::Pending(at[&variable])),
+                        None => there.extend(prefix.quotient(id).map(At::Decided)),
+                    }
+                }
+                places.push((place, there));
+            }
+        }
+    }
+
+    // What the variables tied are: what each of them says, joined. A
+    // variable is what is below it with what it is tied to, and what it is
+    // goes into what the variables above it are: until nothing is added.
+    let mut tied: HashMap<usize, Quotient<S>> = HashMap::new();
+    let mut is: Vec<Option<Quotient<S>>> = vec![None; pending.len()];
+    loop {
+        let mut given: Vec<Option<Quotient<S>>> = Vec::with_capacity(pending.len());
+        for index in 0..pending.len() {
+            let below = lowers[index]
+                .iter()
+                .filter_map(|lower| is[*lower].as_ref())
+                .chain(tied.get(&ties.of(index)))
+                .fold(own[index].cloned(), joined_with);
+            is[index] = value_of(below.as_ref(), above[index]);
+            given.push(below);
+        }
+        let mut next: HashMap<usize, Quotient<S>> = HashMap::new();
+        let mut say = |of: usize, what: &Quotient<S>| {
+            let joined = joined_with(next.remove(&of), what);
+            next.extend(joined.map(|joined| (of, joined)));
+        };
+        for (index, below) in given.iter().enumerate() {
+            if let Some(below) = below {
+                say(ties.of(index), below);
+            }
+        }
+        for (place, there) in &places {
+            for at in there {
+                match at {
+                    At::Pending(index) => {
+                        if let Some(what) = &is[*index] {
+                            say(ties.of(*place), what);
+                        }
+                    }
+                    At::Decided(what) => say(ties.of(*place), what),
+                }
+            }
+        }
+        if next == tied {
+            break;
+        }
+        tied = next;
+    }
+
+    // Each is said what it is, or a layer more is observed.
+    let is_said = |index: usize| {
+        is[index]
+            .as_ref()
+            .is_some_and(|what| !is_generic_alone(what))
+    };
+    if !prefix.is_last() && !(0..pending.len()).all(is_said) {
         return Step::Skip;
     }
-    // What is met above the variables that nothing is placed below: where
-    // nothing is below the partition, they are the default of this.
-    let above_unplaced = pending
-        .iter()
-        .map(|variable| prefix.joined(*variable))
-        .filter(|joined| joined.below.is_none())
-        .filter_map(|joined| joined.above.clone())
-        .reduce(|met, above| meet_of(met, &above));
-
-    let mut values: HashMap<Observed<'c>, Quotient<S>> = HashMap::new();
-    for &variable in &pending {
-        let joined = prefix.joined(variable);
-        let below = prefix
-            .lowers(variable)
-            .into_iter()
-            .map(|lower| &values[&lower])
-            .fold(joined.below.clone(), |below, lower| {
-                Some(match below {
-                    None => lower.clone(),
-                    Some(below) => below.join(lower),
-                })
-            });
-        let value = value_of(below.as_ref(), joined.above.as_ref())
-            // Nothing below it says anything: it is what is joined below the
-            // partition.
-            .or_else(|| value_of(below_partition.as_ref(), joined.above.as_ref()))
-            // The partition says nothing either: its default.
-            .unwrap_or_else(|| default_of(above_unplaced.as_ref()));
-        values.insert(variable, value);
+    // No layer is left: the variables tied that nothing is said of are the
+    // default of what is met above them.
+    let mut met: HashMap<usize, Domain<S>> = HashMap::new();
+    for index in (0..pending.len()).filter(|index| is[*index].is_none()) {
+        if let Some(domain) = above[index] {
+            let of = ties.of(index);
+            let domain = match met.remove(&of) {
+                Some(met) => meet_of(met, domain),
+                None => domain.clone(),
+            };
+            met.insert(of, domain);
+        }
     }
-    let decided: Vec<Quotient<S>> = pending
+    let mut values: Vec<Quotient<S>> = Vec::with_capacity(pending.len());
+    for index in 0..pending.len() {
+        let of = ties.of(index);
+        let below = lowers[index]
+            .iter()
+            .map(|lower| &values[*lower])
+            .chain(tied.get(&of))
+            .fold(own[index].cloned(), joined_with);
+        let value =
+            value_of(below.as_ref(), above[index]).unwrap_or_else(|| default_of(met.get(&of)));
+        values.push(value);
+    }
+
+    // What each generic is within, said once for the partition: every
+    // variable of it that is of the generic says what each of them says.
+    let within = values
         .iter()
-        .map(|variable| values[variable].clone())
-        .collect();
-    Step::Decide(pending.into_iter().zip(decided).collect())
+        .flat_map(Quotient::bounds)
+        .filter_map(|(name, domain)| Some(Quotient::of_bound(name, domain?.clone())))
+        .fold(Quotient::never(), |within, one| within.join(&one));
+    let decided = values.iter().map(|value| {
+        value
+            .names()
+            .filter_map(|name| {
+                let (_, domain) = within.bounds_of(name)?;
+                Some(Quotient::of_bound(name, domain.clone()))
+            })
+            .fold(value.clone(), |value, one| value.join(&one))
+    });
+    Step::Decide(pending.iter().copied().zip(decided).collect())
+}
+
+/// What is at a place of a type, beside the variables nothing is said of.
+enum At<'c, S>
+where
+    S: TypeSystem,
+{
+    /// A variable of the partition, by where it is in it.
+    Pending(usize),
+    Decided(&'c Quotient<S>),
+}
+
+/// Which variables of a partition, and places of types, are tied: one type.
+struct Ties {
+    /// The one each is tied to, itself where it is the one its ties are
+    /// named by. The variables of the partition first, then the places.
+    to: Vec<usize>,
+}
+
+impl Ties {
+    fn new(variables: usize) -> Self {
+        Self {
+            to: (0..variables).collect(),
+        }
+    }
+
+    /// A place, tied to nothing.
+    fn place(&mut self) -> usize {
+        self.to.push(self.to.len());
+        self.to.len() - 1
+    }
+
+    /// The one the ties of `index` are named by.
+    fn of(&self, mut index: usize) -> usize {
+        while self.to[index] != index {
+            index = self.to[index];
+        }
+        index
+    }
+
+    fn tie(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.of(a), self.of(b));
+        self.to[a] = b;
+    }
+}
+
+/// `below` with `other` joined.
+fn joined_with<S>(below: Option<Quotient<S>>, other: &Quotient<S>) -> Option<Quotient<S>>
+where
+    S: TypeSystem,
+{
+    Some(match below {
+        None => other.clone(),
+        Some(below) => below.join(other),
+    })
+}
+
+/// Whether `quotient` is generics and nothing joined with them.
+fn is_generic_alone<S>(quotient: &Quotient<S>) -> bool
+where
+    S: TypeSystem,
+{
+    quotient.is_generic() && quotient.concrete().is_never()
 }
 
 /// What a variable is, by what is joined below it and what is met above
@@ -137,90 +332,5 @@ where
         },
         Domain::Empty => Quotient::Error,
         _ => Quotient::never(),
-    }
-}
-
-/// The parts of a variable decided as `quotient`, connected: at each place
-/// one variable above the parts joined below now, the decided variables of
-/// the component below it with them. It is the layer of the head that is
-/// connected, whatever generics are joined with it; a function of generics is
-/// kept as it is. What a type of a level has as its parts is of that level
-/// too.
-pub(super) fn connect<S, D>(
-    quotient: Quotient<S>,
-    joined: &Joined<Lift<S>>,
-    draw: &mut D,
-) -> Quotient<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let Some(layer) = quotient.head_layer() else {
-        return quotient;
-    };
-    let below = joined.below.as_ref().and_then(Quotient::head_layer);
-    let connected = connect_layer(layer, below, joined, draw);
-    quotient.with_head_layer(connected)
-}
-
-/// The layer of a variable decided as `layer`, its parts connected, with
-/// `below` the layer of what is joined below it.
-fn connect_layer<S, D>(
-    layer: &Layer<S>,
-    below: Option<&Layer<S>>,
-    joined: &Joined<Lift<S>>,
-    draw: &mut D,
-) -> Layer<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    // The parts below: of what is joined below, where it is of the layer's
-    // constructor; none where the layer is a default or was taken from the
-    // variables above, with nothing below.
-    let places = match below {
-        Some(below) if below.constructor == layer.constructor => below.places.clone(),
-        _ => layer
-            .places
-            .keys()
-            .map(|place| (place.clone(), Vars::default()))
-            .collect(),
-    };
-    let lower = Layer {
-        constructor: layer.constructor.clone(),
-        index: layer.index.clone(),
-        places,
-    };
-    let connected = wire(&lower, draw);
-    if let Some(level) = joined.above.as_ref().and_then(Domain::level) {
-        for part in connected.places.values().flat_map(Vars::iter) {
-            draw.above(part, Domain::at_level(level));
-        }
-    }
-    connected
-}
-
-/// The layer of a decided variable: the constructor and index of `lower`,
-/// and at each place of it the variable above the parts below. Where the
-/// place is invariant, the parts below are above it too.
-fn wire<S, D>(lower: &Layer<S>, draw: &mut D) -> Layer<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let mut places = BTreeMap::new();
-    for (place, below) in &lower.places {
-        let own = lower.constructor.variance(&lower.index, place);
-        let uppers = match own {
-            Variance::Invariant => below.clone(),
-            Variance::Covariant => Vars::default(),
-        };
-        let between = draw.bound_between(below.iter(), uppers.iter());
-        places.insert(place.clone(), Vars::one(between));
-    }
-    Layer {
-        constructor: lower.constructor.clone(),
-        index: lower.index.clone(),
-        places,
     }
 }

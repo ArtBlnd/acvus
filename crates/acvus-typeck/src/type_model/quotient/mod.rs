@@ -251,6 +251,15 @@ where
         met
     }
 
+    /// What `name` is said to be within in this, whether or not `name` is
+    /// joined in it.
+    pub fn bounds_of(&self, name: Name) -> Option<(Name, &Domain<S>)> {
+        match self {
+            Self::Is(form) => form.bounds.of(name).map(|domain| (name, domain)),
+            Self::Error => None,
+        }
+    }
+
     /// Each generic of this, with what it is within where anything is said.
     pub fn bounds(&self) -> Vec<(Name, Option<&Domain<S>>)> {
         match self {

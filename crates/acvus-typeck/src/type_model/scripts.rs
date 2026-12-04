@@ -165,28 +165,18 @@ struct Body {
     solver: Solver<Lift<Script>>,
     /// The script's result: what its tail and each `return` are below.
     result: ClassId,
-    /// Every variable drawn, in the order drawn: one for each node of the
-    /// program. The variables of a lambda's body are those drawn from its
-    /// first parameter to its end.
-    drawn: Vec<ClassId>,
 }
 
 impl Body {
     fn new() -> Self {
         let mut solver = Solver::default();
         let result = solver.variable();
-        Self {
-            solver,
-            result,
-            drawn: vec![result],
-        }
+        Self { solver, result }
     }
 
     /// A variable for a node of the program.
     fn variable(&mut self) -> ClassId {
-        let id = self.solver.variable();
-        self.drawn.push(id);
-        id
+        self.solver.variable()
     }
 
     /// A value whose type is known: at least it.
@@ -382,47 +372,27 @@ impl Body {
         self.lambda_at(parameters, 1, given)
     }
 
-    /// A lambda `level` deep, as the program draws it at the end of its body.
-    ///
-    /// Its signature is of variables of its own, not of its body, and is
-    /// made once every variable of the body (those drawn since the lambda's
-    /// first parameter) is decided, by one `gather` of them all
-    /// (`Mapping::Signature`): the variable of the signature for a parameter
-    /// is what the variables of the body that are of its generic are,
-    /// joined, and the variable at the result is what the body gives. The
-    /// function is made by that `gather` too, and so after its body.
+    /// A lambda `level` deep: the function of its parameters' generics, from
+    /// its parameters to its result, which what the body gives is below. Its
+    /// places are the variables of the body as they are.
     fn lambda_at(&mut self, parameters: &[(u32, ClassId)], level: u32, given: ClassId) -> ClassId {
         let result = self.variable();
         self.solver.bound(given, result);
-        // The variables of the body: drawn since the first parameter.
-        let from = parameters
-            .iter()
-            .filter_map(|(_, parameter)| self.drawn.iter().position(|id| id == parameter))
-            .min()
-            .unwrap_or(self.drawn.len() - 1);
-        let of_body: Vec<ClassId> = self.drawn[from..].to_vec();
-        let gives_at = of_body.len() - 1;
-        let taken: Vec<ClassId> = parameters.iter().map(|_| self.variable()).collect();
-        let gives = self.variable();
-        let places = taken
+        let places = parameters
             .iter()
             .enumerate()
-            .map(|(at, of)| (P::Param(at), *of))
-            .chain([(P::Result, gives)]);
-        let layer = Layer::new(C::Fn(parameters.len()), I::Unit, places);
-        let binders: Vec<(Name, ClassId)> = parameters
-            .iter()
-            .zip(&taken)
-            .map(|((name, _), of)| (Name { id: *name, level }, *of))
-            .collect();
-        let function = self.variable();
-        let signature = Mapping::Signature {
-            binders,
-            layer,
-            gives: (gives_at, gives),
+            .map(|(at, (_, parameter))| (P::Param(at), *parameter))
+            .chain([(P::Result, result)]);
+        let forall = Forall {
+            binders: parameters
+                .iter()
+                .map(|(name, parameter)| (Name { id: *name, level }, *parameter))
+                .collect(),
+            layer: Layer::new(C::Fn(parameters.len()), I::Unit, places),
         };
-        let onto = [function].into_iter().chain(taken).chain([gives]);
-        self.solver.gather(signature, of_body, onto);
+        let function = self.variable();
+        self.solver
+            .below(function, Quotient::of_functions([forall]));
         function
     }
 
@@ -514,13 +484,23 @@ impl Body {
     }
 
     fn show_layer(&mut self, layer: &Layer<Script>) -> String {
+        // What is at a place is the join of what the variables there are.
         let parts: Vec<String> = layer
             .places
-            .keys()
-            .map(|place| layer.at(place).expect("one variable at a place"))
+            .values()
+            .cloned()
             .collect::<Vec<_>>()
             .into_iter()
-            .map(|part| self.show(part))
+            .map(|vars| {
+                let mut quotient = Quotient::never();
+                for id in vars.iter() {
+                    let Some(of) = self.solver.quotient(id).cloned() else {
+                        return "_".to_string();
+                    };
+                    quotient = quotient.join(&of);
+                }
+                self.show_quotient(quotient)
+            })
             .collect();
         match (layer.constructor, &layer.index) {
             (C::Scalar(Scalar::Unit), _) => "()".to_string(),

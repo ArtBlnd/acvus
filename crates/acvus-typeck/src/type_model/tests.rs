@@ -270,12 +270,21 @@ fn hold(solver: &mut Solver<Model>, c: ClassId, args: &[ClassId], result: ClassI
 
 /// The type of `id`, read through its parts.
 fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
+    show_all(solver, &Vars::one(id), depth)
+}
+
+/// The type at a place: the join of what the variables there are.
+fn show_all(solver: &mut Solver<Model>, vars: &Vars, depth: usize) -> String {
     if depth == 0 {
         return "…".to_string();
     }
-    let Some(quotient) = solver.quotient(id).cloned() else {
-        return "_".to_string();
-    };
+    let mut quotient = Quotient::never();
+    for id in vars.iter() {
+        let Some(of) = solver.quotient(id).cloned() else {
+            return "_".to_string();
+        };
+        quotient = quotient.join(&of);
+    }
     if quotient == Quotient::Error {
         return "Error".to_string();
     }
@@ -294,11 +303,7 @@ fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
 fn show_layer(solver: &mut Solver<Model>, layer: &Layer<Small>, depth: usize) -> String {
     let mut parts = Vec::new();
     for (place, vars) in &layer.places {
-        let shown = match layer.at(place) {
-            Some(part) => show(solver, part, depth - 1),
-            None => format!("{vars:?}"),
-        };
-        parts.push((place.clone(), shown));
+        parts.push((place.clone(), show_all(solver, vars, depth - 1)));
     }
     match (layer.constructor, &layer.index) {
         (C::U8, _) => "u8".to_string(),

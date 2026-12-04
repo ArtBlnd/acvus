@@ -10,13 +10,13 @@
 //!   (S6), and `settle` edges to ask,
 //! - `undecided_below`: undecided `bound`-lower-bounds, all of the same
 //!   component, for finding cycles (S1);
-//! - three O(1) wait counters, of what comes from outside its component, that
-//!   must all be `0` for every class of a component before the component is
+//! - two O(1) wait counters, of what comes from outside its component, that
+//!   must both be `0` for every class of a component before the component is
 //!   decided:
 //!   1. `pending_incoming_gather`: unevaluated `gather` edges onto it (§3, §4),
-//!   2. `pending_incoming_settle`: `settle` edges onto this class not ready,
-//!   3. `pending_part_components`: unfinished `bound`-components owning a
-//!      `part` in this class (S2).
+//!   2. `pending_incoming_settle`: `settle` edges onto this class not ready;
+//! - `cyclic`: that it is a part of itself, by way of parts and bounds, and
+//!   is never decided.
 
 use std::mem;
 
@@ -49,9 +49,9 @@ where
     pending_incoming_gather: usize,
     /// Count of `settle` edges onto this class that are not ready.
     pending_incoming_settle: usize,
-    /// Count of `(unfinished bound-component, raw part id)` pairs targeting
-    /// this class.
-    pending_part_components: usize,
+    /// Whether this class is before itself in the order its component is
+    /// decided in: a part of itself. It is never decided.
+    cyclic: bool,
     /// Whether this class is counted among its component's blocked classes.
     counted_blocked: bool,
     /// Lazy deduplication flag for `Worklist::cycle_roots`.
@@ -73,7 +73,7 @@ where
             undecided_below: 0,
             pending_incoming_gather: 0,
             pending_incoming_settle: 0,
-            pending_part_components: 0,
+            cyclic: false,
             counted_blocked: false,
             dirty_for_cycles: false,
         }
@@ -101,9 +101,7 @@ where
     /// Whether this class waits for something from outside its component.
     pub(super) fn is_blocked(&self) -> bool {
         self.is_undecided()
-            && (self.pending_incoming_gather > 0
-                || self.pending_incoming_settle > 0
-                || self.pending_part_components > 0)
+            && (self.pending_incoming_gather > 0 || self.pending_incoming_settle > 0 || self.cyclic)
     }
 
     pub(super) fn is_counted_blocked(&self) -> bool {
@@ -131,8 +129,8 @@ where
         self.pending_incoming_settle
     }
 
-    pub(super) fn pending_part_components(&self) -> usize {
-        self.pending_part_components
+    pub(super) fn set_cyclic(&mut self) {
+        self.cyclic = true;
     }
 
     pub(super) fn outgoing_gather(&self) -> &[GatherId] {
@@ -251,15 +249,6 @@ where
         self.pending_incoming_settle -= 1;
     }
 
-    pub(super) fn inc_pending_part_components(&mut self) {
-        self.pending_part_components += 1;
-    }
-
-    pub(super) fn dec_pending_part_components(&mut self) {
-        debug_assert!(self.pending_part_components > 0);
-        self.pending_part_components -= 1;
-    }
-
     // -- Worklist flags ------------------------------------------------------
 
     #[must_use]
@@ -367,7 +356,7 @@ where
         merge_vec(&mut kept.outgoing_settle, &mut moved.outgoing_settle);
         kept.pending_incoming_gather += moved.pending_incoming_gather;
         kept.pending_incoming_settle += moved.pending_incoming_settle;
-        kept.pending_part_components += moved.pending_part_components;
+        kept.cyclic |= moved.cyclic;
 
         counted
     }
@@ -416,12 +405,6 @@ mod tests {
 
         fn decide<'c>(prefix: &Prefix<'c, Self>, _c: &()) -> Step<'c, Self> {
             Step::Decide(prefix.undecided().map(|v| (v, ())).collect())
-        }
-
-        fn connect<D>(_q: (), _j: &Joined<Self>, _d: &mut D, _c: &())
-        where
-            D: Draw<Self>,
-        {
         }
 
         fn parts(_q: &()) -> impl Iterator<Item = ClassId> {
