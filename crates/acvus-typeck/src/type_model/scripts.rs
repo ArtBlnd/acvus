@@ -1538,3 +1538,79 @@ fn a_string_on_either_side_of_an_operator_is_the_error_where_it_is() {
         assert_eq!(body.show(broken), "Error", "{text_first}");
     }
 }
+
+// -- A literal beside a generic ------------------------------------------------------------
+
+/// `|x| x + 1`: nothing says what `1` is but that it meets `x` at the place
+/// of the operand, so it is of the generic of `x`, within the integers.
+#[test]
+fn a_literal_that_meets_a_generic_is_of_the_generic() {
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    let (used, place, sum) = body.add_at(x, one);
+    let lambda = body.lambda(&[(0, x)], sum);
+    let left = body.finish_left(lambda);
+
+    assert_eq!(left, Vec::<ClassId>::new());
+    for id in [one, used, place, sum] {
+        assert_eq!(body.show(id), "T0 where integer");
+    }
+    assert_eq!(body.show(lambda), "for<T0> fn(T0) -> T0 where integer");
+}
+
+/// `|x| if true { x } else { 1 }`: the literal is of the generic of `x`,
+/// which is so within the integers where they meet.
+#[test]
+fn a_literal_in_a_branch_with_a_generic_is_of_the_generic() {
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, x, one);
+    let lambda = body.lambda(&[(0, x)], met);
+    let left = body.finish_left(lambda);
+
+    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(body.show(one), "T0 where integer");
+    assert_eq!(body.show(met), "T0 where integer");
+}
+
+/// `|x, u| { let one = 1; x + one; u + one }`: the literal meets both
+/// generics, and is of both, joined; so is each place it is given at.
+#[test]
+fn a_literal_that_meets_two_generics_is_of_both_joined() {
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let u = body.parameter(1);
+    let literal = body.integer();
+    let one = body.bind(literal);
+    let (_, first, _) = body.add_at(x, one);
+    let (_, second, sum) = body.add_at(u, one);
+    let lambda = body.lambda(&[(0, x), (1, u)], sum);
+    let left = body.finish_left(lambda);
+
+    assert_eq!(left, Vec::<ClassId>::new());
+    for id in [literal, one, first, second] {
+        let shown = body.show(id);
+        assert!(
+            shown == "T0 | T1 where integer" || shown == "T1 | T0 where integer",
+            "{shown}"
+        );
+    }
+}
+
+/// `|x| (1, x)`: the literal meets no generic, and is its default.
+#[test]
+fn a_literal_in_a_lambda_that_meets_no_generic_is_its_default() {
+    let mut body = Body::new();
+    let x = body.parameter(0);
+    let one = body.integer();
+    let pair = body.tuple(&[one, x]);
+    let lambda = body.lambda(&[(0, x)], pair);
+    let left = body.finish_left(lambda);
+
+    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(body.show(one), "i32");
+    assert_eq!(body.show(pair), "(i32, T0)");
+}
