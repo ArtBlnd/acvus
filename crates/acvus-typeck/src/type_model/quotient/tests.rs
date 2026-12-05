@@ -27,9 +27,9 @@ fn heads_and_unmet(error: &N) -> (usize, Vec<Name>) {
     (broken.heads().len(), broken.unmet())
 }
 
-fn function(binders: Vec<(Name, ClassId)>, parameter: ClassId, result: ClassId) -> Forall<Small> {
+fn function(level: u32, parameter: ClassId, result: ClassId) -> Forall<Small> {
     Forall {
-        binders,
+        level,
         layer: Layer::new(
             C::Fn(1),
             crate::type_model::tests::I::Unit,
@@ -71,9 +71,9 @@ fn samples() -> Vec<N> {
         N::of_layer(record(&[("a", x)])),
         N::of_layer(record(&[("a", y), ("b", z)])),
         N::of_layer(pair(x, y)),
-        N::of_functions([function(vec![(name(0), x)], x, y)]),
-        N::of_functions([function(Vec::new(), y, z)]),
-        N::of_layer(function(Vec::new(), x, z).layer),
+        N::of_functions([function(1, x, y)]),
+        N::of_functions([function(0, y, z)]),
+        N::of_layer(function(0, x, z).layer),
         N::of_bound(name(0), Domain::Range(R::Byte)),
         N::of_bound(name(0), Domain::Range(R::Wide)),
         N::of_bound(name(0), Domain::Range(R::Int)),
@@ -143,13 +143,12 @@ fn bounds_of_one_generic_are_met_and_are_the_error_where_no_type_meets_them() {
 }
 
 #[test]
-fn a_function_of_no_generic_is_a_layer_and_joins_place_by_place() {
+fn the_layers_of_functions_join_place_by_place_and_a_function_is_kept_beside_them() {
     let mut graph = Graph::default();
     let [x, y, z] = [(); 3].map(|()| graph.add());
-    let written = N::of_layer(function(Vec::new(), x, y).layer);
-    assert_eq!(written, N::of_functions([function(Vec::new(), x, y)]));
-    // Two functions of no generic are one layer, joined place by place.
-    let other = N::of_layer(function(Vec::new(), y, z).layer);
+    let written = N::of_layer(function(0, x, y).layer);
+    // Two layers of functions are one layer, joined place by place.
+    let other = N::of_layer(function(0, y, z).layer);
     let both = Layer {
         places: [
             (
@@ -163,19 +162,19 @@ fn a_function_of_no_generic_is_a_layer_and_joins_place_by_place() {
         ]
         .into_iter()
         .collect(),
-        ..function(Vec::new(), x, y).layer
+        ..function(0, x, y).layer
     };
     assert_eq!(written.clone().join(&other), N::of_layer(both.clone()));
-    // A function of generics is kept beside that layer, in any order.
-    let lambda = function(vec![(name(0), z)], z, z);
+    // A function is kept beside that layer, in any order.
+    let lambda = function(1, z, z);
     let generic = N::of_functions([lambda.clone()]);
     let joined = written.clone().join(&generic).join(&other);
     assert_eq!(joined, other.clone().join(&generic).join(&written));
     let Some((Some(layer), each)) = joined.as_functions() else {
-        panic!("functions of generics beside a layer: {joined:?}");
+        panic!("a function beside a layer: {joined:?}");
     };
     assert_eq!(*layer, both);
-    assert!(each.iter().eq([&lambda]), "the function of generics, once");
+    assert!(each.iter().eq([&lambda]), "the function, once");
     // A function and what is not one, or functions of two arities, are the
     // error.
     let of_two = |joined: N| heads_and_unmet(&joined).0 == 2;

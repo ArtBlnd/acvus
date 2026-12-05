@@ -6,25 +6,22 @@ use std::fmt;
 use super::*;
 
 /// What is known of a type below its atoms: nothing (`!`), one layer of a
-/// constructor, or functions of generics, with the layer of the functions of
-/// none joined with them.
+/// constructor, or functions ([`Forall`]), with the layer that met them.
 ///
-/// A function of no generic is a layer, and two are joined place by place,
-/// as every layer is: the places of a function are invariant, so what two
-/// joined functions take and give is one type. A function of generics is
-/// not joined so: its parameters are its binders, and what it is at a use is
-/// not defined yet. So it is kept as it is, in a set, beside the layer of
-/// the functions of no generic. Every function of no generic is in the
-/// layer, however it came, so a join is one value in any order.
+/// Two layers are joined place by place, as the layers of two functions
+/// are: the places of a function are invariant, so what two joined
+/// functions take and give is one type. A [`Forall`] is not joined so: it
+/// binds its generics, and is as it is. So it is kept in a set, beside the
+/// layer that met it. Where it is decided beside a layer, it is opened: an
+/// instance of it is joined with the layer.
 pub enum Head<S>
 where
     S: TypeSystem,
 {
     Bottom,
     Layer(Layer<S>),
-    /// At least one function of generics, all of one constructor, and the
-    /// layer of that constructor where a function of no generic was
-    /// joined.
+    /// At least one [`Forall`], all of one constructor, and the layer of
+    /// that constructor where one was joined.
     Functions {
         layer: Option<Layer<S>>,
         generic: Set<Forall<S>>,
@@ -150,7 +147,7 @@ where
                     list.entry(layer);
                 }
                 for forall in generic.iter() {
-                    list.entry(&(&forall.binders, &forall.layer));
+                    list.entry(&(forall.level, &forall.layer));
                 }
                 list.finish()
             }

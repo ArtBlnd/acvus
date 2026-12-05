@@ -12,14 +12,22 @@ pub struct Name {
     pub level: u32,
 }
 
-/// One function, `∀ T… . layer`: the generics it binds, each with the
-/// parameter variable it is the type of, and its layer. A function of no
-/// generic is one with no binder.
+/// One function, `∀ T… . layer`: its layer, and the level of the generics
+/// it binds, which are those of that level in its type: in what the
+/// variables of its layer are, and in what their parts are. A function of
+/// another level inside is gone into where it is of a deeper one, whose
+/// type may be of these generics; one of this level or a shallower binds its
+/// own.
+///
+/// It is as it is wherever it goes. Where it meets a function, it is an
+/// instance of itself: its layer with each of its generics a fresh variable.
 pub struct Forall<S>
 where
     S: TypeSystem,
 {
-    pub binders: Vec<(Name, ClassId)>,
+    /// How deep the lambda is: 0 for a function that is of no lambda, which
+    /// binds no generic.
+    pub level: u32,
     pub layer: Layer<S>,
 }
 
@@ -29,7 +37,7 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            binders: self.binders.clone(),
+            level: self.level,
             layer: self.layer.clone(),
         }
     }
@@ -40,6 +48,6 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.binders == other.binders && self.layer == other.layer
+        self.level == other.level && self.layer == other.layer
     }
 }

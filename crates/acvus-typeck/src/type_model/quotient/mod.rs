@@ -4,8 +4,8 @@
 //! is a case of its own.
 //!
 //! A type is three things: the generics joined, its head (`!`, one layer,
-//! or functions of generics beside the layer of the functions of none), and
-//! its bounds (what each generic is within). The join of two is the union of
+//! or functions beside the layer that met them), and its bounds (what each
+//! generic is within). The join of two is the union of
 //! the generics, the join of the heads, and the bounds met generic by
 //! generic.
 //!
@@ -84,24 +84,19 @@ where
         Self::of(Set::new(), Head::Layer(layer), Bounds::none())
     }
 
-    /// The functions `each`, joined: a function of no generic is its layer.
-    /// The error where two are of two constructors.
+    /// The functions `each`, joined. The error where two are of two
+    /// constructors.
     pub fn of_functions<I>(each: I) -> Self
     where
         I: IntoIterator<Item = Forall<S>>,
     {
         let mut made = Self::never();
         for forall in each {
-            let one = if forall.binders.is_empty() {
-                Self::of_layer(forall.layer)
-            } else {
-                let generic = Set::one(forall);
-                let head = Head::Functions {
-                    layer: None,
-                    generic,
-                };
-                Self::of(Set::new(), head, Bounds::none())
+            let head = Head::Functions {
+                layer: None,
+                generic: Set::one(forall),
             };
+            let one = Self::of(Set::new(), head, Bounds::none());
             made = made.join(&one);
         }
         made

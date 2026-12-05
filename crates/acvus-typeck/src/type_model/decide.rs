@@ -45,6 +45,13 @@
 //! decided after this one as any is: `&1` and `&u8` joined is `&?` with
 //! `? ≥ 1` and `? ≥ u8`. What is met above a variable that is of its parts
 //! too, the level of the lambda it is declared in, is drawn above them.
+//!
+//! A function ([`Forall`]) is decided as it is. Where the types below a
+//! variable are a function and a layer, the function is opened ([`opened`]):
+//! the variable is decided as the layer, with an instance of the function
+//! joined, whose places are taken from the function's once its generics are
+//! known. A call is where that is: what a call calls is below a function
+//! from what the call takes to what it gives.
 
 use std::collections::HashMap;
 
@@ -229,6 +236,7 @@ where
         } else {
             value
         };
+        let value = opened(value, draw);
         let value = with_holes(value, prefix, draw);
         // What a variable of a level is has parts of that level: a generic
         // of a deeper lambda may be at no place of it either.
@@ -261,6 +269,57 @@ where
             .fold(value.clone(), |value, one| value.join(&one))
     });
     Step::Decide(pending.iter().copied().zip(decided).collect())
+}
+
+/// `value` with each function that is beside a layer opened.
+///
+/// A function ([`Forall`]) is as it is alone. Where it meets a function, as
+/// it does at a call, which is below a function from what the call takes to
+/// what it gives, it is an instance of itself: a layer of fresh variables,
+/// which each place of it is taken onto once the generics it binds are
+/// known, each of them a fresh variable. The instance is joined with the
+/// layer it met: what is at a place of the one is with what is at that place
+/// of the other.
+fn opened<S, D>(value: Quotient<S>, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
+    let Some((Some(layer), each)) = value.as_functions() else {
+        return value;
+    };
+    let mut met = Quotient::of_layer(layer.clone());
+    for forall in each.iter() {
+        let taken = Layer {
+            constructor: forall.layer.constructor.clone(),
+            index: forall.layer.index.clone(),
+            places: forall
+                .layer
+                .places
+                .keys()
+                .map(|place| (place.clone(), Vars::one(draw.variable())))
+                .collect(),
+        };
+        // The generics the function binds are those of its level in its
+        // type: in what the variables of its layer are, and their parts.
+        let generics = draw.variable();
+        let parts: Vec<ClassId> = forall.layer.places.values().flat_map(Vars::iter).collect();
+        draw.gather(
+            Mapping::Generics {
+                level: forall.level,
+            },
+            parts,
+            [generics],
+        );
+        let onto: Vec<ClassId> = taken.places.values().flat_map(Vars::iter).collect();
+        let instance = Mapping::Instance {
+            layer: forall.layer.clone(),
+            taken: taken.clone(),
+        };
+        draw.gather(instance, [generics], onto);
+        met = met.join(&Quotient::of_layer(taken));
+    }
+    met
 }
 
 /// `value` with one variable at each place of its layer: where a place has
