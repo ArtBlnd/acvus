@@ -24,9 +24,11 @@
 //!   a type or another generic it meets is joined, the two a generic of a
 //!   new part that the parts of both and the type are below. A part nothing
 //!   is below is the generic with no part. A function ([`Forall`]) binds the
-//!   generics of its level in its type, and is as it is until it meets a
-//!   function, as it does at a call: there it is opened, an instance of it
-//!   joined with what it met.
+//!   generics of its lambda in its type: they are read once, as its type is
+//!   decided, and are a part of the function. Two functions are joined into
+//!   one that binds what both do. A function is as it is until it meets a
+//!   layer it is used as, as it does at a call: there it is opened, an
+//!   instance of it joined with what it met.
 //!
 //! The order of the separated sum (`INITIAL_DESIGN.md` T2) is here and in no
 //! type system: within a constructor what the constructor says, between two
@@ -110,9 +112,15 @@ where
         let Some(to) = onto.first() else {
             panic!("a mapping is onto no variable");
         };
-        // The generics in a type are in what several variables are.
+        // The generics in a type are in what several variables are, and a
+        // function that is joined of several binds what several variables
+        // are.
         if let Mapping::Generics { level } = mapping {
             generics(*level, from, *to, draw);
+            return;
+        }
+        if let Mapping::Instance { layer, taken } = mapping {
+            instance(layer, taken, from, draw);
             return;
         }
         // Each other mapping reads one variable, and what it makes is below
@@ -126,10 +134,7 @@ where
             Mapping::Identity => Some(crossed(*read, lower, draw)),
             Mapping::Rule { rule, operands } => Some(stepped(rule, operands, *read, lower, draw)),
             Mapping::Substituted { names } => substituted(names, *read, lower, *to, draw),
-            Mapping::Instance { layer, taken } => {
-                instance(layer, taken, *read, lower, draw);
-                None
-            }
+            Mapping::Instance { .. } => unreachable!("an instance is made above"),
         };
         if let Some(made) = made {
             draw.below(*to, made);
@@ -279,49 +284,40 @@ where
     step_one(rule, operands, read, layer, draw)
 }
 
-/// The generics of `level` in what each of `from` is, placed below `to`;
-/// and those in what their parts are, by an edge more onto `to`, which
-/// waits for it. So `to` is the generics of `level` in a type, once the type
-/// is all decided.
+/// The generics of `level` in what each of `from` is, placed below `to` as
+/// what a function binds; and those in what their parts are, by an edge more
+/// onto `to`, which waits for it. So `to` is the generics of `level` in a
+/// type, once the type is all decided.
 ///
-/// A function inside is gone into where it is of a deeper level, whose type
-/// may be of these generics: one of this level or a shallower binds its own.
+/// A function inside is gone into: its type may be of these generics.
 fn generics<S, D>(level: u32, from: &[(ClassId, &Quotient<S>)], to: ClassId, draw: &mut D)
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let mut found = Quotient::never();
+    let mut found: Vec<Name> = Vec::new();
     let mut parts: Vec<ClassId> = Vec::new();
     for (_, quotient) in from {
-        for name in quotient.names().filter(|name| name.level == level) {
-            found = found.join(&Quotient::of_name(name));
-        }
-        let deeper = quotient
-            .as_functions()
-            .into_iter()
-            .flat_map(|(_, each)| each.iter())
-            .filter(|forall| forall.level > level)
-            .map(|forall| &forall.layer);
-        for layer in quotient.head_layer().into_iter().chain(deeper) {
+        found.extend(quotient.names().filter(|name| name.level == level));
+        let of_function = quotient.as_functions().map(|(_, forall)| &forall.layer);
+        for layer in quotient.head_layer().into_iter().chain(of_function) {
             parts.extend(layer.places.values().flat_map(Vars::iter));
         }
     }
     if !parts.is_empty() {
         draw.gather(Mapping::Generics { level }, parts, [to]);
     }
-    draw.below(to, found);
+    draw.below(to, Quotient::of_binds(found));
 }
 
-/// The function `layer` opened onto `taken`, its instance: `generics`, what
-/// `read` is, are the generics the function binds. Each is a fresh variable
-/// within what the generic is within, and each place of the function is
-/// taken with them onto the variable at that place of the instance.
+/// The function `layer` opened onto `taken`, its instance: what each of
+/// `binds` is is the generics the function binds. Each is a fresh variable,
+/// and each place of the function is taken with them onto the variable at
+/// that place of the instance.
 fn instance<S, D>(
     layer: &Layer<S>,
     taken: &Layer<S>,
-    read: ClassId,
-    generics: &Quotient<S>,
+    binds: &[(ClassId, &Quotient<S>)],
     draw: &mut D,
 ) where
     S: TypeSystem,
@@ -329,17 +325,18 @@ fn instance<S, D>(
 {
     // What the function binds could not be said: neither can what an
     // instance of it is.
-    if generics.is_error() {
+    if let Some((read, _)) = binds.iter().find(|(_, bound)| bound.is_error()) {
         for copy in taken.places.values().flat_map(Vars::iter) {
-            draw.below(copy, propagated(read));
+            draw.below(copy, propagated(*read));
         }
         return;
     }
-    let bound: Vec<Name> = generics.names().collect();
-    let names: Vec<(Name, ClassId)> = bound
-        .into_iter()
-        .map(|name| (name, draw.variable()))
-        .collect();
+    let mut names: Vec<(Name, ClassId)> = Vec::new();
+    for name in binds.iter().flat_map(|(_, bound)| bound.binds()) {
+        if names.iter().all(|(of, _)| *of != name) {
+            names.push((name, draw.variable()));
+        }
+    }
     for (place, parts) in &layer.places {
         let Some(copy) = taken.at(place) else {
             panic!("an instance has one variable at each place of the function");
@@ -386,17 +383,14 @@ where
     }
     // A function is one still, of its own generics: what its type has of
     // these is the variable beside each.
-    if let Some((None, each)) = lower.as_functions() {
-        let taken: Vec<Forall<S>> = each
-            .iter()
-            .map(|forall| Forall {
-                level: forall.level,
-                layer: across(&forall.layer, draw, |draw, part, copy| {
-                    take(names, part, copy, draw);
-                }),
-            })
-            .collect();
-        return Some(Quotient::of_functions(taken));
+    if let Some((None, forall)) = lower.as_functions() {
+        let taken = Forall {
+            binds: forall.binds.clone(),
+            layer: across(&forall.layer, draw, |draw, part, copy| {
+                take(names, part, copy, draw);
+            }),
+        };
+        return Some(Quotient::of_functions([taken]));
     }
     let mut made = lower.concrete();
     if let Some(layer) = made.head_layer().cloned() {

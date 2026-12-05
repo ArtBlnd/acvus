@@ -177,10 +177,18 @@ impl Body {
     }
 
     /// A function, `layer`, of the lambda `level` deep: it binds the
-    /// generics of that level in its type.
+    /// generics of that level in its type, which are read once, as its type
+    /// is decided, onto a variable that is a part of it.
     fn function_of(&mut self, level: u32, layer: Layer<Script>) -> ClassId {
         let function = self.variable();
-        let forall = Forall { level, layer };
+        let binds = self.solver.variable();
+        let parts: Vec<ClassId> = layer.places.values().flat_map(Vars::iter).collect();
+        self.solver
+            .gather(Mapping::Generics { level }, parts, [binds]);
+        let forall = Forall {
+            binds: Vars::one(binds),
+            layer,
+        };
         self.solver
             .below(function, Quotient::of_functions([forall]));
         function
@@ -408,7 +416,7 @@ impl Body {
             .iter()
             .map(|head| match head {
                 Head::Layer(layer) => self.show_layer(layer),
-                Head::Bottom | Head::Functions { .. } | Head::Generic { .. } => {
+                Head::Bottom | Head::Functions { .. } | Head::Generic { .. } | Head::Binds(_) => {
                     unreachable!("layers met")
                 }
             })
@@ -569,14 +577,12 @@ impl Body {
         }
         // A function, as its layer: the generics it binds are those shown
         // in it.
-        if let Some((layer, each)) = quotient.as_functions() {
+        if let Some((layer, forall)) = quotient.as_functions() {
             let mut shown = Vec::new();
             if let Some(layer) = layer {
                 shown.push(self.show_layer(layer));
             }
-            for forall in each.iter() {
-                shown.push(self.show_layer(&forall.layer));
-            }
+            shown.push(self.show_layer(&forall.layer));
             return shown.join(" | ");
         }
         // A generic with no part, and its domain.

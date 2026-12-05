@@ -3,7 +3,8 @@
 //! however it was joined, and no join is a case of its own.
 //!
 //! A type is two things: the generics joined, and its head (`!`, one layer,
-//! functions beside the layer that met them, or a generic with no part). The join
+//! a function beside the layer it is used as, a generic with no part, or the
+//! generics a function binds). The join
 //! of two is the union of the generics and the join of the heads.
 //!
 //! A type is one layer deep: what is at a place of its layer is a variable,
@@ -50,10 +51,9 @@ where
     Is(Form<S>),
 }
 
-/// Functions of generics, as a type has them: the layer of the functions of
-/// no generic joined with them, where there is one, and the functions of
-/// generics.
-pub type Functions<'q, S> = (Option<&'q Layer<S>>, &'q Set<Forall<S>>);
+/// A function, as a type has it: the layer that met it, where there is
+/// one, and the function.
+pub type Functions<'q, S> = (Option<&'q Layer<S>>, &'q Forall<S>);
 
 /// A type that is not the error.
 pub struct Form<S>
@@ -83,8 +83,8 @@ where
         Self::of(Set::new(), Head::Layer(layer))
     }
 
-    /// The functions `each`, joined. The error where two are of two
-    /// constructors.
+    /// The functions `each`, joined into one. The error where two are of
+    /// two constructors.
     pub fn of_functions<I>(each: I) -> Self
     where
         I: IntoIterator<Item = Forall<S>>,
@@ -93,12 +93,32 @@ where
         for forall in each {
             let head = Head::Functions {
                 layer: None,
-                generic: Set::one(forall),
+                forall,
             };
             let one = Self::of(Set::new(), head);
             made = made.join(&one);
         }
         made
+    }
+
+    /// The generics `names`, as what a function binds.
+    pub fn of_binds<I>(names: I) -> Self
+    where
+        I: IntoIterator<Item = Name>,
+    {
+        Self::of(Set::new(), Head::Binds(names.into_iter().collect()))
+    }
+
+    /// The generics this is, where it is what a function binds: none
+    /// otherwise.
+    pub fn binds(&self) -> Vec<Name> {
+        match self {
+            Self::Is(Form {
+                head: Head::Binds(names),
+                ..
+            }) => names.iter().copied().collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The generic `name` with no part, of the heads of `domain`: what the
@@ -171,39 +191,41 @@ where
         match self {
             Self::Is(form) if form.names.is_empty() => match &form.head {
                 Head::Layer(layer) => Some(layer),
-                Head::Bottom | Head::Functions { .. } | Head::Generic { .. } => None,
+                Head::Bottom | Head::Functions { .. } | Head::Generic { .. } | Head::Binds(_) => {
+                    None
+                }
             },
             Self::Error(_) | Self::Is(_) => None,
         }
     }
 
-    /// The functions of generics this is, with the layer of the functions
-    /// of none joined with them, where it is that and no generic.
+    /// The function this is, with the layer it is used as where one met it,
+    /// where it is that and no generic.
     pub fn as_functions(&self) -> Option<Functions<'_, S>> {
         match self {
             Self::Is(form) if form.names.is_empty() => match &form.head {
-                Head::Functions { layer, generic } => Some((layer.as_ref(), generic)),
-                Head::Bottom | Head::Layer(_) | Head::Generic { .. } => None,
+                Head::Functions { layer, forall } => Some((layer.as_ref(), forall)),
+                Head::Bottom | Head::Layer(_) | Head::Generic { .. } | Head::Binds(_) => None,
             },
             Self::Error(_) | Self::Is(_) => None,
         }
     }
 
     /// The layer of the head, whatever generics are joined with it: the one
-    /// layer, or the layer of the functions of no generic.
+    /// layer, or the layer a function is used as.
     pub fn head_layer(&self) -> Option<&Layer<S>> {
         match self {
             Self::Is(form) => match &form.head {
                 Head::Layer(layer) => Some(layer),
                 Head::Functions { layer, .. } => layer.as_ref(),
-                Head::Bottom | Head::Generic { .. } => None,
+                Head::Bottom | Head::Generic { .. } | Head::Binds(_) => None,
             },
             Self::Error(_) => None,
         }
     }
 
     /// This with `layer` as the layer of its head, the generics and the
-    /// functions of generics as they are.
+    /// function as they are.
     ///
     /// # Panics
     /// This has no layer in its head.
@@ -213,12 +235,13 @@ where
         };
         let head = match &form.head {
             Head::Layer(_) => Head::Layer(layer),
-            Head::Functions { generic, .. } => Head::Functions {
+            Head::Functions { forall, .. } => Head::Functions {
                 layer: Some(layer),
-                generic: generic.clone(),
+                forall: forall.clone(),
             },
             Head::Bottom => panic!("`!` has no layer"),
             Head::Generic { .. } => panic!("a generic has no layer"),
+            Head::Binds(_) => panic!("what a function binds has no layer"),
         };
         Self::Is(Form {
             names: form.names.clone(),
@@ -226,24 +249,16 @@ where
         })
     }
 
-    /// Every layer of the head: the layer, and the layer of each function
-    /// of generics.
+    /// Every layer of the head: the layer, and the layer of the function.
     pub fn head_layers(&self) -> Vec<&Layer<S>> {
-        let generic = match self {
+        let of_function = match self {
             Self::Is(Form {
-                head: Head::Functions { generic, .. },
+                head: Head::Functions { forall, .. },
                 ..
-            }) => Some(generic),
+            }) => Some(&forall.layer),
             _ => None,
         };
-        self.head_layer()
-            .into_iter()
-            .chain(
-                generic
-                    .into_iter()
-                    .flat_map(|generic| generic.iter().map(|forall| &forall.layer)),
-            )
-            .collect()
+        self.head_layer().into_iter().chain(of_function).collect()
     }
 
     /// The generics joined in this.
@@ -275,13 +290,26 @@ where
     }
 
     /// The parts of what this is: the variables at the places of its layer
-    /// and of each function of generics, and what each generic joined in it
-    /// is within.
+    /// and of its function, what the function binds, what each generic
+    /// joined in it is within, and, of the generics a function binds, what
+    /// each is within.
     pub fn parts(&self) -> Vec<ClassId> {
+        let of_head: Vec<ClassId> = match self {
+            Self::Is(Form {
+                head: Head::Functions { forall, .. },
+                ..
+            }) => forall.binds.iter().collect(),
+            Self::Is(Form {
+                head: Head::Binds(names),
+                ..
+            }) => names.iter().map(|name| name.part).collect(),
+            _ => Vec::new(),
+        };
         self.head_layers()
             .into_iter()
             .flat_map(|layer| layer.places.values().flat_map(Vars::iter))
             .chain(self.names().map(|name| name.part))
+            .chain(of_head)
             .collect()
     }
 }

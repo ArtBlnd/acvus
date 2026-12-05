@@ -291,8 +291,8 @@ fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
     if quotient.is_never() {
         return "!".to_string();
     }
-    // Functions of generics do not come up in the small system's tests but
-    // as layers: a function of no generic is a layer.
+    // A function does not come up in the small system's tests but as a
+    // layer: the system draws none that binds a generic.
     let Some(layer) = quotient.as_layer().cloned() else {
         unreachable!("the small type system draws no generic")
     };

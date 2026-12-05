@@ -20,12 +20,15 @@ pub struct Name {
     pub level: u32,
 }
 
-/// One function, `∀ T… . layer`: its layer, and the level of the generics
-/// it binds, which are those of that level in its type: in what the
-/// variables of its layer are, and in what their parts are. A function of
-/// another level inside is gone into where it is of a deeper one, whose
-/// type may be of these generics; one of this level or a shallower binds its
-/// own.
+/// One function, `∀ T… . layer`: the generics it binds, and its layer.
+///
+/// What it binds is a part of it: each of `binds` is a variable that is the
+/// generics one lambda binds (`Head::Binds`), decided after the function, as
+/// any part is, once the type of the lambda is. So a function is a value of
+/// one layer, as every type is, and what it binds is said of its parts.
+///
+/// Two functions are joined as layers are: what both bind, and their layers
+/// joined place by place.
 ///
 /// It is as it is wherever it goes. Where it meets a function, it is an
 /// instance of itself: its layer with each of its generics a fresh variable.
@@ -33,9 +36,8 @@ pub struct Forall<S>
 where
     S: TypeSystem,
 {
-    /// How deep the lambda is: 0 for a function that is of no lambda, which
-    /// binds no generic.
-    pub level: u32,
+    /// The variables that are the generics it binds.
+    pub binds: Vars,
     pub layer: Layer<S>,
 }
 
@@ -45,7 +47,7 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            level: self.level,
+            binds: self.binds.clone(),
             layer: self.layer.clone(),
         }
     }
@@ -56,6 +58,6 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.level == other.level && self.layer == other.layer
+        self.binds == other.binds && self.layer == other.layer
     }
 }

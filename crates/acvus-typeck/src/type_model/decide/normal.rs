@@ -7,7 +7,7 @@
 //! | what a join leaves | what is drawn for it |
 //! |---|---|
 //! | several generics, or a generic and a type | one generic, named by a variable that what each was within is below, and the type too ([`named`]) |
-//! | a function beside a layer | an instance of the function, joined with the layer ([`opened`]) |
+//! | a function beside a layer it is used as | an instance of the function, joined with the layer ([`opened`]) |
 //! | several variables at one place | one variable above them, a hole ([`placed`]) |
 //!
 //! The parts of a type are not decided with it. The hole and what it is
@@ -79,7 +79,7 @@ where
     Quotient::of_name(Name { part, level })
 }
 
-/// `value` with each function that is beside a layer opened.
+/// `value` with the function that is beside a layer opened.
 ///
 /// A function ([`Forall`]) is as it is alone. Where it meets a function, as
 /// it does at a call, which is below a function from what the call takes to
@@ -93,41 +93,26 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let Some((Some(layer), each)) = value.as_functions() else {
+    let Some((Some(layer), forall)) = value.as_functions() else {
         return value;
     };
-    let mut met = Quotient::of_layer(layer.clone());
-    for forall in each.iter() {
-        let taken = Layer {
-            constructor: forall.layer.constructor.clone(),
-            index: forall.layer.index.clone(),
-            places: forall
-                .layer
-                .places
-                .keys()
-                .map(|place| (place.clone(), Vars::one(draw.variable())))
-                .collect(),
-        };
-        // The generics the function binds are those of its level in its
-        // type: in what the variables of its layer are, and their parts.
-        let generics = draw.variable();
-        let parts: Vec<ClassId> = forall.layer.places.values().flat_map(Vars::iter).collect();
-        draw.gather(
-            Mapping::Generics {
-                level: forall.level,
-            },
-            parts,
-            [generics],
-        );
-        let onto: Vec<ClassId> = taken.places.values().flat_map(Vars::iter).collect();
-        let instance = Mapping::Instance {
-            layer: forall.layer.clone(),
-            taken: taken.clone(),
-        };
-        draw.gather(instance, [generics], onto);
-        met = met.join(&Quotient::of_layer(taken));
-    }
-    met
+    let taken = Layer {
+        constructor: forall.layer.constructor.clone(),
+        index: forall.layer.index.clone(),
+        places: forall
+            .layer
+            .places
+            .keys()
+            .map(|place| (place.clone(), Vars::one(draw.variable())))
+            .collect(),
+    };
+    let onto: Vec<ClassId> = taken.places.values().flat_map(Vars::iter).collect();
+    let instance = Mapping::Instance {
+        layer: forall.layer.clone(),
+        taken: taken.clone(),
+    };
+    draw.gather(instance, forall.binds.iter(), onto);
+    Quotient::of_layer(layer.clone()).join(&Quotient::of_layer(taken))
 }
 
 /// `value` with one variable at each place of its layer: where a place has

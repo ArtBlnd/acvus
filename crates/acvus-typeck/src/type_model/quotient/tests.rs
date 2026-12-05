@@ -36,9 +36,10 @@ fn heads(error: &N) -> usize {
     error.broken().expect("the error").heads().len()
 }
 
-fn function(level: u32, parameter: ClassId, result: ClassId) -> Forall<Small> {
+/// A function from `parameter` to `result`, which binds what `binds` is.
+fn function(binds: ClassId, parameter: ClassId, result: ClassId) -> Forall<Small> {
     Forall {
-        level,
+        binds: Vars::one(binds),
         layer: Layer::new(
             C::Fn(1),
             crate::type_model::tests::I::Unit,
@@ -53,7 +54,7 @@ fn function(level: u32, parameter: ClassId, result: ClassId) -> Forall<Small> {
 /// Types of every kind the normal form has, and of two kinds at once.
 fn samples() -> Vec<N> {
     let mut graph = Graph::default();
-    let [x, y, z] = [(); 3].map(|()| graph.add());
+    let [x, y, z, g, h] = [(); 5].map(|()| graph.add());
     let byte = N::of_layer(scalar(C::U8));
     let wide = N::of_layer(scalar(C::U16));
     let mut samples = vec![
@@ -80,9 +81,11 @@ fn samples() -> Vec<N> {
         N::of_layer(record(&[("a", x)])),
         N::of_layer(record(&[("a", y), ("b", z)])),
         N::of_layer(pair(x, y)),
-        N::of_functions([function(1, x, y)]),
-        N::of_functions([function(0, y, z)]),
-        N::of_layer(function(0, x, z).layer),
+        N::of_functions([function(g, x, y)]),
+        N::of_functions([function(h, y, z)]),
+        N::of_layer(function(g, x, z).layer),
+        N::of_binds(names()),
+        N::of_binds([names()[0]]),
         alone(0, Domain::Range(R::Byte)),
         alone(0, Domain::Range(R::Wide)),
         alone(0, Domain::Range(R::Int)),
@@ -152,13 +155,16 @@ fn a_generic_with_no_part_is_of_the_domains_said_of_it_met() {
     assert_eq!(heads(&byte().join(&N::of_layer(scalar(C::U8)))), 2);
 }
 
+/// Two functions are one: it binds what both do, and its layer is their
+/// layers joined place by place. A layer a function is used as is kept
+/// beside it, in any order.
 #[test]
-fn the_layers_of_functions_join_place_by_place_and_a_function_is_kept_beside_them() {
+fn two_functions_join_into_one_that_binds_what_both_do() {
     let mut graph = Graph::default();
-    let [x, y, z] = [(); 3].map(|()| graph.add());
-    let written = N::of_layer(function(0, x, y).layer);
+    let [x, y, z, g, h] = [(); 5].map(|()| graph.add());
+    let written = N::of_layer(function(g, x, y).layer);
     // Two layers of functions are one layer, joined place by place.
-    let other = N::of_layer(function(0, y, z).layer);
+    let other = N::of_layer(function(g, y, z).layer);
     let both = Layer {
         places: [
             (
@@ -172,19 +178,36 @@ fn the_layers_of_functions_join_place_by_place_and_a_function_is_kept_beside_the
         ]
         .into_iter()
         .collect(),
-        ..function(0, x, y).layer
+        ..function(g, x, y).layer
     };
     assert_eq!(written.clone().join(&other), N::of_layer(both.clone()));
-    // A function is kept beside that layer, in any order.
-    let lambda = function(1, z, z);
+    // Two functions: what both bind, and the layers joined.
+    let joined = N::of_functions([function(g, x, y)]).join(&N::of_functions([function(h, y, z)]));
+    let Some((None, forall)) = joined.as_functions() else {
+        panic!("one function: {joined:?}");
+    };
+    assert_eq!(forall.binds, [g, h].into_iter().collect());
+    assert_eq!(forall.layer, both);
+    assert_eq!(
+        joined,
+        N::of_functions([function(h, y, z), function(g, x, y)])
+    );
+    // A layer the function is used as is kept beside it, in any order.
+    let lambda = function(g, z, z);
     let generic = N::of_functions([lambda.clone()]);
     let joined = written.clone().join(&generic).join(&other);
     assert_eq!(joined, other.clone().join(&generic).join(&written));
-    let Some((Some(layer), each)) = joined.as_functions() else {
+    let Some((Some(layer), forall)) = joined.as_functions() else {
         panic!("a function beside a layer: {joined:?}");
     };
     assert_eq!(*layer, both);
-    assert!(each.iter().eq([&lambda]), "the function, once");
+    assert!(*forall == lambda, "the function, as it is");
+    // What two functions bind is what either does.
+    let [first, second] = names();
+    assert_eq!(
+        N::of_binds([first]).join(&N::of_binds([second])).binds(),
+        [first, second]
+    );
     // A function and what is not one, or functions of two arities, are the
     // error.
     let of_two = |joined: N| heads(&joined) == 2;
