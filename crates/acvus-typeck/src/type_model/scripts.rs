@@ -1595,25 +1595,29 @@ fn the_error_is_made_at_one_variable_and_propagated_from_it() {
 }
 
 /// `let t; take_u8(t); take_str(t);`: nothing is said of `t`, so it is one
-/// type with both uses: the error is made at `t`, by the two uses, and each
-/// use is the error propagated from it.
+/// type with both uses. The three are the error, made there: what met is
+/// what the two calls take, and each of the three is by those two and by
+/// the others of the three that say.
 #[test]
 fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
     let mut body = Body::new();
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let take_str = body.function(&[Scalar::Str], Scalar::Unit);
     let t = body.variable();
-    let (_, _, at_u8) = body.call_used(take_u8, &[t]);
-    let (given, _, at_str) = body.call_used(take_str, &[t]);
+    let (_, _, at_u8, taken_u8) = body.call_taken(take_u8, &[t]);
+    let (given, _, at_str, taken_str) = body.call_taken(take_str, &[t]);
     body.finish(given);
 
-    assert_eq!(body.met(t), ["str", "u8"]);
-    assert_eq!(body.by(t), [at_u8[0], at_str[0]].into_iter().collect());
-    for used in [at_u8[0], at_str[0]] {
-        assert_eq!(
-            body.reasons(used),
-            [Reason::Propagated { by: Vars::one(t) }]
-        );
+    let taken = [taken_u8[0], taken_str[0]];
+    let by = |others: &[ClassId]| -> Vars { taken.iter().chain(others).copied().collect() };
+    for (one, others) in [
+        (t, [at_u8[0], at_str[0]].as_slice()),
+        (at_u8[0], &[at_str[0]]),
+        (at_str[0], &[at_u8[0]]),
+    ] {
+        assert_eq!(body.reasons(one), []);
+        assert_eq!(body.met(one), ["str", "u8"]);
+        assert_eq!(body.by(one), by(others));
     }
 }
 
