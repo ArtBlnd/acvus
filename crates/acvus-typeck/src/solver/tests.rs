@@ -248,12 +248,9 @@ impl TypeModel for Proto {
             let Some(ty) = decided.quotient(at) else {
                 return Settled::Pending;
             };
-            match ty {
-                Ty::Ref(_) => match ty.pointee() {
-                    Some(pointee) => at = pointee,
-                    None => return Settled::Ready(at),
-                },
-                _ => return Settled::Ready(at),
+            match ty.pointee() {
+                Some(pointee) => at = pointee,
+                None => return Settled::Ready(at),
             }
         }
     }
@@ -355,27 +352,8 @@ impl TypeModel for Proto {
             }
         }
         if decided.len() < pending.len() {
-            // Nothing is waited for where a quotient is below a variable
-            // observed: the solver stops a skip there.
-            let nothing_below = pending
-                .iter()
-                .all(|variable| prefix.joined(*variable).below.is_none());
-            if !prefix.is_last() && nothing_below {
+            if !prefix.is_last() {
                 return Step::Skip;
-            }
-            // One that nothing below says anything of is what is joined
-            // below the partition.
-            let below_partition = pending
-                .iter()
-                .filter_map(|variable| prefix.joined(*variable).below.clone())
-                .reduce(|joined, other| join_ty(joined, &other));
-            if let Some(below_partition) = below_partition {
-                for &variable in &pending {
-                    decided.entry(variable).or_insert_with(|| {
-                        let above = prefix.joined(variable).above.as_ref();
-                        check(below_partition.clone(), above)
-                    });
-                }
             }
             // Nothing more is to be seen: a default, lower ones first.
             for &variable in &pending {
