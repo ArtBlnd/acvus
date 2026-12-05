@@ -1,26 +1,27 @@
 //! What is joined below a variable, and what a decided variable is: a type
-//! in its normal form, so that a join of any types and generics, and what
-//! the generics are within, is one value however it was joined, and no join
-//! is a case of its own.
+//! in its normal form, so that a join of any types and generics is one value
+//! however it was joined, and no join is a case of its own.
 //!
-//! A type is three things: the generics joined, its head (`!`, one layer,
-//! or functions beside the layer that met them), and its bounds (what each
-//! generic is within). The join of two is the union of
-//! the generics, the join of the heads, and the bounds met generic by
-//! generic.
+//! A type is two things: the generics joined, and its head (`!`, one layer,
+//! functions beside the layer that met them, or a generic with no part). The join
+//! of two is the union of the generics and the join of the heads.
 //!
-//! Where the heads are of two constructors, or a generic is within no type,
-//! what is joined is no type: the error ([`Broken`]). It is not made one
-//! value. It has what met as it is, each head beside the others by its
-//! constructor, and is joined on as a type is.
+//! A type is one layer deep: what is at a place of its layer is a variable,
+//! a part, decided after it. A generic is so too: what it is within is a
+//! variable, its part ([`Name`]), and is in no type. So a type says what it
+//! is, exactly, and what is of it is said of its parts.
 //!
-//! Each of these is a join-semilattice: a union of sets, heads joined
-//! constructor by constructor, a map whose values are met key by key. Their
-//! product is one. So the join is commutative, associative and idempotent,
-//! and two joins of the same types in any order are the same value, the
-//! error as well: the normal form is one.
+//! Where the heads are of two constructors, what is joined is no type: the
+//! error ([`Broken`]). It is not made one value. It has what met as it is,
+//! each head beside the others by its constructor, and is joined on as a
+//! type is.
+//!
+//! Each of these is a join-semilattice: a union of sets, and heads joined
+//! constructor by constructor. Their product is one. So the join is
+//! commutative, associative and idempotent, and two joins of the same types
+//! in any order are the same value, the error as well: the normal form is
+//! one.
 
-mod bounds;
 mod broken;
 mod function;
 mod head;
@@ -31,7 +32,6 @@ mod tests;
 
 use std::fmt;
 
-pub use bounds::Bounds;
 pub use broken::Broken;
 pub use function::{Forall, Name};
 pub use head::Head;
@@ -62,7 +62,6 @@ where
 {
     names: Set<Name>,
     head: Head<S>,
-    bounds: Bounds<S>,
 }
 
 impl<S> Quotient<S>
@@ -71,17 +70,17 @@ where
 {
     /// `!`: below every type.
     pub fn never() -> Self {
-        Self::of(Set::new(), Head::Bottom, Bounds::none())
+        Self::of(Set::new(), Head::Bottom)
     }
 
     /// The generic `name`.
     pub fn of_name(name: Name) -> Self {
-        Self::of(Set::one(name), Head::Bottom, Bounds::none())
+        Self::of(Set::one(name), Head::Bottom)
     }
 
     /// One layer.
     pub fn of_layer(layer: Layer<S>) -> Self {
-        Self::of(Set::new(), Head::Layer(layer), Bounds::none())
+        Self::of(Set::new(), Head::Layer(layer))
     }
 
     /// The functions `each`, joined. The error where two are of two
@@ -96,15 +95,16 @@ where
                 layer: None,
                 generic: Set::one(forall),
             };
-            let one = Self::of(Set::new(), head, Bounds::none());
+            let one = Self::of(Set::new(), head);
             made = made.join(&one);
         }
         made
     }
 
-    /// That the generic `name` is within `domain`.
-    pub fn of_bound(name: Name, domain: Domain<S>) -> Self {
-        Self::of(Set::new(), Head::Bottom, Bounds::one(name, domain))
+    /// The generic `name` with no part, of the heads of `domain`: what the
+    /// part of a generic is where nothing is below it.
+    pub fn of_generic(name: Name, domain: Domain<S>) -> Self {
+        Self::of(Set::new(), Head::Generic { name, domain })
     }
 
     /// The error, for one reason.
@@ -130,17 +130,9 @@ where
         self.broken().into_iter().flat_map(Broken::reasons)
     }
 
-    /// The type of these three: the error where a generic is within no
-    /// type.
-    fn of(names: Set<Name>, head: Head<S>, bounds: Bounds<S>) -> Self {
-        if bounds.is_empty_bound() {
-            return Self::Error(Broken::of(names, &head, bounds));
-        }
-        Self::Is(Form {
-            names,
-            head,
-            bounds,
-        })
+    /// The type of these two.
+    fn of(names: Set<Name>, head: Head<S>) -> Self {
+        Self::Is(Form { names, head })
     }
 
     /// The least type above both. What is no type is above every type, and
@@ -150,18 +142,18 @@ where
         let (a, b) = match (self, other) {
             (Self::Error(a), Self::Error(b)) => return Self::Error(a.join(b)),
             (Self::Error(a), Self::Is(b)) => {
-                return Self::Error(a.with(&b.names, &b.head, &b.bounds));
+                return Self::Error(a.with(&b.names, &b.head));
             }
             (Self::Is(a), Self::Error(b)) => {
-                return Self::Error(b.clone().with(&a.names, &a.head, &a.bounds));
+                return Self::Error(b.clone().with(&a.names, &a.head));
             }
             (Self::Is(a), Self::Is(b)) => (a, b),
         };
         let Some(head) = a.head.clone().join(&b.head) else {
-            let broken = Broken::of(a.names, &a.head, a.bounds);
-            return Self::Error(broken.with(&b.names, &b.head, &b.bounds));
+            let broken = Broken::of(a.names, &a.head);
+            return Self::Error(broken.with(&b.names, &b.head));
         };
-        Self::of(a.names.union(&b.names), head, a.bounds.join(&b.bounds))
+        Self::of(a.names.union(&b.names), head)
     }
 
     /// Whether this is `!`: no generic, and nothing known.
@@ -179,7 +171,7 @@ where
         match self {
             Self::Is(form) if form.names.is_empty() => match &form.head {
                 Head::Layer(layer) => Some(layer),
-                Head::Bottom | Head::Functions { .. } => None,
+                Head::Bottom | Head::Functions { .. } | Head::Generic { .. } => None,
             },
             Self::Error(_) | Self::Is(_) => None,
         }
@@ -191,7 +183,7 @@ where
         match self {
             Self::Is(form) if form.names.is_empty() => match &form.head {
                 Head::Functions { layer, generic } => Some((layer.as_ref(), generic)),
-                Head::Bottom | Head::Layer(_) => None,
+                Head::Bottom | Head::Layer(_) | Head::Generic { .. } => None,
             },
             Self::Error(_) | Self::Is(_) => None,
         }
@@ -204,14 +196,14 @@ where
             Self::Is(form) => match &form.head {
                 Head::Layer(layer) => Some(layer),
                 Head::Functions { layer, .. } => layer.as_ref(),
-                Head::Bottom => None,
+                Head::Bottom | Head::Generic { .. } => None,
             },
             Self::Error(_) => None,
         }
     }
 
-    /// This with `layer` as the layer of its head, the generics, their
-    /// bounds and the functions of generics as they are.
+    /// This with `layer` as the layer of its head, the generics and the
+    /// functions of generics as they are.
     ///
     /// # Panics
     /// This has no layer in its head.
@@ -226,11 +218,11 @@ where
                 generic: generic.clone(),
             },
             Head::Bottom => panic!("`!` has no layer"),
+            Head::Generic { .. } => panic!("a generic has no layer"),
         };
         Self::Is(Form {
             names: form.names.clone(),
             head,
-            bounds: form.bounds.clone(),
         })
     }
 
@@ -263,55 +255,33 @@ where
         names.into_iter().flatten()
     }
 
-    /// What is joined with the generics: this without them and their
-    /// bounds.
+    /// What is joined with the generics: this without them.
     pub fn concrete(&self) -> Self {
         match self {
-            Self::Is(form) => Self::of(Set::new(), form.head.clone(), Bounds::none()),
+            Self::Is(form) => Self::of(Set::new(), form.head.clone()),
             Self::Error(broken) => Self::Error(broken.clone()),
         }
     }
 
-    /// What every generic of this is within: the meet of their bounds.
-    pub fn bound(&self) -> Domain<S> {
-        let mut met = Domain::Any;
-        for name in self.names() {
-            if let Self::Is(form) = self
-                && let Some(within) = form.bounds.of(name)
-            {
-                met = meet_of(met, within);
-            }
-        }
-        met
-    }
-
-    /// What `name` is said to be within in this, whether or not `name` is
-    /// joined in it.
-    pub fn bounds_of(&self, name: Name) -> Option<(Name, &Domain<S>)> {
+    /// The generic this is, and its domain, where it is one with no part.
+    pub fn as_generic(&self) -> Option<(Name, &Domain<S>)> {
         match self {
-            Self::Is(form) => form.bounds.of(name).map(|domain| (name, domain)),
-            Self::Error(_) => None,
+            Self::Is(Form {
+                head: Head::Generic { name, domain },
+                ..
+            }) => Some((*name, domain)),
+            _ => None,
         }
     }
 
-    /// Each generic of this, with what it is within where anything is said.
-    pub fn bounds(&self) -> Vec<(Name, Option<&Domain<S>>)> {
-        match self {
-            Self::Is(form) => form
-                .names
-                .iter()
-                .map(|name| (*name, form.bounds.of(*name)))
-                .collect(),
-            Self::Error(_) => Vec::new(),
-        }
-    }
-
-    /// The variables at the places of what this is: of its layer, and of
-    /// each function of generics.
+    /// The parts of what this is: the variables at the places of its layer
+    /// and of each function of generics, and what each generic joined in it
+    /// is within.
     pub fn parts(&self) -> Vec<ClassId> {
         self.head_layers()
             .into_iter()
             .flat_map(|layer| layer.places.values().flat_map(Vars::iter))
+            .chain(self.names().map(|name| name.part))
             .collect()
     }
 }
@@ -335,7 +305,6 @@ where
             Self::Is(form) => Self::Is(Form {
                 names: form.names.clone(),
                 head: form.head.clone(),
-                bounds: form.bounds.clone(),
             }),
         }
     }
@@ -348,9 +317,7 @@ where
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Error(a), Self::Error(b)) => a == b,
-            (Self::Is(a), Self::Is(b)) => {
-                a.names == b.names && a.head == b.head && a.bounds == b.bounds
-            }
+            (Self::Is(a), Self::Is(b)) => a.names == b.names && a.head == b.head,
             _ => false,
         }
     }
@@ -371,7 +338,6 @@ where
                 .debug_struct("Quotient")
                 .field("names", &form.names)
                 .field("head", &form.head)
-                .field("bounds", &form.bounds)
                 .finish(),
         }
     }

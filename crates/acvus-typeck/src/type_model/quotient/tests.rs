@@ -1,6 +1,6 @@
 //! The normal form over the small type system: its join is a semilattice on
-//! every mix of generics, heads and bounds, and a join written in any order
-//! is one value.
+//! every mix of generics and heads, and a join written in any order is one
+//! value.
 
 use super::*;
 use crate::graph::Graph;
@@ -8,12 +8,22 @@ use crate::type_model::tests::{C, R, Small, pair, record, reference, scalar};
 
 type N = Quotient<Small>;
 
-fn name(id: u32) -> Name {
-    Name { id, level: 1 }
+/// Two generics, each named by a variable of its own.
+fn names() -> [Name; 2] {
+    let mut graph = Graph::default();
+    [(); 2].map(|()| Name {
+        part: graph.add(),
+        level: 1,
+    })
 }
 
-fn generic(id: u32) -> N {
-    N::of_name(name(id))
+fn generic(at: usize) -> N {
+    N::of_name(names()[at])
+}
+
+/// The generic `at` with no part, of `domain`.
+fn alone(at: usize, domain: Domain<Small>) -> N {
+    N::of_generic(names()[at], domain)
 }
 
 /// What is no type: a byte and a wide, joined.
@@ -21,10 +31,9 @@ fn error() -> N {
     N::of_layer(scalar(C::U8)).join(&N::of_layer(scalar(C::U16)))
 }
 
-/// How many heads met in `error`, and the generics within no type in it.
-fn heads_and_unmet(error: &N) -> (usize, Vec<Name>) {
-    let broken = error.broken().expect("the error");
-    (broken.heads().len(), broken.unmet())
+/// How many heads met in `error`.
+fn heads(error: &N) -> usize {
+    error.broken().expect("the error").heads().len()
 }
 
 fn function(level: u32, parameter: ClassId, result: ClassId) -> Forall<Small> {
@@ -74,15 +83,14 @@ fn samples() -> Vec<N> {
         N::of_functions([function(1, x, y)]),
         N::of_functions([function(0, y, z)]),
         N::of_layer(function(0, x, z).layer),
-        N::of_bound(name(0), Domain::Range(R::Byte)),
-        N::of_bound(name(0), Domain::Range(R::Wide)),
-        N::of_bound(name(0), Domain::Range(R::Int)),
-        N::of_bound(name(1), Domain::Range(R::Byte)),
+        alone(0, Domain::Range(R::Byte)),
+        alone(0, Domain::Range(R::Wide)),
+        alone(0, Domain::Range(R::Int)),
+        alone(1, Domain::Range(R::Byte)),
+        alone(1, Domain::Any),
     ];
-    let mixed = generic(0)
-        .join(&byte)
-        .join(&N::of_bound(name(0), Domain::Range(R::Int)));
-    samples.push(mixed);
+    samples.push(generic(0).join(&byte));
+    samples.push(generic(0).join(&generic(1)));
     samples
 }
 
@@ -108,13 +116,12 @@ fn the_join_of_the_normal_form_is_a_semilattice() {
 }
 
 #[test]
-fn a_byte_joined_with_a_generic_and_its_bound_is_one_value_in_any_order() {
+fn a_byte_joined_with_generics_is_one_value_in_any_order() {
     let byte = || N::of_layer(scalar(C::U8));
-    let bound = || N::of_bound(name(0), Domain::Range(R::Int));
     let orders = [
-        byte().join(&generic(0).join(&bound())),
-        generic(0).join(&bound()).join(&byte()),
-        bound().join(&byte()).join(&generic(0)),
+        byte().join(&generic(0).join(&generic(1))),
+        generic(0).join(&generic(1)).join(&byte()),
+        generic(1).join(&byte()).join(&generic(0)),
     ];
     for order in &orders {
         assert_eq!(*order, orders[0]);
@@ -127,19 +134,22 @@ fn what_two_constructors_are_together_is_the_error() {
     let byte = N::of_layer(scalar(C::U8));
     let wide = N::of_layer(scalar(C::U16));
     // Both heads are in it, as they are.
-    assert_eq!(heads_and_unmet(&byte.join(&wide)), (2, Vec::new()));
+    assert_eq!(heads(&byte.join(&wide)), 2);
 }
 
+/// A generic with no part is of the domains said of it, met; two of them,
+/// or one and a type, are the error with both in it.
 #[test]
-fn bounds_of_one_generic_are_met_and_are_the_error_where_no_type_meets_them() {
-    let at = |domain| N::of_bound(name(0), domain);
-    let met = at(Domain::Range(R::Int)).join(&at(Domain::Range(R::Byte)));
-    assert_eq!(met, at(Domain::Range(R::Byte)));
-    let none = at(Domain::Range(R::Byte)).join(&at(Domain::Range(R::Wide)));
-    assert_eq!(heads_and_unmet(&none), (0, vec![name(0)]));
-    // Bounds of two generics are kept apart.
-    let other = N::of_bound(name(1), Domain::Range(R::Wide));
-    assert!(!at(Domain::Range(R::Byte)).join(&other).is_error());
+fn a_generic_with_no_part_is_of_the_domains_said_of_it_met() {
+    let int = || alone(0, Domain::Range(R::Int));
+    let byte = || alone(0, Domain::Range(R::Byte));
+    assert_eq!(int().join(&byte()), byte());
+    assert_eq!(
+        byte().join(&alone(0, Domain::Range(R::Wide))),
+        alone(0, Domain::Empty)
+    );
+    assert_eq!(heads(&byte().join(&alone(1, Domain::Range(R::Byte)))), 2);
+    assert_eq!(heads(&byte().join(&N::of_layer(scalar(C::U8)))), 2);
 }
 
 #[test]
@@ -177,7 +187,7 @@ fn the_layers_of_functions_join_place_by_place_and_a_function_is_kept_beside_the
     assert!(each.iter().eq([&lambda]), "the function, once");
     // A function and what is not one, or functions of two arities, are the
     // error.
-    let of_two = |joined: N| heads_and_unmet(&joined).0 == 2;
+    let of_two = |joined: N| heads(&joined) == 2;
     assert!(of_two(written.clone().join(&N::of_layer(scalar(C::U8)))));
     assert!(of_two(generic.join(&N::of_layer(scalar(C::U8)))));
     let two = Layer::new(
@@ -192,14 +202,14 @@ fn the_layers_of_functions_join_place_by_place_and_a_function_is_kept_beside_the
     assert!(of_two(written.join(&N::of_layer(two))));
 }
 
-/// `u8`, `u16` with `T0` within the bytes, and `T0` within the wides: two
-/// constructors and a generic within no type. Whichever two are joined
-/// first, what is no type is the same, with both in it.
+/// `u8`, `u16` with `T0`, and `T1`: two constructors and two generics.
+/// Whichever two are joined first, what is no type is the same, with both
+/// heads in it.
 #[test]
 fn what_is_no_type_is_one_value_in_any_order_with_everything_that_met() {
     let a = || N::of_layer(scalar(C::U8));
-    let b = || N::of_layer(scalar(C::U16)).join(&N::of_bound(name(0), Domain::Range(R::Byte)));
-    let c = || N::of_bound(name(0), Domain::Range(R::Wide));
+    let b = || N::of_layer(scalar(C::U16)).join(&generic(0));
+    let c = || generic(1);
     let orders = [
         a().join(&b()).join(&c()),
         a().join(&b().join(&c())),
@@ -209,5 +219,5 @@ fn what_is_no_type_is_one_value_in_any_order_with_everything_that_met() {
     for order in &orders {
         assert_eq!(*order, orders[0]);
     }
-    assert_eq!(heads_and_unmet(&orders[0]), (2, vec![name(0)]));
+    assert_eq!(heads(&orders[0]), 2);
 }

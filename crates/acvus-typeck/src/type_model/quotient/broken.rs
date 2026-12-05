@@ -5,10 +5,9 @@ use std::fmt;
 use super::*;
 
 /// What is no type. It is not made one value: it has what met in it, each
-/// head by its constructor and what each generic is within, the reasons a
-/// check or a rule gave, and the variables it was made of. What it shows is
-/// read as it is: two heads are types of two constructors, a generic within
-/// no type has bounds that do not meet.
+/// head by its constructor, the reasons a check or a rule gave, and the
+/// variables it was made of. What it shows is read as it is: two heads are
+/// types of two constructors.
 ///
 /// Each of these is joined as it is in a type, and no join of two of them
 /// fails, so what is no type is one value in whatever order it was joined.
@@ -20,7 +19,6 @@ where
     names: Set<Name>,
     /// Each of one constructor, and no two of the same; none is `!`.
     heads: Vec<Head<S>>,
-    bounds: Bounds<S>,
     by: Vars,
 }
 
@@ -34,27 +32,24 @@ where
             reasons: Set::one(reason),
             names: Set::new(),
             heads: Vec::new(),
-            bounds: Bounds::none(),
             by: Vars::default(),
         }
     }
 
-    /// These three, which are no type together.
-    pub(super) fn of(names: Set<Name>, head: &Head<S>, bounds: Bounds<S>) -> Self {
+    /// These two, which are no type together.
+    pub(super) fn of(names: Set<Name>, head: &Head<S>) -> Self {
         Self {
             reasons: Set::new(),
             names,
             heads: with_head(Vec::new(), head),
-            bounds,
             by: Vars::default(),
         }
     }
 
-    /// This with these three joined.
-    pub(super) fn with(mut self, names: &Set<Name>, head: &Head<S>, bounds: &Bounds<S>) -> Self {
+    /// This with these two joined.
+    pub(super) fn with(mut self, names: &Set<Name>, head: &Head<S>) -> Self {
         self.names = self.names.union(names);
         self.heads = with_head(self.heads, head);
-        self.bounds = self.bounds.join(bounds);
         self
     }
 
@@ -65,10 +60,8 @@ where
         other
             .heads
             .iter()
-            .fold(self, |joined, head| {
-                joined.with(&Set::new(), head, &Bounds::none())
-            })
-            .with(&other.names, &Head::Bottom, &other.bounds)
+            .fold(self, |joined, head| joined.with(&Set::new(), head))
+            .with(&other.names, &Head::Bottom)
     }
 
     /// This, made of the variables `by`: each reason of a check is by them.
@@ -77,7 +70,6 @@ where
             reasons: self.reasons.iter().map(|reason| reason.by(by)).collect(),
             names: self.names.clone(),
             heads: self.heads.clone(),
-            bounds: self.bounds.clone(),
             by: by.clone(),
         }
     }
@@ -91,11 +83,6 @@ where
     /// that do not join.
     pub fn heads(&self) -> &[Head<S>] {
         &self.heads
-    }
-
-    /// The generics that are within no type: their bounds do not meet.
-    pub fn unmet(&self) -> Vec<Name> {
-        self.bounds.empty()
     }
 
     /// The variables this was made of.
@@ -132,7 +119,6 @@ where
             reasons: self.reasons.clone(),
             names: self.names.clone(),
             heads: self.heads.clone(),
-            bounds: self.bounds.clone(),
             by: self.by.clone(),
         }
     }
@@ -147,7 +133,6 @@ where
             && self.names == other.names
             && self.heads.len() == other.heads.len()
             && self.heads.iter().all(|head| other.heads.contains(head))
-            && self.bounds == other.bounds
             && self.by == other.by
     }
 }
@@ -165,7 +150,6 @@ where
             .field("reasons", &self.reasons)
             .field("names", &self.names)
             .field("heads", &self.heads)
-            .field("bounds", &self.bounds)
             .field("by", &self.by)
             .finish()
     }

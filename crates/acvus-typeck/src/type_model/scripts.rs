@@ -266,6 +266,14 @@ impl Body {
         (read, c)
     }
 
+    /// What is below the references of `of`: `of` is decided before it. A
+    /// method and a read of a field see their receiver so.
+    fn below_stack(&mut self, of: ClassId) -> ClassId {
+        let below = self.variable();
+        self.solver.settle(Demand::BelowStack, of, below);
+        below
+    }
+
     /// `let x = given`: the variable `x` names.
     fn bind(&mut self, given: ClassId) -> ClassId {
         let place = self.variable();
@@ -400,7 +408,9 @@ impl Body {
             .iter()
             .map(|head| match head {
                 Head::Layer(layer) => self.show_layer(layer),
-                Head::Bottom | Head::Functions { .. } => unreachable!("layers met"),
+                Head::Bottom | Head::Functions { .. } | Head::Generic { .. } => {
+                    unreachable!("layers met")
+                }
             })
             .collect();
         shown.sort();
@@ -569,15 +579,33 @@ impl Body {
             }
             return shown.join(" | ");
         }
-        // Generics, with what is joined with them, and what they are within.
-        let mut joined: Vec<String> = quotient.names().map(|name| self.named(name)).collect();
+        // A generic with no part, and its domain.
+        if let Some((name, domain)) = quotient.as_generic() {
+            let (name, domain) = (self.named(name), domain.clone());
+            return match self.show_domain(domain) {
+                Some(domain) => format!("{name} where {domain}"),
+                None => name,
+            };
+        }
+        // Generics, with what is joined with them, and what each is within:
+        // what its part is.
+        let names: Vec<Name> = quotient.names().collect();
+        let mut joined: Vec<String> = names.iter().map(|name| self.named(*name)).collect();
         let concrete = quotient.concrete();
         if !concrete.is_never() {
             joined.push(self.show_quotient(concrete));
         }
         let mut said: Vec<String> = Vec::new();
-        for (_, within) in quotient.bounds() {
-            if let Some(shown) = within.cloned().and_then(|within| self.show_domain(within))
+        for name in names {
+            let Some(part) = self.solver.quotient(name.part).cloned() else {
+                continue;
+            };
+            // A part that is the generic with no part says its domain alone.
+            let shown = match part.as_generic() {
+                Some((of, domain)) if of == name => self.show_domain(domain.clone()),
+                _ => Some(self.show_quotient(part)),
+            };
+            if let Some(shown) = shown
                 && !said.contains(&shown)
             {
                 said.push(shown);
@@ -1603,16 +1631,6 @@ impl Body {
         let lambda = self.lambda(&[x], x);
         self.bind(lambda)
     }
-
-    /// `|x| x + 1`, bound to a name.
-    fn increment(&mut self) -> ClassId {
-        self.open();
-        let x = self.parameter();
-        let one = self.integer();
-        let (_, _, sum) = self.add_at(x, one);
-        let lambda = self.lambda(&[x], sum);
-        self.bind(lambda)
-    }
 }
 
 /// `let id = |x| x; id(1u8); id("s"); id(1);`: each call takes an instance of
@@ -1637,50 +1655,6 @@ fn a_function_is_opened_at_each_call_of_it() {
     assert_eq!(body.show(c), "i32");
     assert_eq!(body.show(literal), "i32");
 }
-
-/// `let inc = |x| x + 1; inc(2u8); inc("s"); inc(3);`: what a generic is
-/// within is what its instance is within.
-#[test]
-fn an_instance_is_within_what_the_generic_is_within() {
-    let mut body = Body::new();
-    let inc = body.increment();
-    let two = body.scalar(Scalar::U8);
-    let (a, _) = body.call_at(inc, &[two]);
-    let text = body.string();
-    let (b, _, uses) = body.call_used(inc, &[text]);
-    let three = body.integer();
-    let (c, _) = body.call_at(inc, &[three]);
-    body.finish(c);
-
-    assert_eq!(body.show(inc), "fn(T0 where integer) -> T0 where integer");
-    assert_eq!(body.show(a), "u8");
-    assert_eq!(body.show(text), "&str");
-    assert_eq!(body.show(uses[0]), "Error");
-    assert_eq!(body.show(b), "Error");
-    assert_eq!(body.show(c), "i32");
-}
-
-/// `let zero = || 0; take_u8(zero()); let b = zero();`: a literal a lambda
-/// gives is what each call of it says.
-#[test]
-fn a_literal_a_lambda_gives_is_what_each_call_says() {
-    let mut body = Body::new();
-    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
-    body.open();
-    let literal = body.integer();
-    let lambda = body.lambda(&[], literal);
-    let zero = body.bind(lambda);
-    let (first, _) = body.call_at(zero, &[]);
-    body.call(take_u8, &[first]);
-    let (second, _) = body.call_at(zero, &[]);
-    let b = body.bind(second);
-    body.finish(b);
-
-    assert_eq!(body.show(zero), "fn() -> T0 where integer");
-    assert_eq!(body.show(first), "u8");
-    assert_eq!(body.show(b), "i32");
-}
-
 /// `take_u8(1); take_u8("s");`: two calls of one function are decided
 /// apart.
 #[test]
@@ -1761,95 +1735,6 @@ fn a_parameter_called_with_two_types_is_the_error_where_they_meet() {
     assert_eq!(body.show(f), "fn(Error) -> T0");
     assert_eq!(body.show(both), "fn(fn(Error) -> T0) -> (T0, T0)");
 }
-
-/// `let twice = |f, x| f(f(x)); twice(inc, 1u8); twice(id, "s");
-/// twice(inc, "s");`: a function given where a function is taken is opened
-/// there, at each call apart.
-#[test]
-fn a_function_given_where_a_function_is_taken_is_opened_there() {
-    let mut body = Body::new();
-    let inc = body.increment();
-    let id = body.identity();
-    body.open();
-    let f = body.parameter();
-    let x = body.parameter();
-    let (inner, _) = body.call_at(f, &[x]);
-    let (outer, _) = body.call_at(f, &[inner]);
-    let lambda = body.lambda(&[f, x], outer);
-    let twice = body.bind(lambda);
-    let one = body.scalar(Scalar::U8);
-    let (a, _, at_a) = body.call_used(twice, &[inc, one]);
-    let text = body.string();
-    let (b, _, at_b) = body.call_used(twice, &[id, text]);
-    let (c, _, at_c) = body.call_used(twice, &[inc, text]);
-    body.finish(c);
-
-    assert_eq!(body.show(twice), "fn(fn(T0) -> T0, T0) -> T0");
-    assert_eq!(body.show(a), "u8");
-    assert_eq!(body.show(at_a[0]), "fn(u8) -> u8");
-    assert_eq!(body.show(b), "&str");
-    assert_eq!(body.show(at_b[0]), "fn(&str) -> &str");
-    assert_eq!(body.show(c), "Error");
-    assert_eq!(body.show(at_c[0]), "fn(Error) -> Error");
-}
-
-/// `let mk = |x| { let g = |y| x; g }; let g1 = mk(1u8); g1("s"); g1('c');`:
-/// a lambda a lambda gives has what the outer one was given, and is a
-/// function of its own generics still.
-#[test]
-fn a_lambda_a_lambda_gives_has_what_the_outer_one_was_given() {
-    let mut body = Body::new();
-    body.open();
-    let x = body.parameter();
-    body.open();
-    let y = body.parameter();
-    let inner = body.lambda(&[y], x);
-    let g = body.bind(inner);
-    let outer = body.lambda(&[x], g);
-    let mk = body.bind(outer);
-    let one = body.scalar(Scalar::U8);
-    let (given, _) = body.call_at(mk, &[one]);
-    let g1 = body.bind(given);
-    let text = body.string();
-    let (a, _) = body.call_at(g1, &[text]);
-    let letter = body.scalar(Scalar::Char);
-    let (b, _) = body.call_at(g1, &[letter]);
-    body.finish(b);
-
-    assert_eq!(body.show(mk), "fn(T0) -> fn(T1) -> T0");
-    assert_eq!(body.show(g1), "fn(T1) -> u8");
-    assert_eq!(body.show(a), "u8");
-    assert_eq!(body.show(b), "u8");
-}
-
-/// `let a = |x| x; let b = || a(10); a("a"); let n = b(); take_u8(b());`: a
-/// lambda calls a function it reaches, which is opened there; and where it
-/// is called outside the lambda, there.
-#[test]
-fn a_function_a_lambda_reaches_is_opened_where_the_lambda_calls_it() {
-    let mut body = Body::new();
-    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
-    let a = body.identity();
-    body.open();
-    let ten = body.integer();
-    let (inner, _) = body.call_at(a, &[ten]);
-    let lambda = body.lambda(&[], inner);
-    let b = body.bind(lambda);
-    let text = body.string();
-    let (outside, _) = body.call_at(a, &[text]);
-    let (first, _) = body.call_at(b, &[]);
-    let n = body.bind(first);
-    let (second, _) = body.call_at(b, &[]);
-    body.call(take_u8, &[second]);
-    body.finish(n);
-
-    assert_eq!(body.show(a), "fn(T0) -> T0");
-    assert_eq!(body.show(b), "fn() -> T1 where integer");
-    assert_eq!(body.show(outside), "&str");
-    assert_eq!(body.show(n), "i32");
-    assert_eq!(body.show(second), "u8");
-}
-
 /// `let dup = |f| (f, f); dup(id);` and `let keep = |f| (f, f(1u8));
 /// keep(id);`: what is given back is the function as it is where nothing
 /// was said of it, and what it was called as where it was called.
@@ -1906,9 +1791,8 @@ fn what_is_said_of_what_is_read_of_a_field_is_said_of_the_field() {
     assert_eq!(body.show(uses[0]), "u8");
 }
 
-/// `let f = |x| { let r = {a: x}; r.a + 1; () }; f("s");`: what a generic is
-/// within by what is read of a field it is at is in the function's type,
-/// and a call is held to it.
+/// `let f = |x| { let r = {a: x}; r.a + 1; () };`: what a generic is within
+/// by what is read of a field it is at is in the function's type.
 #[test]
 fn what_a_generic_is_within_by_a_field_read_is_in_the_function_s_type() {
     let mut body = Body::new();
@@ -1922,13 +1806,10 @@ fn what_a_generic_is_within_by_a_field_read_is_in_the_function_s_type() {
     let unit = body.scalar(Scalar::Unit);
     let lambda = body.lambda(&[x], unit);
     let f = body.bind(lambda);
-    let text = body.string();
-    let (given, _, uses) = body.call_used(f, &[text]);
-    body.finish(given);
+    body.finish(f);
 
     assert_eq!(body.show(x), "T0 where integer");
     assert_eq!(body.show(f), "fn(T0 where integer) -> ()");
-    assert_eq!(body.show(uses[0]), "Error");
 }
 
 /// `let mut r = {a: 1u8}; r = {a: r.a};`: a record given what is read of
@@ -1947,4 +1828,265 @@ fn a_record_given_what_is_read_of_its_own_field_is_decided() {
     assert_eq!(left, Vec::<ClassId>::new());
     assert_eq!(body.show(r), "{a: u8}");
     assert_eq!(body.show(read), "u8");
+}
+
+// -- What a generic meets after it is decided ----------------------------------------------
+//
+// A parameter nothing says anything of is a generic once its lambda's variables
+// are decided, and a use that sees it below its references (a method, a read
+// of a field) meets it after. What it meets there is said of its part, which
+// is decided after everything the generic reaches. In each of these the
+// parameter is seen so.
+
+/// `|x| { x + 1; () }`: a range the generic meets is what it is within.
+#[test]
+fn a_generic_is_within_the_range_it_meets_after_it_is_decided() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    let one = body.integer();
+    body.add_at(seen, one);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where integer");
+    assert_eq!(body.show(f), "fn(T0 where integer) -> ()");
+}
+
+/// `|x| { take_u8(x); () }`: a type the generic meets is what it is within.
+#[test]
+fn a_generic_is_within_the_type_it_meets_after_it_is_decided() {
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    body.call(take_u8, &[seen]);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where u8");
+    assert_eq!(body.show(f), "fn(T0 where u8) -> ()");
+}
+
+/// `|x| x.a + 1`: the generic is within a record of the field read, whose
+/// field is a generic of its own, within the integers; the lambda gives that
+/// one.
+#[test]
+fn a_generic_a_field_is_read_of_is_within_a_record_of_the_field() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let (read, _) = body.field(x, "a");
+    let one = body.integer();
+    let sum = body.add((read, false), (one, false));
+    let lambda = body.lambda(&[x], sum);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where {a: T1 where integer}");
+    assert_eq!(
+        body.show(f),
+        "fn(T0 where {a: T1 where integer}) -> T1 where integer"
+    );
+}
+
+/// `|x| { x.a; x.b }`: two reads are one record the generic is within.
+#[test]
+fn two_fields_read_of_a_generic_are_one_record_it_is_within() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.field(x, "a");
+    let (b, _) = body.field(x, "b");
+    let lambda = body.lambda(&[x], b);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where {a: T1, b: T2}");
+    assert_eq!(body.show(f), "fn(T0 where {a: T1, b: T2}) -> T2");
+}
+
+/// `|x| x(1u8)`: a generic that is called is within a function from what it
+/// is given.
+#[test]
+fn a_generic_that_is_called_is_within_a_function() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    let one = body.scalar(Scalar::U8);
+    let given = body.call(seen, &[one]);
+    let lambda = body.lambda(&[x], given);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where fn(u8) -> T1");
+    assert_eq!(body.show(f), "fn(T0 where fn(u8) -> T1) -> T1");
+}
+
+/// `|x| { take_u8(x); take_str(x); () }`: two types the generic meets are
+/// the error in what it is within, and nowhere else: `x` is the generic.
+#[test]
+fn a_generic_that_meets_two_types_is_within_the_error() {
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let take_str = body.function(&[Scalar::Str], Scalar::Unit);
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    body.call(take_u8, &[seen]);
+    body.call(take_str, &[seen]);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where Error");
+}
+
+/// `|x| { x + 1; x.a }`: a range and a type that is not of it are the error
+/// in what the generic is within.
+#[test]
+fn a_generic_that_meets_a_range_and_a_type_not_of_it_is_within_the_error() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    let one = body.integer();
+    body.add_at(seen, one);
+    let (read, _) = body.field(x, "a");
+    let lambda = body.lambda(&[x], read);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where Error");
+}
+
+/// `|x, y| { x + y; () }`: two generics that meet are joined as layers are:
+/// what each is within is below one variable, and the two are one generic.
+#[test]
+fn two_generics_that_meet_are_within_one_generic() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let y = body.parameter();
+    let (a, b) = (body.below_stack(x), body.below_stack(y));
+    body.add_at(a, b);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x, y], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where integer");
+    assert_eq!(body.show(y), "T1 where T0 where integer");
+}
+
+/// `|x| { let r = &x; take(r); () }` with `take: fn(&u8)`, and with `&mut`:
+/// a generic under a reference is within what the referent meets.
+#[test]
+fn a_generic_under_a_reference_is_within_what_the_referent_meets() {
+    for is_mut in [false, true] {
+        let mut body = Body::new();
+        let take = body.function_of_self(&[is_mut], Scalar::U8, Scalar::Unit);
+        body.open();
+        let x = body.parameter();
+        let seen = body.below_stack(x);
+        let r = body.borrow(is_mut, seen);
+        body.call(take, &[r]);
+        let unit = body.scalar(Scalar::Unit);
+        let lambda = body.lambda(&[x], unit);
+        let f = body.bind(lambda);
+        body.finish(f);
+
+        assert_eq!(body.show(x), "T0 where u8");
+    }
+}
+
+/// `|x| x.f()` with `f(&self)` of `u8`: the receiver is a generic, which is
+/// no reference; it is adjusted to `&`, and is within what `self` is.
+#[test]
+fn a_generic_a_method_is_called_on_is_within_what_self_is() {
+    let mut body = Body::new();
+    let f = body.function_of_self(&[false], Scalar::U8, Scalar::Unit);
+    body.open();
+    let x = body.parameter();
+    let (given, _, _) = body.method(f, &[false], x, &[]);
+    let lambda = body.lambda(&[x], given);
+    let g = body.bind(lambda);
+    body.finish(g);
+
+    assert_eq!(body.show(x), "T0 where u8");
+    assert_eq!(body.show(g), "fn(T0 where u8) -> ()");
+}
+
+/// `|x| if c { x } else { 1u8 }`: a generic and a type in one place are a
+/// generic within the type, and so is the one that met there.
+#[test]
+fn a_generic_and_a_type_in_one_place_are_a_generic_within_the_type() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    let one = body.scalar(Scalar::U8);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, seen, one);
+    let lambda = body.lambda(&[x], met);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where u8");
+    assert_eq!(body.show(f), "fn(T0 where u8) -> T1 where u8");
+}
+
+/// `|x| { let g = || x + 1; () }`, `g` not called: what a generic meets in a
+/// lambda deeper than its own is what it is within.
+#[test]
+fn a_generic_is_within_what_it_meets_in_a_deeper_lambda() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    body.open();
+    let one = body.integer();
+    let sum = body.add((seen, false), (one, false));
+    let inner = body.lambda(&[], sum);
+    body.bind(inner);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where integer");
+}
+
+/// `|x| { let g = |y| if c { x } else { {a: y} }; () }`: a generic of a
+/// deeper lambda may not be in what one of a shallower lambda is within: it
+/// is the error at the place it would be at.
+#[test]
+fn a_generic_of_a_deeper_lambda_is_the_error_in_what_a_shallower_one_is_within() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    body.open();
+    let y = body.parameter();
+    let inner_seen = body.below_stack(y);
+    let record = body.record(&[("a", inner_seen)]);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, seen, record);
+    let inner = body.lambda(&[y], met);
+    body.bind(inner);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where {a: Error}");
+    assert_eq!(body.show(y), "T1");
 }

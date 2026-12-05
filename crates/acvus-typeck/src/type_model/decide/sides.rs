@@ -128,8 +128,12 @@ where
     }
 
     /// What each variable is decided as, no layer being left: `is`, and a
-    /// tie nothing is said of is of what is above it ([`fallen`]).
-    pub(super) fn fallen(&self, ties: &Ties, is: Vec<Below<S>>) -> Vec<Quotient<S>> {
+    /// tie nothing is said of is of what is above it ([`fallen`]), which
+    /// makes a variable where the tie is a generic.
+    pub(super) fn fallen<D>(&self, ties: &Ties, is: Vec<Below<S>>, draw: &mut D) -> Vec<Quotient<S>>
+    where
+        D: Draw<Lift<S>>,
+    {
         let mut values: Vec<Option<Quotient<S>>> = is
             .into_iter()
             .map(|is| match is {
@@ -142,7 +146,7 @@ where
                 continue;
             }
             let named_by = self.pending[members[0]].id();
-            let value = fallen(self.above(members).as_ref(), named_by);
+            let value = fallen(self.above(members).as_ref(), named_by, draw);
             for &member in members {
                 values[member] = Some(value.clone());
             }
@@ -155,8 +159,12 @@ where
 }
 
 /// What is below, checked against what is above: itself where it is within
-/// that, with each generic of it within that too, and the error otherwise.
-/// Not known where what is below is not, whatever is above. Draws nothing.
+/// that, and the error otherwise. Not known where what is below is not,
+/// whatever is above. Draws nothing.
+///
+/// A generic has no head to check: it is of its level, and what is above it
+/// is placed above what it is within, where the tie is given its parts
+/// (`normal`).
 pub(super) fn within<S>(below: &Below<S>, above: Option<&Domain<S>>) -> Below<S>
 where
     S: TypeSystem,
@@ -188,33 +196,39 @@ where
     if let Some(escaped) = escaped {
         return Below::Is(escaped);
     }
-    // What is joined with the generics is within what is above, and so is
-    // each generic: a type of no generic is the case of none.
+    // What is joined with the generics is within what is above.
     if !is_within(&below.concrete(), inner) {
         return Below::Is(Quotient::error(Reason::OutOfDomain {
             by: Vars::default(),
         }));
     }
-    let names: Vec<Name> = below.names().collect();
-    Below::Is(names.into_iter().fold(below.clone(), |value, name| {
-        value.join(&Quotient::of_bound(name, inner.clone()))
-    }))
+    Below::Is(below.clone())
 }
 
 /// What a tie that nothing is below is, by what is above it, once no layer
 /// is left; `named_by` is a variable of it.
 ///
+/// Where a variable of it is the part of a generic, it is that generic with
+/// no part, of what is above: nothing more is said of the generic than
+/// that.
+///
 /// Where a variable of it is drawn in a lambda, it is a generic of the
-/// lambda: of the shallowest that one of them is of, within what is above.
-/// It is what each use of the lambda says. Where one of them is in no
-/// lambda, no lambda has that generic, and it is the error.
+/// lambda, of the shallowest that one of them is of. A generic is a type of
+/// one part: a variable is made for it, and the generic is named by it. It is what each use of the lambda says. Where one of the
+/// variables is in no lambda, no lambda has that generic, and it is the
+/// error.
 ///
 /// Where none of them is drawn in a lambda, it is the default of what is
 /// above: of its range, the error where the range has none or nothing is
 /// within what is above, and `!` where nothing bounds it.
-pub(super) fn fallen<S>(above: Option<&Domain<S>>, named_by: ClassId) -> Quotient<S>
+pub(super) fn fallen<S, D>(
+    above: Option<&Domain<S>>,
+    named_by: ClassId,
+    draw: &mut D,
+) -> Quotient<S>
 where
     S: TypeSystem,
+    D: Draw<Lift<S>>,
 {
     let inner = above.map_or(&Domain::Any, Domain::inner);
     let Some(depth) = above
@@ -236,10 +250,12 @@ where
             _ => Quotient::never(),
         };
     };
-    let id = u32::try_from(named_by.index()).expect("an id names a generic");
+    if let Some(name) = depth.part_of {
+        return Quotient::of_generic(name, inner.clone());
+    }
     if depth.limit == 0 {
         let name = Name {
-            id,
+            part: named_by,
             level: depth.drawn,
         };
         return Quotient::error(Reason::GenericEscapesLevel {
@@ -248,8 +264,8 @@ where
         });
     }
     let name = Name {
-        id,
+        part: draw.variable(),
         level: depth.limit,
     };
-    Quotient::of_name(name).join(&Quotient::of_bound(name, inner.clone()))
+    Quotient::of_name(name)
 }

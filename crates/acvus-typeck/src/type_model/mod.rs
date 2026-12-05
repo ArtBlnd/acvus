@@ -7,8 +7,8 @@
 //! - **Quotient** ([`Quotient`]): a type in its normal form: the generics
 //!   joined, a head (`!`, one layer of a constructor, or the set of the
 //!   functions it may be), and what each generic is within; or the error.
-//!   Joined, the generics are united, the heads joined, and the bounds met
-//!   generic by generic; two constructors have the error above them.
+//!   Joined, the generics are united and the heads joined; two constructors
+//!   have the error above them.
 //! - **Domain** ([`Domain`]): the heads a variable may be. No bound, a range
 //!   of the type system, or none.
 //! - **Deciding**: a component is decided at its last layer, each variable
@@ -17,11 +17,16 @@
 //!   default. The parts of a layer are not decided here.
 //! - **Generics**: a variable drawn in a lambda that nothing says anything
 //!   of is a generic of the lambda: `|x| x` is `fn(T) -> T`, and `|x| x + 1u8`
-//!   is `fn(u8) -> u8`. What is met above the variables it is one type with
-//!   is what the generic is within. A function ([`Forall`]) binds those of
-//!   its level in its type, and is as it is until it meets a function, as
-//!   it does at a call: there it is opened, an instance of it joined with
-//!   what it met.
+//!   is `fn(u8) -> u8`. A generic is a type of one part ([`Name`]), what it
+//!   is within, as `&mut ?` is of what it is to: the part is decided after
+//!   every variable the generic is below, so what the generic meets, when
+//!   it meets it, is said of the part. A range it meets is above the part;
+//!   a type or another generic it meets is joined, the two a generic of a
+//!   new part that the parts of both and the type are below. A part nothing
+//!   is below is the generic with no part. A function ([`Forall`]) binds the
+//!   generics of its level in its type, and is as it is until it meets a
+//!   function, as it does at a call: there it is opened, an instance of it
+//!   joined with what it met.
 //!
 //! The order of the separated sum (`INITIAL_DESIGN.md` T2) is here and in no
 //! type system: within a constructor what the constructor says, between two
@@ -291,9 +296,6 @@ where
     for (_, quotient) in from {
         for name in quotient.names().filter(|name| name.level == level) {
             found = found.join(&Quotient::of_name(name));
-            if let Some((_, domain)) = quotient.bounds_of(name) {
-                found = found.join(&Quotient::of_bound(name, domain.clone()));
-            }
         }
         let deeper = quotient
             .as_functions()
@@ -338,11 +340,6 @@ fn instance<S, D>(
         .into_iter()
         .map(|name| (name, draw.variable()))
         .collect();
-    for (name, variable) in &names {
-        if let Some((_, domain)) = generics.bounds_of(*name) {
-            draw.above(*variable, domain.clone());
-        }
-    }
     for (place, parts) in &layer.places {
         let Some(copy) = taken.at(place) else {
             panic!("an instance has one variable at each place of the function");
@@ -417,9 +414,6 @@ where
             }
             None => {
                 made = made.join(&Quotient::of_name(name));
-                if let Some((_, domain)) = lower.bounds_of(name) {
-                    made = made.join(&Quotient::of_bound(name, domain.clone()));
-                }
             }
         }
     }

@@ -26,6 +26,14 @@ where
         layer: Option<Layer<S>>,
         generic: Set<Forall<S>>,
     },
+    /// A generic with no part: what the part of a generic is where nothing
+    /// is below it, the generic `name` and nothing more, of the heads of
+    /// `domain`. `name` may be another generic than the one whose part this
+    /// is, where the parts of the two are one type.
+    Generic {
+        name: Name,
+        domain: Domain<S>,
+    },
 }
 
 impl<S> Head<S>
@@ -37,6 +45,21 @@ where
         let (layer, generic) = match (self, other.clone()) {
             (Self::Bottom, other) => return Some(other),
             (this, Self::Bottom) => return Some(this),
+            // One generic with no part, of the domains of both, met; nothing
+            // else is joined with one.
+            (
+                Self::Generic { name, domain },
+                Self::Generic {
+                    name: other_name,
+                    domain: other_domain,
+                },
+            ) => {
+                return (name == other_name).then(|| Self::Generic {
+                    name,
+                    domain: meet_of(domain, &other_domain),
+                });
+            }
+            (Self::Generic { .. }, _) | (_, Self::Generic { .. }) => return None,
             (Self::Layer(a), Self::Layer(b)) => return join_layers(a, &b).map(Self::Layer),
             (Self::Layer(a), Self::Functions { layer, generic })
             | (Self::Functions { layer, generic }, Self::Layer(a)) => {
@@ -106,6 +129,10 @@ where
                 layer: layer.clone(),
                 generic: generic.clone(),
             },
+            Self::Generic { name, domain } => Self::Generic {
+                name: *name,
+                domain: domain.clone(),
+            },
         }
     }
 }
@@ -125,6 +152,13 @@ where
                     generic: other_generic,
                 },
             ) => layer == other_layer && generic == other_generic,
+            (
+                Self::Generic { name, domain },
+                Self::Generic {
+                    name: other_name,
+                    domain: other_domain,
+                },
+            ) => name == other_name && domain == other_domain,
             _ => false,
         }
     }
@@ -133,6 +167,7 @@ where
 impl<S> fmt::Debug for Head<S>
 where
     S: TypeSystem,
+    RangeOf<S>: fmt::Debug,
     ConstructorOf<S>: fmt::Debug,
     IndexOf<S>: fmt::Debug,
     PlaceOf<S>: fmt::Debug,
@@ -151,6 +186,11 @@ where
                 }
                 list.finish()
             }
+            Self::Generic { name, domain } => f
+                .debug_struct("Generic")
+                .field("name", name)
+                .field("domain", domain)
+                .finish(),
         }
     }
 }

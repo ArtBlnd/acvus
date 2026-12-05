@@ -17,8 +17,8 @@
 //! | what is known | what is below, checked; nothing, and what is above is taken | [`sides::within`], [`sides::fallen`] |
 //! | how deep | the head is decided here; a place of it is a variable, decided after | [`normal`] |
 //!
-//! A partition is decided in this order, nothing being drawn before the
-//! last:
+//! A partition is decided in this order, nothing being drawn onto a variable
+//! before the last:
 //!
 //! 1. it is read from the solver ([`Partition::read`]);
 //! 2. each variable alone is what is below it ([`Partition::values`]), and
@@ -27,10 +27,12 @@
 //!    makes `t` what `c` is;
 //! 3. each tie is what its sides say ([`Partition::values`]); a tie nothing
 //!    is said of waits for a layer more, or, no layer being left, is of
-//!    what is above it ([`Partition::fallen`]);
+//!    what is above it ([`Partition::fallen`]): its default, or a generic,
+//!    whose part is a variable made there;
 //! 4. a tie that is the error is said what it is made of ([`Reasons`]);
 //! 5. a tie that is a type is given one variable at each place
-//!    ([`normal`]), once, and each variable of it is that.
+//!    ([`normal`]), once, and each variable of it is that. What a generic
+//!    met is placed on its part there, and so is what is above it.
 //!
 //! Nothing above the partition is read.
 
@@ -67,7 +69,7 @@ where
     if !prefix.is_last() && is.iter().any(|is| matches!(is, Below::Unknown)) {
         return Step::Skip;
     }
-    let values = partition.fallen(&ties, is);
+    let values = partition.fallen(&ties, is, draw);
 
     let reasons = Reasons {
         partition: &partition,

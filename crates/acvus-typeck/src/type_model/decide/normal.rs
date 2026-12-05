@@ -6,14 +6,19 @@
 //!
 //! | what a join leaves | what is drawn for it |
 //! |---|---|
+//! | several generics, or a generic and a type | one generic, named by a variable that what each was within is below, and the type too ([`named`]) |
 //! | a function beside a layer | an instance of the function, joined with the layer ([`opened`]) |
 //! | several variables at one place | one variable above them, a hole ([`placed`]) |
 //!
 //! The parts of a type are not decided with it. The hole and what it is
 //! bound to are a component, decided after this one as any is: `&1` and
-//! `&u8` joined is `&?` with `? ≥ 1` and `? ≥ u8`. What is met above a
-//! variable that is of its parts too, the level of the lambda it is declared
-//! in, is drawn above them ([`of_parts`]).
+//! `&u8` joined is `&?` with `? ≥ 1` and `? ≥ u8`. A generic is so too:
+//! `T` and `u8` joined is a generic within `?`, with `? ≥ u8` and what `T`
+//! is within below `?`.
+//!
+//! What is above a tie is of its parts too ([`of_parts`]): the level of the
+//! lambda it is declared in, above each part; and, a generic having no head
+//! to check, all that is above it, above what it is within.
 
 use super::*;
 
@@ -29,10 +34,49 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
+    let value = named(value, prefix, draw);
     let value = opened(value, draw);
     let value = placed(value, prefix, draw);
     of_parts(&value, above, prefix, draw);
     value
+}
+
+/// `value` with one generic at most, and no type beside it.
+///
+/// Generics are joined as layers are, what each is within being at one
+/// place: where several met, or a generic and a type, there is one generic,
+/// of the deepest lambda of them, named by a variable made here. What each
+/// was within is below it, and the type is. So a generic nothing else is
+/// said of is within what it met, as a variable nothing is below is what it
+/// is bound below.
+///
+/// # Panics
+/// A generic that met has a part that is decided.
+fn named<S, D>(value: Quotient<S>, prefix: &Prefix<'_, Lift<S>>, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
+    let names: Vec<Name> = value.names().collect();
+    let met = value.concrete();
+    let Some(level) = names.iter().map(|name| name.level).max() else {
+        return value;
+    };
+    if names.len() == 1 && met.is_never() {
+        return value;
+    }
+    let part = draw.variable();
+    for name in &names {
+        assert!(
+            prefix.quotient(name.part).is_none(),
+            "a generic is met after its part is decided"
+        );
+        draw.bound(name.part, part);
+    }
+    if !met.is_never() {
+        draw.below(part, met);
+    }
+    Quotient::of_name(Name { part, level })
 }
 
 /// `value` with each function that is beside a layer opened.
@@ -125,8 +169,14 @@ where
 }
 
 /// Draws what is above a tie that is of its parts too above the parts of
-/// `value`, what the tie is: what is of a level has parts of that level,
-/// and a generic of a deeper lambda may be at no place of it either.
+/// `value`, what the tie is. What is of a level has parts of that level,
+/// and a generic of a deeper lambda may be at no place of it either. A
+/// generic has no head to check, so what is above it is above its part,
+/// which is decided after every variable the generic is below.
+///
+/// # Panics
+/// A generic of `value` has a part that is decided: the generic was given
+/// here after what it is within was said.
 fn of_parts<S, D>(
     value: &Quotient<S>,
     above: Option<&Domain<S>>,
@@ -136,6 +186,14 @@ fn of_parts<S, D>(
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
+    let inner = above.map_or(Domain::Any, |above| above.inner().clone());
+    for name in value.names() {
+        assert!(
+            prefix.quotient(name.part).is_none(),
+            "a generic is met after its part is decided"
+        );
+        draw.above(name.part, Domain::part_of(name, inner.clone()));
+    }
     let Some(level) = above.and_then(Domain::level) else {
         return;
     };

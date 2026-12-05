@@ -2,13 +2,21 @@
 
 use super::*;
 
-/// The name of a generic: what the variables of a lambda are that nothing
-/// says anything of, one name for the variables that are one type. It is
-/// named by the id of one of them. Its level is how deep the lambda is: a
-/// variable of a shallower level may not be of it (`Domain::AtLevel`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A generic: what the variables of a lambda are that nothing says anything
+/// of, one for the variables that are one type.
+///
+/// It is a type of one part, as `&mut ?` is: the part is a variable, what
+/// the generic is within, and the generic is named by it. The part is
+/// decided after every variable the generic is below, as any part is after
+/// what it is a part of: what the generic meets there is placed on the part,
+/// which is what the generic is within once it is decided.
+///
+/// Its level is how deep the lambda is: a variable of a shallower level may
+/// not be of it (`Domain::AtLevel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Name {
-    pub id: u32,
+    /// The part of the generic: what the generic is within.
+    pub part: ClassId,
     pub level: u32,
 }
 

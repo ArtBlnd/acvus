@@ -20,14 +20,19 @@ where
     Empty,
     /// The heads of the domain, of a variable this deep in lambdas
     /// ([`Depth`]): what the AST says of a variable drawn in a lambda, and
-    /// of one a lambda deeper than it reaches. What a type of a level may
-    /// have as its parts is of that level too. Never of `Empty`, and never
-    /// of another `AtLevel`.
+    /// of one a lambda deeper than it reaches; and what is above the part
+    /// of a generic. What a type of a level may have as
+    /// its parts is of that level too. Never of `Empty`, and never of
+    /// another `AtLevel`.
     AtLevel(Box<Domain<S>>, Depth),
 }
 
 /// How deep in lambdas a variable is, by the variables that met above it.
 /// A lambda in no lambda is 1 deep; what is in no lambda is at 0.
+///
+/// It says what the variable is where nothing is below it and no layer is
+/// left: the default of the domain, a generic of a lambda, or a generic with
+/// no part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Depth {
     /// The deepest lambda a generic of the variable may be of: of the
@@ -37,14 +42,31 @@ pub struct Depth {
     /// of them is drawn in a lambda: where it is not 0, what nothing says of
     /// is a generic, of the lambda `limit` deep.
     pub drawn: u32,
+    /// The generic the variable is the part of, where it is the part of
+    /// one: where nothing is below it, it is that generic with no part. Of
+    /// the generics of the variables that met, the one of the shallowest
+    /// lambda.
+    pub part_of: Option<Name>,
 }
 
 impl Depth {
-    /// Both: the shallower limit, and the deeper lambda drawn in.
+    /// Both: the shallower limit, the deeper lambda drawn in, and the
+    /// generic of the shallower lambda.
     fn met(self, other: Self) -> Self {
+        // Of two generics of one lambda, the one whose variable was made
+        // first: either is the generic the two are, and it is one of them
+        // however they met.
+        let part_of = match (self.part_of, other.part_of) {
+            (Some(a), Some(b)) => {
+                let first = (a.level, a.part.index()) <= (b.level, b.part.index());
+                Some(if first { a } else { b })
+            }
+            (a, b) => a.or(b),
+        };
         Self {
             limit: self.limit.min(other.limit),
             drawn: self.drawn.max(other.drawn),
+            part_of,
         }
     }
 }
@@ -80,6 +102,7 @@ where
         let depth = Depth {
             limit: level,
             drawn: 0,
+            part_of: None,
         };
         Self::AtLevel(Box::new(Self::Any), depth)
     }
@@ -91,8 +114,20 @@ where
         let depth = Depth {
             limit: level,
             drawn: level,
+            part_of: None,
         };
         Self::AtLevel(Box::new(Self::Any), depth)
+    }
+
+    /// What is above the part of the generic `name`: `domain`, which the
+    /// generic met. `Empty` where `domain` is.
+    pub fn part_of(name: Name, domain: Self) -> Self {
+        let depth = Depth {
+            limit: name.level,
+            drawn: name.level,
+            part_of: Some(name),
+        };
+        leveled(domain, depth)
     }
 }
 
