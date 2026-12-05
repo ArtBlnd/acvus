@@ -304,7 +304,6 @@ impl Body {
         self.solver.bound(given, self.result);
         let never = self.variable();
         self.solver.below(never, Quotient::never());
-        self.solver.above(never, Domain::Bottom);
         never
     }
 
@@ -578,7 +577,6 @@ impl Body {
         match domain {
             Domain::Any => None,
             Domain::Range(Integer) => Some("integer".to_string()),
-            Domain::Bottom => Some("<= !".to_string()),
             Domain::Empty => Some("nothing".to_string()),
             Domain::AtLevel(inner, _) => self.show_domain(*inner),
         }

@@ -79,24 +79,31 @@ impl Constructor for C {
 }
 
 /// Integer literals: `Int` may be either width and is `U16` by default,
-/// `Byte` may be `U8` alone.
+/// `Byte` may be `U8` alone, and `Wide` `U16` alone: no type is of both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum R {
     Int,
     Byte,
+    Wide,
 }
 
 impl Range for R {
     type Constructor = C;
 
     fn meet(&self, other: &R) -> Option<R> {
-        Some(if *self == R::Int { *other } else { R::Byte })
+        match (self, other) {
+            (R::Int, other) => Some(*other),
+            (this, R::Int) => Some(*this),
+            (this, other) if this == other => Some(*this),
+            _ => None,
+        }
     }
 
     fn contains(&self, constructor: &C) -> bool {
         match self {
             R::Int => matches!(constructor, C::U8 | C::U16),
             R::Byte => *constructor == C::U8,
+            R::Wide => *constructor == C::U16,
         }
     }
 
@@ -104,6 +111,7 @@ impl Range for R {
         match self {
             R::Int => Some((C::U16, I::Unit)),
             R::Byte => Some((C::U8, I::Unit)),
+            R::Wide => Some((C::U16, I::Unit)),
         }
     }
 }
@@ -185,12 +193,10 @@ fn literal(solver: &mut Solver<Model>, range: R) -> ClassId {
     id
 }
 
-/// An expression whose type is `!`: at least and at most `!`, as any written
-/// type.
+/// An expression whose type is `!`: `!` is below it.
 fn never(solver: &mut Solver<Model>) -> ClassId {
     let id = solver.variable();
     solver.below(id, Quotient::never());
-    solver.above(id, Domain::Bottom);
     id
 }
 
@@ -374,7 +380,7 @@ fn each_constructor_of_the_small_system_is_a_lattice() {
 
 #[test]
 fn the_ranges_of_the_small_system_hold_their_laws() {
-    let ranges = [R::Int, R::Byte];
+    let ranges = [R::Int, R::Byte, R::Wide];
     let constructors = [
         C::U8,
         C::U16,
@@ -427,7 +433,7 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         .collect();
     let domains: Vec<Domain<Small>> = [
         Domain::Any,
-        Domain::Bottom,
+        Domain::Range(R::Wide),
         Domain::Empty,
         Domain::Range(R::Int),
         Domain::Range(R::Byte),
@@ -435,7 +441,7 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         Domain::at_level(2),
         Domain::AtLevel(Box::new(Domain::Range(R::Int)), 1),
         Domain::AtLevel(Box::new(Domain::Range(R::Byte)), 2),
-        Domain::AtLevel(Box::new(Domain::Bottom), 2),
+        Domain::AtLevel(Box::new(Domain::Range(R::Wide)), 2),
     ]
     .into_iter()
     .collect();

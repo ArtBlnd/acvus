@@ -7,8 +7,7 @@ use super::*;
 /// What is met above a variable: the heads it may be (`INITIAL_DESIGN.md`
 /// T5).
 ///
-/// `!` is the head of a variable with nothing that says what it is, and is
-/// in no domain but `Any` and `Bottom`.
+/// `!` is below every type, and is within every domain but `Empty`.
 pub enum Domain<S>
 where
     S: TypeSystem,
@@ -17,8 +16,6 @@ where
     Any,
     /// The heads of the constructors in this range.
     Range(RangeOf<S>),
-    /// `!` alone: what a variable below a variable decided as `!` may be.
-    Bottom,
     /// No head.
     Empty,
     /// The heads of the domain whose generics are of a level at most the
@@ -75,7 +72,6 @@ where
         match self {
             Self::Any => Self::Any,
             Self::Range(range) => Self::Range(range.clone()),
-            Self::Bottom => Self::Bottom,
             Self::Empty => Self::Empty,
             Self::AtLevel(inner, level) => Self::AtLevel(inner.clone(), *level),
         }
@@ -88,9 +84,7 @@ where
 {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Any, Self::Any) | (Self::Bottom, Self::Bottom) | (Self::Empty, Self::Empty) => {
-                true
-            }
+            (Self::Any, Self::Any) | (Self::Empty, Self::Empty) => true,
             (Self::Range(a), Self::Range(b)) => a == b,
             (Self::AtLevel(a, l), Self::AtLevel(b, m)) => a == b && l == m,
             _ => false,
@@ -110,7 +104,6 @@ where
         match self {
             Self::Any => f.write_str("Any"),
             Self::Range(range) => f.debug_tuple("Range").field(range).finish(),
-            Self::Bottom => f.write_str("Bottom"),
             Self::Empty => f.write_str("Empty"),
             Self::AtLevel(inner, level) => {
                 f.debug_tuple("AtLevel").field(inner).field(level).finish()
@@ -144,8 +137,6 @@ where
         }
         (Domain::AtLevel(inner, level), other) => leveled(meet_of(*inner, other), level),
         (this, Domain::AtLevel(other, level)) => leveled(meet_of(this, other), *level),
-        (Domain::Bottom, Domain::Bottom) => Domain::Bottom,
-        (Domain::Bottom, Domain::Range(_)) | (Domain::Range(_), Domain::Bottom) => Domain::Empty,
         (Domain::Range(a), Domain::Range(b)) => a.meet(b).map_or(Domain::Empty, Domain::Range),
     }
 }

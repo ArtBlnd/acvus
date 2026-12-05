@@ -10,7 +10,7 @@
 //!   Joined, the generics are united, the heads joined, and the bounds met
 //!   generic by generic; two constructors have the error above them.
 //! - **Domain** ([`Domain`]): the heads a variable may be. No bound, a range
-//!   of the type system, `!` alone, or none. `!` is in no range's domain.
+//!   of the type system, or none.
 //! - **Deciding**: a component is decided at its last layer, each variable
 //!   by what is below it and what is above it, one layer; a variable that
 //!   nothing below says anything of is of the generics above it, or its

@@ -14,6 +14,11 @@
 //! partition it is `bound` below: `c ≥ t`, where nothing says what `t` is,
 //! makes `t` what `c` is.
 //!
+//! A variable nothing is below is not `!`: `!` is a type, and nothing is
+//! known of the variable ([`Below`]). A variable `!` alone is below is `!`.
+//! Beside a variable nothing is known of, `!` says nothing: `c ≥ !` and
+//! `c ≥ 1` leave `c` to be what `1` is.
+//!
 //! The variables tied so are one type: what each of them says, joined, and
 //! the error where that is not within what is met above one of them. Where
 //! none of them says anything and no layer is left, they are the default of
@@ -71,19 +76,23 @@ where
 
     // What is below each variable, by what is placed below it and below the
     // variables of the partition below it.
-    let mut said: Vec<Option<Quotient<S>>> = Vec::with_capacity(pending.len());
+    let mut said: Vec<Below<S>> = Vec::with_capacity(pending.len());
     for index in 0..pending.len() {
-        let below = lowers[index]
-            .iter()
-            .filter_map(|lower| said[*lower].as_ref())
-            .fold(own[index].cloned(), joined_with);
+        let below = joined_of(
+            own[index]
+                .cloned()
+                .map(Below::Is)
+                .into_iter()
+                .chain(lowers[index].iter().map(|lower| said[*lower].clone())),
+        );
         said.push(below);
     }
     // One that this says nothing of is tied.
-    let is_open: Vec<bool> = (0..pending.len())
-        .map(|index| {
-            said[index].as_ref().is_none_or(is_generic_alone)
-                || value_of(said[index].as_ref(), above[index]).is_none()
+    let is_open: Vec<bool> = said
+        .iter()
+        .map(|said| match said {
+            Below::Unknown => true,
+            Below::Is(known) => is_generic_alone(known),
         })
         .collect();
 
@@ -101,31 +110,31 @@ where
     // What the variables tied are: what each of them says, joined. A
     // variable is what is below it with what it is tied to, and what it is
     // goes into what the variables above it are: until nothing is added.
-    let mut tied: HashMap<usize, Quotient<S>> = HashMap::new();
-    let mut is: Vec<Option<Quotient<S>>> = vec![None; pending.len()];
+    let mut tied: HashMap<usize, Below<S>> = HashMap::new();
+    let mut is: Vec<Below<S>> = vec![Below::Unknown; pending.len()];
     loop {
-        let mut given: Vec<Option<Quotient<S>>> = Vec::with_capacity(pending.len());
         for index in 0..pending.len() {
-            let below = lowers[index]
-                .iter()
-                .filter_map(|lower| is[*lower].as_ref())
-                .chain(tied.get(&ties.of(index)))
-                .fold(own[index].cloned(), joined_with);
-            is[index] = value_of(below.as_ref(), above[index]);
-            given.push(below);
+            let below = joined_of(
+                own[index]
+                    .cloned()
+                    .map(Below::Is)
+                    .into_iter()
+                    .chain(lowers[index].iter().map(|lower| is[*lower].clone()))
+                    .chain(tied.get(&ties.of(index)).cloned()),
+            );
+            is[index] = value_of(&below, above[index]);
         }
-        let mut next: HashMap<usize, Quotient<S>> = HashMap::new();
-        let mut say = |of: usize, what: &Quotient<S>| {
-            let joined = joined_with(next.remove(&of), what);
-            next.extend(joined.map(|joined| (of, joined)));
-        };
         // Each says what it is once it is checked against what is met above
         // it: where the one type is not within that, it is the error, for
         // every variable tied.
-        for (index, below) in given.iter().enumerate() {
-            if let Some(said) = is[index].as_ref().or(below.as_ref()) {
-                say(ties.of(index), said);
-            }
+        let mut next: HashMap<usize, Below<S>> = HashMap::new();
+        for (index, what) in is.iter().enumerate() {
+            let of = ties.of(index);
+            let joined = match next.remove(&of) {
+                Some(so_far) => joined(so_far, what),
+                None => what.clone(),
+            };
+            next.insert(of, joined);
         }
         if next == tied {
             break;
@@ -134,18 +143,14 @@ where
     }
 
     // Each is said what it is, or a layer more is observed.
-    let is_said = |index: usize| {
-        is[index]
-            .as_ref()
-            .is_some_and(|what| !is_generic_alone(what))
-    };
+    let is_said = |index: usize| matches!(&is[index], Below::Is(what) if !is_generic_alone(what));
     if !prefix.is_last() && !(0..pending.len()).all(is_said) {
         return Step::Skip;
     }
     // No layer is left: the variables tied that nothing is said of are the
     // default of what is met above them.
     let mut met: HashMap<usize, Domain<S>> = HashMap::new();
-    for index in (0..pending.len()).filter(|index| is[*index].is_none()) {
+    for index in (0..pending.len()).filter(|index| matches!(is[*index], Below::Unknown)) {
         if let Some(domain) = above[index] {
             let of = ties.of(index);
             let domain = match met.remove(&of) {
@@ -158,13 +163,22 @@ where
     let mut values: Vec<Quotient<S>> = Vec::with_capacity(pending.len());
     for index in 0..pending.len() {
         let of = ties.of(index);
-        let below = lowers[index]
-            .iter()
-            .map(|lower| &values[*lower])
-            .chain(tied.get(&of))
-            .fold(own[index].cloned(), joined_with);
-        let value =
-            value_of(below.as_ref(), above[index]).unwrap_or_else(|| default_of(met.get(&of)));
+        let below = joined_of(
+            own[index]
+                .cloned()
+                .map(Below::Is)
+                .into_iter()
+                .chain(
+                    lowers[index]
+                        .iter()
+                        .map(|lower| Below::Is(values[*lower].clone())),
+                )
+                .chain(tied.get(&of).cloned()),
+        );
+        let value = match value_of(&below, above[index]) {
+            Below::Is(known) => known,
+            Below::Unknown => default_of(met.get(&of)),
+        };
         let value = with_holes(value, prefix, draw);
         // What a variable of a level is has parts of that level: a generic
         // of a deeper lambda may be at no place of it either.
@@ -265,15 +279,67 @@ impl Ties {
     }
 }
 
-/// `below` with `other` joined.
-fn joined_with<S>(below: Option<Quotient<S>>, other: &Quotient<S>) -> Option<Quotient<S>>
+/// What is below a variable, as far as it is known. Nothing is known of a
+/// variable that nothing is below: it is not `!`, which is a type, and
+/// beside `!` it is still not known.
+enum Below<S>
 where
     S: TypeSystem,
 {
-    Some(match below {
-        None => other.clone(),
-        Some(below) => below.join(other),
-    })
+    Unknown,
+    Is(Quotient<S>),
+}
+
+impl<S> Clone for Below<S>
+where
+    S: TypeSystem,
+{
+    fn clone(&self) -> Self {
+        match self {
+            Self::Unknown => Self::Unknown,
+            Self::Is(known) => Self::Is(known.clone()),
+        }
+    }
+}
+
+impl<S> PartialEq for Below<S>
+where
+    S: TypeSystem,
+{
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Unknown, Self::Unknown) => true,
+            (Self::Is(a), Self::Is(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Both: what is not known is so beside `!`, and is what a type that is
+/// not `!` says.
+fn joined<S>(a: Below<S>, b: &Below<S>) -> Below<S>
+where
+    S: TypeSystem,
+{
+    match (a, b) {
+        (Below::Unknown, Below::Unknown) => Below::Unknown,
+        (Below::Unknown, Below::Is(known)) if known.is_never() => Below::Unknown,
+        (Below::Unknown, Below::Is(known)) => Below::Is(known.clone()),
+        (Below::Is(known), Below::Unknown) if known.is_never() => Below::Unknown,
+        (Below::Is(known), Below::Unknown) => Below::Is(known),
+        (Below::Is(a), Below::Is(b)) => Below::Is(a.join(b)),
+    }
+}
+
+/// Every one of `each`, joined: not known where there is none.
+fn joined_of<S, I>(each: I) -> Below<S>
+where
+    S: TypeSystem,
+    I: IntoIterator<Item = Below<S>>,
+{
+    each.into_iter()
+        .reduce(|so_far, one| joined(so_far, &one))
+        .unwrap_or(Below::Unknown)
 }
 
 /// Whether `quotient` is generics and nothing joined with them.
@@ -284,46 +350,39 @@ where
     quotient.is_generic() && quotient.concrete().is_never()
 }
 
-/// What a variable is, by what is joined below it and what is met above
-/// it; nothing where neither says. Draws nothing.
-pub(super) fn value_of<S>(
-    below: Option<&Quotient<S>>,
-    above: Option<&Domain<S>>,
-) -> Option<Quotient<S>>
+/// What a variable is, by what is below it and what is met above it: not
+/// known where what is below it is not. Draws nothing.
+fn value_of<S>(below: &Below<S>, above: Option<&Domain<S>>) -> Below<S>
 where
     S: TypeSystem,
 {
     let inner = above.map_or(&Domain::Any, Domain::inner);
     let level = above.and_then(Domain::level);
-    if matches!(below, Some(Quotient::Error)) || *inner == Domain::Empty {
-        return Some(Quotient::Error);
+    if matches!(below, Below::Is(Quotient::Error)) || *inner == Domain::Empty {
+        return Below::Is(Quotient::Error);
     }
-    // Nothing below: `!` alone is `!`; anything else says nothing yet.
-    let Some(below) = below.filter(|below| !below.is_never()) else {
-        return match inner {
-            Domain::Bottom => Some(Quotient::never()),
-            _ => None,
-        };
+    let Below::Is(below) = below else {
+        return Below::Unknown;
     };
     if below.is_generic() {
         // A generic of a lambda deeper than the variable has left its lambda.
         if let Some(level) = level
             && below.names().any(|name| name.level > level)
         {
-            return Some(Quotient::Error);
+            return Below::Is(Quotient::Error);
         }
         // What is joined with the generics is within what is above, and so
         // is each generic.
         if !is_within(&below.concrete(), inner) {
-            return Some(Quotient::Error);
+            return Below::Is(Quotient::Error);
         }
         let mut value = below.clone();
         for name in below.names().collect::<Vec<_>>() {
             value = value.join(&Quotient::of_bound(name, inner.clone()));
         }
-        return Some(value);
+        return Below::Is(value);
     }
-    Some(if is_within(below, inner) {
+    Below::Is(if is_within(below, inner) {
         below.clone()
     } else {
         Quotient::Error

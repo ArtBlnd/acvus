@@ -61,7 +61,7 @@ fn samples() -> Vec<N> {
         N::of_functions([function(Vec::new(), y, z)]),
         N::of_layer(function(Vec::new(), x, z).layer),
         N::of_bound(name(0), Domain::Range(R::Byte)),
-        N::of_bound(name(0), Domain::Bottom),
+        N::of_bound(name(0), Domain::Range(R::Wide)),
         N::of_bound(name(0), Domain::Range(R::Int)),
         N::of_bound(name(1), Domain::Range(R::Byte)),
     ];
@@ -118,10 +118,10 @@ fn bounds_of_one_generic_are_met_and_are_the_error_where_no_type_meets_them() {
     let at = |domain| N::of_bound(name(0), domain);
     let met = at(Domain::Range(R::Int)).join(&at(Domain::Range(R::Byte)));
     assert_eq!(met, at(Domain::Range(R::Byte)));
-    let none = at(Domain::Range(R::Byte)).join(&at(Domain::Bottom));
+    let none = at(Domain::Range(R::Byte)).join(&at(Domain::Range(R::Wide)));
     assert_eq!(none, N::Error);
     // Bounds of two generics are kept apart.
-    let other = N::of_bound(name(1), Domain::Bottom);
+    let other = N::of_bound(name(1), Domain::Range(R::Wide));
     assert_ne!(at(Domain::Range(R::Byte)).join(&other), N::Error);
 }
 
