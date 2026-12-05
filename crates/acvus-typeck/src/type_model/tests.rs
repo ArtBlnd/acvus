@@ -667,7 +667,13 @@ fn c6_shared_references_join_their_referents_below_a_new_variable() {
         solved(&mut solver);
         assert_eq!(show(&mut solver, either, 4), expected);
         assert_ne!(solver.find(y), solver.find(z));
-        assert_eq!(show(&mut solver, z, 4), show(&mut solver, z, 4));
+        // What is joined is the variable at the place of `either`: the
+        // referents and the references to them are as they are.
+        let second = if second == C::U8 { "u8" } else { "str" };
+        assert_eq!(show(&mut solver, y, 4), "u8");
+        assert_eq!(show(&mut solver, z, 4), second);
+        assert_eq!(show(&mut solver, to_y, 4), "&u8");
+        assert_eq!(show(&mut solver, to_z, 4), format!("&{second}"));
     }
 }
 
