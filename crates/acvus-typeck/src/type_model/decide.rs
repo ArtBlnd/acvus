@@ -9,10 +9,9 @@
 //!
 //! A variable is what is joined below it, with what the variables of the
 //! partition below it are, checked against what is met above it. One that
-//! this says nothing of (nothing is below it, or a generic alone, which says
-//! nothing of what a type is) is one type with each variable of the
-//! partition it is `bound` below: `c ≥ t`, where nothing says what `t` is,
-//! makes `t` what `c` is.
+//! this says nothing of, nothing being below it, is one type with each
+//! variable of the partition it is `bound` below: `c ≥ t`, where nothing
+//! says what `t` is, makes `t` what `c` is.
 //!
 //! A variable nothing is below is not `!`: `!` is a type, and nothing is
 //! known of the variable ([`Below`]). A variable `!` alone is below is `!`.
@@ -107,10 +106,7 @@ where
     // One that this says nothing of is tied.
     let is_open: Vec<bool> = said
         .iter()
-        .map(|said| match said {
-            Below::Unknown => true,
-            Below::Is(known) => is_generic_alone(known),
-        })
+        .map(|said| matches!(said, Below::Unknown))
         .collect();
 
     // The ties: a variable nothing is said of with each variable it is
@@ -160,7 +156,7 @@ where
     }
 
     // Each is said what it is, or a layer more is observed.
-    let is_said = |index: usize| matches!(&is[index], Below::Is(what) if !is_generic_alone(what));
+    let is_said = |index: usize| matches!(&is[index], Below::Is(_));
     if !prefix.is_last() && !(0..pending.len()).all(is_said) {
         return Step::Skip;
     }
@@ -449,14 +445,6 @@ where
     each.into_iter()
         .reduce(|so_far, one| joined(so_far, &one))
         .unwrap_or(Below::Unknown)
-}
-
-/// Whether `quotient` is generics and nothing joined with them.
-fn is_generic_alone<S>(quotient: &Quotient<S>) -> bool
-where
-    S: TypeSystem,
-{
-    quotient.is_generic() && quotient.concrete().is_never()
 }
 
 /// What a variable is, by what is below it and what is met above it: not
