@@ -15,7 +15,10 @@
 //! - a lambda is a function of its depth, from its parameters to its result;
 //! - a call is a variable that the function is bound below, with a function
 //!   from what the call takes to what it gives below it too: the function as
-//!   the call takes it. A function from outside is a function of no lambda.
+//!   the call takes it. A function from outside is a function of no lambda;
+//! - a read of a field is a variable that what is read of is bound below,
+//!   with a record of that field alone below it too, whose field is what is
+//!   read.
 //!
 //! Each test is named as the test of `tests/script.rs` it is, but where it
 //! says otherwise.
@@ -44,8 +47,6 @@ enum C {
     /// A record: its index is the names of its fields.
     Record,
     Fn(usize),
-    /// What a call did, with what it bounds as its places.
-    Call,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +54,6 @@ enum I {
     Unit,
     Ref { is_mut: bool },
     Fields(BTreeSet<&'static str>),
-    Steps(BTreeSet<&'static str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,7 +73,6 @@ impl Constructor for C {
         match (a, b) {
             (I::Ref { is_mut: a }, I::Ref { is_mut: b }) => I::Ref { is_mut: *a && *b },
             (I::Fields(a), I::Fields(b)) => I::Fields(a | b),
-            (I::Steps(a), I::Steps(b)) => I::Steps(a | b),
             _ => a.clone(),
         }
     }
@@ -82,7 +81,6 @@ impl Constructor for C {
         match (a, b) {
             (I::Ref { is_mut: a }, I::Ref { is_mut: b }) => I::Ref { is_mut: *a || *b },
             (I::Fields(a), I::Fields(b)) => I::Fields(a & b),
-            (I::Steps(a), I::Steps(b)) => I::Steps(a & b),
             _ => a.clone(),
         }
     }
@@ -119,51 +117,23 @@ impl Range for Integer {
     }
 }
 
-/// What reads one layer: a read of the field of this name.
+/// No rule reads a layer: a call and a read of a field are joins.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Use {
-    Field(&'static str),
-}
+enum Use {}
 
-/// What a use is given: its result.
+/// What a use is given: nothing, there being none.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Operand {
-    Result,
-}
+enum Operand {}
 
 impl Rule for Use {
     type Constructor = C;
     type Operand = Operand;
 
-    fn step<R>(
-        &self,
-        layer: Shape<'_, C>,
-        operands: &BTreeMap<Operand, ClassId>,
-        rules: &mut R,
-    ) -> Stepped<C>
+    fn step<R>(&self, _: Shape<'_, C>, _: &BTreeMap<Operand, ClassId>, _: &mut R) -> Stepped<C>
     where
         R: Rules<Self>,
     {
-        match self {
-            // The field of that name is below what is read, by a variable
-            // the read makes between them: the read does not wait for the
-            // field to be decided, and what is said of what is read is said
-            // of the field. A type that has no such field is not read so.
-            Use::Field(name) => {
-                let Some(field) = layer.places.get(&P::Field(name)) else {
-                    return Stepped::Error;
-                };
-                if *layer.constructor != C::Record {
-                    return Stepped::Error;
-                }
-                rules.bound_between([*field], [operands[&Operand::Result]]);
-                Stepped::Is {
-                    constructor: C::Call,
-                    index: I::Steps(BTreeSet::from(["read"])),
-                    places: BTreeMap::new(),
-                }
-            }
-        }
+        match *self {}
     }
 }
 
@@ -276,21 +246,24 @@ impl Body {
         id
     }
 
-    /// `of.name`: the field of that name of what is below the references of
-    /// `of`, which is decided first; the field is bound below what is read.
-    /// Returns what is read, and the read's own variable, where what breaks
-    /// in it is the error.
+    /// `of.name`: what is below the references of `of`, which is decided
+    /// first, is below the read's own variable, and so is a record of that
+    /// field alone, whose field is what is read: the two are joined, and
+    /// what is read is with the field of that name. Returns what is read,
+    /// and the read's own variable, where what breaks in it is the error.
     fn field(&mut self, of: ClassId, name: &'static str) -> (ClassId, ClassId) {
         let below = self.variable();
         self.solver.settle(Demand::BelowStack, of, below);
-        let result = self.variable();
+        let read = self.variable();
         let c = self.variable();
-        let read = Mapping::Rule {
-            rule: Use::Field(name),
-            operands: BTreeMap::from([(Operand::Result, result)]),
-        };
-        self.solver.gather(read, [below], [c, result]);
-        (result, c)
+        self.solver.bound(below, c);
+        let layer = Layer::new(
+            C::Record,
+            I::Fields(BTreeSet::from([name])),
+            [(P::Field(name), read)],
+        );
+        self.solver.below(c, Quotient::of_layer(layer));
+        (read, c)
     }
 
     /// `let x = given`: the variable `x` names.
@@ -655,7 +628,6 @@ impl Body {
                 format!("{{{}}}", fields.join(", "))
             }
             (C::Fn(count), _) => format!("fn({}) -> {}", parts[..count].join(", "), parts[count]),
-            (C::Call, _) => "call".to_string(),
         }
     }
 }
@@ -1497,20 +1469,27 @@ fn a_field_is_read_below_the_references_of_what_it_is_read_of() {
     assert_eq!(body.show(a), "u8");
 }
 
-/// `r.z` where `r` has no `z`, and `n.a` where `n` is no record: the error
-/// is at the read; what is read of is as it is.
+/// `r.z` where `r` has no `z`, and `n.a` where `n` is no record. A record
+/// is below one of more fields, so one that has no `z` is read as one whose
+/// `z` nothing is at: what is read is `!`, and no error. What is no record
+/// meets the record of the read, and the error is at the read. What is read
+/// of is as it is.
+///
+/// `tests/script.rs` has the field that is not there as the error.
 #[test]
-fn a_field_that_is_not_there_is_the_error_at_the_read() {
+fn a_field_that_is_not_there_is_never_and_a_field_of_no_record_is_the_error() {
     let mut body = Body::new();
     let one = body.scalar(Scalar::U8);
     let r = body.record(&[("a", one)]);
-    let (_, missing) = body.field(r, "z");
+    let (read, missing) = body.field(r, "z");
     let n = body.scalar(Scalar::U8);
     let (_, of_no_record) = body.field(n, "a");
     body.finish(r);
 
-    assert_eq!(body.show(missing), "Error");
+    assert_eq!(body.show(missing), "{a: u8, z: !}");
+    assert_eq!(body.show(read), "!");
     assert_eq!(body.show(of_no_record), "Error");
+    assert_eq!(body.met(of_no_record), ["u8", "{a: !}"]);
     assert_eq!(body.show(r), "{a: u8}");
     assert_eq!(body.show(n), "u8");
 }
@@ -1556,8 +1535,8 @@ fn a_call_of_what_is_not_a_function_is_the_error_by_what_is_called() {
 
 /// `let s = r + 2u8; let rr = {a: s}; let v = rr.a;` with `r: &u8`: the
 /// error is made at the receiver of `+`, by `r`, and is propagated from
-/// there: across the read of the field too, by the variable the read makes
-/// above the field.
+/// there. What is read and `v` are one type with the field of the read, and
+/// are the error propagated from `s`, which is below them.
 #[test]
 fn the_error_is_made_at_one_variable_and_propagated_from_it() {
     let mut body = Body::new();
@@ -1582,15 +1561,8 @@ fn the_error_is_made_at_one_variable_and_propagated_from_it() {
     assert_eq!(body.reasons(place), from(used));
     assert_eq!(body.reasons(sum), from(used));
     assert_eq!(body.reasons(s), from(sum));
-    let reasons = body.reasons(read);
-    let [Reason::Propagated { by }] = reasons.as_slice() else {
-        panic!("what is read is the error propagated: {reasons:?}");
-    };
-    let [between] = by.iter().collect::<Vec<_>>()[..] else {
-        panic!("what is read is by one variable: {by:?}");
-    };
-    assert_eq!(body.reasons(between), from(s));
-    assert_eq!(body.reasons(v), from(read));
+    assert_eq!(body.reasons(read), from(s));
+    assert_eq!(body.reasons(v), from(s));
     assert_eq!(body.show(rr), "{a: Error}");
 }
 
