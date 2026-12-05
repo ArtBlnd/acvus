@@ -336,39 +336,86 @@ impl Body {
     }
 
     /// `function(args..)`, the call's own variable, and the use of each
-    /// argument: a variable of its own above what is given, which the call
-    /// takes the parameter onto. What is given is as it is; where it is not
-    /// what the function takes, its use is the error.
+    /// argument: a variable of its own above what is given. What is given is
+    /// as it is; where it is not what the function takes, its use is the
+    /// error.
     fn call_used(
         &mut self,
         function: ClassId,
         args: &[ClassId],
     ) -> (ClassId, ClassId, Vec<ClassId>) {
-        let uses: Vec<ClassId> = args
-            .iter()
-            .map(|given| {
-                let used = self.variable();
-                self.solver.bound(*given, used);
-                used
-            })
-            .collect();
+        let (result, c, uses, _) = self.call_taken(function, args);
+        (result, c, uses)
+    }
+
+    /// `function(args..)`, the call's own variable, the use of each
+    /// argument, and each parameter as the call takes it.
+    ///
+    /// The call takes each parameter onto a variable of its own, and what
+    /// is given and what is taken are both bound below the use: so where
+    /// they are two types, the use is the error by the two of them, each a
+    /// variable of the program.
+    fn call_taken(
+        &mut self,
+        function: ClassId,
+        args: &[ClassId],
+    ) -> (ClassId, ClassId, Vec<ClassId>, Vec<ClassId>) {
+        let mut uses = Vec::with_capacity(args.len());
+        let mut taken = Vec::with_capacity(args.len());
+        for given in args {
+            let used = self.variable();
+            self.solver.bound(*given, used);
+            let parameter = self.variable();
+            self.solver.bound(parameter, used);
+            uses.push(used);
+            taken.push(parameter);
+        }
         let result = self.variable();
         let c = self.variable();
-        let operands = uses
+        let operands = taken
             .iter()
             .enumerate()
-            .map(|(at, used)| (Operand::Arg(at), *used))
+            .map(|(at, parameter)| (Operand::Arg(at), *parameter))
             .chain([(Operand::Result, result)])
             .collect();
         let call = Mapping::Rule {
             rule: Use::Call { arity: args.len() },
             operands,
         };
-        // What the rule makes is below `c`; the uses and the result are what
-        // it draws onto, and wait for it.
-        let onto = [c].into_iter().chain(uses.iter().copied()).chain([result]);
+        // What the rule makes is below `c`; what is taken and the result are
+        // what it draws onto, and wait for it, and each use with what is
+        // taken, which is bound below it.
+        let onto = [c].into_iter().chain(taken.iter().copied()).chain([result]);
         self.solver.gather(call, [function], onto);
-        (result, c, uses)
+        (result, c, uses, taken)
+    }
+
+    /// Each reason a check or a rule gave that `id` is the error.
+    fn reasons(&mut self, id: ClassId) -> Vec<Reason> {
+        let quotient = self.solver.quotient(id).expect("a decided variable");
+        quotient.reasons().cloned().collect()
+    }
+
+    /// The variables `id`, the error, was made of.
+    fn by(&mut self, id: ClassId) -> Vars {
+        let quotient = self.solver.quotient(id).expect("a decided variable");
+        quotient.broken().expect("the error").by().clone()
+    }
+
+    /// The types that met in `id`, the error, each as the language writes
+    /// it, in the order of what is written.
+    fn met(&mut self, id: ClassId) -> Vec<String> {
+        let quotient = self.solver.quotient(id).expect("a decided variable");
+        let heads = quotient.broken().expect("the error").heads().to_vec();
+        let mut shown: Vec<String> = heads
+            .iter()
+            .map(|head| match head {
+                Head::Layer(layer) => self.show_layer(layer),
+                Head::Bottom | Head::Functions { .. } => unreachable!("layers met"),
+            })
+            .collect();
+        shown.sort();
+        shown
     }
 
     /// `base` under `references`, the innermost first: `&&mut u8` is `u8`
@@ -520,7 +567,7 @@ impl Body {
     }
 
     fn show_quotient(&mut self, quotient: Quotient<Script>) -> String {
-        if quotient == Quotient::Error {
+        if quotient.is_error() {
             return "Error".to_string();
         }
         if quotient.is_never() {
@@ -1434,4 +1481,94 @@ fn a_field_that_is_not_there_is_the_error_at_the_read() {
     assert_eq!(body.show(of_no_record), "Error");
     assert_eq!(body.show(r), "{a: u8}");
     assert_eq!(body.show(n), "u8");
+}
+
+// -- Why the error is ---------------------------------------------------------------------
+
+/// `let a = "s"; take_u8(a);`: the use of the argument is the error by what
+/// is given and by the parameter as the call takes it; each is as it is.
+#[test]
+fn an_argument_of_another_type_is_the_error_by_it_and_the_parameter_taken() {
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let text = body.string();
+    let a = body.bind(text);
+    let (given, _, uses, taken) = body.call_taken(take_u8, &[a]);
+    body.finish(given);
+
+    // No check says why: what met is in it, and what it was made of.
+    assert_eq!(body.reasons(uses[0]), []);
+    assert_eq!(body.met(uses[0]), ["&str", "u8"]);
+    assert_eq!(body.by(uses[0]), [a, taken[0]].into_iter().collect());
+    assert_eq!(body.show(a), "&str");
+    assert_eq!(body.show(taken[0]), "u8");
+}
+
+/// `let n = 1u8; n(2u8);`: the call is the error by what is called.
+#[test]
+fn a_call_of_what_is_not_a_function_is_the_error_by_what_is_called() {
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let n = body.bind(one);
+    let two = body.scalar(Scalar::U8);
+    let (_, call) = body.call_at(n, &[two]);
+    body.finish(n);
+
+    let by = Vars::one(n);
+    assert_eq!(body.reasons(call), [Reason::RuleDoesNotHold { by }]);
+}
+
+/// `let s = r + 2u8; let rr = {a: s}; let v = rr.a;` with `r: &u8`: the
+/// error is made at the receiver of `+`, by `r`, and is propagated from
+/// there: across the read of the field too, by the field.
+#[test]
+fn the_error_is_made_at_one_variable_and_propagated_from_it() {
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let a = body.bind(one);
+    let to_a = body.borrow(false, a);
+    let r = body.bind(to_a);
+    let two = body.scalar(Scalar::U8);
+    let (used, place, sum) = body.add_at(r, two);
+    let s = body.bind(sum);
+    let record = body.record(&[("a", s)]);
+    let rr = body.bind(record);
+    let (read, _) = body.field(rr, "a");
+    let v = body.bind(read);
+    body.finish(v);
+
+    assert_eq!(
+        body.reasons(used),
+        [Reason::OutOfDomain { by: Vars::one(r) }]
+    );
+    let from = |id| [Reason::Propagated { by: Vars::one(id) }];
+    assert_eq!(body.reasons(place), from(used));
+    assert_eq!(body.reasons(sum), from(used));
+    assert_eq!(body.reasons(s), from(sum));
+    assert_eq!(body.reasons(read), from(s));
+    assert_eq!(body.reasons(v), from(read));
+    assert_eq!(body.show(rr), "{a: Error}");
+}
+
+/// `let t; take_u8(t); take_str(t);`: nothing is said of `t`, so it is one
+/// type with both uses: the error is made at `t`, by the two uses, and each
+/// use is the error propagated from it.
+#[test]
+fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let take_str = body.function(&[Scalar::Str], Scalar::Unit);
+    let t = body.variable();
+    let (_, _, at_u8) = body.call_used(take_u8, &[t]);
+    let (given, _, at_str) = body.call_used(take_str, &[t]);
+    body.finish(given);
+
+    assert_eq!(body.met(t), ["str", "u8"]);
+    assert_eq!(body.by(t), [at_u8[0], at_str[0]].into_iter().collect());
+    for used in [at_u8[0], at_str[0]] {
+        assert_eq!(
+            body.reasons(used),
+            [Reason::Propagated { by: Vars::one(t) }]
+        );
+    }
 }

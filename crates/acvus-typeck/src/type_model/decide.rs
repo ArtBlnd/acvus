@@ -19,6 +19,14 @@
 //! Beside a variable nothing is known of, `!` says nothing: `c ≥ !` and
 //! `c ≥ 1` leave `c` to be what `1` is.
 //!
+//! What is no type ([`Broken`]) has what met in it, and the reasons a check
+//! gave ([`Reason`]). A join is of types and knows no variable, so the error
+//! is said what it was made of where the variable is decided: what is bound
+//! below it and, for one nothing is said of, the variables of its ties that
+//! say. Where one of those is the error already, the variable is the error
+//! propagated from it, and has that alone: what met is at the variable it
+//! met at.
+//!
 //! The variables tied so are one type: what each of them says, joined, and
 //! the error where that is not within what is met above one of them. Where
 //! none of them says anything and no layer is left, they are the default of
@@ -178,6 +186,46 @@ where
         let value = match value_of(&below, above[index]) {
             Below::Is(known) => known,
             Below::Unknown => default_of(met.get(&of)),
+        };
+        // The error is said what it is by here, where the variables are at
+        // hand: a join is of types. What a variable is made of is what is
+        // bound below it and, where nothing is said of it, the variables of
+        // its ties that say. Where one of them is the error already, the
+        // error is propagated from it, and is made here otherwise.
+        let value = if value.is_error() {
+            let below = prefix.below(pending[index]);
+            let sayers = || {
+                (0..pending.len())
+                    .filter(|other| *other != index && ties.of(*other) == of && !is_open[*other])
+            };
+            let mut broken: Vars = below
+                .iter()
+                .copied()
+                .filter(|lower| match prefix.find(*lower) {
+                    Some(lower) => values[at[&lower]].is_error(),
+                    None => prefix.quotient(*lower).is_some_and(Quotient::is_error),
+                })
+                .collect();
+            if broken.is_empty() && is_open[index] {
+                broken = sayers()
+                    .filter(|other| matches!(&said[*other], Below::Is(said) if said.is_error()))
+                    .map(|other| pending[other].id())
+                    .collect();
+            }
+            if broken.is_empty() {
+                let mut by: Vars = below.into_iter().collect();
+                if is_open[index] {
+                    by.extend(&sayers().map(|other| pending[other].id()).collect());
+                }
+                match &value {
+                    Quotient::Error(broken) => Quotient::Error(broken.made_by(&by)),
+                    Quotient::Is(_) => value,
+                }
+            } else {
+                Quotient::error(Reason::Propagated { by: broken })
+            }
+        } else {
+            value
         };
         let value = with_holes(value, prefix, draw);
         // What a variable of a level is has parts of that level: a generic
@@ -358,23 +406,44 @@ where
 {
     let inner = above.map_or(&Domain::Any, Domain::inner);
     let level = above.and_then(Domain::level);
-    if matches!(below, Below::Is(Quotient::Error)) || *inner == Domain::Empty {
-        return Below::Is(Quotient::Error);
+    if let Below::Is(error @ Quotient::Error(_)) = below {
+        return Below::Is(error.clone());
+    }
+    if *inner == Domain::Empty {
+        return Below::Is(Quotient::error(Reason::EmptyDomain {
+            by: Vars::default(),
+        }));
     }
     let Below::Is(below) = below else {
         return Below::Unknown;
     };
     if below.is_generic() {
         // A generic of a lambda deeper than the variable has left its lambda.
-        if let Some(level) = level
-            && below.names().any(|name| name.level > level)
-        {
-            return Below::Is(Quotient::Error);
+        if let Some(level) = level {
+            let escaped: Vec<Reason> = below
+                .names()
+                .filter(|name| name.level > level)
+                .map(|name| Reason::GenericEscapesLevel {
+                    name,
+                    by: Vars::default(),
+                })
+                .collect();
+            if !escaped.is_empty() {
+                return Below::Is(
+                    escaped
+                        .into_iter()
+                        .map(Quotient::error)
+                        .reduce(|joined, one| joined.join(&one))
+                        .expect("a generic has escaped"),
+                );
+            }
         }
         // What is joined with the generics is within what is above, and so
         // is each generic.
         if !is_within(&below.concrete(), inner) {
-            return Below::Is(Quotient::Error);
+            return Below::Is(Quotient::error(Reason::OutOfDomain {
+                by: Vars::default(),
+            }));
         }
         let mut value = below.clone();
         for name in below.names().collect::<Vec<_>>() {
@@ -385,7 +454,9 @@ where
     Below::Is(if is_within(below, inner) {
         below.clone()
     } else {
-        Quotient::Error
+        Quotient::error(Reason::OutOfDomain {
+            by: Vars::default(),
+        })
     })
 }
 
@@ -400,9 +471,13 @@ where
     match inner {
         Domain::Range(range) => match range.default() {
             Some((constructor, index)) => Quotient::of_layer(Layer::new(constructor, index, [])),
-            None => Quotient::Error,
+            None => Quotient::error(Reason::NoDefault {
+                by: Vars::default(),
+            }),
         },
-        Domain::Empty => Quotient::Error,
+        Domain::Empty => Quotient::error(Reason::EmptyDomain {
+            by: Vars::default(),
+        }),
         _ => Quotient::never(),
     }
 }

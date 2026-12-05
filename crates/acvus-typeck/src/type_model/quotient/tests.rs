@@ -16,6 +16,17 @@ fn generic(id: u32) -> N {
     N::of_name(name(id))
 }
 
+/// What is no type: a byte and a wide, joined.
+fn error() -> N {
+    N::of_layer(scalar(C::U8)).join(&N::of_layer(scalar(C::U16)))
+}
+
+/// How many heads met in `error`, and the generics within no type in it.
+fn heads_and_unmet(error: &N) -> (usize, Vec<Name>) {
+    let broken = error.broken().expect("the error");
+    (broken.heads().len(), broken.unmet())
+}
+
 fn function(binders: Vec<(Name, ClassId)>, parameter: ClassId, result: ClassId) -> Forall<Small> {
     Forall {
         binders,
@@ -38,7 +49,10 @@ fn samples() -> Vec<N> {
     let wide = N::of_layer(scalar(C::U16));
     let mut samples = vec![
         N::never(),
-        N::Error,
+        error(),
+        N::error(Reason::NoDefault {
+            by: Vars::default(),
+        }),
         generic(0),
         generic(1),
         byte.clone(),
@@ -65,7 +79,9 @@ fn samples() -> Vec<N> {
         N::of_bound(name(0), Domain::Range(R::Int)),
         N::of_bound(name(1), Domain::Range(R::Byte)),
     ];
-    let mixed = samples[2].clone().join(&byte).join(&samples[17]);
+    let mixed = generic(0)
+        .join(&byte)
+        .join(&N::of_bound(name(0), Domain::Range(R::Int)));
     samples.push(mixed);
     samples
 }
@@ -77,7 +93,7 @@ fn the_join_of_the_normal_form_is_a_semilattice() {
     for a in &samples {
         assert_eq!(join(a, a), *a, "idempotence of {a:?}");
         assert_eq!(join(a, &N::never()), *a, "`!` is the unit of {a:?}");
-        assert_eq!(join(a, &N::Error), N::Error, "the error absorbs {a:?}");
+        assert!(join(a, &error()).is_error(), "the error is above {a:?}");
         for b in &samples {
             assert_eq!(join(a, b), join(b, a), "commutativity of {a:?} and {b:?}");
             for c in &samples {
@@ -103,14 +119,15 @@ fn a_byte_joined_with_a_generic_and_its_bound_is_one_value_in_any_order() {
     for order in &orders {
         assert_eq!(*order, orders[0]);
     }
-    assert_ne!(orders[0], N::Error);
+    assert!(!orders[0].is_error());
 }
 
 #[test]
 fn what_two_constructors_are_together_is_the_error() {
     let byte = N::of_layer(scalar(C::U8));
     let wide = N::of_layer(scalar(C::U16));
-    assert_eq!(byte.join(&wide), N::Error);
+    // Both heads are in it, as they are.
+    assert_eq!(heads_and_unmet(&byte.join(&wide)), (2, Vec::new()));
 }
 
 #[test]
@@ -119,10 +136,10 @@ fn bounds_of_one_generic_are_met_and_are_the_error_where_no_type_meets_them() {
     let met = at(Domain::Range(R::Int)).join(&at(Domain::Range(R::Byte)));
     assert_eq!(met, at(Domain::Range(R::Byte)));
     let none = at(Domain::Range(R::Byte)).join(&at(Domain::Range(R::Wide)));
-    assert_eq!(none, N::Error);
+    assert_eq!(heads_and_unmet(&none), (0, vec![name(0)]));
     // Bounds of two generics are kept apart.
     let other = N::of_bound(name(1), Domain::Range(R::Wide));
-    assert_ne!(at(Domain::Range(R::Byte)).join(&other), N::Error);
+    assert!(!at(Domain::Range(R::Byte)).join(&other).is_error());
 }
 
 #[test]
@@ -161,8 +178,9 @@ fn a_function_of_no_generic_is_a_layer_and_joins_place_by_place() {
     assert!(each.iter().eq([&lambda]), "the function of generics, once");
     // A function and what is not one, or functions of two arities, are the
     // error.
-    assert_eq!(written.clone().join(&N::of_layer(scalar(C::U8))), N::Error);
-    assert_eq!(generic.join(&N::of_layer(scalar(C::U8))), N::Error);
+    let of_two = |joined: N| heads_and_unmet(&joined).0 == 2;
+    assert!(of_two(written.clone().join(&N::of_layer(scalar(C::U8)))));
+    assert!(of_two(generic.join(&N::of_layer(scalar(C::U8)))));
     let two = Layer::new(
         C::Fn(2),
         crate::type_model::tests::I::Unit,
@@ -172,5 +190,25 @@ fn a_function_of_no_generic_is_a_layer_and_joins_place_by_place() {
             (crate::type_model::tests::P::Result, z),
         ],
     );
-    assert_eq!(written.join(&N::of_layer(two)), N::Error);
+    assert!(of_two(written.join(&N::of_layer(two))));
+}
+
+/// `u8`, `u16` with `T0` within the bytes, and `T0` within the wides: two
+/// constructors and a generic within no type. Whichever two are joined
+/// first, what is no type is the same, with both in it.
+#[test]
+fn what_is_no_type_is_one_value_in_any_order_with_everything_that_met() {
+    let a = || N::of_layer(scalar(C::U8));
+    let b = || N::of_layer(scalar(C::U16)).join(&N::of_bound(name(0), Domain::Range(R::Byte)));
+    let c = || N::of_bound(name(0), Domain::Range(R::Wide));
+    let orders = [
+        a().join(&b()).join(&c()),
+        a().join(&b().join(&c())),
+        c().join(&a()).join(&b()),
+        b().join(&c()).join(&a()),
+    ];
+    for order in &orders {
+        assert_eq!(*order, orders[0]);
+    }
+    assert_eq!(heads_and_unmet(&orders[0]), (2, vec![name(0)]));
 }

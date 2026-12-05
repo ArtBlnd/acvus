@@ -59,12 +59,12 @@ where
     type Context;
 
     /// What `mapping` makes of the variables of a `gather` edge, all of
-    /// them decided: `from` is what each is, in the order they were given,
-    /// and what is made is drawn, onto the variables `onto` and onto fresh
-    /// ones. It is asked once.
+    /// them decided: `from` is each of them, by the id that names it, with
+    /// what it is, in the order they were given, and what is made is drawn,
+    /// onto the variables `onto` and onto fresh ones. It is asked once.
     fn gather<D>(
         mapping: &Self::Mapping,
-        from: &[&Self::Quotient],
+        from: &[(ClassId, &Self::Quotient)],
         onto: &[ClassId],
         draw: &mut D,
         context: &Self::Context,

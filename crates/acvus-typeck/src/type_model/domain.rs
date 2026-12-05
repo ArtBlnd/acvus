@@ -151,7 +151,7 @@ where
     if let Domain::AtLevel(inner, _) = domain {
         return is_within(quotient, inner);
     }
-    if *domain == Domain::Empty || *quotient == Quotient::Error {
+    if *domain == Domain::Empty || quotient.is_error() {
         return false;
     }
     if *domain == Domain::Any || quotient.is_never() {

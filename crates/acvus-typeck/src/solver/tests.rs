@@ -212,12 +212,17 @@ impl TypeModel for Proto {
 
     /// What `mapping` makes of the first variable is below the first it is
     /// onto; `Map::Join` makes the join of all of them.
-    fn gather<D>(mapping: &Map, from: &[&Ty], onto: &[ClassId], draw: &mut D, context: &Trace)
-    where
+    fn gather<D>(
+        mapping: &Map,
+        from: &[(ClassId, &Ty)],
+        onto: &[ClassId],
+        draw: &mut D,
+        context: &Trace,
+    ) where
         D: Draw<Self>,
     {
         context.record(format!("gather:{mapping:?}:{}", from.len()));
-        let lower = from[0];
+        let (_, lower) = from[0];
         let made = match mapping {
             Map::Identity => lower.clone(),
             Map::ToU8 => Ty::U8,
@@ -228,7 +233,7 @@ impl TypeModel for Proto {
             }
             Map::Join => from[1..]
                 .iter()
-                .fold(lower.clone(), |joined, other| join_ty(joined, other)),
+                .fold(lower.clone(), |joined, (_, other)| join_ty(joined, other)),
         };
         draw.below(onto[0], made);
     }

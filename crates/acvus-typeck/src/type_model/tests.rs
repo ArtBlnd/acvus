@@ -233,20 +233,23 @@ fn function(params: &[ClassId], result: ClassId) -> Layer<Small> {
 /// and `c`.
 ///
 /// Each argument is used: the use is a variable of its own above what is
-/// given, which the call takes the parameter onto.
+/// given, and above the parameter as the call takes it, a variable of its
+/// own that the call takes the parameter onto.
 fn call(solver: &mut Solver<Model>, function: ClassId, args: &[ClassId]) -> (ClassId, ClassId) {
-    let uses: Vec<ClassId> = args
+    let taken: Vec<ClassId> = args
         .iter()
         .map(|given| {
             let used = solver.variable();
             solver.bound(*given, used);
-            used
+            let parameter = solver.variable();
+            solver.bound(parameter, used);
+            parameter
         })
         .collect();
     let result = solver.variable();
     let c = solver.variable();
-    hold(solver, c, &uses, result);
-    solver.gather(call_of(&uses, result), [function], [c]);
+    hold(solver, c, &taken, result);
+    solver.gather(call_of(&taken, result), [function], [c]);
     (result, c)
 }
 
@@ -282,7 +285,7 @@ fn show(solver: &mut Solver<Model>, id: ClassId, depth: usize) -> String {
     let Some(quotient) = solver.quotient(id).cloned() else {
         return "_".to_string();
     };
-    if quotient == Quotient::Error {
+    if quotient.is_error() {
         return "Error".to_string();
     }
     if quotient.is_never() {
@@ -427,7 +430,8 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         record(&[("a", y), ("b", z)]),
         pair(x, y),
     ];
-    let quotients: Vec<Quotient<Small>> = [Quotient::never(), Quotient::Error]
+    let error = Quotient::of_layer(scalar(C::U8)).join(&Quotient::of_layer(scalar(C::U16)));
+    let quotients: Vec<Quotient<Small>> = [Quotient::never(), error]
         .into_iter()
         .chain(layers.iter().cloned().map(Quotient::of_layer))
         .collect();

@@ -3,23 +3,28 @@
 //! the generics are within, is one value however it was joined, and no join
 //! is a case of its own.
 //!
-//! A type is the error, or three things: the generics joined, its head (`!`,
-//! one layer, or functions of generics beside the layer of the functions of
-//! none), and its bounds (what each generic is within). The join of two is the union of the generics, the join of the
-//! heads, and the bounds met generic by generic; it is the error where the
-//! heads are of two constructors or a generic is within no type.
+//! A type is three things: the generics joined, its head (`!`, one layer,
+//! or functions of generics beside the layer of the functions of none), and
+//! its bounds (what each generic is within). The join of two is the union of
+//! the generics, the join of the heads, and the bounds met generic by
+//! generic.
 //!
-//! Each of the three is a join-semilattice: a union of sets, a separated sum
-//! of constructors with the error above them (where functions of generics
-//! are a union of sets beside the layer of their constructor), a map whose
-//! values are met key by key. Their product is one, and the types that are the error are
-//! closed upward in it, so that making them one is a homomorphism. So the
-//! join is commutative, associative and idempotent, and two joins of the
-//! same types in any order are the same value: the normal form is one.
+//! Where the heads are of two constructors, or a generic is within no type,
+//! what is joined is no type: the error ([`Broken`]). It is not made one
+//! value. It has what met as it is, each head beside the others by its
+//! constructor, and is joined on as a type is.
+//!
+//! Each of these is a join-semilattice: a union of sets, heads joined
+//! constructor by constructor, a map whose values are met key by key. Their
+//! product is one. So the join is commutative, associative and idempotent,
+//! and two joins of the same types in any order are the same value, the
+//! error as well: the normal form is one.
 
 mod bounds;
+mod broken;
 mod function;
 mod head;
+mod reason;
 mod set;
 #[cfg(test)]
 mod tests;
@@ -27,8 +32,10 @@ mod tests;
 use std::fmt;
 
 pub use bounds::Bounds;
+pub use broken::Broken;
 pub use function::{Forall, Name};
 pub use head::Head;
+pub use reason::Reason;
 pub use set::Set;
 
 use super::*;
@@ -38,9 +45,8 @@ pub enum Quotient<S>
 where
     S: TypeSystem,
 {
-    /// Above every type: what two constructors are together, or what is
-    /// bounded by no type.
-    Error,
+    /// Above every type: what is no type, with everything that met in it.
+    Error(Broken<S>),
     Is(Form<S>),
 }
 
@@ -106,11 +112,34 @@ where
         Self::of(Set::new(), Head::Bottom, Bounds::one(name, domain))
     }
 
+    /// The error, for one reason.
+    pub fn error(reason: Reason) -> Self {
+        Self::Error(Broken::of_reason(reason))
+    }
+
+    /// Whether this is the error.
+    pub fn is_error(&self) -> bool {
+        matches!(self, Self::Error(_))
+    }
+
+    /// What is no type, where this is the error.
+    pub fn broken(&self) -> Option<&Broken<S>> {
+        match self {
+            Self::Error(broken) => Some(broken),
+            Self::Is(_) => None,
+        }
+    }
+
+    /// Each reason a check or a rule gave that this is the error.
+    pub fn reasons(&self) -> impl Iterator<Item = &Reason> + '_ {
+        self.broken().into_iter().flat_map(Broken::reasons)
+    }
+
     /// The type of these three: the error where a generic is within no
     /// type.
     fn of(names: Set<Name>, head: Head<S>, bounds: Bounds<S>) -> Self {
         if bounds.is_empty_bound() {
-            return Self::Error;
+            return Self::Error(Broken::of(names, &head, bounds));
         }
         Self::Is(Form {
             names,
@@ -119,13 +148,23 @@ where
         })
     }
 
-    /// The least type above both.
+    /// The least type above both. What is no type is above every type, and
+    /// keeps what met: two types of two constructors are the error with both
+    /// heads, whichever of them were joined first.
     pub fn join(self, other: &Self) -> Self {
-        let (Self::Is(a), Self::Is(b)) = (self, other) else {
-            return Self::Error;
+        let (a, b) = match (self, other) {
+            (Self::Error(a), Self::Error(b)) => return Self::Error(a.join(b)),
+            (Self::Error(a), Self::Is(b)) => {
+                return Self::Error(a.with(&b.names, &b.head, &b.bounds));
+            }
+            (Self::Is(a), Self::Error(b)) => {
+                return Self::Error(b.clone().with(&a.names, &a.head, &a.bounds));
+            }
+            (Self::Is(a), Self::Is(b)) => (a, b),
         };
-        let Some(head) = a.head.join(&b.head) else {
-            return Self::Error;
+        let Some(head) = a.head.clone().join(&b.head) else {
+            let broken = Broken::of(a.names, &a.head, a.bounds);
+            return Self::Error(broken.with(&b.names, &b.head, &b.bounds));
         };
         Self::of(a.names.union(&b.names), head, a.bounds.join(&b.bounds))
     }
@@ -147,7 +186,7 @@ where
                 Head::Layer(layer) => Some(layer),
                 Head::Bottom | Head::Functions { .. } => None,
             },
-            Self::Error | Self::Is(_) => None,
+            Self::Error(_) | Self::Is(_) => None,
         }
     }
 
@@ -159,7 +198,7 @@ where
                 Head::Functions { layer, generic } => Some((layer.as_ref(), generic)),
                 Head::Bottom | Head::Layer(_) => None,
             },
-            Self::Error | Self::Is(_) => None,
+            Self::Error(_) | Self::Is(_) => None,
         }
     }
 
@@ -172,7 +211,7 @@ where
                 Head::Functions { layer, .. } => layer.as_ref(),
                 Head::Bottom => None,
             },
-            Self::Error => None,
+            Self::Error(_) => None,
         }
     }
 
@@ -224,7 +263,7 @@ where
     pub fn names(&self) -> impl Iterator<Item = Name> + '_ {
         let names = match self {
             Self::Is(form) => Some(form.names.iter().copied()),
-            Self::Error => None,
+            Self::Error(_) => None,
         };
         names.into_iter().flatten()
     }
@@ -234,7 +273,7 @@ where
     pub fn concrete(&self) -> Self {
         match self {
             Self::Is(form) => Self::of(Set::new(), form.head.clone(), Bounds::none()),
-            Self::Error => Self::Error,
+            Self::Error(broken) => Self::Error(broken.clone()),
         }
     }
 
@@ -256,7 +295,7 @@ where
     pub fn bounds_of(&self, name: Name) -> Option<(Name, &Domain<S>)> {
         match self {
             Self::Is(form) => form.bounds.of(name).map(|domain| (name, domain)),
-            Self::Error => None,
+            Self::Error(_) => None,
         }
     }
 
@@ -268,7 +307,7 @@ where
                 .iter()
                 .map(|name| (*name, form.bounds.of(*name)))
                 .collect(),
-            Self::Error => Vec::new(),
+            Self::Error(_) => Vec::new(),
         }
     }
 
@@ -297,7 +336,7 @@ where
 {
     fn clone(&self) -> Self {
         match self {
-            Self::Error => Self::Error,
+            Self::Error(broken) => Self::Error(broken.clone()),
             Self::Is(form) => Self::Is(Form {
                 names: form.names.clone(),
                 head: form.head.clone(),
@@ -313,7 +352,7 @@ where
 {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Error, Self::Error) => true,
+            (Self::Error(a), Self::Error(b)) => a == b,
             (Self::Is(a), Self::Is(b)) => {
                 a.names == b.names && a.head == b.head && a.bounds == b.bounds
             }
@@ -332,7 +371,7 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Error => f.write_str("Error"),
+            Self::Error(broken) => broken.fmt(f),
             Self::Is(form) => f
                 .debug_struct("Quotient")
                 .field("names", &form.names)

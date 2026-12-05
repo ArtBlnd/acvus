@@ -56,7 +56,7 @@ pub use domain::Domain;
 use domain::{is_within, meet_of};
 pub use edge::{Demand, Mapping};
 pub use layer::Layer;
-pub use quotient::{Forall, Name, Quotient};
+pub use quotient::{Broken, Forall, Head, Name, Quotient, Reason};
 use rules::DrawRules;
 pub use vars::Vars;
 
@@ -92,7 +92,7 @@ where
 
     fn gather<D>(
         mapping: &Mapping<S>,
-        from: &[&Quotient<S>],
+        from: &[(ClassId, &Quotient<S>)],
         onto: &[ClassId],
         draw: &mut D,
         (): &(),
@@ -102,13 +102,13 @@ where
         // Each mapping reads one variable, and what it makes is below
         // the first variable it is onto; the rest of them are what it draws
         // onto, which wait for it.
-        let [lower] = from else {
+        let [(read, lower)] = from else {
             panic!("a mapping reads one variable, and is given {}", from.len());
         };
         let Some(to) = onto.first() else {
             panic!("a mapping is onto no variable");
         };
-        let made = made_of(mapping, lower, draw);
+        let made = made_of(mapping, *read, lower, draw);
         draw.below(*to, made);
     }
 
@@ -145,10 +145,12 @@ where
     }
 }
 
-/// What `rule`, given `operands`, makes of one function: `layer`.
+/// What `rule`, given `operands`, makes of `layer`, which `read` is: the
+/// error by `read` where the rule does not hold of it.
 fn step_one<S, D>(
     rule: &RuleOf<S>,
     operands: &BTreeMap<OperandOf<S>, ClassId>,
+    read: ClassId,
     layer: &Layer<S>,
     draw: &mut D,
 ) -> Quotient<S>
@@ -182,16 +184,30 @@ where
             index,
             places,
         } => Quotient::of_layer(Layer::new(constructor, index, places)),
-        Stepped::Error => Quotient::Error,
+        Stepped::Error => Quotient::error(Reason::RuleDoesNotHold {
+            by: Vars::one(read),
+        }),
     }
 }
 
-/// What `mapping` makes of one variable, which is `lower`.
-fn made_of<S, D>(mapping: &Mapping<S>, lower: &Quotient<S>, draw: &mut D) -> Quotient<S>
+/// What `mapping` makes of one variable, `read`, which is `lower`.
+fn made_of<S, D>(
+    mapping: &Mapping<S>,
+    read: ClassId,
+    lower: &Quotient<S>,
+    draw: &mut D,
+) -> Quotient<S>
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
+    // What is read is the error already: what is made of it is the error
+    // propagated from it.
+    if lower.is_error() {
+        return Quotient::error(Reason::Propagated {
+            by: Vars::one(read),
+        });
+    }
     let (rule, operands) = match mapping {
         // The layer of the head crosses with parts of its own, whatever
         // generics are joined with it; a function of generics is what it is,
@@ -211,9 +227,6 @@ where
     if lower.is_never() {
         return Quotient::never();
     }
-    if *lower == Quotient::Error {
-        return Quotient::Error;
-    }
     // A rule is put on what is read as a function or a layer. A generic is
     // never one, and a function of generics is read where it is
     // instantiated, which is not defined yet.
@@ -224,5 +237,5 @@ where
     let Some(layer) = lower.as_layer() else {
         panic!("a rule reads a function of generics: instantiation is not defined yet");
     };
-    step_one(rule, operands, layer, draw)
+    step_one(rule, operands, read, layer, draw)
 }

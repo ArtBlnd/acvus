@@ -404,7 +404,7 @@ mod tests {
         type Demand = ();
         type Context = ();
 
-        fn gather<D>(_m: &(), _f: &[&()], _o: &[ClassId], _d: &mut D, _c: &())
+        fn gather<D>(_m: &(), _f: &[(ClassId, &())], _o: &[ClassId], _d: &mut D, _c: &())
         where
             D: Draw<Self>,
         {

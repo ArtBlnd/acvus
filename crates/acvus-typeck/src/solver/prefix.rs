@@ -8,6 +8,9 @@
 //! observed yet can be read, and a decision is of what is observed alone. A
 //! variable of the component that is not observed is not found, and has no
 //! quotient, as it is not decided.
+//!
+//! Which variables are `bound` below a variable is read too, by their ids:
+//! each was observed before it, and one that is decided does not change.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +29,11 @@ pub struct Observed<'c> {
 }
 
 impl Observed<'_> {
+    /// The id that names the variable.
+    pub fn id(self) -> ClassId {
+        self.class
+    }
+
     pub(super) fn class(self) -> ClassId {
         self.class
     }
@@ -96,6 +104,16 @@ where
     /// the variables of it below that are decided.
     pub fn joined(&self, variable: Observed<'c>) -> &'c Joined<M> {
         self.classes.of(variable.class).joined()
+    }
+
+    /// Every variable `bound` below `variable`, decided or not, each once,
+    /// by the id that names it, in the order the ids were made. Each was
+    /// observed before `variable`, and one that is decided is as it is.
+    pub fn below(&self, variable: Observed<'c>) -> Vec<ClassId> {
+        let graph = self.graph.borrow();
+        let mut below: Vec<ClassId> = graph.below(variable.class).iter().copied().collect();
+        below.sort_by_key(|class| class.index());
+        below
     }
 
     /// The variables below `variable` that are observed and not decided.

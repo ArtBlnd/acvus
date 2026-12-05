@@ -54,6 +54,15 @@ where
         self
     }
 
+    /// The generics that are within no type.
+    pub(super) fn empty(&self) -> Vec<Name> {
+        self.of
+            .iter()
+            .filter(|(_, domain)| *domain == Domain::Empty)
+            .map(|(name, _)| *name)
+            .collect()
+    }
+
     /// Whether a generic is within no type: the type is the error.
     pub(super) fn is_empty_bound(&self) -> bool {
         self.of.iter().any(|(_, domain)| *domain == Domain::Empty)

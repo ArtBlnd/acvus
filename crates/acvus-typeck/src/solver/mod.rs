@@ -334,18 +334,23 @@ where
             "a gather is evaluated with a source undecided"
         );
         let (from, onto) = (edge.from().to_vec(), edge.onto().to_vec());
-        let quotients: Vec<M::Quotient> = from
+        let quotients: Vec<(ClassId, M::Quotient)> = from
             .iter()
             .map(|source| {
                 let class = self.graph.find(*source);
-                self.classes
+                let quotient = self
+                    .classes
                     .of(class)
                     .quotient()
                     .expect("every source of a ready gather is decided")
-                    .clone()
+                    .clone();
+                (class, quotient)
             })
             .collect();
-        let read: Vec<&M::Quotient> = quotients.iter().collect();
+        let read: Vec<(ClassId, &M::Quotient)> = quotients
+            .iter()
+            .map(|(class, quotient)| (*class, quotient))
+            .collect();
 
         M::gather(&mapping, &read, &onto, self, context);
 
