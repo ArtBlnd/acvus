@@ -218,7 +218,7 @@ where
     }
 }
 
-/// Whether the head of `quotient` is within `domain`: each layer of it of a
+/// Whether the head of `quotient` is within `domain`: its layer of a
 /// constructor of the range. What generics are joined with it is not looked
 /// at.
 pub(super) fn is_within<S>(quotient: &Quotient<S>, domain: &Domain<S>) -> bool
@@ -234,10 +234,8 @@ where
     if *domain == Domain::Any || quotient.is_never() {
         return true;
     }
-    let layers = quotient.head_layers();
-    !layers.is_empty()
-        && layers.into_iter().all(|layer| match domain {
-            Domain::Range(range) => range.contains(&layer.constructor),
-            _ => false,
-        })
+    match (quotient.head_layer(), domain) {
+        (Some(layer), Domain::Range(range)) => range.contains(&layer.constructor),
+        _ => false,
+    }
 }

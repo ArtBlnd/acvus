@@ -28,10 +28,8 @@ pub struct Name {
 /// one layer, as every type is, and what it binds is said of its parts.
 ///
 /// Two functions are joined as layers are: what both bind, and their layers
-/// joined place by place.
-///
-/// It is as it is wherever it goes. Where it meets a function, it is an
-/// instance of itself: its layer with each of its generics a fresh variable.
+/// joined place by place. A use of a function is a function that binds
+/// nothing, and is joined with it so: no instance of a function is made.
 pub struct Forall<S>
 where
     S: TypeSystem,

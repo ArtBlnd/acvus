@@ -7,7 +7,6 @@
 //! | what a join leaves | what is drawn for it |
 //! |---|---|
 //! | several generics, or a generic and a type | one generic, named by a variable that what each was within is below, and the type too ([`named`]) |
-//! | a function beside a layer it is used as | an instance of the function, joined with the layer ([`opened`]) |
 //! | several variables at one place | one variable above them, a hole ([`placed`]) |
 //!
 //! The parts of a type are not decided with it. The hole and what it is
@@ -35,7 +34,6 @@ where
     D: Draw<Lift<S>>,
 {
     let value = named(value, prefix, draw);
-    let value = opened(value, draw);
     let value = placed(value, prefix, draw);
     of_parts(&value, above, prefix, draw);
     value
@@ -77,42 +75,6 @@ where
         draw.below(part, met);
     }
     Quotient::of_name(Name { part, level })
-}
-
-/// `value` with the function that is beside a layer opened.
-///
-/// A function ([`Forall`]) is as it is alone. Where it meets a function, as
-/// it does at a call, which is below a function from what the call takes to
-/// what it gives, it is an instance of itself: a layer of fresh variables,
-/// which each place of it is taken onto once the generics it binds are
-/// known, each of them a fresh variable. The instance is joined with the
-/// layer it met: what is at a place of the one is with what is at that place
-/// of the other.
-fn opened<S, D>(value: Quotient<S>, draw: &mut D) -> Quotient<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let Some((Some(layer), forall)) = value.as_functions() else {
-        return value;
-    };
-    let taken = Layer {
-        constructor: forall.layer.constructor.clone(),
-        index: forall.layer.index.clone(),
-        places: forall
-            .layer
-            .places
-            .keys()
-            .map(|place| (place.clone(), Vars::one(draw.variable())))
-            .collect(),
-    };
-    let onto: Vec<ClassId> = taken.places.values().flat_map(Vars::iter).collect();
-    let instance = Mapping::Instance {
-        layer: forall.layer.clone(),
-        taken: taken.clone(),
-    };
-    draw.gather(instance, forall.binds.iter(), onto);
-    Quotient::of_layer(layer.clone()).join(&Quotient::of_layer(taken))
 }
 
 /// `value` with one variable at each place of its layer: where a place has
@@ -182,7 +144,9 @@ fn of_parts<S, D>(
     let Some(level) = above.and_then(Domain::level) else {
         return;
     };
-    let Some(layer) = value.head_layer() else {
+    // The places of a function are of its own lambda, deeper than the
+    // function is: its level is not theirs.
+    let Some(layer) = value.as_layer() else {
         return;
     };
     for part in layer.places.values().flat_map(Vars::iter) {

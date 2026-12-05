@@ -51,6 +51,18 @@ fn function(binds: ClassId, parameter: ClassId, result: ClassId) -> Forall<Small
     }
 }
 
+/// The places of both layers, each place with the variables of both.
+fn join_of(a: &Layer<Small>, b: &Layer<Small>) -> Layer<Small> {
+    let mut places = a.places.clone();
+    for (place, vars) in &b.places {
+        places.entry(place.clone()).or_default().extend(vars);
+    }
+    Layer {
+        places,
+        ..a.clone()
+    }
+}
+
 /// Types of every kind the normal form has, and of two kinds at once.
 fn samples() -> Vec<N> {
     let mut graph = Graph::default();
@@ -156,8 +168,8 @@ fn a_generic_with_no_part_is_of_the_domains_said_of_it_met() {
 }
 
 /// Two functions are one: it binds what both do, and its layer is their
-/// layers joined place by place. A layer a function is used as is kept
-/// beside it, in any order.
+/// layers joined place by place. A layer of their constructor is a function
+/// that binds nothing.
 #[test]
 fn two_functions_join_into_one_that_binds_what_both_do() {
     let mut graph = Graph::default();
@@ -183,7 +195,7 @@ fn two_functions_join_into_one_that_binds_what_both_do() {
     assert_eq!(written.clone().join(&other), N::of_layer(both.clone()));
     // Two functions: what both bind, and the layers joined.
     let joined = N::of_functions([function(g, x, y)]).join(&N::of_functions([function(h, y, z)]));
-    let Some((None, forall)) = joined.as_functions() else {
+    let Some(forall) = joined.as_function() else {
         panic!("one function: {joined:?}");
     };
     assert_eq!(forall.binds, [g, h].into_iter().collect());
@@ -192,16 +204,21 @@ fn two_functions_join_into_one_that_binds_what_both_do() {
         joined,
         N::of_functions([function(h, y, z), function(g, x, y)])
     );
-    // A layer the function is used as is kept beside it, in any order.
+    // A layer of a function's constructor is a function that binds nothing:
+    // joined with a function, it is that function with the layers joined,
+    // in any order.
     let lambda = function(g, z, z);
     let generic = N::of_functions([lambda.clone()]);
     let joined = written.clone().join(&generic).join(&other);
     assert_eq!(joined, other.clone().join(&generic).join(&written));
-    let Some((Some(layer), forall)) = joined.as_functions() else {
-        panic!("a function beside a layer: {joined:?}");
+    let Some(forall) = joined.as_function() else {
+        panic!("a function: {joined:?}");
     };
-    assert_eq!(*layer, both);
-    assert!(*forall == lambda, "the function, as it is");
+    assert_eq!(forall.binds, [g].into_iter().collect());
+    assert!(
+        forall.layer == join_of(&both, &lambda.layer),
+        "the layers, joined"
+    );
     // What two functions bind is what either does.
     let [first, second] = names();
     assert_eq!(

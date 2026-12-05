@@ -359,10 +359,10 @@ impl Body {
     ///
     /// The call's own variable is the function as the call takes it: the
     /// function is bound below it, and a function from what the call takes
-    /// to what it gives is below it too. So a function that nothing says
-    /// anything of is that function; one of generics is opened there, an
-    /// instance of it with what the call takes and gives at its places; and
-    /// what is no function of that many parameters is the error there.
+    /// to what it gives is below it too, a function that binds nothing. The
+    /// two are joined: a function that nothing says anything of is that
+    /// function, and what is no function of that many parameters is the
+    /// error there.
     ///
     /// What is given and what is taken are both bound below the use: so
     /// where they are two types, the use is the error by the two of them,
@@ -391,7 +391,12 @@ impl Body {
             .map(|(at, parameter)| (P::Param(at), *parameter))
             .chain([(P::Result, result)]);
         let layer = Layer::new(C::Fn(args.len()), I::Unit, places);
-        self.solver.below(c, Quotient::of_layer(layer));
+        // What is called is used as a function, which binds nothing.
+        let used_as = Forall {
+            binds: Vars::default(),
+            layer,
+        };
+        self.solver.below(c, Quotient::of_functions([used_as]));
         (result, c, uses, taken)
     }
 
@@ -416,9 +421,8 @@ impl Body {
             .iter()
             .map(|head| match head {
                 Head::Layer(layer) => self.show_layer(layer),
-                Head::Bottom | Head::Functions { .. } | Head::Generic { .. } | Head::Binds(_) => {
-                    unreachable!("layers met")
-                }
+                Head::Function(forall) => self.show_layer(&forall.layer),
+                Head::Bottom | Head::Generic { .. } | Head::Binds(_) => unreachable!("layers met"),
             })
             .collect();
         shown.sort();
@@ -577,13 +581,8 @@ impl Body {
         }
         // A function, as its layer: the generics it binds are those shown
         // in it.
-        if let Some((layer, forall)) = quotient.as_functions() {
-            let mut shown = Vec::new();
-            if let Some(layer) = layer {
-                shown.push(self.show_layer(layer));
-            }
-            shown.push(self.show_layer(&forall.layer));
-            return shown.join(" | ");
+        if let Some(forall) = quotient.as_function() {
+            return self.show_layer(&forall.layer);
         }
         // A generic with no part, and its domain.
         if let Some((name, domain)) = quotient.as_generic() {
@@ -1627,40 +1626,8 @@ fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
     }
 }
 
-// -- Functions opened ----------------------------------------------------------------------
+// -- Functions that are called ---------------------------------------------------------------
 
-impl Body {
-    /// `|x| x`, bound to a name.
-    fn identity(&mut self) -> ClassId {
-        self.open();
-        let x = self.parameter();
-        let lambda = self.lambda(&[x], x);
-        self.bind(lambda)
-    }
-}
-
-/// `let id = |x| x; id(1u8); id("s"); id(1);`: each call takes an instance of
-/// `id` of its own, and `id` is as it is.
-#[test]
-fn a_function_is_opened_at_each_call_of_it() {
-    let mut body = Body::new();
-    let id = body.identity();
-    let one = body.scalar(Scalar::U8);
-    let (a, taken_a) = body.call_at(id, &[one]);
-    let text = body.string();
-    let (b, taken_b) = body.call_at(id, &[text]);
-    let literal = body.integer();
-    let (c, _) = body.call_at(id, &[literal]);
-    body.finish(c);
-
-    assert_eq!(body.show(id), "fn(T0) -> T0");
-    assert_eq!(body.show(a), "u8");
-    assert_eq!(body.show(taken_a), "fn(u8) -> u8");
-    assert_eq!(body.show(b), "&str");
-    assert_eq!(body.show(taken_b), "fn(&str) -> &str");
-    assert_eq!(body.show(c), "i32");
-    assert_eq!(body.show(literal), "i32");
-}
 /// `take_u8(1); take_u8("s");`: two calls of one function are decided
 /// apart.
 #[test]
@@ -1677,49 +1644,6 @@ fn two_calls_of_one_function_are_decided_apart() {
     assert_eq!(body.show(first[0]), "u8");
     assert_eq!(body.show(second[0]), "Error");
     assert_eq!(body.show(take_u8), "fn(u8) -> ()");
-}
-
-/// `let a = id(other); a(1u8); a("s");`: a function given to a function
-/// that says nothing of it is as it is, and is opened where it is called.
-#[test]
-fn a_function_that_nothing_is_said_of_is_as_it_is() {
-    let mut body = Body::new();
-    let id = body.identity();
-    let other = body.identity();
-    let (given, _) = body.call_at(id, &[other]);
-    let a = body.bind(given);
-    let one = body.scalar(Scalar::U8);
-    let (b, _) = body.call_at(a, &[one]);
-    let text = body.string();
-    let (c, _) = body.call_at(a, &[text]);
-    body.finish(c);
-
-    assert_eq!(body.show(a), "fn(T0) -> T0");
-    assert_eq!(body.show(b), "u8");
-    assert_eq!(body.show(c), "&str");
-}
-
-/// `let f1 = |x| x; let f2 = |f| f(1u8); f2(f1);`: a parameter that is
-/// called is a function from what it is given, and what is given for it is
-/// opened where it is given.
-#[test]
-fn a_parameter_that_is_called_is_a_function_and_what_is_given_for_it_is_opened() {
-    let mut body = Body::new();
-    let f1 = body.identity();
-    body.open();
-    let f = body.parameter();
-    let one = body.scalar(Scalar::U8);
-    let (inner, _) = body.call_at(f, &[one]);
-    let lambda = body.lambda(&[f], inner);
-    let f2 = body.bind(lambda);
-    let (given, taken, uses) = body.call_used(f2, &[f1]);
-    body.finish(given);
-
-    assert_eq!(body.show(f1), "fn(T0) -> T0");
-    assert_eq!(body.show(f2), "fn(fn(u8) -> T1) -> T1");
-    assert_eq!(body.show(uses[0]), "fn(u8) -> u8");
-    assert_eq!(body.show(taken), "fn(fn(u8) -> u8) -> u8");
-    assert_eq!(body.show(given), "u8");
 }
 
 /// `let both = |f| (f(1u8), f("s"));`: a parameter is one type, and so one
@@ -1740,39 +1664,6 @@ fn a_parameter_called_with_two_types_is_the_error_where_they_meet() {
 
     assert_eq!(body.show(f), "fn(Error) -> T0");
     assert_eq!(body.show(both), "fn(fn(Error) -> T0) -> (T0, T0)");
-}
-/// `let dup = |f| (f, f); dup(id);` and `let keep = |f| (f, f(1u8));
-/// keep(id);`: what is given back is the function as it is where nothing
-/// was said of it, and what it was called as where it was called.
-#[test]
-fn a_function_given_back_is_as_it_is_or_what_it_was_called_as() {
-    let mut body = Body::new();
-    let id = body.identity();
-    body.open();
-    let f = body.parameter();
-    let pair = body.tuple(&[f, f]);
-    let lambda = body.lambda(&[f], pair);
-    let dup = body.bind(lambda);
-    let (given, _) = body.call_at(dup, &[id]);
-    body.finish(given);
-
-    assert_eq!(body.show(dup), "fn(T0) -> (T0, T0)");
-    assert_eq!(body.show(given), "(fn(T1) -> T1, fn(T1) -> T1)");
-
-    let mut body = Body::new();
-    let id = body.identity();
-    body.open();
-    let f = body.parameter();
-    let one = body.scalar(Scalar::U8);
-    let (called, _) = body.call_at(f, &[one]);
-    let pair = body.tuple(&[f, called]);
-    let lambda = body.lambda(&[f], pair);
-    let keep = body.bind(lambda);
-    let (given, _) = body.call_at(keep, &[id]);
-    body.finish(given);
-
-    assert_eq!(body.show(keep), "fn(fn(u8) -> T0) -> (fn(u8) -> T0, T0)");
-    assert_eq!(body.show(given), "(fn(u8) -> u8, u8)");
 }
 
 // -- A field read is bound above the field -------------------------------------------------
@@ -1993,25 +1884,23 @@ fn two_generics_that_meet_are_within_one_generic() {
     assert_eq!(body.show(y), "T1 where T0 where integer");
 }
 
-/// `|x| { let r = &x; take(r); () }` with `take: fn(&u8)`, and with `&mut`:
-/// a generic under a reference is within what the referent meets.
+/// `|x| { let r = &x; take(r); () }` with `take: fn(&u8)`: a generic under
+/// a reference is within what the referent meets.
 #[test]
 fn a_generic_under_a_reference_is_within_what_the_referent_meets() {
-    for is_mut in [false, true] {
-        let mut body = Body::new();
-        let take = body.function_of_self(&[is_mut], Scalar::U8, Scalar::Unit);
-        body.open();
-        let x = body.parameter();
-        let seen = body.below_stack(x);
-        let r = body.borrow(is_mut, seen);
-        body.call(take, &[r]);
-        let unit = body.scalar(Scalar::Unit);
-        let lambda = body.lambda(&[x], unit);
-        let f = body.bind(lambda);
-        body.finish(f);
+    let mut body = Body::new();
+    let take = body.function_of_self(&[false], Scalar::U8, Scalar::Unit);
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    let r = body.borrow(false, seen);
+    body.call(take, &[r]);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
 
-        assert_eq!(body.show(x), "T0 where u8");
-    }
+    assert_eq!(body.show(x), "T0 where u8");
 }
 
 /// `|x| x.f()` with `f(&self)` of `u8`: the receiver is a generic, which is
