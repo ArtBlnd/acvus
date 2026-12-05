@@ -11,8 +11,8 @@
 //!   is bound below `bool`;
 //! - `return e` is a bound from `e` to the script's result, and is `!`;
 //! - the tail of the script is bound below its result;
-//! - a lambda is a function of its depth, from its parameters to its result,
-//!   and what is drawn in it is of its depth;
+//! - every variable is of the depth it is drawn at: 0 outside every lambda;
+//! - a lambda is a function of its depth, from its parameters to its result;
 //! - a call is a variable that the function is bound below, with a function
 //!   from what the call takes to what it gives below it too: the function as
 //!   the call takes it. A function from outside is a function of no lambda.
@@ -196,13 +196,11 @@ impl Body {
         }
     }
 
-    /// A variable for a node of the program: of the lambda it is drawn in,
-    /// where it is drawn in one.
+    /// A variable for a node of the program: of the depth it is drawn at,
+    /// which is 0 outside every lambda.
     fn variable(&mut self) -> ClassId {
         let id = self.solver.variable();
-        if self.depth > 0 {
-            self.solver.above(id, Domain::in_lambda(self.depth));
-        }
+        self.solver.above(id, Domain::in_lambda(self.depth));
         id
     }
 
@@ -506,12 +504,6 @@ impl Body {
         let result = self.variable();
         self.solver.bound(used, result);
         (used, place, result)
-    }
-
-    /// `name` read in a lambda `level` deep, where `name` is declared
-    /// shallower, at `declared`: a generic of the lambda may not reach it.
-    fn capture(&mut self, name: ClassId, declared: u32) {
-        self.solver.above(name, Domain::at_level(declared));
     }
 
     /// `|..| ..` begins: what is drawn until [`lambda`](Self::lambda) is
@@ -956,8 +948,6 @@ fn a_parameter_that_reaches_a_variable_outside_its_lambda_is_what_the_variable_i
     let mut body = Body::new();
     let zero = body.scalar(Scalar::U8);
     let last = body.bind(zero);
-    // `last` is read in the lambda, and declared outside it, at level 0.
-    body.capture(last, 0);
     body.open();
     let x = body.parameter();
     body.assign(last, x);
@@ -977,8 +967,6 @@ fn a_generic_that_reaches_a_variable_outside_its_lambda_is_the_error() {
     // let mut last; let f = |x| { last = x; };
     let mut body = Body::new();
     let last = body.variable();
-    // `last` is read in the lambda, and declared outside it, at level 0.
-    body.capture(last, 0);
     body.open();
     let x = body.parameter();
     body.assign(last, x);
@@ -998,7 +986,6 @@ fn a_generic_that_reaches_a_part_of_a_variable_outside_its_lambda_is_the_error()
     // let mut last; let f = |x| { last = (x, 1u8); };
     let mut body = Body::new();
     let last = body.variable();
-    body.capture(last, 0);
     body.open();
     let x = body.parameter();
     let one = body.scalar(Scalar::U8);
@@ -1020,8 +1007,6 @@ fn a_parameter_of_an_inner_lambda_that_reaches_one_of_the_outer_is_the_outer_s_g
     let mut body = Body::new();
     body.open();
     let x = body.parameter();
-    // `x` is read in the inner lambda, two deep, and declared at level 1.
-    body.capture(x, 1);
     body.open();
     let y = body.parameter();
     body.assign(x, y);
@@ -1858,8 +1843,6 @@ fn a_function_a_lambda_reaches_is_opened_where_the_lambda_calls_it() {
     let mut body = Body::new();
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let a = body.identity();
-    // `a` is read in the lambda, and declared outside it, at level 0.
-    body.capture(a, 0);
     body.open();
     let ten = body.integer();
     let (inner, _) = body.call_at(a, &[ten]);
