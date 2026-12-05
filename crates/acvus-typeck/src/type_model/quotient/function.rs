@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// The name of a generic: what the AST gives a parameter whose type is not
-/// written. `|x| ..` is `|x: T| ..`, and `T` is a type. Its level is how
-/// deep the lambda that binds it is: a variable of a shallower level may not
-/// be of it (`Domain::AtLevel`).
+/// The name of a generic: what the variables of a lambda are that nothing
+/// says anything of, one name for the variables that are one type. It is
+/// named by the id of one of them. Its level is how deep the lambda is: a
+/// variable of a shallower level may not be of it (`Domain::AtLevel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Name {
     pub id: u32,

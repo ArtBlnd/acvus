@@ -16,5 +16,5 @@ pub use model::{Draw, Joined, Settled, Step, TypeModel};
 pub use solver::{Decided, SemiLatticeJoin, SemiLatticeMeet, Solver};
 pub use system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
 pub use type_model::{
-    Broken, Demand, Domain, Forall, Head, Layer, Lift, Mapping, Name, Quotient, Reason, Vars,
+    Broken, Demand, Depth, Domain, Forall, Head, Layer, Lift, Mapping, Name, Quotient, Reason, Vars,
 };

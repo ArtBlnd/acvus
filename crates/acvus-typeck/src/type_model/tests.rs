@@ -443,9 +443,11 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         Domain::Range(R::Byte),
         Domain::at_level(1),
         Domain::at_level(2),
-        Domain::AtLevel(Box::new(Domain::Range(R::Int)), 1),
-        Domain::AtLevel(Box::new(Domain::Range(R::Byte)), 2),
-        Domain::AtLevel(Box::new(Domain::Range(R::Wide)), 2),
+        Domain::in_lambda(1),
+        Domain::in_lambda(3),
+        Domain::Range(R::Int).meet(&Domain::at_level(1), &()),
+        Domain::Range(R::Byte).meet(&Domain::in_lambda(2), &()),
+        Domain::Range(R::Wide).meet(&Domain::at_level(2), &()),
     ]
     .into_iter()
     .collect();

@@ -15,10 +15,11 @@
 //!   by what is below it and what is above it, one layer; a variable that
 //!   nothing below says anything of is of the generics above it, or its
 //!   default. The parts of a layer are not decided here.
-//! - **Generics**: `|x| ..` is `|x: T| ..`, and the generic `T` is below
-//!   `x`. What is met above a variable a generic reached is what the generic
-//!   is within there. A function of generics ([`Forall`]) binds them; it is
-//!   not yet instantiated where it is used.
+//! - **Generics**: a variable drawn in a lambda that nothing says anything
+//!   of is a generic of the lambda: `|x| x` is `fn(T) -> T`, and `|x| x + 1u8`
+//!   is `fn(u8) -> u8`. What is met above the variables it is one type with
+//!   is what the generic is within. A function is not yet instantiated where
+//!   it is used.
 //!
 //! The order of the separated sum (`INITIAL_DESIGN.md` T2) is here and in no
 //! type system: within a constructor what the constructor says, between two
@@ -52,7 +53,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use across::across;
-pub use domain::Domain;
+pub use domain::{Depth, Domain};
 use domain::{is_within, meet_of};
 pub use edge::{Demand, Mapping};
 pub use layer::Layer;

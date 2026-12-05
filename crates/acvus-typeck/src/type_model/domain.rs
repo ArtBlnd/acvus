@@ -18,12 +18,35 @@ where
     Range(RangeOf<S>),
     /// No head.
     Empty,
-    /// The heads of the domain whose generics are of a level at most the
-    /// level: the types a variable of that level may be, which the AST says
-    /// of a variable a lambda deeper than it reaches. What a type of a level
-    /// may have as its parts is of that level too. Never of `Empty`, and
-    /// never of another `AtLevel`.
-    AtLevel(Box<Domain<S>>, u32),
+    /// The heads of the domain, of a variable this deep in lambdas
+    /// ([`Depth`]): what the AST says of a variable drawn in a lambda, and
+    /// of one a lambda deeper than it reaches. What a type of a level may
+    /// have as its parts is of that level too. Never of `Empty`, and never
+    /// of another `AtLevel`.
+    AtLevel(Box<Domain<S>>, Depth),
+}
+
+/// How deep in lambdas a variable is, by the variables that met above it.
+/// A lambda in no lambda is 1 deep; what is in no lambda is at 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Depth {
+    /// The deepest lambda a generic of the variable may be of: of the
+    /// variables that met, the shallowest.
+    pub limit: u32,
+    /// The deepest lambda a variable that met is drawn in, and 0 where none
+    /// of them is drawn in a lambda: where it is not 0, what nothing says of
+    /// is a generic, of the lambda `limit` deep.
+    pub drawn: u32,
+}
+
+impl Depth {
+    /// Both: the shallower limit, and the deeper lambda drawn in.
+    fn met(self, other: Self) -> Self {
+        Self {
+            limit: self.limit.min(other.limit),
+            drawn: self.drawn.max(other.drawn),
+        }
+    }
 }
 
 impl<S> Domain<S>
@@ -40,27 +63,47 @@ where
 
     /// The level the generics of a type in the domain are at most of.
     pub fn level(&self) -> Option<u32> {
+        self.depth().map(|depth| depth.limit)
+    }
+
+    /// How deep in lambdas a variable of the domain is, where it says.
+    pub fn depth(&self) -> Option<Depth> {
         match self {
-            Self::AtLevel(_, level) => Some(*level),
+            Self::AtLevel(_, depth) => Some(*depth),
             _ => None,
         }
     }
 
-    /// The types of generics of a level at most `level`.
+    /// The types of generics of a level at most `level`: what a variable a
+    /// lambda deeper than it reaches may be, and what its parts may.
     pub fn at_level(level: u32) -> Self {
-        Self::AtLevel(Box::new(Self::Any), level)
+        let depth = Depth {
+            limit: level,
+            drawn: 0,
+        };
+        Self::AtLevel(Box::new(Self::Any), depth)
+    }
+
+    /// What a variable drawn in the lambda `level` deep may be: any type of
+    /// generics of that level at most, and, where nothing says what it is, a
+    /// generic of the lambda.
+    pub fn in_lambda(level: u32) -> Self {
+        let depth = Depth {
+            limit: level,
+            drawn: level,
+        };
+        Self::AtLevel(Box::new(Self::Any), depth)
     }
 }
 
-/// `inner` at `level`: `inner` where there is none, and `Empty` where
-/// `inner` is.
-fn leveled<S>(inner: Domain<S>, level: u32) -> Domain<S>
+/// `inner` at `depth`: `Empty` where `inner` is.
+fn leveled<S>(inner: Domain<S>, depth: Depth) -> Domain<S>
 where
     S: TypeSystem,
 {
     match inner {
         Domain::Empty => Domain::Empty,
-        inner => Domain::AtLevel(Box::new(inner), level),
+        inner => Domain::AtLevel(Box::new(inner), depth),
     }
 }
 
@@ -73,7 +116,7 @@ where
             Self::Any => Self::Any,
             Self::Range(range) => Self::Range(range.clone()),
             Self::Empty => Self::Empty,
-            Self::AtLevel(inner, level) => Self::AtLevel(inner.clone(), *level),
+            Self::AtLevel(inner, depth) => Self::AtLevel(inner.clone(), *depth),
         }
     }
 }
@@ -105,8 +148,8 @@ where
             Self::Any => f.write_str("Any"),
             Self::Range(range) => f.debug_tuple("Range").field(range).finish(),
             Self::Empty => f.write_str("Empty"),
-            Self::AtLevel(inner, level) => {
-                f.debug_tuple("AtLevel").field(inner).field(level).finish()
+            Self::AtLevel(inner, depth) => {
+                f.debug_tuple("AtLevel").field(inner).field(depth).finish()
             }
         }
     }
@@ -131,12 +174,11 @@ where
         (Domain::Any, other) => other.clone(),
         (this, Domain::Any) => this,
         (Domain::Empty, _) | (_, Domain::Empty) => Domain::Empty,
-        // Of two levels, the shallower.
-        (Domain::AtLevel(inner, level), Domain::AtLevel(other, also)) => {
-            leveled(meet_of(*inner, other), level.min(*also))
+        (Domain::AtLevel(inner, depth), Domain::AtLevel(other, also)) => {
+            leveled(meet_of(*inner, other), depth.met(*also))
         }
-        (Domain::AtLevel(inner, level), other) => leveled(meet_of(*inner, other), level),
-        (this, Domain::AtLevel(other, level)) => leveled(meet_of(this, other), *level),
+        (Domain::AtLevel(inner, depth), other) => leveled(meet_of(*inner, other), depth),
+        (this, Domain::AtLevel(other, depth)) => leveled(meet_of(this, other), *depth),
         (Domain::Range(a), Domain::Range(b)) => a.meet(b).map_or(Domain::Empty, Domain::Range),
     }
 }

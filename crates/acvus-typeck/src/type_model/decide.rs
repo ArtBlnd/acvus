@@ -30,7 +30,9 @@
 //! The variables tied so are one type: what each of them says, joined, and
 //! the error where that is not within what is met above one of them. Where
 //! none of them says anything and no layer is left, they are the default of
-//! what is met above them. What a generic is within is said once for the
+//! what is met above them; or, where one of them is drawn in a lambda, a
+//! generic of the lambda within that ([`fallen`]): what each use of the
+//! lambda says they are. What a generic is within is said once for the
 //! partition: every variable of it that is of the generic says what each of
 //! them says. Nothing above the partition is read.
 //!
@@ -185,7 +187,7 @@ where
         );
         let value = match value_of(&below, above[index]) {
             Below::Is(known) => known,
-            Below::Unknown => default_of(met.get(&of)),
+            Below::Unknown => fallen(met.get(&of), pending[of].id()),
         };
         // The error is said what it is by here, where the variables are at
         // hand: a join is of types. What a variable is made of is what is
@@ -458,6 +460,42 @@ where
             by: Vars::default(),
         })
     })
+}
+
+/// What the variables tied are where nothing says what they are and no layer
+/// is left, by what is met above them; `named_by` is one of them.
+///
+/// Where one of them is drawn in a lambda, they are a generic of the lambda:
+/// of the shallowest that one of them is of, within what is met above them.
+/// They are what each use of the lambda says. Where one of them is in no
+/// lambda, no lambda has that generic, and it is the error. Where none of
+/// them is drawn in a lambda, they are the default.
+fn fallen<S>(above: Option<&Domain<S>>, named_by: ClassId) -> Quotient<S>
+where
+    S: TypeSystem,
+{
+    let Some((above, depth)) = above
+        .and_then(|above| Some((above, above.depth()?)))
+        .filter(|(_, depth)| depth.drawn > 0)
+    else {
+        return default_of(above);
+    };
+    let id = u32::try_from(named_by.index()).expect("an id names a generic");
+    if depth.limit == 0 {
+        let name = Name {
+            id,
+            level: depth.drawn,
+        };
+        return Quotient::error(Reason::GenericEscapesLevel {
+            name,
+            by: Vars::default(),
+        });
+    }
+    let name = Name {
+        id,
+        level: depth.limit,
+    };
+    Quotient::of_name(name).join(&Quotient::of_bound(name, above.inner().clone()))
 }
 
 /// What a variable with nothing below it and nothing above it that says is,

@@ -193,18 +193,32 @@ struct Body {
     solver: Solver<Lift<Script>>,
     /// The script's result: what its tail and each `return` are below.
     result: ClassId,
+    /// How deep in lambdas what is drawn now is: 0 outside every lambda.
+    depth: u32,
+    /// The generics shown, in the order they were first shown: `T0`, `T1`.
+    shown: Vec<Name>,
 }
 
 impl Body {
     fn new() -> Self {
         let mut solver = Solver::default();
         let result = solver.variable();
-        Self { solver, result }
+        Self {
+            solver,
+            result,
+            depth: 0,
+            shown: Vec::new(),
+        }
     }
 
-    /// A variable for a node of the program.
+    /// A variable for a node of the program: of the lambda it is drawn in,
+    /// where it is drawn in one.
     fn variable(&mut self) -> ClassId {
-        self.solver.variable()
+        let id = self.solver.variable();
+        if self.depth > 0 {
+            self.solver.above(id, Domain::in_lambda(self.depth));
+        }
+        id
     }
 
     /// A value whose type is known: at least it.
@@ -498,48 +512,34 @@ impl Body {
         self.solver.above(name, Domain::at_level(declared));
     }
 
-    /// A parameter of a lambda whose type is not written: `x` of `|x| ..`
-    /// is `x: T`, and `T` is below it.
-    fn parameter(&mut self, name: u32) -> ClassId {
-        self.parameter_at(name, 1)
+    /// `|..| ..` begins: what is drawn until [`lambda`](Self::lambda) is
+    /// drawn in it.
+    fn open(&mut self) {
+        self.depth += 1;
     }
 
-    /// A parameter of a lambda `level` deep.
-    fn parameter_at(&mut self, name: u32, level: u32) -> ClassId {
-        let id = self.variable();
-        self.solver
-            .below(id, Quotient::of_name(Name { id: name, level }));
-        id
+    /// A parameter of the lambda being drawn, whose type is not written: a
+    /// variable of the lambda.
+    fn parameter(&mut self) -> ClassId {
+        assert!(self.depth > 0, "a parameter is of a lambda");
+        self.variable()
     }
 
-    /// `|parameters| given`: the function, of the generics of its
-    /// parameters, from them to its result, which what the body gives is
-    /// below.
-    fn lambda(&mut self, parameters: &[(u32, ClassId)], given: ClassId) -> ClassId {
-        self.lambda_at(parameters, 1, given)
-    }
-
-    /// A lambda `level` deep: the function of its parameters' generics, from
-    /// its parameters to its result, which what the body gives is below. Its
-    /// places are the variables of the body as they are.
-    fn lambda_at(&mut self, parameters: &[(u32, ClassId)], level: u32, given: ClassId) -> ClassId {
+    /// `|parameters| given`, the lambda being drawn, ends: the function
+    /// from its parameters to its result, which what the body gives is
+    /// below. Its places are the variables of the body as they are.
+    fn lambda(&mut self, parameters: &[ClassId], given: ClassId) -> ClassId {
         let result = self.variable();
         self.solver.bound(given, result);
         let places = parameters
             .iter()
             .enumerate()
-            .map(|(at, (_, parameter))| (P::Param(at), *parameter))
+            .map(|(at, parameter)| (P::Param(at), *parameter))
             .chain([(P::Result, result)]);
-        let forall = Forall {
-            binders: parameters
-                .iter()
-                .map(|(name, parameter)| (Name { id: *name, level }, *parameter))
-                .collect(),
-            layer: Layer::new(C::Fn(parameters.len()), I::Unit, places),
-        };
+        let layer = Layer::new(C::Fn(parameters.len()), I::Unit, places);
+        self.depth -= 1;
         let function = self.variable();
-        self.solver
-            .below(function, Quotient::of_functions([forall]));
+        self.solver.below(function, Quotient::of_layer(layer));
         function
     }
 
@@ -566,6 +566,18 @@ impl Body {
         }
     }
 
+    /// A generic as it is shown: `T` and how many were shown before it.
+    fn named(&mut self, name: Name) -> String {
+        let at = match self.shown.iter().position(|shown| *shown == name) {
+            Some(at) => at,
+            None => {
+                self.shown.push(name);
+                self.shown.len() - 1
+            }
+        };
+        format!("T{at}")
+    }
+
     fn show_quotient(&mut self, quotient: Quotient<Script>) -> String {
         if quotient.is_error() {
             return "Error".to_string();
@@ -585,7 +597,7 @@ impl Body {
                 let names: Vec<String> = forall
                     .binders
                     .iter()
-                    .map(|(name, _)| format!("T{}", name.id))
+                    .map(|(name, _)| self.named(*name))
                     .collect();
                 shown.push(format!(
                     "for<{}> {}",
@@ -596,10 +608,7 @@ impl Body {
             return shown.join(" | ");
         }
         // Generics, with what is joined with them, and what they are within.
-        let mut joined: Vec<String> = quotient
-            .names()
-            .map(|name| format!("T{}", name.id))
-            .collect();
+        let mut joined: Vec<String> = quotient.names().map(|name| self.named(name)).collect();
         let concrete = quotient.concrete();
         if !concrete.is_never() {
             joined.push(self.show_quotient(concrete));
@@ -834,10 +843,11 @@ fn bounds_that_no_type_meets_are_the_error_in_the_lambda() {
     let mut body = Body::new();
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let take_str = body.function(&[Scalar::Str], Scalar::Unit);
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let (_, _, at_u8) = body.call_used(take_u8, &[x]);
     let (given, _, at_str) = body.call_used(take_str, &[x]);
-    let lambda = body.lambda(&[(0, x)], given);
+    let lambda = body.lambda(&[x], given);
     let f = body.bind(lambda);
     body.finish(f);
 
@@ -846,7 +856,7 @@ fn bounds_that_no_type_meets_are_the_error_in_the_lambda() {
     for id in [x, at_u8[0], at_str[0]] {
         assert_eq!(body.show(id), "Error");
     }
-    assert_eq!(body.show(lambda), "for<T0> fn(Error) -> ()");
+    assert_eq!(body.show(lambda), "fn(Error) -> ()");
 }
 
 // -- Operators: where clauses -----------------------------------------------------------
@@ -930,11 +940,13 @@ fn literals_alone_are_of_the_first_literal_s_default() {
 fn functions_of_two_arities_are_not_joined() {
     // if true { |x| x } else { |x, y| x }
     let mut body = Body::new();
-    let x = body.parameter(0);
-    let one = body.lambda(&[(0, x)], x);
-    let p = body.parameter(1);
-    let q = body.parameter(2);
-    let two = body.lambda(&[(1, p), (2, q)], p);
+    body.open();
+    let x = body.parameter();
+    let one = body.lambda(&[x], x);
+    body.open();
+    let p = body.parameter();
+    let q = body.parameter();
+    let two = body.lambda(&[p, q], p);
     let condition = body.scalar(Scalar::Bool);
     let either = body.branch(condition, one, two);
     body.finish(either);
@@ -945,21 +957,44 @@ fn functions_of_two_arities_are_not_joined() {
 // -- Scope ---------------------------------------------------------------------------------
 
 #[test]
-fn a_generic_that_reaches_a_variable_outside_its_lambda_is_the_error() {
+fn a_parameter_that_reaches_a_variable_outside_its_lambda_is_what_the_variable_is() {
     // let mut last = 0u8; let f = |x| { last = x; };
     let mut body = Body::new();
     let zero = body.scalar(Scalar::U8);
     let last = body.bind(zero);
     // `last` is read in the lambda, and declared outside it, at level 0.
     body.capture(last, 0);
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     body.assign(last, x);
     let unit = body.scalar(Scalar::Unit);
-    let f = body.lambda(&[(0, x)], unit);
+    let f = body.lambda(&[x], unit);
     body.finish(f);
 
-    // The parameter and the variable its generic reached are one type, which
-    // no variable outside the lambda may be: the error, for both.
+    // The parameter and the variable it reached are one type, and the
+    // variable says what: no generic is named.
+    assert_eq!(body.show(last), "u8");
+    assert_eq!(body.show(x), "u8");
+    assert_eq!(body.show(f), "fn(u8) -> ()");
+}
+
+#[test]
+fn a_generic_that_reaches_a_variable_outside_its_lambda_is_the_error() {
+    // let mut last; let f = |x| { last = x; };
+    let mut body = Body::new();
+    let last = body.variable();
+    // `last` is read in the lambda, and declared outside it, at level 0.
+    body.capture(last, 0);
+    body.open();
+    let x = body.parameter();
+    body.assign(last, x);
+    let unit = body.scalar(Scalar::Unit);
+    let f = body.lambda(&[x], unit);
+    body.finish(f);
+
+    // Nothing says what the parameter and the variable it reached are: they
+    // would be a generic of the lambda, which no variable outside the lambda
+    // may be. The error, for both.
     assert_eq!(body.show(last), "Error");
     assert_eq!(body.show(x), "Error");
 }
@@ -970,52 +1005,59 @@ fn a_generic_that_reaches_a_part_of_a_variable_outside_its_lambda_is_the_error()
     let mut body = Body::new();
     let last = body.variable();
     body.capture(last, 0);
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let one = body.scalar(Scalar::U8);
     let pair = body.tuple(&[x, one]);
     body.assign(last, pair);
     let unit = body.scalar(Scalar::Unit);
-    let f = body.lambda(&[(0, x)], unit);
+    let f = body.lambda(&[x], unit);
     body.finish(f);
 
-    // `last` is a pair, and what is at its places may no more be of the
-    // lambda's generic than `last` may.
+    // `last` is a pair, and what is at its places may no more be a generic
+    // of the lambda than `last` may.
     assert_eq!(body.show(x), "Error");
     assert_eq!(body.show(last), "(Error, u8)");
 }
 
 #[test]
-fn a_generic_of_an_inner_lambda_may_not_reach_a_parameter_of_the_outer_one() {
+fn a_parameter_of_an_inner_lambda_that_reaches_one_of_the_outer_is_the_outer_s_generic() {
     // let f = |x| { let g = |y| { x = y; }; x };
     let mut body = Body::new();
-    let x = body.parameter_at(0, 1);
+    body.open();
+    let x = body.parameter();
     // `x` is read in the inner lambda, two deep, and declared at level 1.
     body.capture(x, 1);
-    let y = body.parameter_at(1, 2);
+    body.open();
+    let y = body.parameter();
     body.assign(x, y);
     let unit = body.scalar(Scalar::Unit);
-    let inner = body.lambda_at(&[(1, y)], 2, unit);
-    body.bind(inner);
-    let outer = body.lambda_at(&[(0, x)], 1, x);
+    let inner = body.lambda(&[y], unit);
+    let g = body.bind(inner);
+    let outer = body.lambda(&[x], x);
     body.finish(outer);
 
-    // The parameter of the inner lambda and that of the outer one, which
-    // its generic reached, are one type, which the outer one may not be: the
-    // error, for both.
-    assert_eq!(body.show(x), "Error");
-    assert_eq!(body.show(y), "Error");
+    // The parameter of the inner lambda and that of the outer one are one
+    // type, a generic of the shallower lambda, the outer one: the inner
+    // lambda is of no generic of its own.
+    assert_eq!(body.show(x), "T0");
+    assert_eq!(body.show(y), "T0");
+    assert_eq!(body.show(g), "fn(T0) -> ()");
+    assert_eq!(body.show(outer), "fn(T0) -> T0");
 }
 
 #[test]
 fn a_generic_of_the_outer_lambda_may_reach_a_variable_of_the_inner_one() {
     // let f = |x| { let g = |y| { let z = x; z }; g };
     let mut body = Body::new();
-    let x = body.parameter_at(0, 1);
-    let y = body.parameter_at(1, 2);
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let y = body.parameter();
     let z = body.bind(x);
-    let inner = body.lambda_at(&[(1, y)], 2, z);
+    let inner = body.lambda(&[y], z);
     let g = body.bind(inner);
-    let outer = body.lambda_at(&[(0, x)], 1, g);
+    let outer = body.lambda(&[x], g);
     body.finish(outer);
 
     assert_eq!(body.show(z), "T0");
@@ -1044,7 +1086,8 @@ fn a_call_of_what_is_not_a_function_is_the_error_at_the_call() {
 /// below an `if` that `x`, of a generic, is below too.
 fn either_side_of_a_string(text_first: bool) -> (Vec<ClassId>, String) {
     let mut body = Body::new();
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let text = body.string();
     let sum = if text_first {
         body.add((text, VALUE), (x, VALUE))
@@ -1053,7 +1096,7 @@ fn either_side_of_a_string(text_first: bool) -> (Vec<ClassId>, String) {
     };
     let condition = body.scalar(Scalar::Bool);
     let met = body.branch(condition, x, sum);
-    let lambda = body.lambda(&[(0, x)], met);
+    let lambda = body.lambda(&[x], met);
     let left = body.finish_left(lambda);
     let shown = body.show(sum);
     (left, shown)
@@ -1139,12 +1182,13 @@ fn operands_of_two_types_are_the_error_at_the_operand_alone() {
 #[test]
 fn a_generic_and_what_an_operator_on_it_gives_are_decided_in_one_step() {
     let mut body = Body::new();
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let one = body.integer();
     let (used, _, sum) = body.add_at(x, one);
     let condition = body.scalar(Scalar::Bool);
     let met = body.branch(condition, x, sum);
-    let lambda = body.lambda(&[(0, x)], met);
+    let lambda = body.lambda(&[x], met);
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
@@ -1159,7 +1203,8 @@ fn a_generic_and_what_an_operator_on_it_gives_are_decided_in_one_step() {
 fn a_string_on_either_side_of_an_operator_is_the_error_where_it_is() {
     for text_first in [false, true] {
         let mut body = Body::new();
-        let x = body.parameter(0);
+        body.open();
+        let x = body.parameter();
         let text = body.string();
         let (used, place, sum) = if text_first {
             body.add_at(text, x)
@@ -1168,7 +1213,7 @@ fn a_string_on_either_side_of_an_operator_is_the_error_where_it_is() {
         };
         let condition = body.scalar(Scalar::Bool);
         let met = body.branch(condition, x, sum);
-        let lambda = body.lambda(&[(0, x)], met);
+        let lambda = body.lambda(&[x], met);
         let left = body.finish_left(lambda);
 
         assert_eq!(left, Vec::<ClassId>::new(), "{text_first}");
@@ -1184,10 +1229,11 @@ fn a_string_on_either_side_of_an_operator_is_the_error_where_it_is() {
 #[test]
 fn a_literal_that_meets_a_generic_is_of_the_generic() {
     let mut body = Body::new();
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let one = body.integer();
     let (used, place, sum) = body.add_at(x, one);
-    let lambda = body.lambda(&[(0, x)], sum);
+    let lambda = body.lambda(&[x], sum);
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
@@ -1199,7 +1245,7 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
     }
     assert_eq!(
         body.show(lambda),
-        "for<T0> fn(T0 where integer) -> T0 where integer"
+        "fn(T0 where integer) -> T0 where integer"
     );
 }
 
@@ -1208,11 +1254,12 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
 #[test]
 fn a_literal_in_a_branch_with_a_generic_is_of_the_generic() {
     let mut body = Body::new();
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let one = body.integer();
     let condition = body.scalar(Scalar::Bool);
     let met = body.branch(condition, x, one);
-    let lambda = body.lambda(&[(0, x)], met);
+    let lambda = body.lambda(&[x], met);
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
@@ -1221,42 +1268,44 @@ fn a_literal_in_a_branch_with_a_generic_is_of_the_generic() {
 }
 
 /// `|x, u| { let one = 1; x + one; u + one }`: the literal meets both
-/// generics, and is of both, joined; so is each place it is given at.
+/// parameters, and nothing says what any of them is: they are one type,
+/// one generic within the integers.
 #[test]
-fn a_literal_that_meets_two_generics_is_of_both_joined() {
+fn parameters_that_meet_one_literal_are_one_generic() {
     let mut body = Body::new();
-    let x = body.parameter(0);
-    let u = body.parameter(1);
+    body.open();
+    let x = body.parameter();
+    let u = body.parameter();
     let literal = body.integer();
     let one = body.bind(literal);
     let (_, first, _) = body.add_at(x, one);
     let (_, second, sum) = body.add_at(u, one);
-    let lambda = body.lambda(&[(0, x), (1, u)], sum);
+    let lambda = body.lambda(&[x, u], sum);
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
-    for id in [literal, one, first, second] {
-        let shown = body.show(id);
-        assert!(
-            shown == "T0 | T1 where integer" || shown == "T1 | T0 where integer",
-            "{shown}"
-        );
+    for id in [x, u, literal, one, first, second] {
+        assert_eq!(body.show(id), "T0 where integer");
     }
 }
 
-/// `|x| (1, x)`: the literal meets no generic, and is its default.
+/// `|x| (1, x)`: nothing says what the literal is, and it is in the lambda:
+/// it is a generic of the lambda within the integers, another than the
+/// parameter's. Each use of the lambda says what it is.
 #[test]
-fn a_literal_in_a_lambda_that_meets_no_generic_is_its_default() {
+fn a_literal_in_a_lambda_that_nothing_says_is_a_generic_of_the_lambda() {
     let mut body = Body::new();
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let one = body.integer();
     let pair = body.tuple(&[one, x]);
-    let lambda = body.lambda(&[(0, x)], pair);
+    let lambda = body.lambda(&[x], pair);
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
-    assert_eq!(body.show(one), "i32");
-    assert_eq!(body.show(pair), "(i32, T0)");
+    assert_eq!(body.show(one), "T0 where integer");
+    assert_eq!(body.show(pair), "(T0 where integer, T1)");
+    assert_eq!(body.show(lambda), "fn(T1) -> (T0 where integer, T1)");
 }
 
 /// `|x| { let y = 1; let z = y; x + y }`: `y` meets the generic of `x` and
@@ -1265,12 +1314,13 @@ fn a_literal_in_a_lambda_that_meets_no_generic_is_its_default() {
 #[test]
 fn a_literal_that_meets_a_generic_is_of_it_whatever_is_above_it() {
     let mut body = Body::new();
-    let x = body.parameter(0);
+    body.open();
+    let x = body.parameter();
     let literal = body.integer();
     let y = body.bind(literal);
     let z = body.bind(y);
     let (_, place, sum) = body.add_at(x, y);
-    let lambda = body.lambda(&[(0, x)], sum);
+    let lambda = body.lambda(&[x], sum);
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
