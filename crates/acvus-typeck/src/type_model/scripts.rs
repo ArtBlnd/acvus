@@ -145,8 +145,10 @@ impl Rule for Use {
         R: Rules<Self>,
     {
         match self {
-            // The field of that name, taken across onto the result; a type
-            // that has no such field is not read so.
+            // The field of that name is below what is read, by a variable
+            // the read makes between them: the read does not wait for the
+            // field to be decided, and what is said of what is read is said
+            // of the field. A type that has no such field is not read so.
             Use::Field(name) => {
                 let Some(field) = layer.places.get(&P::Field(name)) else {
                     return Stepped::Error;
@@ -154,7 +156,7 @@ impl Rule for Use {
                 if *layer.constructor != C::Record {
                     return Stepped::Error;
                 }
-                rules.apply(*field, operands[&Operand::Result]);
+                rules.bound_between([*field], [operands[&Operand::Result]]);
                 Stepped::Is {
                     constructor: C::Call,
                     index: I::Steps(BTreeSet::from(["read"])),
@@ -275,8 +277,9 @@ impl Body {
     }
 
     /// `of.name`: the field of that name of what is below the references of
-    /// `of`, which is decided first. Returns what is read, and the read's
-    /// own variable, where what breaks in it is the error.
+    /// `of`, which is decided first; the field is bound below what is read.
+    /// Returns what is read, and the read's own variable, where what breaks
+    /// in it is the error.
     fn field(&mut self, of: ClassId, name: &'static str) -> (ClassId, ClassId) {
         let below = self.variable();
         self.solver.settle(Demand::BelowStack, of, below);
@@ -1553,7 +1556,8 @@ fn a_call_of_what_is_not_a_function_is_the_error_by_what_is_called() {
 
 /// `let s = r + 2u8; let rr = {a: s}; let v = rr.a;` with `r: &u8`: the
 /// error is made at the receiver of `+`, by `r`, and is propagated from
-/// there: across the read of the field too, by the field.
+/// there: across the read of the field too, by the variable the read makes
+/// above the field.
 #[test]
 fn the_error_is_made_at_one_variable_and_propagated_from_it() {
     let mut body = Body::new();
@@ -1578,7 +1582,14 @@ fn the_error_is_made_at_one_variable_and_propagated_from_it() {
     assert_eq!(body.reasons(place), from(used));
     assert_eq!(body.reasons(sum), from(used));
     assert_eq!(body.reasons(s), from(sum));
-    assert_eq!(body.reasons(read), from(s));
+    let reasons = body.reasons(read);
+    let [Reason::Propagated { by }] = reasons.as_slice() else {
+        panic!("what is read is the error propagated: {reasons:?}");
+    };
+    let [between] = by.iter().collect::<Vec<_>>()[..] else {
+        panic!("what is read is by one variable: {by:?}");
+    };
+    assert_eq!(body.reasons(between), from(s));
     assert_eq!(body.reasons(v), from(read));
     assert_eq!(body.show(rr), "{a: Error}");
 }
@@ -1895,4 +1906,69 @@ fn a_function_given_back_is_as_it_is_or_what_it_was_called_as() {
 
     assert_eq!(body.show(keep), "fn(fn(u8) -> T0) -> (fn(u8) -> T0, T0)");
     assert_eq!(body.show(given), "(fn(u8) -> u8, u8)");
+}
+
+// -- A field read is bound above the field -------------------------------------------------
+
+/// `let x = {a: 1}; let v = x.a; take_u8(v);`: what is said of what is read
+/// of a field is said of the field.
+#[test]
+fn what_is_said_of_what_is_read_of_a_field_is_said_of_the_field() {
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let literal = body.integer();
+    let record = body.record(&[("a", literal)]);
+    let x = body.bind(record);
+    let (read, _) = body.field(x, "a");
+    let v = body.bind(read);
+    let (given, _, uses) = body.call_used(take_u8, &[v]);
+    body.finish(given);
+
+    assert_eq!(body.show(literal), "u8");
+    assert_eq!(body.show(x), "{a: u8}");
+    assert_eq!(body.show(v), "u8");
+    assert_eq!(body.show(uses[0]), "u8");
+}
+
+/// `let f = |x| { let r = {a: x}; r.a + 1; () }; f("s");`: what a generic is
+/// within by what is read of a field it is at is in the function's type,
+/// and a call is held to it.
+#[test]
+fn what_a_generic_is_within_by_a_field_read_is_in_the_function_s_type() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let record = body.record(&[("a", x)]);
+    let r = body.bind(record);
+    let (read, _) = body.field(r, "a");
+    let one = body.integer();
+    body.add_at(read, one);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    let text = body.string();
+    let (given, _, uses) = body.call_used(f, &[text]);
+    body.finish(given);
+
+    assert_eq!(body.show(x), "T0 where integer");
+    assert_eq!(body.show(f), "fn(T0 where integer) -> ()");
+    assert_eq!(body.show(uses[0]), "Error");
+}
+
+/// `let mut r = {a: 1u8}; r = {a: r.a};`: a record given what is read of
+/// its own field is decided: the field and what is read of it are one.
+#[test]
+fn a_record_given_what_is_read_of_its_own_field_is_decided() {
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let first = body.record(&[("a", one)]);
+    let r = body.bind(first);
+    let (read, _) = body.field(r, "a");
+    let second = body.record(&[("a", read)]);
+    body.assign(r, second);
+    let left = body.finish_left(r);
+
+    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(body.show(r), "{a: u8}");
+    assert_eq!(body.show(read), "u8");
 }
