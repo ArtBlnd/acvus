@@ -38,6 +38,8 @@ enum C {
     Scalar(Scalar),
     Ref,
     Tuple(usize),
+    /// A record: its index is the names of its fields.
+    Record,
     Fn(usize),
     /// What a call did, with what it bounds as its places.
     Call,
@@ -47,6 +49,7 @@ enum C {
 enum I {
     Unit,
     Ref { is_mut: bool },
+    Fields(BTreeSet<&'static str>),
     Steps(BTreeSet<&'static str>),
 }
 
@@ -54,6 +57,7 @@ enum I {
 enum P {
     Referent,
     Element(usize),
+    Field(&'static str),
     Param(usize),
     Result,
 }
@@ -65,6 +69,7 @@ impl Constructor for C {
     fn join(&self, a: &I, b: &I) -> I {
         match (a, b) {
             (I::Ref { is_mut: a }, I::Ref { is_mut: b }) => I::Ref { is_mut: *a && *b },
+            (I::Fields(a), I::Fields(b)) => I::Fields(a | b),
             (I::Steps(a), I::Steps(b)) => I::Steps(a | b),
             _ => a.clone(),
         }
@@ -73,6 +78,7 @@ impl Constructor for C {
     fn meet(&self, a: &I, b: &I) -> I {
         match (a, b) {
             (I::Ref { is_mut: a }, I::Ref { is_mut: b }) => I::Ref { is_mut: *a || *b },
+            (I::Fields(a), I::Fields(b)) => I::Fields(a & b),
             (I::Steps(a), I::Steps(b)) => I::Steps(a & b),
             _ => a.clone(),
         }
@@ -110,20 +116,22 @@ impl Range for Integer {
     }
 }
 
-/// A call of a function of this many parameters.
+/// What reads one layer: a call of a function of this many parameters, or
+/// a read of the field of this name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Call {
-    arity: usize,
+enum Use {
+    Call { arity: usize },
+    Field(&'static str),
 }
 
-/// What a call is given: its arguments and its result.
+/// What a use is given: a call its arguments, and each its result.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Operand {
     Arg(usize),
     Result,
 }
 
-impl Rule for Call {
+impl Rule for Use {
     type Constructor = C;
     type Operand = Operand;
 
@@ -136,18 +144,38 @@ impl Rule for Call {
     where
         R: Rules<Self>,
     {
-        if *layer.constructor != C::Fn(self.arity) {
-            return Stepped::Error;
-        }
-        // Each parameter is taken across onto what is given for it.
-        for at in 0..self.arity {
-            rules.apply(layer.places[&P::Param(at)], operands[&Operand::Arg(at)]);
-        }
-        rules.apply(layer.places[&P::Result], operands[&Operand::Result]);
-        Stepped::Is {
-            constructor: C::Call,
-            index: I::Steps(BTreeSet::from(["called"])),
-            places: BTreeMap::new(),
+        match self {
+            Use::Call { arity } => {
+                if *layer.constructor != C::Fn(*arity) {
+                    return Stepped::Error;
+                }
+                // Each parameter is taken across onto what is given for it.
+                for at in 0..*arity {
+                    rules.apply(layer.places[&P::Param(at)], operands[&Operand::Arg(at)]);
+                }
+                rules.apply(layer.places[&P::Result], operands[&Operand::Result]);
+                Stepped::Is {
+                    constructor: C::Call,
+                    index: I::Steps(BTreeSet::from(["called"])),
+                    places: BTreeMap::new(),
+                }
+            }
+            // The field of that name, taken across onto the result; a type
+            // that has no such field is not read so.
+            Use::Field(name) => {
+                let Some(field) = layer.places.get(&P::Field(name)) else {
+                    return Stepped::Error;
+                };
+                if *layer.constructor != C::Record {
+                    return Stepped::Error;
+                }
+                rules.apply(*field, operands[&Operand::Result]);
+                Stepped::Is {
+                    constructor: C::Call,
+                    index: I::Steps(BTreeSet::from(["read"])),
+                    places: BTreeMap::new(),
+                }
+            }
         }
     }
 }
@@ -157,7 +185,7 @@ struct Script;
 impl TypeSystem for Script {
     type Constructor = C;
     type Range = Integer;
-    type Rule = Call;
+    type Rule = Use;
 }
 
 /// What `acvus-frontend` draws, construct by construct.
@@ -221,6 +249,32 @@ impl Body {
         let id = self.variable();
         self.solver.below(id, Quotient::of_layer(layer));
         id
+    }
+
+    /// `{name: value, ..}`.
+    fn record(&mut self, fields: &[(&'static str, ClassId)]) -> ClassId {
+        let names = fields.iter().map(|(name, _)| *name).collect();
+        let places = fields.iter().map(|(name, id)| (P::Field(name), *id));
+        let layer = Layer::new(C::Record, I::Fields(names), places);
+        let id = self.variable();
+        self.solver.below(id, Quotient::of_layer(layer));
+        id
+    }
+
+    /// `of.name`: the field of that name of what is below the references of
+    /// `of`, which is decided first. Returns what is read, and the read's
+    /// own variable, where what breaks in it is the error.
+    fn field(&mut self, of: ClassId, name: &'static str) -> (ClassId, ClassId) {
+        let below = self.variable();
+        self.solver.settle(Demand::BelowStack, of, below);
+        let result = self.variable();
+        let c = self.variable();
+        let read = Mapping::Rule {
+            rule: Use::Field(name),
+            operands: BTreeMap::from([(Operand::Result, result)]),
+        };
+        self.solver.gather(read, [below], [c, result]);
+        (result, c)
     }
 
     /// `let x = given`: the variable `x` names.
@@ -308,7 +362,7 @@ impl Body {
             .chain([(Operand::Result, result)])
             .collect();
         let call = Mapping::Rule {
-            rule: Call { arity: args.len() },
+            rule: Use::Call { arity: args.len() },
             operands,
         };
         // What the rule makes is below `c`; the uses and the result are what
@@ -545,6 +599,18 @@ impl Body {
             (C::Ref, I::Ref { is_mut: true }) => format!("&mut {}", parts[0]),
             (C::Ref, _) => format!("&{}", parts[0]),
             (C::Tuple(_), _) => format!("({})", parts.join(", ")),
+            (C::Record, _) => {
+                let fields: Vec<String> = layer
+                    .places
+                    .keys()
+                    .zip(&parts)
+                    .map(|(place, shown)| match place {
+                        P::Field(name) => format!("{name}: {shown}"),
+                        _ => unreachable!("a record has fields"),
+                    })
+                    .collect();
+                format!("{{{}}}", fields.join(", "))
+            }
             (C::Fn(count), _) => format!("fn({}) -> {}", parts[..count].join(", "), parts[count]),
             (C::Call, _) => "call".to_string(),
         }
@@ -1292,4 +1358,82 @@ fn a_receiver_is_decided_before_it_is_adjusted() {
 
     assert_eq!(body.show(x), "&i32");
     assert_eq!(body.show(adjusted), "&Error");
+}
+
+// -- Fields ---------------------------------------------------------------------------------
+
+/// `let r = {a: 1u8, b: "s"}; r.a; r.b`: a field is what is at its name.
+#[test]
+fn a_field_of_a_record_is_what_is_at_its_name() {
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let text = body.string();
+    let r = body.record(&[("a", one), ("b", text)]);
+    let (a, _) = body.field(r, "a");
+    let (b, _) = body.field(r, "b");
+    body.finish(r);
+
+    assert_eq!(body.show(r), "{a: u8, b: &str}");
+    assert_eq!(body.show(a), "u8");
+    assert_eq!(body.show(b), "&str");
+}
+
+/// `let x = if c { {a: 1u8} } else { {a: 2, b: "s"} };`: the records are
+/// joined name by name. What each has at `a` is below one field `a`, so the
+/// literal is `u8`; `b` is the field of the one that has it. Each record is
+/// as it is.
+#[test]
+fn records_are_joined_name_by_name() {
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let first = body.record(&[("a", one)]);
+    let two = body.integer();
+    let text = body.string();
+    let second = body.record(&[("a", two), ("b", text)]);
+    let condition = body.scalar(Scalar::Bool);
+    let x = body.branch(condition, first, second);
+    let (a, _) = body.field(x, "a");
+    let (b, _) = body.field(x, "b");
+    body.finish(x);
+
+    assert_eq!(body.show(x), "{a: u8, b: &str}");
+    assert_eq!(body.show(two), "u8");
+    assert_eq!(body.show(a), "u8");
+    assert_eq!(body.show(b), "&str");
+    assert_eq!(body.show(first), "{a: u8}");
+    assert_eq!(body.show(second), "{a: u8, b: &str}");
+}
+
+/// `let r = {a: 1u8}; let p = &&mut r; p.a`: a field is read below the
+/// references of what it is read of.
+#[test]
+fn a_field_is_read_below_the_references_of_what_it_is_read_of() {
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let r = body.record(&[("a", one)]);
+    let inner = body.borrow(true, r);
+    let p = body.borrow(false, inner);
+    let (a, _) = body.field(p, "a");
+    body.finish(a);
+
+    assert_eq!(body.show(p), "&&mut {a: u8}");
+    assert_eq!(body.show(a), "u8");
+}
+
+/// `r.z` where `r` has no `z`, and `n.a` where `n` is no record: the error
+/// is at the read; what is read of is as it is.
+#[test]
+fn a_field_that_is_not_there_is_the_error_at_the_read() {
+    let mut body = Body::new();
+    let one = body.scalar(Scalar::U8);
+    let r = body.record(&[("a", one)]);
+    let (_, missing) = body.field(r, "z");
+    let n = body.scalar(Scalar::U8);
+    let (_, of_no_record) = body.field(n, "a");
+    body.finish(r);
+
+    assert_eq!(body.show(missing), "Error");
+    assert_eq!(body.show(of_no_record), "Error");
+    assert_eq!(body.show(r), "{a: u8}");
+    assert_eq!(body.show(n), "u8");
 }
