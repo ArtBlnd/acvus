@@ -855,6 +855,33 @@ fn a_call_that_holds_nothing_draws_onto_a_decided_variable_in_some_order() {
     assert!(message.contains("which is decided"), "{message}");
 }
 
+/// What a rule takes across a phase is what it was at each place: a copy of
+/// a place is one type with it. `fn(&mut &mut u8)`, its parameter taken onto
+/// an argument that `&mut &u8` is below too: what the two are to is one type,
+/// the copy of what the parameter is to among it, and that is `&u8`, which
+/// exceeds `&mut u8`. What `&mut &u8` is to is of that type, and is the
+/// error too; the parameter is as it was.
+#[test]
+fn a_place_taken_across_a_phase_is_one_type_with_what_it_was() {
+    let mut solver = Solver::<Model>::default();
+    let byte = value(&mut solver, scalar(C::U8));
+    let inner = value(&mut solver, reference(true, byte));
+    let parameter = value(&mut solver, reference(true, inner));
+    let result = value(&mut solver, scalar(C::U8));
+    let f = value(&mut solver, function(&[parameter], result));
+    let other = value(&mut solver, scalar(C::U8));
+    let shared = value(&mut solver, reference(false, other));
+    let given = value(&mut solver, reference(true, shared));
+    let argument = solver.variable();
+    solver.bound(given, argument);
+    let (c, r) = (solver.variable(), solver.variable());
+    solver.gather(call_of(&[argument], r), [f], [c]);
+    solved(&mut solver);
+    assert_eq!(show(&mut solver, argument, 4), "&mut Error");
+    assert_eq!(show(&mut solver, parameter, 4), "&mut &mut u8");
+    assert_eq!(show(&mut solver, given, 4), "&mut Error");
+}
+
 #[test]
 fn a_call_with_too_few_arguments_or_of_a_non_function_is_the_error() {
     let mut solver = Solver::<Model>::default();

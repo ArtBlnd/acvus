@@ -21,8 +21,15 @@ pub enum Mapping<S>
 where
     S: TypeSystem,
 {
-    /// What is below crosses as it is.
+    /// What is read crosses as it is, and flows to what the edge is onto:
+    /// what it is, with places of its own, each a copy of the place it stands
+    /// for ([`Copy`](Self::Copy)), is below that.
     Identity,
+    /// A place of what crosses, read: what the edge is onto is a copy of it
+    /// of the phase it is taken to, one type with it. What it is, with places
+    /// of its own, each so too, is below the copy, and what is read, which
+    /// is decided, is above it.
+    Copy,
     /// A lambda ended: the type of its function, of the lambda `level` deep,
     /// is generalized. The generics in it are placed below what the edge is
     /// onto, the variable that is the function's generics, once nothing of
@@ -78,6 +85,7 @@ where
     fn clone(&self) -> Self {
         match self {
             Self::Identity => Self::Identity,
+            Self::Copy => Self::Copy,
             Self::Generalize { level, bound, free } => Self::Generalize {
                 level: *level,
                 bound: bound.clone(),
@@ -108,6 +116,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity => f.write_str("Identity"),
+            Self::Copy => f.write_str("Copy"),
             Self::Generalize { .. } => f.write_str("Generalize"),
             Self::Instantiate { .. } => f.write_str("Instantiate"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),

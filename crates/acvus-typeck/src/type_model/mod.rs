@@ -148,6 +148,14 @@ where
                 let made = crossed(*read, lower, draw);
                 draw.below(*to, made);
             }
+            // A copy of a place of what crosses, of the phase it is taken
+            // to: below it what the place is with places of its own, and
+            // above it the place, decided, so that the two are one type.
+            (Mapping::Copy, [(read, lower)]) => {
+                let made = crossed(*read, lower, draw);
+                draw.below(*to, made);
+                draw.bound(*to, *read);
+            }
             (Mapping::Rule { rule, operands }, [(read, lower)]) => {
                 stepped(rule, operands, *read, lower, *to, draw);
             }
@@ -249,8 +257,9 @@ where
 }
 
 /// `lower`, what `read` is, taken across a phase as it is: the layer of its
-/// head with parts of its own, whatever generics are joined with it. A
-/// function is as it is.
+/// head with parts of its own, whatever generics are joined with it, each a
+/// copy of the part it stands for ([`Mapping::Copy`]). A function is as it
+/// is.
 fn crossed<S, D>(read: ClassId, lower: &Quotient<S>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
@@ -267,7 +276,7 @@ where
         return lower.clone();
     };
     let crossed = across(layer, draw, |draw, part, copy| {
-        draw.gather(Mapping::Identity, [part], [copy]);
+        draw.gather(Mapping::Copy, [part], [copy]);
     });
     lower.with_head_layer(crossed)
 }
