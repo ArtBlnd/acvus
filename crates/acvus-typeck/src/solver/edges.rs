@@ -11,7 +11,7 @@
 //! until it is ready: its `Demand` is taken once it is.
 
 use crate::graph::ClassId;
-use crate::model::TypeModel;
+use crate::model::{Polarity, TypeModel};
 
 /// Index of a `gather` edge in [`Edges`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +29,8 @@ where
     demand: Option<M::Demand>,
     of: ClassId,
     onto: ClassId,
+    /// What the variable it is settled at is to `onto`.
+    polarity: Polarity,
     /// The classes at whose deciding it is asked again: `of` at first, then
     /// what of `of` and its parts was not decided when it was pending.
     waits_on: Vec<ClassId>,
@@ -40,6 +42,11 @@ where
 {
     pub(super) fn of(&self) -> ClassId {
         self.of
+    }
+
+    /// What the variable it is settled at is to what it is onto.
+    pub(super) fn polarity(&self) -> Polarity {
+        self.polarity
     }
 
     pub(super) fn onto(&self) -> ClassId {
@@ -163,12 +170,19 @@ where
         id
     }
 
-    pub(super) fn add_settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId) -> SettleId {
+    pub(super) fn add_settle(
+        &mut self,
+        demand: M::Demand,
+        of: ClassId,
+        onto: ClassId,
+        polarity: Polarity,
+    ) -> SettleId {
         let id = SettleId(self.settles.len());
         self.settles.push(SettleEdge {
             demand: Some(demand),
             of,
             onto,
+            polarity,
             waits_on: Vec::new(),
         });
         id

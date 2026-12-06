@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::*;
-use crate::model::{Draw, Settled, Step, TypeModel};
+use crate::model::{Draw, Polarity, Settled, Step, TypeModel};
 
 // -- Test model: rich enough to exercise every TypeModel callback ------------
 
@@ -905,7 +905,7 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
     let [b, c, d] = [(); 3].map(|()| solver.variable());
     solver.bound(a, b);
     solver.gather(Map::ToU8, [a], [c]);
-    solver.settle(Dem::BelowReferences, a, d);
+    solver.settle(Dem::BelowReferences, a, d, Polarity::Lower);
     assert_eq!(solver.solve(&trace), Ok(()));
 
     assert_eq!(solver.quotient(b), Some(&Ty::I32));
@@ -921,7 +921,7 @@ fn s8_detects_gather_and_settle_self_loops() {
     let trace = Trace::default();
     let [a, b, ok] = [(); 3].map(|()| solver.variable());
     solver.gather(Map::Identity, [a], [a]);
-    solver.settle(Dem::BelowReferences, b, b);
+    solver.settle(Dem::BelowReferences, b, b, Polarity::Lower);
     solver.below(ok, Ty::Str);
 
     let stuck: HashSet<ClassId> = solver
@@ -940,7 +940,7 @@ fn s8_detects_mutual_gather_settle_cycle() {
     let [a, b] = [(); 2].map(|()| solver.variable());
     // `b` waits for `a` via gather, and `a` waits for `b` via settle.
     solver.gather(Map::Identity, [a], [b]);
-    solver.settle(Dem::BelowReferences, b, a);
+    solver.settle(Dem::BelowReferences, b, a, Polarity::Lower);
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
@@ -1113,7 +1113,7 @@ fn gather_onto_a_decided_variable_panics() {
 #[should_panic(expected = "a settle is drawn onto")]
 fn settle_onto_a_decided_variable_panics() {
     let (mut solver, a, b) = two_decided();
-    solver.settle(Dem::BelowReferences, a, b);
+    solver.settle(Dem::BelowReferences, a, b, Polarity::Lower);
 }
 
 // -- `settle` ------------------------------------------------------------------------
@@ -1128,7 +1128,7 @@ fn settle_waits_for_what_is_below_the_references_and_binds_it_below_the_target()
     solver.below(byte, Ty::U8);
     solver.below(inner, Ty::reference(byte));
     solver.below(outer, Ty::reference(inner));
-    solver.settle(Dem::BelowReferences, outer, target);
+    solver.settle(Dem::BelowReferences, outer, target, Polarity::Lower);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(target), Some(&Ty::U8));
@@ -1150,7 +1150,7 @@ fn settle_of_what_is_no_reference_is_ready_at_once() {
     let trace = Trace::default();
     let [byte, target] = [(); 2].map(|()| solver.variable());
     solver.below(byte, Ty::U8);
-    solver.settle(Dem::BelowReferences, byte, target);
+    solver.settle(Dem::BelowReferences, byte, target, Polarity::Lower);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(target), Some(&Ty::U8));
@@ -1168,7 +1168,7 @@ fn settle_pending_on_what_is_all_decided_panics() {
     };
     let [byte, target] = [(); 2].map(|()| solver.variable());
     solver.below(byte, Ty::U8);
-    solver.settle(Dem::BelowReferences, byte, target);
+    solver.settle(Dem::BelowReferences, byte, target, Polarity::Lower);
     let _ = solver.solve(&trace);
 }
 
@@ -1183,7 +1183,7 @@ fn settle_ready_at_what_is_no_part_of_the_variable_panics() {
     solver.below(byte, Ty::U8);
     solver.below(other, Ty::Str);
     trace.settle_at.set(Some(other));
-    solver.settle(Dem::BelowReferences, byte, target);
+    solver.settle(Dem::BelowReferences, byte, target, Polarity::Lower);
     let _ = solver.solve(&trace);
 }
 

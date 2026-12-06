@@ -16,14 +16,18 @@ impl Ties {
         Self::of((0..variables).collect())
     }
 
-    /// Each variable that is `unsaid` tied to each variable it is below, by
-    /// `lowers`, the variables below each.
-    pub(super) fn of_unsaid(lowers: &[Vec<usize>], unsaid: &[bool]) -> Self {
+    /// Each variable tied to each variable it is below, by `lowers`, the
+    /// variables below each, where `is_tied` says so of the lower and the
+    /// upper.
+    pub(super) fn of_bounds<F>(lowers: &[Vec<usize>], is_tied: F) -> Self
+    where
+        F: Fn(usize, usize) -> bool,
+    {
         // The one each is tied to, itself where its tie is named by it.
         let mut to: Vec<usize> = (0..lowers.len()).collect();
         for (index, below) in lowers.iter().enumerate() {
             for &lower in below {
-                if unsaid[lower] {
+                if is_tied(lower, index) {
                     let (lower, index) = (named_by(&to, lower), named_by(&to, index));
                     to[lower] = index;
                 }

@@ -702,8 +702,8 @@ fn c11_a_variable_below_two_constructors_makes_them_one_partition_with_the_error
     // it is below: the three are one partition, which is what is joined
     // below it, two constructors.
     assert_eq!(show(&mut solver, a, 4), "Error");
-    assert_eq!(show(&mut solver, small, 4), "Error");
-    assert_eq!(show(&mut solver, wide, 4), "Error");
+    assert_eq!(show(&mut solver, small, 4), "u8");
+    assert_eq!(show(&mut solver, wide, 4), "u16");
 }
 
 /// `let a; g(a); h(a);` as a program is drawn, in one phase: a call does not

@@ -23,12 +23,20 @@ pub enum Reason {
     /// A variable the variable is made of is the error already. By those
     /// variables.
     Propagated { by: Vars },
+    /// What is above the variable says what it is, nothing being below it,
+    /// and no type is below all of it: layers of two constructors are above
+    /// it. By the variables above it.
+    NoCandidate { by: Vars },
     /// The variable is below a decided type, and is not below it: what goes
     /// where that type is taken is more than it. By the decided variable.
     Exceeds { by: Vars },
     /// The variable is one type with a decided type, below and above it, and
     /// is another. By the decided variable.
     Differs { by: Vars },
+    /// What the variable would be has the variable itself as a part, by way
+    /// of what is decided: no type has itself as a part. By the part of it
+    /// the way back is by.
+    Cyclic { by: Vars },
 }
 
 impl Reason {
@@ -42,8 +50,10 @@ impl Reason {
             Self::NoDefault { .. } => Self::NoDefault { by },
             Self::RuleDoesNotHold { .. }
             | Self::Propagated { .. }
+            | Self::NoCandidate { .. }
             | Self::Exceeds { .. }
-            | Self::Differs { .. } => self.clone(),
+            | Self::Differs { .. }
+            | Self::Cyclic { .. } => self.clone(),
         }
     }
 }

@@ -18,7 +18,7 @@ use std::marker::PhantomData;
 
 use super::class::ClassTable;
 use crate::graph::{ClassId, Graph};
-use crate::model::{Draw, Joined, TypeModel};
+use crate::model::{Draw, Joined, Polarity, TypeModel};
 
 /// A variable observed and not decided yet, in one step of deciding a
 /// component. It lives as long as the step: it is not to be kept.
@@ -127,15 +127,11 @@ where
         self.is_partial
     }
 
-    /// Whether what is above `variable` is cut off from it in this step: the
-    /// step is of the lowest classes of a component some class of which
-    /// waits (S9), and a variable `variable` is `bound` below is neither
-    /// decided nor observed. Such a one may never be observed in the step:
-    /// what `variable` is is not to be decided by what is above it.
-    pub fn is_cut_above(&self, variable: Observed<'c>) -> bool {
-        if !self.is_partial {
-            return false;
-        }
+    /// Whether a variable `variable` is `bound` below is neither decided nor
+    /// observed yet: what `variable` is is not to be decided by what is above
+    /// it. In a step of the lowest classes of a component some class of which
+    /// waits (S9), such a one may never be observed.
+    pub fn is_unobserved_above(&self, variable: Observed<'c>) -> bool {
         let mut graph = self.graph.borrow_mut();
         let above: Vec<ClassId> = graph.above(variable.class).iter().copied().collect();
         above.into_iter().any(|upper| {
@@ -262,7 +258,7 @@ where
     Above(ClassId, M::Domain),
     Bound(ClassId, ClassId),
     Gather(M::Mapping, Vec<ClassId>, Vec<ClassId>),
-    Settle(M::Demand, ClassId, ClassId),
+    Settle(M::Demand, ClassId, ClassId, Polarity),
 }
 
 impl<'p, 'c, M> Drawn<'p, 'c, M>
@@ -313,7 +309,8 @@ where
         self.drawn.push(DrawnOne::Gather(mapping, from, onto));
     }
 
-    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId) {
-        self.drawn.push(DrawnOne::Settle(demand, of, onto));
+    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId, polarity: Polarity) {
+        self.drawn
+            .push(DrawnOne::Settle(demand, of, onto, polarity));
     }
 }

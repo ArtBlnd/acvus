@@ -138,13 +138,12 @@ impl Program {
 
     /// `function(args..)`: what the call gives.
     fn call(&mut self, function: Variable, args: &[Variable]) -> Variable {
+        // What is given goes where the parameter is.
         let taken: Vec<Variable> = args
             .iter()
             .map(|given| {
-                let used = self.typing.variable();
-                self.typing.flows(*given, used);
                 let parameter = self.typing.variable();
-                self.typing.flows(parameter, used);
+                self.typing.flows(*given, parameter);
                 parameter
             })
             .collect();

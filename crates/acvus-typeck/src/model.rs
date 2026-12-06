@@ -140,6 +140,20 @@ where
     }
 }
 
+/// What the variable a `settle` edge is settled at is to the variable the
+/// edge is onto, once it is found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Polarity {
+    /// A lower bound of it: what is found there is read.
+    Lower,
+    /// An upper bound of it: what is below it is said of what is found
+    /// there, which is decided, and it is decided against that.
+    Upper,
+    /// Both: the two are one type. What is found there is read, and what is
+    /// below it is said of it.
+    Unify,
+}
+
 /// Answer of [`TypeModel::settle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settled {
@@ -203,8 +217,14 @@ where
 
     /// Draws `settle(demand, of, onto)`: `onto` is not decided until `of` is
     /// decided as far in as `demand` asks ([`TypeModel::settle`]); then the
-    /// variable it is settled at is `bound` below `onto`.
-    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId);
+    /// variable it is settled at is `bound` to `onto` as `polarity` says.
+    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId, polarity: Polarity);
+
+    /// Draws `bound(a, b)` and `bound(b, a)`: the two are one type.
+    fn unify(&mut self, a: ClassId, b: ClassId) {
+        self.bound(a, b);
+        self.bound(b, a);
+    }
 
     /// Returns a variable that every one of `lowers` is `bound` below and
     /// every one of `uppers` is `bound` above.

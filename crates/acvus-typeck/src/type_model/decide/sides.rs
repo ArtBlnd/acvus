@@ -46,7 +46,7 @@ where
 
 /// Both: what is not known is so beside `!`, and is what a type that is
 /// not `!` says.
-fn joined<S>(a: Below<S>, b: &Below<S>) -> Below<S>
+pub(super) fn joined<S>(a: Below<S>, b: &Below<S>) -> Below<S>
 where
     S: TypeSystem,
 {
@@ -124,33 +124,6 @@ where
                 return is;
             }
         }
-    }
-
-    /// What each variable is decided as, no layer being left: `is`, where
-    /// that is one type; and a tie nothing is said of, or that is said to
-    /// be one of several, is of what is above it ([`fallen`]), which makes a
-    /// variable where the tie is a generic.
-    pub(super) fn fallen<D>(&self, ties: &Ties, is: Vec<Below<S>>, draw: &mut D) -> Vec<Quotient<S>>
-    where
-        D: Draw<Lift<S>>,
-    {
-        let mut values: Vec<Option<Quotient<S>>> = vec![None; is.len()];
-        for members in ties.each() {
-            let named_by = self.pending[members[0]].id();
-            let above = self.above(members);
-            let value = match &is[members[0]] {
-                Below::Is(known) if !known.is_several() => known.clone(),
-                Below::Is(several) => fallen(above.as_ref(), Some(several), named_by, draw),
-                Below::Unknown => fallen(above.as_ref(), None, named_by, draw),
-            };
-            for &member in members {
-                values[member] = Some(value.clone());
-            }
-        }
-        values
-            .into_iter()
-            .map(|value| value.expect("each variable is of one tie"))
-            .collect()
     }
 }
 

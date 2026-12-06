@@ -38,7 +38,7 @@ use std::fmt;
 use std::sync::atomic::{self, AtomicU32};
 
 use crate::graph::ClassId;
-use crate::model::Draw;
+use crate::model::{Draw, Polarity};
 use crate::solver::Solver;
 use crate::system::{Constructor, Rule, TypeSystem};
 use crate::type_model::{self, Demand, Domain, Lift, Mapping, Name, Quotient, merged};
@@ -308,11 +308,15 @@ where
     }
 
     /// What is below the references of `of`, once `of` is decided: a
-    /// variable of the lambda being drawn. A receiver is seen so.
+    /// variable of the lambda being drawn that is that type, below it and
+    /// above it. A receiver is seen so: what it is is read of the variable,
+    /// and what is below the variable is said of what is below the
+    /// references, as what a field read or an operator takes is.
     pub fn below_references(&mut self, of: Variable) -> Variable {
         let of = self.id(of);
         let below = self.variable();
-        self.solver.settle(Demand::BelowStack, of, below.id);
+        self.solver
+            .settle(Demand::BelowStack, of, below.id, Polarity::Unify);
         below
     }
 
@@ -530,12 +534,18 @@ pub enum Reason {
     /// A variable the variable is made of is the error already. By those
     /// variables.
     Propagated { by: Vec<Variable> },
+    /// What is above the variable says what it is, nothing being below it,
+    /// and no type is below all of it. By the variables above it.
+    NoCandidate { by: Vec<Variable> },
     /// The variable is below a decided type, and is not below it. By the
     /// decided variable.
     Exceeds { by: Vec<Variable> },
     /// The variable is one type with a decided type, and is another. By the
     /// decided variable.
     Differs { by: Vec<Variable> },
+    /// What the variable would be has the variable itself as a part. By the
+    /// part of it the way back is by.
+    Cyclic { by: Vec<Variable> },
 }
 
 impl<S> Types<S>
@@ -617,8 +627,10 @@ where
                     Reason::RuleDoesNotHold { by: variables(by) }
                 }
                 type_model::Reason::Propagated { by } => Reason::Propagated { by: variables(by) },
+                type_model::Reason::NoCandidate { by } => Reason::NoCandidate { by: variables(by) },
                 type_model::Reason::Exceeds { by } => Reason::Exceeds { by: variables(by) },
                 type_model::Reason::Differs { by } => Reason::Differs { by: variables(by) },
+                type_model::Reason::Cyclic { by } => Reason::Cyclic { by: variables(by) },
             });
             let met = broken.met().into_iter().map(|met| {
                 let cases = met.cases().into_iter();

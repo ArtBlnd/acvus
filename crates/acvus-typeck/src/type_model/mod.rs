@@ -562,7 +562,8 @@ impl Instantiate {
     }
 
     /// `value`, a generic of the function's lambda, read with `pairs`, the
-    /// mapping: it is the variable the mapping has for it, bound below `to`.
+    /// mapping: it is the variable the mapping has for it, one type with
+    /// `to`, as a place of a function is with that of an instance of it.
     /// A generic the mapping has not is one type with what it is within,
     /// which is instantiated as any variable of the type is; and the generic
     /// itself that it has not is of a lambda the function is in.
@@ -584,11 +585,11 @@ impl Instantiate {
         };
         match value.normal_form() {
             Normal::Name(name) => match has(&name) {
-                Some(is) => draw.bound(is, to),
+                Some(is) => draw.unify(is, to),
                 None => draw.gather(self.edge(), [name.part], [to]),
             },
             Normal::Itself { name, .. } => match has(&name) {
-                Some(is) => draw.bound(is, to),
+                Some(is) => draw.unify(is, to),
                 None => draw.below(to, Quotient::of_name(name)),
             },
             _ => panic!("what is read with the mapping is a generic"),

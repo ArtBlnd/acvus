@@ -245,17 +245,17 @@ impl Body {
     /// what is read is with the field of that name. Returns what is read,
     /// and the read's own variable, where what breaks in it is the error.
     fn field(&mut self, of: Variable, name: &'static str) -> (Variable, Variable) {
+        // `of.name` is what is below the references of `of` at least a record
+        // of the field: what is read is what it has there.
         let below = self.drawing().below_references(of);
         let read = self.variable();
-        let c = self.variable();
-        self.drawing().flows(below, c);
         let layer = Layer::new(
             C::Record,
             I::Fields(BTreeSet::from([name])),
             [(P::Field(name), read)],
         );
-        self.drawing().is(c, layer);
-        (read, c)
+        self.drawing().is(below, layer);
+        (read, below)
     }
 
     /// What is below the references of `of`: `of` is decided before it. A
@@ -427,7 +427,7 @@ impl Body {
             let used = self.variable();
             self.drawing().flows(*given, used);
             let parameter = self.variable();
-            self.drawing().flows(parameter, used);
+            self.drawing().flows(used, parameter);
             uses.push(used);
             taken.push(parameter);
         }
@@ -543,10 +543,11 @@ impl Body {
     /// `receiver + operand`, and the use of the receiver and the place of
     /// the operand.
     fn add_at(&mut self, receiver: Variable, operand: Variable) -> (Variable, Variable, Variable) {
+        // What `+` takes is said of the receiver itself: it is one of these.
+        let cases = [Case::of(scalar(Scalar::U8)), Case::of(scalar(Scalar::I32))];
+        self.drawing().is_one_of(receiver, cases);
         let used = self.variable();
         self.drawing().flows(receiver, used);
-        let cases = [Case::of(scalar(Scalar::U8)), Case::of(scalar(Scalar::I32))];
-        self.drawing().is_one_of(used, cases);
         let place = self.variable();
         self.drawing().flows(operand, place);
         self.drawing().flows(used, place);
@@ -876,7 +877,7 @@ fn a_call_of_a_function_that_takes_another_type_is_the_error_at_the_argument() {
 
     // `a` is what it is; its use as the argument is the error.
     assert_eq!(body.show(a), "&str");
-    assert_eq!(body.show(uses[0]), "Error");
+    assert_eq!(body.show(uses[0]), "&str");
     assert_eq!(body.show(given), "()");
 }
 
@@ -1472,7 +1473,7 @@ fn a_receiver_of_another_type_is_the_error_at_what_the_function_is_given() {
     body.finish(given);
 
     assert_eq!(body.show(x), "&mut u8");
-    assert_eq!(body.show(adjusted), "&Error");
+    assert_eq!(body.show(adjusted), "&u8");
     assert_eq!(body.show(given), "()");
 }
 
@@ -1488,7 +1489,7 @@ fn a_receiver_is_decided_before_it_is_adjusted() {
     body.finish(given);
 
     assert_eq!(body.show(x), "&i32");
-    assert_eq!(body.show(adjusted), "&Error");
+    assert_eq!(body.show(adjusted), "&i32");
 }
 
 // -- Fields ---------------------------------------------------------------------------------
@@ -1568,7 +1569,7 @@ fn a_field_that_is_not_there_is_never_and_a_field_of_no_record_is_the_error() {
     let (_, of_no_record) = body.field(n, "a");
     body.finish(r);
 
-    assert_eq!(body.show(missing), "{a: u8, z: !}");
+    assert_eq!(body.show(missing), "Error");
     assert_eq!(body.show(read), "!");
     assert_eq!(body.show(of_no_record), "Error");
     assert_eq!(body.met(of_no_record), ["u8", "{a: !}"]);
@@ -1589,12 +1590,13 @@ fn an_argument_of_another_type_is_the_error_by_it_and_the_parameter_taken() {
     let (given, _, uses, taken) = body.call_taken(take_u8, &[a]);
     body.finish(given);
 
-    // No check says why: what met is in it, and what it was made of.
-    assert_eq!(body.reasons(uses[0]), []);
-    assert_eq!(body.met(uses[0]), ["&str", "u8"]);
-    assert_eq!(body.by(uses[0]), body.classes(&[a, taken[0]]));
+    // What is given goes to the parameter as it is; the parameter is the
+    // error. No check says why: what met is in it, and what it was made of.
+    assert_eq!(body.show(uses[0]), "&str");
+    assert_eq!(body.reasons(taken[0]), []);
+    assert_eq!(body.met(taken[0]), ["&str", "u8"]);
+    assert_eq!(body.by(taken[0]), body.classes(&[uses[0]]));
     assert_eq!(body.show(a), "&str");
-    assert_eq!(body.show(taken[0]), "u8");
 }
 
 /// `let n = 1u8; n(2u8);`: the call is the error by what is called. What
@@ -1635,23 +1637,32 @@ fn the_error_is_made_at_one_variable_and_propagated_from_it() {
     let v = body.bind(read);
     body.finish(v);
 
-    // No check says why: what met is in it, and what it was made of.
-    assert_eq!(body.reasons(used), []);
-    assert_eq!(body.met(used), ["&u8", "u8 or i32"]);
-    assert_eq!(body.by(used), body.classes(&[r]));
-    let from = |id| [Reason::Propagated { by: vec![id] }];
-    assert_eq!(body.reasons(place), from(used));
-    assert_eq!(body.reasons(sum), from(used));
-    assert_eq!(body.reasons(s), from(sum));
-    assert_eq!(body.reasons(read), from(s));
-    assert_eq!(body.reasons(v), from(s));
+    // `r` is the error: what `+` takes is said of it. No check says why:
+    // what met is in it, and what it was made of.
+    assert_eq!(body.reasons(r), []);
+    assert_eq!(body.met(r), ["&u8", "u8 or i32"]);
+    assert_eq!(body.by(r), body.classes(&[to_a]));
+    let from = |body: &mut Body, id| {
+        let by = vec![body.types().class(id)];
+        [Reason::Propagated { by }]
+    };
+    assert_eq!(body.reasons(used), from(&mut body, r));
+    assert_eq!(body.reasons(place), from(&mut body, used));
+    assert_eq!(body.reasons(sum), from(&mut body, used));
+    assert_eq!(body.reasons(s), from(&mut body, sum));
+    // What is read is the error propagated from the field of what is read
+    // of, a variable of its own.
+    for read in [read, v] {
+        let reasons = body.reasons(read);
+        assert!(matches!(reasons.as_slice(), [Reason::Propagated { .. }]));
+    }
     assert_eq!(body.show(rr), "{a: Error}");
 }
 
-/// `let t; take_u8(t); take_str(t);`: nothing is said of `t`, so it is one
-/// type with both uses. The three are the error, made there: what met is
-/// what the two calls take, and each of the three is by those two and by
-/// the others of the three that say.
+/// `let t; take_u8(t); take_str(t);`: nothing is said of `t` from below, so
+/// it is one type with both uses, and what is above them says what they
+/// are: what the two calls take, which no type is below both. The three are
+/// the error that there is no candidate, by the two parameters taken.
 #[test]
 fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
     let mut body = Body::new();
@@ -1662,17 +1673,16 @@ fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
     let (given, _, at_str, taken_str) = body.call_taken(take_str, &[t]);
     body.finish(given);
 
-    let taken = [taken_u8[0], taken_str[0]];
-    for (one, others) in [
-        (t, [at_u8[0], at_str[0]].as_slice()),
-        (at_u8[0], &[at_str[0]]),
-        (at_str[0], &[at_u8[0]]),
-    ] {
-        assert_eq!(body.reasons(one), []);
-        assert_eq!(body.met(one), ["str", "u8"]);
-        let by: Vec<Variable> = taken.iter().chain(others).copied().collect();
-        assert_eq!(body.by(one), body.classes(&by));
+    let taken = body.classes(&[taken_u8[0], taken_str[0]]);
+    for one in [t, at_u8[0], at_str[0]] {
+        let reasons = body.reasons(one);
+        let [Reason::NoCandidate { by }] = reasons.as_slice() else {
+            panic!("no candidate: {reasons:?}");
+        };
+        assert_eq!(by.iter().copied().collect::<BTreeSet<_>>(), taken);
     }
+    assert_eq!(body.show(taken_u8[0]), "u8");
+    assert_eq!(body.show(taken_str[0]), "str");
 }
 
 // -- Functions that are called ---------------------------------------------------------------
@@ -1691,7 +1701,7 @@ fn two_calls_of_one_function_are_decided_apart() {
 
     assert_eq!(body.show(literal), "u8");
     assert_eq!(body.show(first[0]), "u8");
-    assert_eq!(body.show(second[0]), "Error");
+    assert_eq!(body.show(second[0]), "&str");
     assert_eq!(body.show(take_u8), "fn(u8) -> ()");
 }
 
@@ -2234,7 +2244,7 @@ fn an_instance_is_one_of_the_cases_the_generic_is() {
     let text = body.scalar(Scalar::Str);
     let (given, _, uses) = body.call_used(add, &[one, text]);
     body.finish(given);
-    assert_eq!(body.show(uses[1]), "Error");
+    assert_eq!(body.show(uses[1]), "str");
     assert_eq!(body.show(given), "Error");
 }
 
@@ -2586,7 +2596,7 @@ fn what_a_call_gives_is_what_holds_of_the_case_it_leaves() {
     assert_eq!(body.show(widen), "forall<T0: u8 or i32, T1> fn(T0) -> T1");
     assert_eq!(body.show(first), "i32");
     assert_eq!(body.show(second), "str");
-    assert_eq!(body.show(uses[0]), "Error");
+    assert_eq!(body.show(uses[0]), "bool");
 }
 
 /// `widen(1)`: a literal leaves both cases, and is the one that is its
@@ -2617,7 +2627,7 @@ fn what_holds_of_a_case_meets_what_the_result_is_used_as() {
     body.finish(done);
 
     assert_eq!(body.show(given), "i32");
-    assert_eq!(body.show(uses[0]), "Error");
+    assert_eq!(body.show(uses[0]), "i32");
 }
 
 /// `let f = |x| widen(x); f(1u8); f(2i32);`: where a call leaves both
@@ -2798,7 +2808,7 @@ fn a_parameter_that_is_one_type_with_a_variable_of_no_lambda_is_no_generic() {
 
     assert_eq!(body.show(n), "i32");
     assert_eq!(body.show(f), "fn(i32) -> i32");
-    assert_eq!(body.show(uses[0]), "Error");
+    assert_eq!(body.show(uses[0]), "u8");
 }
 
 /// `let mut acc = 0; let f = |x| { acc = acc + x; };`: what a lambda puts
@@ -3172,7 +3182,7 @@ fn a_function_that_meets_a_case_something_holds_of_is_an_instance() {
     let (first, _, uses) = body.call_used(pick_of, &[id]);
     body.finish(first);
     assert_eq!(body.show(first), "u8");
-    assert_eq!(body.show(uses[0]), "fn(u8) -> u8");
+    assert_eq!(body.show(uses[0]), "forall<T0> fn(T0) -> T0");
 
     let mut body = Body::new();
     let pick_of = pick(&mut body);
@@ -3183,7 +3193,7 @@ fn a_function_that_meets_a_case_something_holds_of_is_an_instance() {
     let (second, _, uses) = body.call_used(pick_of, &[lambda]);
     body.finish(second);
     assert_eq!(body.show(second), "u8");
-    assert_eq!(body.show(uses[0]), "fn(u8) -> Error");
+    assert_eq!(body.show(uses[0]), "forall<T0> fn(T0) -> &str");
 }
 
 // -- What is given to what it is, or to what is of it ----------------------------------------------

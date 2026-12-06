@@ -24,17 +24,17 @@ where
     let mut places = BTreeMap::new();
     for (place, parts) in &layer.places {
         let mut copied = Holes::default();
-        for (part, index) in parts.each() {
-            let copy = match copies.iter().find(|(of, _)| of == part) {
+        for hole in parts.each() {
+            let copy = match copies.iter().find(|(of, _)| *of == hole.part) {
                 Some((_, copy)) => *copy,
                 None => {
                     let copy = draw.variable();
-                    relate(draw, *part, copy);
-                    copies.push((*part, copy));
+                    relate(draw, hole.part, copy);
+                    copies.push((hole.part, copy));
                     copy
                 }
             };
-            copied.extend(&Holes::one(copy, index.clone()));
+            copied.extend(&Holes::one(copy, hole.index.clone()));
         }
         places.insert(place.clone(), copied);
     }

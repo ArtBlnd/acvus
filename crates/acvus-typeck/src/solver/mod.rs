@@ -18,7 +18,8 @@
 //! - `settle(demand, of, onto)`: across phases. `onto` waits until `of` is
 //!   decided as far in as `demand` asks ([`TypeModel::settle`], asked each
 //!   time more of `of` is decided); then the variable it is settled at is
-//!   `bound` below `onto`.
+//!   `bound` to `onto` as the edge's [`Polarity`] says: below it, above it,
+//!   or both.
 //! - `part(v, p)`: across phases. `p` waits until every variable in `v`'s
 //!   `bound`-connected component (phase) is decided (S2, S7).
 //!
@@ -83,7 +84,7 @@ use prefix::{Drawn, DrawnOne};
 use worklist::Worklist;
 
 use crate::graph::{ClassId, Graph, Merged};
-use crate::model::{Draw, Settled, Step, TypeModel};
+use crate::model::{Draw, Polarity, Settled, Step, TypeModel};
 
 /// What a step decides: each class with its quotient, and whether the
 /// partition is committed.
@@ -262,14 +263,14 @@ where
         }
     }
 
-    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId) {
+    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId, polarity: Polarity) {
         self.guard(onto, "a settle");
         let (of_class, onto_class) = (self.graph.find(of), self.graph.find(onto));
         assert!(
             self.classes.of(onto_class).is_undecided(),
             "a settle is drawn onto {onto:?}, which is decided"
         );
-        let id = self.edges.add_settle(demand, of, onto);
+        let id = self.edges.add_settle(demand, of, onto, polarity);
         self.classes
             .of_mut(onto_class)
             .inc_pending_incoming_settle();
@@ -431,8 +432,8 @@ where
     }
 
     /// Asks a `settle` edge, a variable it waits on being decided. Where it
-    /// is ready, the variable it is settled at is bound below the one it is
-    /// onto, which waits for it no more. Where it is pending, it is asked
+    /// is ready, the variable it is settled at is bound to the one it is
+    /// onto as the edge's polarity says, and that one waits for it no more. Where it is pending, it is asked
     /// again once any of what is not decided of the variable and its parts
     /// is.
     fn eval_settle(&mut self, id: SettleId, context: &M::Context) {
@@ -440,7 +441,7 @@ where
         let Some(demand) = edge.take_demand() else {
             return;
         };
-        let (of, onto) = (edge.of(), edge.onto());
+        let (of, onto, polarity) = (edge.of(), edge.onto(), edge.polarity());
         // What it waited on that is decided now is waited on no more.
         let waited = edge.take_waits_on();
         let mut waits_on: Vec<ClassId> = Vec::new();
@@ -482,7 +483,11 @@ where
                 }
                 // The target waited for this edge, so it is undecided.
                 debug_assert!(self.classes.of(self.graph.find(onto)).is_undecided());
-                self.bound(at, onto);
+                match polarity {
+                    Polarity::Lower => self.bound(at, onto),
+                    Polarity::Upper => self.bound(onto, at),
+                    Polarity::Unify => self.unify(at, onto),
+                }
                 let onto_class = self.graph.find(onto);
                 self.classes
                     .of_mut(onto_class)
@@ -849,7 +854,9 @@ where
                 DrawnOne::Above(variable, domain) => self.above(variable, domain),
                 DrawnOne::Bound(lower, upper) => self.bound(lower, upper),
                 DrawnOne::Gather(mapping, from, onto) => self.gather(mapping, from, onto),
-                DrawnOne::Settle(demand, of, onto) => self.settle(demand, of, onto),
+                DrawnOne::Settle(demand, of, onto, polarity) => {
+                    self.settle(demand, of, onto, polarity);
+                }
             }
         }
         self.deciding = None;

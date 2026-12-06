@@ -53,8 +53,8 @@ mod tests;
 use std::fmt;
 
 pub use broken::Broken;
-use function::join_layers;
 pub use function::{Forall, Instance, Name};
+use function::{join_layers, meet_layers};
 pub use head::Head;
 pub use normal::{merged, normal};
 pub use reason::Reason;
@@ -367,6 +367,41 @@ where
             return Self::Error(broken.with(&b.names, &b.head));
         };
         Self::of(a.names.union(&b.names), head)
+    }
+
+    /// Whether this is what [`meet`](Self::meet) is said of: the error, `!`,
+    /// or a layer, as an instance of a function is, and no generic.
+    pub fn is_met_as_layer(&self) -> bool {
+        self.is_error() || self.is_never() || self.as_shape().is_some()
+    }
+
+    /// The greatest type below both, where both are the error, `!` or a
+    /// layer ([`is_met_as_layer`](Self::is_met_as_layer)): the error is above
+    /// every type, so it is the other; `!` is below every type; two layers of
+    /// one constructor are met as the constructor says. An instance is met as
+    /// its layer. Nothing where they are layers of two constructors: `!` is
+    /// below both, and no type that could be is.
+    ///
+    /// The solver joins and nothing else: this is the model's, for a variable
+    /// that what is above it says what it is, nothing being below it.
+    ///
+    /// # Panics
+    /// Either is another type.
+    pub fn meet(&self, other: &Self) -> Option<Self> {
+        assert!(
+            self.is_met_as_layer() && other.is_met_as_layer(),
+            "what is met is the error, `!` or a layer"
+        );
+        match (self, other) {
+            (Self::Error(_), met) | (met, Self::Error(_)) => Some(met.clone()),
+            _ if self.is_never() || other.is_never() => Some(Self::never()),
+            _ => {
+                let (Some(layer), Some(other)) = (self.as_shape(), other.as_shape()) else {
+                    unreachable!("each is a layer");
+                };
+                meet_layers(layer, other).map(Self::of_layer)
+            }
+        }
     }
 
     /// Whether this is `!`: no generic, and nothing known.

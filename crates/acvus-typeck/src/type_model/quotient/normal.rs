@@ -182,11 +182,14 @@ where
     Quotient::of_name(Name { part, level })
 }
 
-/// `value` with one variable at each place of its layer: a hole above the
-/// variables there, and below each of them that the constructor says is one
-/// type with it, by the index it came with, the lower, and the layer's, the
-/// upper; a decided one too, which the hole is decided against. Where a
-/// place has one variable, that one is the hole.
+/// `value` with one variable at each place of its layer, a hole, bound to
+/// each variable there as the layer it came with is to this one: above one
+/// that came from below, as a join is above what it joins, and below one
+/// that came from above, as a meet is below what it meets; and the other way
+/// too where the constructor says the two are one type, by the index of the
+/// lower layer and of the upper. A decided one is bound so too, and the hole
+/// is decided against it. Where a place has one variable, that one is the
+/// hole.
 fn placed<S, D>(value: Quotient<S>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
@@ -201,10 +204,21 @@ where
     };
     let mut places = BTreeMap::new();
     for (place, holes) in &layer.places {
-        let uppers = (holes.each().iter())
-            .filter(|(_, lower)| layer.constructor.is_invariant(lower, &layer.index, place));
-        let uppers: Vec<ClassId> = uppers.map(|(part, _)| *part).collect();
-        let hole = draw.bound_between(holes.iter(), uppers);
+        let (mut lowers, mut uppers): (Vec<ClassId>, Vec<ClassId>) = (Vec::new(), Vec::new());
+        for hole in holes.each() {
+            let (lower, upper) = match hole.is_above {
+                true => (&layer.index, &hole.index),
+                false => (&hole.index, &layer.index),
+            };
+            let is_one = layer.constructor.is_invariant(lower, upper, place);
+            if hole.is_above || is_one {
+                uppers.push(hole.part);
+            }
+            if !hole.is_above || is_one {
+                lowers.push(hole.part);
+            }
+        }
+        let hole = draw.bound_between(lowers, uppers);
         places.insert(place.clone(), Holes::one(hole, layer.index.clone()));
     }
     let closed = Layer {
