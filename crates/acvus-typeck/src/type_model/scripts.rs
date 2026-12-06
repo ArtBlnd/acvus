@@ -16,6 +16,11 @@
 //! - a call is a variable that the function is bound below, with a function
 //!   from what the call takes to what it gives below it too: the function as
 //!   the call takes it. A function from outside is a function of no lambda;
+//! - a call of the function being defined, in its own body, is no call of a
+//!   function's value: what is given is bound with the function's own
+//!   parameter, and what the call gives is the function's own result. So the
+//!   calls of one recursion are of one type, and the function is of generics
+//!   once it is defined;
 //! - a read of a field is a variable that what is read of is bound below,
 //!   with a record of that field alone below it too, whose field is what is
 //!   read.
@@ -2442,11 +2447,12 @@ fn a_function_no_generic_of_the_opened_one_is_free_in_is_as_it_is() {
     assert_eq!(body.show(second), "char");
 }
 
-/// `let f = |x| f(x);`: a function is a type once its type is read, and the
-/// type of one that calls itself waits for the function. It is not decided:
-/// what a function that calls itself is is not said yet.
+/// `let f = |x| f(x);`, the call drawn as any call is, of the function's
+/// value: a function is a type once its type is read, and the type of this
+/// one waits for the function. It is not decided. A call of the function
+/// being defined is not drawn so (`call_own`).
 #[test]
-fn a_function_that_calls_itself_is_not_decided() {
+fn a_call_of_the_function_being_defined_drawn_as_any_call_is_not_decided() {
     let mut body = Body::new();
     let f = body.variable();
     body.open();
@@ -2488,4 +2494,90 @@ fn the_places_of_the_cases_of_a_generic_are_an_instance_s_own() {
     assert_eq!(body.show(first), "{a: u8}");
     assert_eq!(body.show(second), "{a: &str}");
     assert_eq!(body.show(third), "u8");
+}
+
+// -- Recursion ---------------------------------------------------------------------------------
+//
+// A function that calls itself is drawn with its own result made before its
+// body, and each call of it in its body bound to its own parameters and
+// result: the calls of one recursion are one image of the function. Nothing
+// is said of recursion in the model: the function's value is not read in its
+// own body, so nothing waits for it, and what a call at another type would be
+// is a type that has itself as a part, which the solver leaves undecided.
+
+impl Body {
+    /// `f(args..)` in the body of `f` itself, whose parameters and result
+    /// are `parameters` and `result`: what is given is bound with the
+    /// parameter, and what the call gives is the result.
+    fn call_own(&mut self, parameters: &[ClassId], result: ClassId, args: &[ClassId]) -> ClassId {
+        assert_eq!(parameters.len(), args.len(), "a call gives each parameter");
+        for (given, parameter) in args.iter().zip(parameters) {
+            let used = self.variable();
+            self.solver.bound(*given, used);
+            self.solver.bound(*parameter, used);
+        }
+        result
+    }
+}
+
+/// `let fact = |n| if c { 1u8 } else { fact(n) }; fact(2u8); fact("s");`: in
+/// its own body the function is one type, what it is being defined as; once
+/// defined it is a function of generics, and each call of it outside has an
+/// instance of its own.
+#[test]
+fn a_function_that_calls_itself_is_one_type_in_its_body_and_of_generics_outside() {
+    let mut body = Body::new();
+    body.open();
+    let n = body.parameter();
+    let own = body.variable();
+    let again = body.call_own(&[n], own, &[n]);
+    let one = body.scalar(Scalar::U8);
+    let condition = body.scalar(Scalar::Bool);
+    let given = body.branch(condition, one, again);
+    body.solver.bound(given, own);
+    let lambda = body.lambda(&[n], own);
+    let fact = body.bind(lambda);
+    let two = body.scalar(Scalar::U8);
+    let first = body.call(fact, &[two]);
+    let text = body.string();
+    let second = body.call(fact, &[text]);
+    body.finish(second);
+
+    assert_eq!(body.show(fact), "fn(T0) -> u8");
+    assert_eq!(body.show(first), "u8");
+    assert_eq!(body.show(second), "u8");
+}
+
+/// `let f = |x| f(x);`: what never gives anything gives what each use says.
+#[test]
+fn a_function_that_only_calls_itself_gives_a_generic() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let own = body.variable();
+    let again = body.call_own(&[x], own, &[x]);
+    body.solver.bound(again, own);
+    let lambda = body.lambda(&[x], own);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(f), "fn(T0) -> T1");
+}
+
+/// `let f = |x| f(&x);`: a function called at another type in its own body
+/// would take what has itself as a part, `x` being `&x`. The solver does not
+/// decide it: no rule of recursion says so.
+#[test]
+fn a_function_that_calls_itself_at_another_type_is_not_decided() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let own = body.variable();
+    let reference = body.borrow(false, x);
+    let again = body.call_own(&[x], own, &[reference]);
+    body.solver.bound(again, own);
+    let lambda = body.lambda(&[x], own);
+    let f = body.bind(lambda);
+
+    assert!(!body.finish_left(f).is_empty());
 }
