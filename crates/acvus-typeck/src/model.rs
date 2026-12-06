@@ -97,10 +97,11 @@ where
     ) -> Settled<Self>;
 
     /// One step of deciding a `bound`-connected component: what is observed
-    /// of it so far, in order, is given; the model decides every variable of
-    /// it that is not decided yet, or skips, to see one layer more and decide
-    /// them with it. What it draws is drawn once the step is decided: a
-    /// variable it makes may be put in what it decides.
+    /// of it, in order, is given; the model decides every variable of it that
+    /// is not decided yet. A component is given once all of it is observed,
+    /// at its last layer ([`Prefix::is_last`]). What it draws is drawn once
+    /// the step is decided: a variable it makes may be put in what it
+    /// decides.
     ///
     /// # Panics
     /// The solver panics where it skips at the last layer, draws in a step
@@ -108,9 +109,9 @@ where
     /// than every variable observed and not decided.
     ///
     /// Where the step is of some classes of a component only
-    /// ([`Prefix::is_cut`]), no layer is the last: the model decides what is
-    /// observed where that is said whatever is above it, and skips
-    /// otherwise.
+    /// ([`Prefix::is_cut`]), what is observed is given layer by layer, and no
+    /// layer is the last: the model decides what is observed where that is
+    /// said whatever is above it, and skips otherwise, to see one layer more.
     fn decide<'c, D>(
         prefix: &Prefix<'c, Self>,
         draw: &mut D,
@@ -167,7 +168,8 @@ pub enum Step<'c, M>
 where
     M: TypeModel,
 {
-    /// Observe one layer more and decide with it.
+    /// Observe one layer more and decide with it: of a step of some classes
+    /// of a component only ([`Prefix::is_cut`]).
     Skip,
     /// Each variable observed and not decided yet, with its quotient.
     Decide(Vec<(Observed<'c>, M::Quotient)>),

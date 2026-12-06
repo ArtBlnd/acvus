@@ -54,7 +54,7 @@ where
         not(test),
         expect(
             dead_code,
-            reason = "read by a model that skips until the last layer; the type model waits for what is above"
+            reason = "read by the solver's tests; the type model reads whether the step is cut"
         )
     )]
     is_last: bool,
@@ -105,7 +105,7 @@ where
         not(test),
         expect(
             dead_code,
-            reason = "read by a model that skips until the last layer; the type model waits for what is above"
+            reason = "read by the solver's tests; the type model reads whether the step is cut"
         )
     )]
     pub fn is_last(&self) -> bool {

@@ -8,9 +8,8 @@
 //!   `bound` edges collapse into one class (S1). A `bound`-connected component
 //!   of undecided classes is decided as one step, once none of its classes
 //!   waits for anything from outside it (S3): the solver gives it to
-//!   [`TypeModel::decide`] by layers, lower ones first, and the model cuts what
-//!   is observed into partitions, deciding each at once, and never reads what
-//!   is not observed yet. Nothing is drawn onto a class of the component while
+//!   [`TypeModel::decide`] once its layers are all observed, lower ones
+//!   first, and the model cuts it into partitions, deciding each at once. Nothing is drawn onto a class of the component while
 //!   it is decided.
 //! - `gather(mapping, from, onto)`: across phases. Once every variable of
 //!   `from` is decided, [`TypeModel::gather`] is given what each is, at
@@ -617,8 +616,9 @@ where
     }
 
     /// Decides `component`: by layers, each class once every undecided class
-    /// of it below is observed; at each layer the model decides every class
-    /// observed and not decided, or skips. Returns whether a partition was
+    /// of it below is observed. The model is given it once every layer is
+    /// observed, and decides every class of it: before, what is observed is
+    /// not all that is above some of it. Returns whether a partition was
     /// decided.
     ///
     /// Its bound cycles are one class each already (S1), so its undecided
@@ -629,8 +629,9 @@ where
     ///
     /// Where a class of it waits (S9), the step is cut: a class that waits,
     /// or that has a part of the component, is not observed, nor is any
-    /// class above one. No layer is the last, so the model decides what is
-    /// observed only where that is said whatever is above it. Once it does,
+    /// class above one. The model is given each layer as it is observed, and
+    /// no layer is the last, so it decides what is observed only where that
+    /// is said whatever is above it, and skips otherwise. Once it decides,
     /// the component is split by what is left undecided.
     fn decide_component(&mut self, component: ClassId, context: &M::Context) -> bool {
         let members = self.undecided_members(component);
@@ -672,6 +673,13 @@ where
                 pending.push(class);
             }
             layer = next;
+            // A step of a whole component is asked at its last layer alone:
+            // what is observed holds all that is above each of it there and
+            // nowhere before, the component being connected and each class
+            // observed after every one below it.
+            if !is_cut && !layer.is_empty() {
+                continue;
+            }
             let is_last = !is_cut && layer.is_empty();
             assert!(
                 !is_last || left == 0,

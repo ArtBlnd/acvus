@@ -201,8 +201,9 @@ where
 }
 
 /// The variables observed and not decided, as one partition, each by its
-/// side; skips while what is above a variable said from above is not
-/// observed yet.
+/// side; skips where what is above a variable said from above is not
+/// observed, which is of a step of some classes of a component only: a
+/// variable above it waits.
 pub(super) fn decide<'c, S, D>(prefix: &Prefix<'c, Lift<S>>, draw: &mut D) -> Step<'c, Lift<S>>
 where
     S: TypeSystem,

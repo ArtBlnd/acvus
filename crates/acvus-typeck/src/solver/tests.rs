@@ -496,13 +496,12 @@ fn s1_three_cycle_with_external_lower_and_upper_bounds() {
     }
 }
 
-// -- S3: a component decided by layers, its classes kept apart --------------
+// -- S3: a component decided once observed, its classes kept apart ----------
 
-/// `a ≤ b ≤ c`, with `Str` below `c` alone: the model sees `a`, then `a` and
-/// `b`, and skips, as neither says what it is; at `c`, the last layer, it
-/// decides all three. Nothing is merged.
+/// `a ≤ b ≤ c`, with `Str` below `c` alone: the model is asked once, at `c`,
+/// the last layer, with all three, and decides them. Nothing is merged.
 #[test]
-fn s3_skip_observes_one_layer_more_and_a_chain_is_decided_by_its_top_unmerged() {
+fn s3_a_chain_is_asked_once_at_its_top_and_decided_unmerged() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b, c] = [(); 3].map(|()| solver.variable());
@@ -511,10 +510,7 @@ fn s3_skip_observes_one_layer_more_and_a_chain_is_decided_by_its_top_unmerged() 
     solver.below(c, Ty::Str);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(
-        trace.events_starting("decide"),
-        ["decide:1:false", "decide:2:false", "decide:3:true"]
-    );
+    assert_eq!(trace.events_starting("decide"), ["decide:3:true"]);
     assert_ne!(solver.find(a), solver.find(b));
     assert_ne!(solver.find(b), solver.find(c));
     for v in [a, b, c] {
@@ -522,10 +518,11 @@ fn s3_skip_observes_one_layer_more_and_a_chain_is_decided_by_its_top_unmerged() 
     }
 }
 
-/// `a ≤ b ≤ c`, with `U8` below `a`: each layer is decided as it is
-/// observed, and the next is observed with what was decided below it.
+/// `a ≤ b ≤ c`, with `U8` below `a`: what is said of the lowest is not
+/// decided before what is above it is observed; the three are decided in
+/// one step, at the last layer.
 #[test]
-fn s3_a_partition_cut_early_is_given_to_the_next_layer() {
+fn s3_what_is_said_from_below_is_decided_with_the_rest_at_the_last_layer() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b, c] = [(); 3].map(|()| solver.variable());
@@ -534,19 +531,17 @@ fn s3_a_partition_cut_early_is_given_to_the_next_layer() {
     solver.bound(b, c);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(
-        trace.events_starting("decide"),
-        ["decide:1:false", "decide:1:false", "decide:1:true"]
-    );
+    assert_eq!(trace.events_starting("decide"), ["decide:3:true"]);
     for v in [a, b, c] {
         assert_eq!(solver.quotient(v), Some(&Ty::U8));
     }
 }
 
-/// A class of the component not observed yet is not found, and has no
-/// quotient, though something is placed below it.
+/// A class of a whole component is observed when the model is asked, the
+/// component being given at its last layer, and has no quotient yet, though
+/// something is placed below it.
 #[test]
-fn s3_a_class_not_observed_yet_is_not_seen() {
+fn s3_a_class_of_the_component_is_observed_and_not_decided_when_asked() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [a, b, c] = [(); 3].map(|()| solver.variable());
@@ -556,10 +551,7 @@ fn s3_a_class_not_observed_yet_is_not_seen() {
     trace.watch.set(Some(c));
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(
-        trace.events_starting("watch"),
-        ["watch:false:false", "watch:false:false", "watch:true:false"]
-    );
+    assert_eq!(trace.events_starting("watch"), ["watch:true:false"]);
 }
 
 #[test]
@@ -668,6 +660,8 @@ fn s3_interlocked_branches_in_one_component_decide_each_by_what_is_below() {
     }
 }
 
+/// Where nothing is below any class, the model is asked still, once, with
+/// both.
 #[test]
 fn decide_is_invoked_even_for_empty_joined() {
     let mut solver = Solver::<Proto>::default();
@@ -679,11 +673,7 @@ fn decide_is_invoked_even_for_empty_joined() {
     solver.bound(a, b);
 
     assert_eq!(solver.solve(&trace), Ok(()));
-    // `a` is decided at its own layer, before `b` is observed.
-    assert_eq!(
-        trace.events_starting("decide"),
-        ["decide:1:false", "decide:1:true"]
-    );
+    assert_eq!(trace.events_starting("decide"), ["decide:2:true"]);
     assert_ne!(solver.find(a), solver.find(b));
     assert_eq!(solver.quotient(a), Some(&Ty::Top));
     assert_eq!(solver.quotient(b), Some(&Ty::Top));
