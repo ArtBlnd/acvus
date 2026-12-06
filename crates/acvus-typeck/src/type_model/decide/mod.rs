@@ -38,8 +38,8 @@
 //!
 //! Nothing above the partition is read but what is decided.
 
-mod above;
 mod normal;
+mod order;
 mod partition;
 mod reasons;
 mod sides;
@@ -48,6 +48,7 @@ mod ties;
 use super::*;
 use crate::solver::Observed;
 use normal::normal;
+use order::{Broken, Upper};
 use partition::Partition;
 use reasons::Reasons;
 use sides::Below;
@@ -72,44 +73,22 @@ where
         .collect()
 }
 
-/// Why `value`, what the variable `variable` is said from below, is the
-/// error by what is decided above it, where it is: what is decided is not
-/// changed by what is below it, so the variable is below it, as a layer: the
-/// constructor and the index. Where it is below and above one, the two are
-/// one type, and the index is the same. The reason is by the decided
-/// variable. What is no layer is not checked here: `!` is below any type, and
-/// a generic is checked as what it is within.
-fn against_decided<'c, S>(
-    value: &Quotient<S>,
-    variable: Observed<'c>,
-    prefix: &Prefix<'c, Lift<S>>,
-) -> Option<Reason>
+/// The error that `broken` says, by `by`.
+fn broken_by<S>(broken: Broken, by: Vars) -> Quotient<S>
 where
     S: TypeSystem,
 {
-    let layer = value.as_shape()?;
-    let above = decided_above(variable, prefix);
-    above.into_iter().find_map(|(upper, decided, is_one)| {
-        let decided = decided.as_shape()?;
-        let by = Vars::one(upper);
-        let is_of_one = layer.constructor == decided.constructor;
-        if is_one {
-            let is_same = is_of_one && layer.index == decided.index;
-            (!is_same).then_some(Reason::Differs { by })
-        } else {
-            let joined = is_of_one.then(|| layer.constructor.join(&layer.index, &decided.index));
-            (joined.as_ref() != Some(&decided.index)).then_some(Reason::Exceeds { by })
-        }
+    Quotient::error(match broken {
+        Broken::Exceeds => Reason::Exceeds { by },
+        Broken::Differs => Reason::Differs { by },
+        Broken::NoCandidate => Reason::NoCandidate { by },
     })
 }
 
-/// `value`, what `variable` is said from below, where a generic is decided
-/// above it: that generic. What is below a generic is said of what it is
-/// within, its part: what `value` is but its generics is placed below the
-/// part, and each other generic of it is bound below the part. A generic
-/// with no part, the generic itself, has nothing more said of it: what is
-/// below it that is more is the error that it exceeds it.
-fn under_generic<'c, S, D>(
+/// `value`, what `variable` is said from below, below each variable decided
+/// above it ([`order::below`]): what it is, or the error, by the decided
+/// variable it is not below.
+fn under_decided<'c, S, D>(
     value: Quotient<S>,
     variable: Observed<'c>,
     prefix: &Prefix<'c, Lift<S>>,
@@ -119,45 +98,20 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    // What is no type is what it is: nothing of it is said of the generic.
-    if value.is_error() {
-        return value;
+    let mut read = |id| prefix.quotient(id).cloned();
+    let mut value = value;
+    for (id, decided, is_one) in decided_above(variable, prefix) {
+        let upper = Upper {
+            is: &decided,
+            id: Some(id),
+            is_one,
+        };
+        value = match order::below(value, upper, &mut read, draw) {
+            Ok(value) => value,
+            Err(broken) => return broken_by(broken, Vars::one(id)),
+        };
     }
-    let above = decided_above(variable, prefix);
-    let Some((upper, decided)) = above.into_iter().find_map(|(upper, decided, _)| {
-        matches!(
-            decided.normal_form(),
-            Normal::Name(_) | Normal::Itself { .. }
-        )
-        .then_some((upper, decided))
-    }) else {
-        return value;
-    };
-    let generic = match decided.normal_form() {
-        Normal::Name(name) | Normal::Itself { name, .. } => name,
-        _ => unreachable!("what is found is a generic"),
-    };
-    let concrete = value.concrete();
-    let others: Vec<Name> = value.names().filter(|other| *other != generic).collect();
-    // A generic whose part is not decided yet: what is below it is said of
-    // the part.
-    if prefix.quotient(generic.part).is_none() {
-        if !concrete.is_never() {
-            draw.below(generic.part, concrete);
-        }
-        for other in others {
-            draw.bound(other.part, generic.part);
-        }
-        return decided.clone();
-    }
-    // The generic itself: what is below it is it, or more than it.
-    if concrete.is_never() && others.is_empty() {
-        decided.clone()
-    } else {
-        Quotient::error(Reason::Exceeds {
-            by: Vars::one(upper),
-        })
-    }
+    value
 }
 
 /// `value`, what the tie of `members` is decided as, where no part of it
@@ -202,6 +156,50 @@ where
     value
 }
 
+/// What a tie said from above is, `above` being what is above it, each by
+/// its id with what it is: their meet, and of `cases`, what is below the
+/// tie where it is one of several, the case below that, or of several the
+/// default. The error that there is no candidate where no type is below
+/// them all, or no case is; propagated where each is the error.
+fn from_above<'c, S, D>(
+    cases: Option<Quotient<S>>,
+    above: &[(ClassId, Quotient<S>)],
+    drawn: Option<u32>,
+    prefix: &Prefix<'c, Lift<S>>,
+    draw: &mut D,
+) -> Quotient<S>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
+    let by: Vars = above.iter().map(|(id, _)| *id).collect();
+    let values: Vec<Quotient<S>> = above.iter().map(|(_, value)| value.clone()).collect();
+    let Some(met) = order::met(&values, drawn, draw) else {
+        return broken_by(Broken::NoCandidate, by);
+    };
+    if met.is_error() {
+        return Quotient::error(Reason::Propagated { by });
+    }
+    let Some(cases) = cases else {
+        return met;
+    };
+    let mut read = |id| prefix.quotient(id).cloned();
+    let upper = Upper {
+        is: &met,
+        id: None,
+        is_one: false,
+    };
+    match order::below(cases, upper, &mut read, draw) {
+        Ok(value) if value.is_several() => value.default_case().unwrap_or_else(|| {
+            Quotient::error(Reason::NoDefault {
+                by: Vars::default(),
+            })
+        }),
+        Ok(value) => value,
+        Err(broken) => broken_by(broken, by),
+    }
+}
+
 /// The variables observed and not decided, as one partition, each by its
 /// side; skips while what is above a variable said from above is not
 /// observed yet.
@@ -211,7 +209,7 @@ where
     D: Draw<Lift<S>>,
 {
     let partition = Partition::read(prefix);
-    let alone = partition.values(&Ties::apart(partition.len()));
+    let alone = partition.values();
     // Said from below: what is below it is one type. Nothing below, or one
     // of several, is said from above.
     let from_below: Vec<bool> = (alone.iter())
@@ -225,19 +223,14 @@ where
     let ties = Ties::of_bounds(&partition.lowers, |lower, upper| {
         !from_below[lower] && !from_below[upper]
     });
-    // Each variable said from below: what is below it, said of a generic
-    // decided above it, or the error where it exceeds what is decided above
-    // it.
+    // Each variable said from below: what is below it, below what is decided
+    // above it.
     let mut values: Vec<Quotient<S>> = Vec::with_capacity(partition.len());
     for index in 0..partition.len() {
         let value = match &alone[index] {
             Below::Is(known) if from_below[index] => {
                 let variable = partition.pending[index];
-                let known = under_generic(known.clone(), variable, prefix, draw);
-                match against_decided(&known, variable, prefix) {
-                    Some(reason) => Quotient::error(reason),
-                    None => known,
-                }
+                under_decided(known.clone(), variable, prefix, draw)
             }
             _ => Quotient::never(),
         };
@@ -246,7 +239,7 @@ where
     let reasons = Reasons {
         partition: &partition,
         ties: &ties,
-        unsaid: &from_below.iter().map(|below| !below).collect::<Vec<bool>>(),
+        from_below: &from_below,
         values: &values,
     };
     let mut decided: Vec<Option<Quotient<S>>> = vec![None; partition.len()];
@@ -288,11 +281,12 @@ where
     }
 }
 
-/// What the tie of `members`, said from above, is decided as: of what is
-/// above it, the variables said from below, as `decided` has them, and the
-/// decided variables ([`above::from_above`]); and where nothing is, of what
-/// is above it as a domain ([`sides::fallen`]). What is below it, one of
-/// several, is what it may be.
+/// What the tie of `members`, said from above, is decided as: what is above
+/// it met ([`order::met`]), of the variables said from below, as `decided`
+/// has them, and the decided variables; and where nothing is, of what is
+/// above it as a domain ([`sides::fallen`]). What is below it, one of
+/// several, is what it may be: the case below what is above it
+/// ([`order::below`]), or of several the default.
 fn said_from_above<'c, S, D>(
     members: &[usize],
     partition: &Partition<'c, S>,
@@ -336,7 +330,7 @@ where
         sides::fallen(domain.as_ref(), cases.as_ref(), named_by, draw)
     } else {
         let drawn = domain.map(|domain| domain.depth().drawn);
-        above::from_above(cases.as_ref(), &above, drawn, draw)
+        from_above(cases, &above, drawn, prefix, draw)
     };
     if value.is_error() {
         return value;

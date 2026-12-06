@@ -91,39 +91,17 @@ where
             })
     }
 
-    /// What each variable is, as the tie it is of by `ties`: what is below
-    /// the tie, checked against what is above it ([`within`]). What a tie
-    /// is goes into what the ties above it are: until nothing is added to
-    /// a tie that one read before it reads. Draws nothing.
-    pub(super) fn values(&self, ties: &Ties) -> Vec<Below<S>> {
-        let each = ties.each();
-        let above: Vec<Option<Domain>> = each.iter().map(|members| self.above(members)).collect();
-        // Whether a tie before each reads it: a variable of the one is
-        // above a variable of the other.
-        let mut is_read_before = vec![false; each.len()];
-        for (tie, members) in each.iter().enumerate() {
-            for lower in members.iter().flat_map(|member| &self.lowers[*member]) {
-                if ties.at(*lower) > tie {
-                    is_read_before[ties.at(*lower)] = true;
-                }
-            }
+    /// What each variable is said from below, alone: what is below it,
+    /// checked against what is above it ([`within`]). The variables are in
+    /// the order observed, each after those below it, so one pass says each.
+    /// Draws nothing.
+    pub(super) fn values(&self) -> Vec<Below<S>> {
+        let mut is: Vec<Below<S>> = Vec::with_capacity(self.len());
+        for index in 0..self.len() {
+            let value = within(&self.below(&[index], &is), self.above(&[index]).as_ref());
+            is.push(value);
         }
-        let mut is: Vec<Below<S>> = vec![Below::Unknown; self.len()];
-        loop {
-            let mut is_added = false;
-            for (tie, members) in each.iter().enumerate() {
-                let value = within(&self.below(members, &is), above[tie].as_ref());
-                if value != is[members[0]] {
-                    is_added |= is_read_before[tie];
-                    for &member in members {
-                        is[member] = value.clone();
-                    }
-                }
-            }
-            if !is_added {
-                return is;
-            }
-        }
+        is
     }
 }
 

@@ -11,11 +11,6 @@ pub(super) struct Ties {
 }
 
 impl Ties {
-    /// Each of `variables` variables a tie of its own.
-    pub(super) fn apart(variables: usize) -> Self {
-        Self::of((0..variables).collect())
-    }
-
     /// Each variable tied to each variable it is below, by `lowers`, the
     /// variables below each, where `is_tied` says so of the lower and the
     /// upper.

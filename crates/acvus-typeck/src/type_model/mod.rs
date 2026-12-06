@@ -550,8 +550,11 @@ impl Instantiate {
             Normal::Name(name) | Normal::Itself { name, .. } if is_own(&name) => {
                 draw.gather(self.edge(), [read, self.mapping], [to]);
             }
+            // A generic of a lambda the function is in is itself in the
+            // instance: the place is it, below and above.
             Normal::Name(name) | Normal::Itself { name, .. } => {
                 draw.below(to, Quotient::of_name(name));
+                draw.bound(to, read);
             }
             Normal::Generics { bound, .. } => {
                 let pairs = self.anew(&bound, &[], draw);

@@ -20,15 +20,15 @@ where
     pub places: BTreeMap<PlaceOf<S>, Holes<S>>,
 }
 
-/// The variables at one place of a layer, each with the layer it came with
-/// ([`Hole`]).
+/// The variables at one place of a layer, each with the index of the layer
+/// it came with ([`Hole`]).
 ///
-/// A layer that is a join of several is above each of them, and one that is
-/// their meet is below each: what each has at a place is related to what
-/// the layer has there as the constructor says of the two indices
-/// (`Constructor::is_invariant`), in the direction of the bound between the
-/// two layers. So the index and the side it came with are kept with it. A
-/// variable that came with two is there with each.
+/// A layer that is a join of several is above each of them: what each has
+/// at a place is below what the join has there, and above it too where the
+/// constructor says the two are one type, by the index it came with, the
+/// lower, and the join's, the upper (`Constructor::is_invariant`). So the
+/// index it came with is kept with it. A variable that came with two is
+/// there with each.
 pub struct Holes<S>
 where
     S: TypeSystem,
@@ -37,38 +37,23 @@ where
 }
 
 /// A variable at a place of a layer, as it came: with the index of the
-/// layer it was at that place of, and whether that layer is above this one
-/// (this one is a meet of it) or below it (a join of it).
+/// layer it was at that place of.
 pub struct Hole<S>
 where
     S: TypeSystem,
 {
     pub part: ClassId,
     pub index: IndexOf<S>,
-    pub is_above: bool,
 }
 
 impl<S> Holes<S>
 where
     S: TypeSystem,
 {
-    /// `id`, at a place of a layer at `index`, which is this one or below it.
-    pub fn one(id: ClassId, index: IndexOf<S>) -> Self {
-        Self::of_one(id, index, false)
-    }
-
-    /// `id`, at a place of a layer at `index` above this one.
-    pub fn above(id: ClassId, index: IndexOf<S>) -> Self {
-        Self::of_one(id, index, true)
-    }
-
-    fn of_one(part: ClassId, index: IndexOf<S>, is_above: bool) -> Self {
+    /// `part`, at a place of a layer at `index`.
+    pub fn one(part: ClassId, index: IndexOf<S>) -> Self {
         Self {
-            each: vec![Hole {
-                part,
-                index,
-                is_above,
-            }],
+            each: vec![Hole { part, index }],
         }
     }
 
@@ -161,7 +146,6 @@ where
         Self {
             part: self.part,
             index: self.index.clone(),
-            is_above: self.is_above,
         }
     }
 }
@@ -171,7 +155,7 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.part == other.part && self.index == other.index && self.is_above == other.is_above
+        self.part == other.part && self.index == other.index
     }
 }
 
@@ -181,8 +165,7 @@ where
     IndexOf<S>: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let side = if self.is_above { "above" } else { "below" };
-        write!(f, "({:?}, {:?}, {side})", self.part, self.index)
+        write!(f, "({:?}, {:?})", self.part, self.index)
     }
 }
 

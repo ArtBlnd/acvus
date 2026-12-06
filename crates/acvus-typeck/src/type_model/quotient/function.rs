@@ -1,7 +1,5 @@
 //! Generics, and the functions of them.
 
-use std::collections::BTreeMap;
-
 use super::*;
 
 /// A generic: what the variables of a lambda are that nothing says anything
@@ -66,39 +64,6 @@ where
         layer.places.entry(place.clone()).or_default().extend(vars);
     }
     Some(layer)
-}
-
-/// Two layers met: of one constructor, the meet of the indices and the
-/// places both have, each variable there as having come from above. Nothing
-/// where the constructors are two.
-pub(super) fn meet_layers<S>(layer: &Layer<S>, other: &Layer<S>) -> Option<Layer<S>>
-where
-    S: TypeSystem,
-{
-    if layer.constructor != other.constructor {
-        return None;
-    }
-    let from_above = |of: &Layer<S>, place: &PlaceOf<S>| {
-        let holes = of.places.get(place)?;
-        Some(holes.iter().fold(Holes::default(), |mut met, part| {
-            met.extend(&Holes::above(part, of.index.clone()));
-            met
-        }))
-    };
-    let mut places = BTreeMap::new();
-    for place in layer.places.keys() {
-        let (Some(mut met), Some(also)) = (from_above(layer, place), from_above(other, place))
-        else {
-            continue;
-        };
-        met.extend(&also);
-        places.insert(place.clone(), met);
-    }
-    Some(Layer {
-        constructor: layer.constructor.clone(),
-        index: layer.constructor.meet(&layer.index, &other.index),
-        places,
-    })
 }
 
 impl<S> Clone for Forall<S>

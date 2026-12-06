@@ -19,8 +19,8 @@ where
 {
     pub(super) partition: &'p Partition<'c, S>,
     pub(super) ties: &'p Ties,
-    /// Whether nothing is said of each, alone.
-    pub(super) unsaid: &'p [bool],
+    /// Whether each is said from below.
+    pub(super) from_below: &'p [bool],
     /// What each is.
     pub(super) values: &'p [Quotient<S>],
 }
@@ -72,7 +72,7 @@ where
             .chain(
                 members
                     .iter()
-                    .filter(|other| **other != member && !self.unsaid[**other])
+                    .filter(|other| **other != member && self.from_below[**other])
                     .map(|other| partition.pending[*other].id()),
             )
             .collect();
