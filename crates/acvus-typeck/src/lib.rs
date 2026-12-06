@@ -17,12 +17,7 @@ mod type_model;
 mod typing;
 
 pub use graph::ClassId;
-pub use model::{Draw, Joined, Settled, Step, TypeModel};
-pub use solver::{Decided, SemiLatticeJoin, SemiLatticeMeet, Solver};
 pub use system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
-pub use type_model::{
-    Broken, Demand, Depth, Domain, Forall, Head, Lift, Mapping, Name, Quotient, Vars,
-};
 pub use typing::{
     Alternative, Case, Declared, Error, Generic, Layer, Reason, Type, Types, Typing, Unsolved,
     Variable,

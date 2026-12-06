@@ -249,11 +249,13 @@ where
     // -- Reading a graph -----------------------------------------------------
 
     /// Returns the canonical representative of `id`'s equivalence class.
+    #[cfg(test)]
     pub fn find(&mut self, id: ClassId) -> ClassId {
         self.graph.find(id)
     }
 
     /// Returns the decided quotient of `id`'s equivalence class, if decided.
+    #[cfg(test)]
     pub fn quotient(&mut self, id: ClassId) -> Option<&M::Quotient> {
         let class = self.graph.find(id);
         self.classes.of(class).quotient()

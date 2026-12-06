@@ -74,7 +74,7 @@ where
 ///
 /// The places of a function are its own. What meets it, a layer it is used
 /// as or another function, is joined with an instance of it: its layer with
-/// fresh variables, which each place of it is taken onto. So the function is
+/// fresh variables, which each place of it is instantiated onto. So the function is
 /// as it was wherever it is met, and what is one type with what met it is an
 /// instance: a layer, that says what it is an instance of and what each
 /// generic of that is in it.

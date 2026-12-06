@@ -612,7 +612,10 @@ where
                 .unwrap_or_default();
             return Type::Function {
                 layer: self.layer(&forall.layer),
-                bound: bound.into_iter().map(|name| self.generic(name)).collect(),
+                bound: bound
+                    .into_iter()
+                    .map(|(name, _)| self.generic(name))
+                    .collect(),
                 free: free.into_iter().map(|name| self.generic(name)).collect(),
             };
         }

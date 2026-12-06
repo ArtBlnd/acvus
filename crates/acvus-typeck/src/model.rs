@@ -233,6 +233,7 @@ where
     ///
     /// # Panics
     /// `lowers` is empty.
+    #[cfg(test)]
     fn join_of<I>(&mut self, lowers: I) -> ClassId
     where
         I: IntoIterator<Item = ClassId>,

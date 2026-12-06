@@ -70,12 +70,12 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use across::across;
+pub use domain::Domain;
 use domain::meet_of;
-pub use domain::{Depth, Domain};
 pub use edge::{Demand, Mapping};
 pub use layer::Layer;
 pub(crate) use quotient::merged;
-pub use quotient::{Broken, Forall, Head, Name, Quotient, Reason};
+pub use quotient::{Forall, Name, Quotient, Reason};
 use rules::DrawRules;
 pub use vars::Vars;
 
@@ -123,25 +123,15 @@ where
         // What is made is below the first variable the edge is onto; the
         // rest of them are what it draws onto, which wait for it.
         match (mapping, from) {
-            // The type of a function is in what several variables are.
-            (Mapping::Generics { level, bound, free }, _) => {
-                generics(*level, bound, free, from, *to, draw);
+            (Mapping::Generalize { level, bound, free }, _) => {
+                generalize(*level, bound, free, from, *to, draw);
             }
-            (Mapping::Names { level }, [(read, generics)]) => {
-                names(*level, *read, generics, *to, draw);
-            }
-            (Mapping::Within { level, mapping }, [(read, part), (_, pairs)]) => {
-                within(*level, *mapping, *read, part, pairs, *to, draw);
-            }
-            (Mapping::Take { level, mapping }, [(read, lower)]) => {
-                let made = taken(*level, *mapping, *read, lower, *to, draw);
-                draw.below(*to, made);
-            }
-            (Mapping::Substitute { level, mapping }, [(read, part), (_, pairs)]) => {
-                substitute(*level, *mapping, *read, part, pairs, *to, draw);
-            }
-            (Mapping::Inside { level, .. }, [(read, function), (_, generics), (_, pairs)]) => {
-                inside(*level, *read, function, generics, pairs, *to, draw);
+            (Mapping::Instantiate { level, mapping }, _) => {
+                let instantiate = Instantiate {
+                    level: *level,
+                    mapping: *mapping,
+                };
+                instantiate.read(from, *to, draw);
             }
             (Mapping::Identity, [(read, lower)]) => {
                 let made = crossed(*read, lower, draw);
@@ -307,8 +297,8 @@ where
 
 /// The function `layer` of the lambda `level` deep, as it is defined, below
 /// `function`: a type where its lambda ends, whose places and whose generics
-/// are parts of it, decided after it. The generics are read once the places
-/// are decided ([`Mapping::Generics`]).
+/// are parts of it, decided after it. The type is generalized once the
+/// places are decided ([`Mapping::Generalize`]).
 pub fn define<S, D>(level: u32, layer: Layer<S>, function: ClassId, draw: &mut D)
 where
     S: TypeSystem,
@@ -322,12 +312,12 @@ where
         generics,
     };
     draw.below(function, Quotient::of_forall(forall));
-    let read = Mapping::Generics {
+    let generalize = Mapping::Generalize {
         level,
         bound: Vec::new(),
         free: Vec::new(),
     };
-    draw.gather(read, places, [generics]);
+    draw.gather(generalize, places, [generics]);
 }
 
 /// The generics in the type of a function of the lambda `level` deep,
@@ -338,15 +328,16 @@ where
 ///
 /// A generic is read through its part, as a layer is through its places: of
 /// `level` or deeper, it is the function's where its part is the generic
-/// itself, and where its part is a type, the generics in that are read. A
-/// shallower one is of a lambda the function is in: it is free in it, and
-/// its part is not read, being decided after the function is.
+/// itself, with what that says the generic is one of; and where its part is
+/// a type, the generics in that are read. A shallower one is of a lambda the
+/// function is in: it is free in it, and its part is not read, being decided
+/// after the function is.
 ///
 /// A function inside is not gone into: the generics free in it, which its
 /// own generics say, are in this one's type, and those it binds are its own.
-fn generics<S, D>(
+fn generalize<S, D>(
     level: u32,
-    bound: &[Name],
+    bound: &[(Name, Quotient<S>)],
     free: &[Name],
     from: &[(ClassId, &Quotient<S>)],
     to: ClassId,
@@ -370,15 +361,14 @@ fn generics<S, D>(
             }
         }
         if let Some((name, either)) = quotient.as_generic() {
-            let of = if name.level >= level {
-                &mut bound
-            } else {
-                &mut free
-            };
-            if !of.contains(&name) {
-                of.push(name);
-            }
             parts.extend(either.parts());
+            if name.level < level {
+                if !free.contains(&name) {
+                    free.push(name);
+                }
+            } else if bound.iter().all(|(of, _)| *of != name) {
+                bound.push((name, either));
+            }
         }
         // What is one of several is read case by case.
         for case in quotient.cases() {
@@ -390,271 +380,285 @@ fn generics<S, D>(
     if parts.is_empty() {
         draw.below(to, Quotient::of_generics(bound, free));
     } else {
-        draw.gather(Mapping::Generics { level, bound, free }, parts, [to]);
+        draw.gather(Mapping::Generalize { level, bound, free }, parts, [to]);
     }
 }
 
 /// An instance of the function `forall`: its layer with a fresh variable at
-/// each place, which the place of the function is taken onto once it is
-/// decided, and a variable that is its mapping, read of the function's
-/// generics once they are. The function is as it was.
+/// each place, which the place of the function is instantiated onto once it
+/// is decided, and a variable that is its mapping, instantiated of the
+/// function's generics once they are. The function is as it was.
 ///
 /// The places of the function are parts of it, decided after the variable
-/// that met it is: so the edges that take them are drawn before they are
-/// decided, and what each comes to be is taken as it is decided.
+/// that met it is: so the edges that instantiate them are drawn before they
+/// are decided, and what each comes to be is in the instance as it is
+/// decided.
 pub(super) fn instance_of<S, D>(forall: &Forall<S>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let level = forall.level;
     let mapping = draw.variable();
-    draw.gather(Mapping::Names { level }, [forall.generics], [mapping]);
-    let take = Mapping::Take { level, mapping };
-    let layer = across(&forall.layer, draw, |draw, part, copy| {
-        draw.gather(take.clone(), [part], [copy]);
-    });
-    let of = forall.layer.places.values().flat_map(Vars::iter);
+    let instantiate = Instantiate {
+        level: forall.level,
+        mapping,
+    };
+    draw.gather(instantiate.edge(), [forall.generics], [mapping]);
     Quotient::of_instance(quotient::Instance {
-        of: of.collect(),
         mapping: Vars::one(mapping),
-        layer,
+        layer: instantiate.layer(&forall.layer, draw),
     })
 }
 
-/// The mapping of an instance of a function of `level`, below `to`:
-/// `generics`, which `read` is, is the generics of the function, and each it
-/// binds is a fresh variable, which what the generic is within is placed on
-/// once its part and the mapping are read.
-fn names<S, D>(level: u32, read: ClassId, generics: &Quotient<S>, to: ClassId, draw: &mut D)
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let Some((bound, _)) = generics.as_generics() else {
-        draw.below(to, propagated(read));
-        return;
-    };
-    let pairs = anew(level, &bound, &[], to, draw);
-    draw.below(to, Quotient::of_mapping(pairs));
-}
-
-/// `pairs` with a fresh variable for each generic of `bound`, by the part
-/// of the generic: what the generic is within is placed on the variable
-/// once its part and `mapping`, the variable these pairs are placed below,
-/// are read.
-fn anew<S, D>(
-    level: u32,
-    bound: &[Name],
-    pairs: &[(ClassId, ClassId)],
-    mapping: ClassId,
-    draw: &mut D,
-) -> Vec<(ClassId, ClassId)>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let mut pairs = pairs.to_vec();
-    for name in bound {
-        let variable = draw.variable();
-        draw.gather(
-            Mapping::Within { level, mapping },
-            [name.part, mapping],
-            [variable],
-        );
-        pairs.push((name.part, variable));
-    }
-    pairs
-}
-
-/// What a generic is within, `part`, which `read` is, placed on `to`, the
-/// variable an instance has for the generic: what it is one of, below, each
-/// case taken as a place of the function is, with places of the instance's
-/// own. `pairs` is what `mapping` is.
-#[allow(clippy::too_many_arguments)]
-fn within<S, D>(
+/// A use of a function of the lambda `level` deep, whose instance has
+/// `mapping` as the variable that is its mapping ([`Mapping::Instantiate`]).
+#[derive(Clone, Copy)]
+struct Instantiate {
     level: u32,
     mapping: ClassId,
-    read: ClassId,
-    part: &Quotient<S>,
-    pairs: &Quotient<S>,
-    to: ClassId,
-    draw: &mut D,
-) where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let (Some((_, either)), Some(pairs)) = (part.as_generic(), pairs.as_mapping()) else {
-        // The part or the mapping could not be said.
-        draw.below(to, propagated(read));
-        return;
-    };
-    if either.is_never() {
-        return;
+}
+
+impl Instantiate {
+    fn edge<S>(self) -> Mapping<S>
+    where
+        S: TypeSystem,
+    {
+        Mapping::Instantiate {
+            level: self.level,
+            mapping: self.mapping,
+        }
     }
-    let take = Mapping::Take { level, mapping };
-    let taken = either.map_cases(|case| {
-        // What holds where the generic is this case is of the instance too:
-        // the variable below taken as a place is, and the one above the
-        // instance's for a generic it has anew, or taken so too.
-        let then: Vec<(ClassId, ClassId)> = case.consequents();
-        let then: Vec<(ClassId, ClassId)> = then
-            .into_iter()
-            .map(|(below, above)| {
-                let mut copy = |of: ClassId| {
-                    let copy = draw.variable();
-                    draw.gather(take.clone(), [of], [copy]);
-                    copy
-                };
-                let anew = pairs.iter().find(|(generic, _)| *generic == above);
-                let above = anew.map_or_else(|| copy(above), |(_, variable)| *variable);
-                (copy(below), above)
-            })
-            .collect();
-        let case = case.without_consequents();
-        let case = match case.as_layer() {
-            Some(layer) => Quotient::of_layer(across(layer, draw, |draw, part, copy| {
-                draw.gather(take.clone(), [part], [copy]);
-            })),
-            None => case,
+
+    /// What `from` is, in the instance, below `to`.
+    ///
+    /// A variable of the type is read alone first. What of it needs the
+    /// mapping is read again with the mapping, and a function with its own
+    /// generics too.
+    fn read<S, D>(self, from: &[(ClassId, &Quotient<S>)], to: ClassId, draw: &mut D)
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        if let Some((read, _)) = from.iter().find(|(_, value)| value.is_error()) {
+            draw.below(to, propagated(*read));
+            return;
+        }
+        match from {
+            [(read, value)] => match value.as_generics() {
+                Some((bound, _)) => {
+                    let pairs = self.anew(&bound, &[], draw);
+                    draw.below(to, Quotient::of_mapping(pairs));
+                }
+                None => self.alone(*read, value, to, draw),
+            },
+            [(_, value), (_, pairs)] => {
+                let pairs = pairs.as_mapping().expect("the mapping of an instance");
+                self.mapped(value, &pairs, to, draw);
+            }
+            [(_, function), (_, generics), (_, pairs)] => {
+                let pairs = pairs.as_mapping().expect("the mapping of an instance");
+                let (bound, free) = generics.as_generics().expect("the generics of a function");
+                self.function(function, &bound, &free, &pairs, to, draw);
+            }
+            _ => panic!("an instance reads {} variables at once", from.len()),
+        }
+    }
+
+    /// `value`, which `read` is, read with nothing else: a layer is a layer
+    /// with places of the instance's own, and a generic of a lambda the
+    /// function is in is itself. What is of a generic of the function's
+    /// lambda, and what is a function, is read again with what says what it
+    /// is in the instance.
+    fn alone<S, D>(self, read: ClassId, value: &Quotient<S>, to: ClassId, draw: &mut D)
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        let own = |name: &Name| name.level >= self.level;
+        let itself = value.as_generic().map(|(name, _)| name);
+        let met = value.concrete();
+        let mut made = if let Some(layer) = met.as_shape() {
+            Quotient::of_layer(self.layer(layer, draw))
+        } else if let Some(function) = met.as_forall() {
+            draw.gather(self.edge(), [read, function.generics, self.mapping], [to]);
+            Quotient::never()
+        } else if let Some(name) = itself {
+            match own(&name) {
+                true => Quotient::never(),
+                false => Quotient::of_name(name),
+            }
+        } else {
+            met
         };
-        if then.is_empty() {
-            case
-        } else {
-            case.then(then)
-        }
-    });
-    draw.below(to, taken);
-}
-
-/// `lower`, what `read` is, taken onto `to`, a place of an instance of a
-/// function of `level`: what is to be placed below `to`. `mapping` is the
-/// variable that is the mapping of the instance.
-///
-/// A layer is taken with parts of its own, each taken so. A generic of a
-/// lambda shallower than `level` is not the function's: it is as it is. One
-/// of `level` or deeper is taken by what its part is, once that and the
-/// mapping are decided. A function is taken by what is in its type, once its
-/// generics are read ([`inside`]).
-fn taken<S, D>(
-    level: u32,
-    mapping: ClassId,
-    read: ClassId,
-    lower: &Quotient<S>,
-    to: ClassId,
-    draw: &mut D,
-) -> Quotient<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    if lower.is_error() {
-        return propagated(read);
-    }
-    let met = lower.concrete();
-    let mut made = if let Some(layer) = met.as_shape() {
-        let take = Mapping::Take { level, mapping };
-        Quotient::of_layer(across(layer, draw, |draw, part, copy| {
-            draw.gather(take.clone(), [part], [copy]);
-        }))
-    } else if let Some(function) = met.as_forall() {
-        let inside = Mapping::Inside { level, mapping };
-        draw.gather(inside, [read, function.generics, mapping], [to]);
-        Quotient::never()
-    } else {
-        met
-    };
-    for name in lower.names() {
-        if name.level < level {
+        for name in value.names().filter(|name| !own(name)) {
             made = made.join(&Quotient::of_name(name));
-        } else {
-            let substitute = Mapping::Substitute { level, mapping };
-            draw.gather(substitute, [name.part, mapping], [to]);
+        }
+        if value.names().chain(itself).any(|name| own(&name)) {
+            draw.gather(self.edge(), [read, self.mapping], [to]);
+        }
+        draw.below(to, made);
+    }
+
+    /// `value`, read with `pairs`, the mapping: each generic of the
+    /// function's lambda in it is the variable the mapping has for it,
+    /// bound below `to`. One the mapping has not is one type with what it is
+    /// within, which is instantiated as any variable of the type is.
+    fn mapped<S, D>(
+        self,
+        value: &Quotient<S>,
+        pairs: &[(ClassId, ClassId)],
+        to: ClassId,
+        draw: &mut D,
+    ) where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        let has = |name: &Name| {
+            let mut pairs = pairs.iter();
+            pairs
+                .find(|(generic, _)| *generic == name.part)
+                .map(|(_, is)| *is)
+        };
+        // The generic it is itself: what a part of a generic is. One the
+        // mapping has not is of a lambda the function is in.
+        if let Some((name, _)) = value.as_generic() {
+            match has(&name) {
+                Some(is) => draw.bound(is, to),
+                None => draw.below(to, Quotient::of_name(name)),
+            }
+        }
+        for name in value.names().filter(|name| name.level >= self.level) {
+            match has(&name) {
+                Some(is) => draw.bound(is, to),
+                None => draw.gather(self.edge(), [name.part], [to]),
+            }
         }
     }
-    made
-}
 
-/// `part`, the part `read` of a generic of a function of `level`, taken
-/// onto `to`: where it is the generic itself, the variable the mapping has
-/// for it is bound below `to`; where it is a type, the generic is that type,
-/// which is taken as any is. `pairs` is what `mapping` is.
-#[allow(clippy::too_many_arguments)]
-fn substitute<S, D>(
-    level: u32,
-    mapping: ClassId,
-    read: ClassId,
-    part: &Quotient<S>,
-    pairs: &Quotient<S>,
-    to: ClassId,
-    draw: &mut D,
-) where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let Some(pairs) = pairs.as_mapping() else {
-        draw.below(to, propagated(mapping));
-        return;
-    };
-    let Some((name, ..)) = part.as_generic() else {
-        let made = taken(level, mapping, read, part, to, draw);
-        draw.below(to, made);
-        return;
-    };
-    let variable = pairs
-        .iter()
-        .find(|(generic, _)| *generic == name.part)
-        .map(|(_, variable)| *variable);
-    match variable {
-        Some(variable) => draw.bound(variable, to),
-        // A generic the instance has not anew: one of a lambda the function
-        // is in.
-        None => draw.below(to, Quotient::of_name(name)),
+    /// `function`, a function at a place of the type, whose generics are
+    /// `bound` and `free`, read with `pairs`, the mapping.
+    ///
+    /// It is in the instance whole or not at all. Where a generic the
+    /// instance has anew is free in it, it is opened with the function that
+    /// is used: its layer is instantiated, and each generic it binds is anew
+    /// too, in a mapping of both, so that what is in the instance is a layer
+    /// and no function half opened. Where none is, it is itself, a function
+    /// still.
+    fn function<S, D>(
+        self,
+        function: &Quotient<S>,
+        bound: &[(Name, Quotient<S>)],
+        free: &[Name],
+        pairs: &[(ClassId, ClassId)],
+        to: ClassId,
+        draw: &mut D,
+    ) where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        let forall = function.as_forall().expect("a function of the type");
+        if free.iter().all(|name| name.level < self.level) {
+            draw.below(to, function.clone());
+            return;
+        }
+        let with = Self {
+            level: self.level,
+            mapping: draw.variable(),
+        };
+        let pairs = with.anew(bound, pairs, draw);
+        draw.below(with.mapping, Quotient::of_mapping(pairs));
+        let layer = with.layer(&forall.layer, draw);
+        draw.below(to, Quotient::of_layer(layer));
     }
-}
 
-/// `function`, which `read` is, a function at a place of a function of
-/// `level` that is opened, taken onto `to`. `generics` is the generics in
-/// its type, and `pairs` what `mapping` is.
-///
-/// It is taken whole or not at all. Where a generic of the function that is
-/// opened is free in it, it is opened with it: its layer is taken, and each
-/// generic it binds is anew too, in a mapping of both, so that what is taken
-/// is a layer and no function half opened. Where none is, it is as it is, a
-/// function still.
-fn inside<S, D>(
-    level: u32,
-    read: ClassId,
-    function: &Quotient<S>,
-    generics: &Quotient<S>,
-    pairs: &Quotient<S>,
-    to: ClassId,
-    draw: &mut D,
-) where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let (Some(forall), Some((bound, free)), Some(pairs)) = (
-        function.as_forall(),
-        generics.as_generics(),
-        pairs.as_mapping(),
-    ) else {
-        draw.below(to, propagated(read));
-        return;
-    };
-    if free.iter().all(|name| name.level < level) {
-        draw.below(to, function.clone());
-        return;
+    /// `pairs` with a fresh variable for each generic of `bound`, by the
+    /// part of the generic, which what the generic is one of is placed
+    /// below: each case with places of the instance's own.
+    fn anew<S, D>(
+        self,
+        bound: &[(Name, Quotient<S>)],
+        pairs: &[(ClassId, ClassId)],
+        draw: &mut D,
+    ) -> Vec<(ClassId, ClassId)>
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        let fresh: Vec<(ClassId, ClassId)> = bound
+            .iter()
+            .map(|(name, _)| (name.part, draw.variable()))
+            .collect();
+        let pairs: Vec<(ClassId, ClassId)> = pairs.iter().copied().chain(fresh.clone()).collect();
+        for ((_, either), (_, is)) in bound.iter().zip(fresh) {
+            if !either.is_never() {
+                let cases = self.cases(either, &pairs, draw);
+                draw.below(is, cases);
+            }
+        }
+        pairs
     }
-    let with = draw.variable();
-    let pairs = anew(level, &bound, &pairs, with, draw);
-    draw.below(with, Quotient::of_mapping(pairs));
-    let take = Mapping::Take {
-        level,
-        mapping: with,
-    };
-    let layer = across(&forall.layer, draw, |draw, part, copy| {
-        draw.gather(take.clone(), [part], [copy]);
-    });
-    draw.below(to, Quotient::of_layer(layer));
+
+    /// `either`, what a generic is one of, in the instance: each case with
+    /// places of the instance's own, and what holds where it is the case
+    /// between variables of the instance: the one that flows instantiated,
+    /// and the one it flows to the instance's for a generic it has anew, or
+    /// instantiated too.
+    fn cases<S, D>(
+        self,
+        either: &Quotient<S>,
+        pairs: &[(ClassId, ClassId)],
+        draw: &mut D,
+    ) -> Quotient<S>
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        either.map_cases(|case| {
+            let then: Vec<(ClassId, ClassId)> = case
+                .consequents()
+                .into_iter()
+                .map(|(below, above)| {
+                    let anew = pairs.iter().find(|(generic, _)| *generic == above);
+                    let above = match anew {
+                        Some((_, is)) => *is,
+                        None => self.variable(above, draw),
+                    };
+                    (self.variable(below, draw), above)
+                })
+                .collect();
+            let case = case.without_consequents();
+            let case = match case.as_layer() {
+                Some(layer) => Quotient::of_layer(self.layer(layer, draw)),
+                None => case,
+            };
+            if then.is_empty() {
+                case
+            } else {
+                case.then(then)
+            }
+        })
+    }
+
+    /// `layer` with places of the instance's own, each instantiated of the
+    /// place it stands for.
+    fn layer<S, D>(self, layer: &Layer<S>, draw: &mut D) -> Layer<S>
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        across(layer, draw, |draw, part, copy| {
+            draw.gather(self.edge(), [part], [copy]);
+        })
+    }
+
+    /// A variable of the instance's own for `of`, instantiated of it.
+    fn variable<S, D>(self, of: ClassId, draw: &mut D) -> ClassId
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        let copy = draw.variable();
+        draw.gather(self.edge(), [of], [copy]);
+        copy
+    }
 }

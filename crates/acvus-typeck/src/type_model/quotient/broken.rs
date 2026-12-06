@@ -84,6 +84,7 @@ where
 
     /// The heads that met, each of one constructor: two or more are types
     /// that do not join.
+    #[cfg(test)]
     pub fn heads(&self) -> &[Head<S>] {
         &self.heads
     }

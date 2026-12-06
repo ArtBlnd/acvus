@@ -91,7 +91,7 @@ impl R {
     fn of(self) -> Quotient<Small> {
         let of = |constructor| Quotient::of_layer(scalar(constructor));
         match self {
-            R::Int => Quotient::either_or([of(C::U8)], of(C::U16)),
+            R::Int => Quotient::either_marked([(of(C::U8), false), (of(C::U16), true)]),
             R::Byte => of(C::U8),
         }
     }
@@ -384,7 +384,6 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         .chain(layers.iter().cloned().map(Quotient::of_layer))
         .collect();
     let domains: Vec<Domain> = [
-        Domain::Any,
         Domain::at_level(1),
         Domain::at_level(2),
         Domain::in_lambda(1),

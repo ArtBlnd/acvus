@@ -2,18 +2,16 @@
 
 use super::*;
 
-/// What is met above a variable: how deep in lambdas it is, where anything
-/// says. What a variable may be, as what a literal may be, is no domain: it
-/// is a type that is one of several, below the variable.
+/// What is met above a variable: how deep in lambdas it is ([`Depth`]). It
+/// is what the AST says of a variable drawn in a lambda, and of one a lambda
+/// deeper than it reaches; and what is above the part of a generic. What a
+/// type of a level may have as its parts is of that level too.
+///
+/// What a variable may be, as what a literal may be, is no domain: it is a
+/// type that is one of several, below the variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Domain {
-    /// Nothing is said.
-    Any,
-    /// A variable this deep in lambdas ([`Depth`]): what the AST says of a
-    /// variable drawn in a lambda, and of one a lambda deeper than it
-    /// reaches; and what is above the part of a generic. What a type of a
-    /// level may have as its parts is of that level too.
-    AtLevel(Depth),
+pub struct Domain {
+    depth: Depth,
 }
 
 /// How deep in lambdas a variable is, by the variables that met above it.
@@ -62,46 +60,46 @@ impl Depth {
 
 impl Domain {
     /// The level the generics of a type in the domain are at most of.
-    pub fn level(&self) -> Option<u32> {
-        self.depth().map(|depth| depth.limit)
+    pub fn level(&self) -> u32 {
+        self.depth.limit
     }
 
-    /// How deep in lambdas a variable of the domain is, where it says.
-    pub fn depth(&self) -> Option<Depth> {
-        match self {
-            Self::AtLevel(depth) => Some(*depth),
-            Self::Any => None,
-        }
+    /// How deep in lambdas a variable of the domain is.
+    pub fn depth(&self) -> Depth {
+        self.depth
     }
 
     /// The types of generics of a level at most `level`: what a variable a
     /// lambda deeper than it reaches may be, and what its parts may.
     pub fn at_level(level: u32) -> Self {
-        Self::AtLevel(Depth {
+        let depth = Depth {
             limit: level,
             drawn: 0,
             part_of: None,
-        })
+        };
+        Self { depth }
     }
 
     /// What a variable drawn in the lambda `level` deep may be: any type of
     /// generics of that level at most, and, where nothing says what it is, a
     /// generic of the lambda.
     pub fn in_lambda(level: u32) -> Self {
-        Self::AtLevel(Depth {
+        let depth = Depth {
             limit: level,
             drawn: level,
             part_of: None,
-        })
+        };
+        Self { depth }
     }
 
     /// What is above the part of the generic `name`.
     pub fn part_of(name: Name) -> Self {
-        Self::AtLevel(Depth {
+        let depth = Depth {
             limit: name.level,
             drawn: name.level,
             part_of: Some(name),
-        })
+        };
+        Self { depth }
     }
 }
 
@@ -116,9 +114,7 @@ where
 
 /// The meet of two domains: of both depths.
 pub(super) fn meet_of(this: Domain, other: &Domain) -> Domain {
-    match (this, *other) {
-        (Domain::Any, other) => other,
-        (this, Domain::Any) => this,
-        (Domain::AtLevel(depth), Domain::AtLevel(other)) => Domain::AtLevel(depth.met(other)),
+    Domain {
+        depth: this.depth.met(other.depth),
     }
 }

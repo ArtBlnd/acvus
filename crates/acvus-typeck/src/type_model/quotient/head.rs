@@ -33,9 +33,13 @@ where
     /// An instance of a function: a layer, with what it is an instance of.
     Instance(Instance<S>),
     /// The generics in the type of a function: what the variable of
-    /// [`Forall::generics`] is, once the type is all read. `bound` are of
-    /// the function's own lambda, and `free` of a lambda it is in.
-    Generics { bound: Set<Name>, free: Set<Name> },
+    /// [`Forall::generics`] is, once the type is generalized. `bound` are
+    /// of the function's own lambda, each with what it is one of, its
+    /// `where`: `!` where nothing says. `free` are of a lambda it is in.
+    Generics {
+        bound: Set<(Name, Head<S>)>,
+        free: Set<Name>,
+    },
     /// What each generic of a function is in an instance of it: what a
     /// variable of [`Instance::mapping`] is. Each pair is the part of a
     /// generic the function binds, and the variable the instance has for it.
@@ -335,8 +339,8 @@ where
 
     /// The parts of this, onto `parts`: the variables at the places of a
     /// layer; those of a function, and the variable that is its generics;
-    /// the function an instance is of, and the variables that are its
-    /// mapping; the variables a mapping has for the generics; the parts of
+    /// those of an instance, and the variables that are its mapping; the
+    /// variables a mapping has for the generics; the parts of
     /// what a generic with no part is one of; and the parts of each case.
     pub(super) fn parts(&self, parts: &mut Vec<ClassId>) {
         let of_layer = |layer: &Layer<S>, parts: &mut Vec<ClassId>| {
@@ -360,7 +364,6 @@ where
             }
             Self::Instance(instance) => {
                 of_layer(&instance.layer, parts);
-                parts.extend(instance.of.iter());
                 parts.extend(instance.mapping.iter());
             }
             Self::Mapping(pairs) => parts.extend(pairs.iter().map(|(_, is)| *is)),
@@ -496,7 +499,6 @@ where
                 .finish(),
             Self::Instance(instance) => f
                 .debug_struct("Instance")
-                .field("of", &instance.of)
                 .field("mapping", &instance.mapping)
                 .field("layer", &instance.layer)
                 .finish(),

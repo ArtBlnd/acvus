@@ -23,48 +23,41 @@ where
 {
     /// What is below crosses as it is.
     Identity,
-    /// The type of a function of the lambda `level` deep is read, and the
-    /// generics in it are placed below what the edge is onto, the variable
-    /// that is the function's generics, once nothing of the type is left to
-    /// read: those of `level` or deeper `bound`, and the shallower `free`.
+    /// A lambda ended: the type of its function, of the lambda `level` deep,
+    /// is generalized. The generics in it are placed below what the edge is
+    /// onto, the variable that is the function's generics, once nothing of
+    /// the type is left to read: those of `level` or deeper are what it
+    /// binds, each with what it is one of, and the shallower are free in it.
+    ///
     /// It reads the variables at the places of the function, and by an edge
     /// more what their parts are; `bound` and `free` are those of what is
-    /// read so far.
-    Generics {
+    /// read so far. What a callback is given of a variable is the name of
+    /// its class and not the variable drawn, so what was read cannot be told
+    /// from what is to be read by the variables: it is kept here.
+    Generalize {
         level: u32,
-        bound: Vec<Name>,
+        bound: Vec<(Name, Quotient<S>)>,
         free: Vec<Name>,
     },
-    /// What is below is the generics of a function: the mapping of an
-    /// instance of it is placed below what the edge is onto, a fresh
-    /// variable for each generic the function binds, which what the generic
-    /// is within is placed on ([`Within`](Self::Within)).
-    Names { level: u32 },
-    /// What is below is the part of a generic, and `mapping`, the variable
-    /// that is the mapping of an instance: what the generic is within is
-    /// placed on what the edge is onto, the variable the instance has for
-    /// it. The cases it is one of are taken as a place is: their places are
-    /// the instance's own.
-    Within { level: u32, mapping: ClassId },
-    /// What is below is taken onto what the edge is onto, a place of an
-    /// instance: a layer with parts of its own, each taken so; a generic of
-    /// a lambda shallower than `level`, which the function does not bind, as
-    /// it is; a generic of `level` or deeper by what its part is
-    /// ([`Substitute`](Self::Substitute)); and a function by what is in its
-    /// type ([`Inside`](Self::Inside)). `mapping` is the variable that is
-    /// the mapping of the instance.
-    Take { level: u32, mapping: ClassId },
-    /// What is below is the part of a generic of the function, and
-    /// `mapping`: where the part is the generic itself, the variable the
-    /// mapping has for it is bound below what the edge is onto; where it is
-    /// a type, that is taken as any is.
-    Substitute { level: u32, mapping: ClassId },
-    /// What is below is a function at a place of the function that is
-    /// opened, the generics of it, and `mapping`. It is taken whole or not
-    /// at all: where a generic of the opened one is free in it, it is opened
-    /// with it, its layer taken and each generic it binds anew too; where
-    /// none is, it is as it is.
-    Inside { level: u32, mapping: ClassId },
+    /// A function is used: what is below, a variable of the type of the
+    /// function, is in the instance what the edge is onto. `level` is how
+    /// deep the lambda of the function is, and `mapping` the variable that
+    /// is the mapping of the instance.
+    ///
+    /// What is read says what it is in the instance:
+    ///
+    /// - a layer: a layer with places of the instance's own, each
+    ///   instantiated so;
+    /// - a generic of a lambda the function is in: itself;
+    /// - a generic the function binds: the variable the mapping has for it;
+    /// - a function: opened with this one where a generic this one binds is
+    ///   free in it, and itself otherwise;
+    /// - the generics of the function: the mapping, a fresh variable for
+    ///   each generic bound, with what the generic is one of.
+    ///
+    /// What needs the mapping is read again with it; the rest is in the
+    /// instance as soon as it is decided.
+    Instantiate { level: u32, mapping: ClassId },
     /// A rule of the type system reads the layer.
     Rule {
         rule: RuleOf<S>,
@@ -79,25 +72,12 @@ where
     fn clone(&self) -> Self {
         match self {
             Self::Identity => Self::Identity,
-            Self::Generics { level, bound, free } => Self::Generics {
+            Self::Generalize { level, bound, free } => Self::Generalize {
                 level: *level,
                 bound: bound.clone(),
                 free: free.clone(),
             },
-            Self::Names { level } => Self::Names { level: *level },
-            Self::Within { level, mapping } => Self::Within {
-                level: *level,
-                mapping: *mapping,
-            },
-            Self::Take { level, mapping } => Self::Take {
-                level: *level,
-                mapping: *mapping,
-            },
-            Self::Substitute { level, mapping } => Self::Substitute {
-                level: *level,
-                mapping: *mapping,
-            },
-            Self::Inside { level, mapping } => Self::Inside {
+            Self::Instantiate { level, mapping } => Self::Instantiate {
                 level: *level,
                 mapping: *mapping,
             },
@@ -117,12 +97,8 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity => f.write_str("Identity"),
-            Self::Generics { .. } => f.write_str("Generics"),
-            Self::Names { .. } => f.write_str("Names"),
-            Self::Within { .. } => f.write_str("Within"),
-            Self::Take { .. } => f.write_str("Take"),
-            Self::Substitute { .. } => f.write_str("Substitute"),
-            Self::Inside { .. } => f.write_str("Inside"),
+            Self::Generalize { .. } => f.write_str("Generalize"),
+            Self::Instantiate { .. } => f.write_str("Instantiate"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),
         }
     }

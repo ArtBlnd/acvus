@@ -62,6 +62,10 @@ pub use set::Set;
 
 use super::*;
 
+/// The generics a function binds, each with what it is one of, and those
+/// free in it.
+pub type Generics<S> = (Vec<(Name, Quotient<S>)>, Vec<Name>);
+
 /// Functions that met, each as it is, and the layer they met, where one did.
 pub type Met<'q, S> = (Vec<Forall<S>>, Option<&'q Layer<S>>);
 
@@ -114,25 +118,39 @@ where
     }
 
     /// The generics in the type of a function: `bound`, those of its own
-    /// lambda, and `free`, those of a lambda it is in.
+    /// lambda, each with what it is one of, and `free`, those of a lambda it
+    /// is in.
+    ///
+    /// # Panics
+    /// What a generic is one of is the error, or of a generic.
     pub fn of_generics<B, F>(bound: B, free: F) -> Self
     where
-        B: IntoIterator<Item = Name>,
+        B: IntoIterator<Item = (Name, Self)>,
         F: IntoIterator<Item = Name>,
     {
+        let bound = bound.into_iter().map(|(name, either)| {
+            let Self::Is(Form { names, head }) = either else {
+                panic!("the error is no case");
+            };
+            assert!(names.is_empty(), "a generic is no case");
+            (name, head)
+        });
         let head = Head::Generics {
-            bound: bound.into_iter().collect(),
+            bound: bound.collect(),
             free: free.into_iter().collect(),
         };
         Self::of(Set::new(), head)
     }
 
-    /// The generics bound and free in the type of a function, where this is
-    /// that.
-    pub fn as_generics(&self) -> Option<(Vec<Name>, Vec<Name>)> {
+    /// The generics bound, each with what it is one of, and those free in
+    /// the type of a function, where this is that.
+    pub fn as_generics(&self) -> Option<Generics<S>> {
         match self.alone() {
             Some(Head::Generics { bound, free }) => Some((
-                bound.iter().copied().collect(),
+                bound
+                    .iter()
+                    .map(|(name, either)| (*name, Self::of(Set::new(), either.clone())))
+                    .collect(),
                 free.iter().copied().collect(),
             )),
             _ => None,
@@ -174,6 +192,7 @@ where
         Self::of(Set::new(), head)
     }
 
+    #[cfg(test)]
     /// One of `each`, `or`: the cases of all of them, none a default. The
     /// error is no case; `!` where one of them is `!`, which says nothing.
     ///
@@ -185,20 +204,6 @@ where
         I: IntoIterator<Item = Self>,
     {
         Self::either_marked(each.into_iter().map(|one| (one, false)))
-    }
-
-    /// One of `each`, or `default`, which is the one it is where nothing
-    /// says which: what an integer literal may be, and what it is by
-    /// default.
-    ///
-    /// # Panics
-    /// As [`either`](Self::either).
-    pub fn either_or<I>(each: I, default: Self) -> Self
-    where
-        I: IntoIterator<Item = Self>,
-    {
-        let each = each.into_iter().map(|one| (one, false));
-        Self::either_marked(each.chain([(default, true)]))
     }
 
     /// One of `each`, each with whether it is a default.
@@ -302,11 +307,6 @@ where
             Self::Error(broken) => Some(broken),
             Self::Is(_) => None,
         }
-    }
-
-    /// Each reason a check or a rule gave that this is the error.
-    pub fn reasons(&self) -> impl Iterator<Item = &Reason> + '_ {
-        self.broken().into_iter().flat_map(Broken::reasons)
     }
 
     /// The type of these two.

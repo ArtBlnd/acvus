@@ -12,7 +12,7 @@ use super::*;
 /// which is what the generic is within once it is decided.
 ///
 /// Its level is how deep the lambda is: a variable of a shallower level may
-/// not be of it (`Domain::AtLevel`).
+/// not be of it (`Domain`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Name {
     /// The part of the generic: what the generic is within.
@@ -30,9 +30,10 @@ pub struct Name {
 /// the use as it is decided.
 ///
 /// `generics` is a part too: a variable that is the generics in the type of
-/// the function, once the type is all read (`Head::Generics`): those of its
-/// own lambda, which it binds and each use of it has anew, and those of a
-/// lambda it is in, which are free in it and the same in every use.
+/// the function, once the type is generalized (`Head::Generics`): those of
+/// its own lambda, which it binds and each use of it has anew, each with the
+/// cases it is one of; and those of a lambda it is in, which are free in it
+/// and the same in every use.
 ///
 /// The places of a function are its own, and are joined with nothing: what
 /// meets it meets an instance of it, its layer with variables of the
@@ -87,26 +88,22 @@ where
     }
 }
 
-/// An instance of a function: the layer it is, the function it is of, and
-/// which variable each generic of the function is in it.
+/// An instance of a function: the layer it is, and which variable each
+/// generic of the function is in it.
 ///
-/// It is a layer as any is, the function's with variables of its own, and it
-/// says beside that what it was made of. `of` is the variables at the places
-/// of the function, which the function is named by, as they are. `mapping`
-/// is a part: a variable that is, once what the function binds is read,
-/// pairs of the part of a generic of the function and the variable the
-/// instance has for it (`Head::Mapping`). So an instance is read both ways:
-/// what a generic is in it, and which generic a variable of it is.
+/// It is a layer as any is, the function's with variables of its own.
+/// `mapping` is a part: a variable that is, once the generics of the function
+/// are read, pairs of the part of a generic the function binds and the
+/// variable the instance has for it (`Head::Mapping`). So an instance is read
+/// both ways: what a generic is in it, and which generic a variable of it
+/// is.
 ///
-/// It is joined as a layer is. With another instance it is of the functions
-/// of both, with the mappings of both; with a layer it is the instance
-/// still, the layers joined.
+/// It is joined as a layer is. With another instance it has the mappings of
+/// both; with a layer it is the instance still, the layers joined.
 pub struct Instance<S>
 where
     S: TypeSystem,
 {
-    /// The variables at the places of the function it is an instance of.
-    pub of: Vars,
     /// The variables that are what each generic of the function is in it.
     pub mapping: Vars,
     /// The layer it is: the function's, with variables of its own.
@@ -119,7 +116,6 @@ where
 {
     /// Both, or nothing where their layers are of two constructors.
     pub(super) fn join(mut self, other: &Self) -> Option<Self> {
-        self.of.extend(&other.of);
         self.mapping.extend(&other.mapping);
         self.with(&other.layer)
     }
@@ -138,7 +134,6 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            of: self.of.clone(),
             mapping: self.mapping.clone(),
             layer: self.layer.clone(),
         }
@@ -150,6 +145,6 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.of == other.of && self.mapping == other.mapping && self.layer == other.layer
+        self.mapping == other.mapping && self.layer == other.layer
     }
 }

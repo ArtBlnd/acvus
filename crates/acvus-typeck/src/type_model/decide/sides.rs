@@ -164,7 +164,7 @@ pub(super) fn within<S>(below: &Below<S>, above: Option<&Domain>) -> Below<S>
 where
     S: TypeSystem,
 {
-    let level = above.and_then(|above| above.level());
+    let level = above.map(Domain::level);
     let Below::Is(below) = below else {
         return Below::Unknown;
     };
@@ -215,9 +215,7 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let drawn = above
-        .and_then(|above| above.depth())
-        .filter(|depth| depth.drawn > 0);
+    let drawn = above.map(Domain::depth).filter(|depth| depth.drawn > 0);
     if let Some(name) = drawn.and_then(|depth| depth.part_of) {
         let either = either.cloned().unwrap_or_else(Quotient::never);
         return Quotient::of_generic(name, either);

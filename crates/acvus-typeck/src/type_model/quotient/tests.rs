@@ -53,14 +53,19 @@ fn function(generics: ClassId, parameter: ClassId, result: ClassId) -> Forall<Sm
     }
 }
 
-/// An instance of the function named by `of`, a byte, whose mapping is what
-/// `mapping` is.
-fn instance(of: ClassId, mapping: ClassId) -> N {
+/// An instance of a function, a byte, whose mapping is what `mapping` is.
+fn instance(mapping: ClassId) -> N {
     N::of_instance(Instance {
-        of: Vars::one(of),
         mapping: Vars::one(mapping),
         layer: scalar(C::U8),
     })
+}
+
+/// One of `each`, or `default`, which is the one it is where nothing says
+/// which.
+fn either_or<const COUNT: usize>(each: [N; COUNT], default: N) -> N {
+    let each = each.into_iter().map(|one| (one, false));
+    N::either_marked(each.chain([(default, true)]))
 }
 
 /// Types of every kind the normal form has, and of two kinds at once.
@@ -96,18 +101,17 @@ fn samples() -> Vec<N> {
         N::of_forall(function(g, x, y)),
         N::of_forall(function(h, y, z)),
         N::of_layer(function(g, x, z).layer),
-        instance(g, x),
-        instance(g, y),
-        instance(h, x),
-        N::of_generics(names(), []),
-        N::of_generics([names()[0]], [names()[1]]),
+        instance(x),
+        instance(y),
+        N::of_generics(names().map(|name| (name, N::never())), []),
+        N::of_generics([(names()[0], byte.clone())], [names()[1]]),
         N::of_mapping([(x, y)]),
         N::of_mapping([(x, z), (y, z)]),
         alone(0),
         alone(1),
-        N::either_or([N::of_layer(scalar(C::U8))], N::of_layer(scalar(C::U16))),
-        N::either_or([N::of_layer(scalar(C::U16))], N::of_layer(scalar(C::U8))),
-        N::either_or([N::of_layer(scalar(C::Str))], N::of_layer(scalar(C::U8))),
+        either_or([N::of_layer(scalar(C::U8))], N::of_layer(scalar(C::U16))),
+        either_or([N::of_layer(scalar(C::U16))], N::of_layer(scalar(C::U8))),
+        either_or([N::of_layer(scalar(C::Str))], N::of_layer(scalar(C::U8))),
         N::either([N::of_layer(scalar(C::U8)), N::of_layer(scalar(C::U16))]),
         N::either([N::of_layer(scalar(C::U16)), N::of_layer(scalar(C::Str))]),
         N::either([
@@ -199,7 +203,7 @@ fn what_two_constructors_are_together_is_the_error() {
 #[test]
 fn a_default_is_of_the_cases_both_leave() {
     let of = |constructor: C| N::of_layer(scalar(constructor));
-    let literal = || N::either_or([of(C::U8)], of(C::U16));
+    let literal = || either_or([of(C::U8)], of(C::U16));
     assert_eq!(literal().default_case(), Some(of(C::U16)));
     assert_eq!(N::either([of(C::U8), of(C::U16)]).default_case(), None);
     // With what has no default: the default, as it is.
@@ -211,7 +215,7 @@ fn a_default_is_of_the_cases_both_leave() {
         of(C::U8)
     );
     // With what has the other as its default: two defaults, and no one.
-    let two = literal().join(&N::either_or([of(C::U16)], of(C::U8)));
+    let two = literal().join(&either_or([of(C::U16)], of(C::U8)));
     assert!(two.is_several());
     assert_eq!(two.default_case(), None);
 }
@@ -380,46 +384,44 @@ fn a_function_of_generics_is_kept_as_it_is_beside_what_it_met() {
     assert!(of_two(written.join(&N::of_layer(two))));
 }
 
-/// Two instances are one: of the functions of both, with the mappings of
-/// both. Its parts are the functions and the variables that are its
-/// mappings. An instance is a layer: with a layer of its constructor it is
-/// the instance still, and with what is of another it is the error with
-/// both in it.
+/// Two instances are one, with the mappings of both: its parts are the
+/// variables that are its mappings. An instance is a layer: with a layer of
+/// its constructor it is the instance still, and with what is of another it
+/// is the error with both in it.
 #[test]
-fn two_instances_join_into_one_of_both_functions_with_the_mappings_of_both() {
+fn two_instances_join_into_one_with_the_mappings_of_both() {
     let mut graph = Graph::default();
-    let [x, y, g, h] = [(); 4].map(|()| graph.add());
-    let joined = instance(g, x).join(&instance(h, y));
+    let [x, y, g] = [(); 3].map(|()| graph.add());
+    let joined = instance(x).join(&instance(y));
     let Some(both) = joined.as_instance() else {
         panic!("one instance: {joined:?}");
     };
-    assert_eq!(both.of, [g, h].into_iter().collect());
     assert_eq!(both.mapping, [x, y].into_iter().collect());
-    assert_eq!(joined.parts(), [g, h, x, y]);
+    assert_eq!(joined.parts(), [x, y]);
     // With a layer of its constructor: the instance, as it is.
-    assert_eq!(
-        instance(g, x).join(&N::of_layer(scalar(C::U8))),
-        instance(g, x)
-    );
+    assert_eq!(instance(x).join(&N::of_layer(scalar(C::U8))), instance(x));
     // With a function, or a layer, of another constructor: the error.
     let of_two = |joined: N| heads(&joined) == 2;
+    assert!(of_two(instance(x).join(&N::of_forall(function(g, x, y)))));
     assert!(of_two(
-        instance(g, x).join(&N::of_forall(function(g, x, y)))
-    ));
-    assert!(of_two(
-        instance(g, x).join(&N::of_layer(function(g, x, y).layer))
+        instance(x).join(&N::of_layer(function(g, x, y).layer))
     ));
 }
 
-/// The generics in two types are those in either, and so are the pairs of
-/// two mappings: what the parts of a function and of an instance are.
+/// The generics in two types are those in either, each bound one with what
+/// it is one of, and so are the pairs of two mappings: what the parts of a
+/// function and of an instance are.
 #[test]
 fn generics_and_mappings_are_joined_as_sets() {
     let mut graph = Graph::default();
     let [x, y, z] = [(); 3].map(|()| graph.add());
     let [first, second] = names();
-    let joined = N::of_generics([first], []).join(&N::of_generics([], [second]));
-    assert_eq!(joined.as_generics(), Some((vec![first], vec![second])));
+    let byte = || N::of_layer(scalar(C::U8));
+    let joined = N::of_generics([(first, byte())], []).join(&N::of_generics([], [second]));
+    assert_eq!(
+        joined.as_generics(),
+        Some((vec![(first, byte())], vec![second]))
+    );
     let joined = N::of_mapping([(x, y)]).join(&N::of_mapping([(x, z)]));
     assert_eq!(joined.as_mapping(), Some(vec![(x, y), (x, z)]));
     // The variables a mapping has for the generics are its parts.

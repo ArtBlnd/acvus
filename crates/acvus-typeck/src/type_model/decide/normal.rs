@@ -52,7 +52,7 @@ fn of_parts<S, D>(
         );
         draw.above(name.part, Domain::part_of(name));
     }
-    let Some(level) = above.and_then(|above| above.level()) else {
+    let Some(level) = above.map(Domain::level) else {
         return;
     };
     // The places of a function are of its own lambda, deeper than the
