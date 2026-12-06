@@ -126,10 +126,18 @@ where
             (Mapping::Generalize { level, bound, free }, _) => {
                 generalize(*level, bound, free, from, *to, draw);
             }
-            (Mapping::Instantiate { level, mapping }, _) => {
+            (
+                Mapping::Instantiate {
+                    level,
+                    mapping,
+                    drawn,
+                },
+                _,
+            ) => {
                 let instantiate = Instantiate {
                     level: *level,
                     mapping: *mapping,
+                    drawn: *drawn,
                 };
                 instantiate.read(from, *to, draw);
             }
@@ -393,7 +401,10 @@ fn generalize<S, D>(
 /// that met it is: so the edges that instantiate them are drawn before they
 /// are decided, and what each comes to be is in the instance as it is
 /// decided.
-pub(super) fn instance_of<S, D>(forall: &Forall<S>, draw: &mut D) -> Quotient<S>
+///
+/// `drawn` is how deep the lambda the use is drawn in is, where that is
+/// said: the variables of the instance are of that lambda.
+pub(super) fn instance_of<S, D>(forall: &Forall<S>, drawn: Option<u32>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
@@ -402,6 +413,7 @@ where
     let instantiate = Instantiate {
         level: forall.level,
         mapping,
+        drawn,
     };
     draw.gather(instantiate.edge(), [forall.generics], [mapping]);
     Quotient::of_instance(quotient::Instance {
@@ -410,12 +422,14 @@ where
     })
 }
 
-/// A use of a function of the lambda `level` deep, whose instance has
-/// `mapping` as the variable that is its mapping ([`Mapping::Instantiate`]).
+/// A use of a function of the lambda `level` deep, drawn in the lambda
+/// `drawn` deep, whose instance has `mapping` as the variable that is its
+/// mapping ([`Mapping::Instantiate`]).
 #[derive(Clone, Copy)]
 struct Instantiate {
     level: u32,
     mapping: ClassId,
+    drawn: Option<u32>,
 }
 
 impl Instantiate {
@@ -426,6 +440,32 @@ impl Instantiate {
         Mapping::Instantiate {
             level: self.level,
             mapping: self.mapping,
+            drawn: self.drawn,
+        }
+    }
+
+    /// A variable the instance makes: of the lambda the use is drawn in, as
+    /// one a lowerer draws there is. So one that nothing says anything of is
+    /// a generic of that lambda.
+    fn fresh<S, D>(self, draw: &mut D) -> ClassId
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        let variable = draw.variable();
+        self.own(variable, draw);
+        variable
+    }
+
+    /// `variable`, which the instance made, is of the lambda the use is
+    /// drawn in.
+    fn own<S, D>(self, variable: ClassId, draw: &mut D)
+    where
+        S: TypeSystem,
+        D: Draw<Lift<S>>,
+    {
+        if let Some(drawn) = self.drawn {
+            draw.above(variable, Domain::in_lambda(drawn));
         }
     }
 
@@ -562,8 +602,8 @@ impl Instantiate {
             return;
         }
         let with = Self {
-            level: self.level,
             mapping: draw.variable(),
+            ..self
         };
         let pairs = with.anew(bound, pairs, draw);
         draw.below(with.mapping, Quotient::of_mapping(pairs));
@@ -586,7 +626,7 @@ impl Instantiate {
     {
         let fresh: Vec<(ClassId, ClassId)> = bound
             .iter()
-            .map(|(name, _)| (name.part, draw.variable()))
+            .map(|(name, _)| (name.part, self.fresh(draw)))
             .collect();
         let pairs: Vec<(ClassId, ClassId)> = pairs.iter().copied().chain(fresh.clone()).collect();
         for ((_, either), (_, is)) in bound.iter().zip(fresh) {
@@ -647,6 +687,7 @@ impl Instantiate {
         D: Draw<Lift<S>>,
     {
         across(layer, draw, |draw, part, copy| {
+            self.own(copy, draw);
             draw.gather(self.edge(), [part], [copy]);
         })
     }
@@ -657,7 +698,7 @@ impl Instantiate {
         S: TypeSystem,
         D: Draw<Lift<S>>,
     {
-        let copy = draw.variable();
+        let copy = self.fresh(draw);
         draw.gather(self.edge(), [of], [copy]);
         copy
     }

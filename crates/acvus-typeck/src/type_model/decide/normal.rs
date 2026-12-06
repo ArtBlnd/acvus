@@ -22,7 +22,8 @@ where
     D: Draw<Lift<S>>,
 {
     let mut read = |id| prefix.quotient(id).cloned();
-    let value = quotient::normal(value, &mut read, draw);
+    let drawn = above.map(|above| above.depth().drawn);
+    let value = quotient::normal(value, drawn, &mut read, draw);
     of_parts(&value, above, prefix, draw);
     value
 }

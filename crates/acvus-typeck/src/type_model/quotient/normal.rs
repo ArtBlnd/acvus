@@ -36,7 +36,15 @@ use super::*;
 /// to are a component, decided after as any is: `&1` and `&u8` joined is
 /// `&?` with `? ≥ 1` and `? ≥ u8`. A generic is so too: `T` and `u8` joined
 /// is a generic within `?`, with `? ≥ u8` and what `T` is within below `?`.
-pub fn normal<S, R, D>(value: Quotient<S>, read: &mut R, draw: &mut D) -> Quotient<S>
+///
+/// `drawn` is how deep the lambda the variable is drawn in is, where that is
+/// said: an instance that is made here is of that lambda.
+pub fn normal<S, R, D>(
+    value: Quotient<S>,
+    drawn: Option<u32>,
+    read: &mut R,
+    draw: &mut D,
+) -> Quotient<S>
 where
     S: TypeSystem,
     R: FnMut(ClassId) -> Option<Quotient<S>>,
@@ -44,7 +52,7 @@ where
 {
     let value = merged(value, read);
     let value = named(value, read, draw);
-    let value = opened(value, draw);
+    let value = opened(value, drawn, draw);
     let value = held(value, draw);
     placed(value, read, draw)
 }
@@ -78,7 +86,7 @@ where
 /// as it was wherever it is met, and what is one type with what met it is an
 /// instance: a layer, that says what it is an instance of and what each
 /// generic of that is in it.
-fn opened<S, D>(value: Quotient<S>, draw: &mut D) -> Quotient<S>
+fn opened<S, D>(value: Quotient<S>, drawn: Option<u32>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
@@ -89,9 +97,9 @@ where
     let used = used
         .cloned()
         .map_or_else(Quotient::never, Quotient::of_layer);
-    schemes
-        .iter()
-        .fold(used, |met, forall| met.join(&instance_of(forall, draw)))
+    schemes.iter().fold(used, |met, forall| {
+        met.join(&instance_of(forall, drawn, draw))
+    })
 }
 
 /// `value` with each generic that is one type with what it is within merged

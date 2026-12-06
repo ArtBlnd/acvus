@@ -2916,3 +2916,76 @@ fn a_generic_of_the_outer_lambda_is_within_what_it_meets_where_a_use_gives_it() 
 
     assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> T0");
 }
+
+// -- What an instance makes is of the lambda the use is in ------------------------------------
+//
+// An instance is made where a function is used, and the variables it makes
+// are of the lambda the use is drawn in, as one a lowerer draws there is: one
+// that nothing says anything of is a generic of that lambda.
+
+/// `let pair = |u| |v| (u, v); let g = |a| pair(a); g(1u8)("s")`: the
+/// function `pair(a)` gives is opened with `pair`, and what it takes is a
+/// variable the instance made, which nothing in `g` says anything of. It is
+/// a generic of `g`, and each use of `g` says what it is.
+#[test]
+fn a_variable_an_instance_makes_in_a_lambda_is_a_generic_of_the_lambda() {
+    let mut body = Body::new();
+    body.open();
+    let u = body.parameter();
+    body.open();
+    let v = body.parameter();
+    let both = body.tuple(&[u, v]);
+    let inner = body.lambda(&[v], both);
+    let outer = body.lambda(&[u], inner);
+    let pair = body.bind(outer);
+    body.open();
+    let a = body.parameter();
+    let given = body.call(pair, &[a]);
+    let lambda = body.lambda(&[a], given);
+    let g = body.bind(lambda);
+    let one = body.scalar(Scalar::U8);
+    let h = body.call(g, &[one]);
+    let text = body.string();
+    let first = body.call(h, &[text]);
+    let other = body.scalar(Scalar::Char);
+    let again = body.call(g, &[other]);
+    let flag = body.scalar(Scalar::Bool);
+    let second = body.call(again, &[flag]);
+    body.finish(second);
+
+    assert_eq!(body.show(g), "forall<T0, T1> fn(T0) -> fn(T1) -> (T0, T1)");
+    assert_eq!(body.show(first), "(u8, &str)");
+    assert_eq!(body.show(second), "(char, bool)");
+}
+
+/// `let h = |x| f(x);` with `f: fn(T) -> T where T: {a: U} or u8`: the
+/// place of a case the generic is one of is a variable the instance made,
+/// and is a generic of `h` too.
+#[test]
+fn the_place_of_a_case_an_instance_makes_in_a_lambda_is_a_generic_of_the_lambda() {
+    let mut body = Body::new();
+    let f = body.function_within(1, |body| {
+        let field = body.variable();
+        let record = Layer::new(
+            C::Record,
+            I::Fields(BTreeSet::from(["a"])),
+            [(P::Field("a"), field)],
+        );
+        vec![Case::of(record), Case::of(scalar(Scalar::U8))]
+    });
+    body.open();
+    let x = body.parameter();
+    let given = body.call(f, &[x]);
+    let lambda = body.lambda(&[x], given);
+    let h = body.bind(lambda);
+    let text = body.string();
+    let of_text = body.record(&[("a", text)]);
+    let first = body.call(h, &[of_text]);
+    let byte = body.scalar(Scalar::U8);
+    let second = body.call(h, &[byte]);
+    body.finish(second);
+
+    assert_eq!(body.show(h), "forall<T0: {a: T1} or u8, T1> fn(T0) -> T0");
+    assert_eq!(body.show(first), "{a: &str}");
+    assert_eq!(body.show(second), "u8");
+}

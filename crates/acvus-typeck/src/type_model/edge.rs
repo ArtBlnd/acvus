@@ -41,8 +41,10 @@ where
     },
     /// A function is used: what is below, a variable of the type of the
     /// function, is in the instance what the edge is onto. `level` is how
-    /// deep the lambda of the function is, and `mapping` the variable that
-    /// is the mapping of the instance.
+    /// deep the lambda of the function is, `mapping` the variable that is
+    /// the mapping of the instance, and `drawn` how deep the lambda the use
+    /// is drawn in is, where that is said: each variable the instance makes
+    /// is a variable of that lambda, as one a lowerer draws there is.
     ///
     /// What is read says what it is in the instance:
     ///
@@ -57,7 +59,11 @@ where
     ///
     /// What needs the mapping is read again with it; the rest is in the
     /// instance as soon as it is decided.
-    Instantiate { level: u32, mapping: ClassId },
+    Instantiate {
+        level: u32,
+        mapping: ClassId,
+        drawn: Option<u32>,
+    },
     /// A rule of the type system reads the layer.
     Rule {
         rule: RuleOf<S>,
@@ -77,9 +83,14 @@ where
                 bound: bound.clone(),
                 free: free.clone(),
             },
-            Self::Instantiate { level, mapping } => Self::Instantiate {
+            Self::Instantiate {
+                level,
+                mapping,
+                drawn,
+            } => Self::Instantiate {
                 level: *level,
                 mapping: *mapping,
+                drawn: *drawn,
             },
             Self::Rule { rule, operands } => Self::Rule {
                 rule: rule.clone(),
