@@ -62,6 +62,40 @@ pub use set::Set;
 
 use super::*;
 
+/// What a decided variable is: a type in normal form is one of these, and
+/// nothing else ([`Quotient::normal_form`]). What reads a type variable by
+/// variable reads each by this, so a kind of type is read by all of them or
+/// by none.
+pub enum Normal<'q, S>
+where
+    S: TypeSystem,
+{
+    /// No type.
+    Error,
+    /// `!`.
+    Never,
+    /// A generic: what it is within is what its part is.
+    Name(Name),
+    /// One layer.
+    Layer(&'q Layer<S>),
+    /// A function as it is defined.
+    Function(&'q Forall<S>),
+    /// An instance of a function.
+    Instance(&'q Instance<S>),
+    /// A generic with no part, the generic itself: what the part of a
+    /// generic is where no one type is below it, with what it is one of.
+    Itself { name: Name, either: Quotient<S> },
+    /// The generics in the type of a function: what the variable of
+    /// [`Forall::generics`] is.
+    Generics {
+        bound: Vec<(Name, Quotient<S>)>,
+        free: Vec<Name>,
+    },
+    /// What each generic of a function is in an instance: what a variable
+    /// of [`Instance::mapping`] is.
+    Mapping(Vec<(ClassId, ClassId)>),
+}
+
 /// The generics a function binds, each with what it is one of, and those
 /// free in it.
 pub type Generics<S> = (Vec<(Name, Quotient<S>)>, Vec<Name>);
@@ -484,6 +518,42 @@ where
                 ..
             }) => Some((*name, Self::of(Set::new(), (**either).clone()))),
             _ => None,
+        }
+    }
+
+    /// What this is, where it is what a variable is decided as.
+    ///
+    /// # Panics
+    /// This is no type in normal form: a generic beside a type or another
+    /// generic, a function beside what it met, one of several, or a type
+    /// with what holds where a variable is it.
+    pub fn normal_form(&self) -> Normal<'_, S> {
+        let form = match self {
+            Self::Error(_) => return Normal::Error,
+            Self::Is(form) => form,
+        };
+        let alone = |either: &Head<S>| Self::of(Set::new(), either.clone());
+        match (form.names.as_slice(), &form.head) {
+            ([], Head::Bottom) => Normal::Never,
+            ([name], Head::Bottom) => Normal::Name(*name),
+            ([], Head::Layer(layer)) => Normal::Layer(layer),
+            ([], Head::Function(forall)) => Normal::Function(forall),
+            ([], Head::Instance(instance)) => Normal::Instance(instance),
+            ([], Head::Generic { name, either }) => Normal::Itself {
+                name: *name,
+                either: alone(either),
+            },
+            ([], Head::Generics { bound, free }) => Normal::Generics {
+                bound: bound
+                    .iter()
+                    .map(|(name, either)| (*name, alone(either)))
+                    .collect(),
+                free: free.iter().copied().collect(),
+            },
+            ([], Head::Mapping(pairs)) => Normal::Mapping(pairs.iter().copied().collect()),
+            ([], Head::Met { .. } | Head::Then { .. } | Head::Either { .. }) | ([_, ..], _) => {
+                panic!("what a variable is decided as is a type in normal form")
+            }
         }
     }
 

@@ -444,8 +444,11 @@ where
         free: Vec<Generic>,
     },
     /// An instance of a function, as the variable of a call is: its layer,
-    /// and for each generic the function binds, the variable it is in this
-    /// instance.
+    /// and what the instance has anew, each by what it is of the function:
+    /// for each generic the function binds, the variable it is in this
+    /// instance; and for each variable a case of its `where` says something
+    /// of that is no generic of it, the variable the case says it of here.
+    /// Where what a case says does not hold, that variable is the error.
     Instance {
         layer: Layer<S>,
         mapping: Vec<(Generic, Variable)>,

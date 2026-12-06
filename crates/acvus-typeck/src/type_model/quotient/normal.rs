@@ -13,10 +13,11 @@
 //!    ([`merged`]);
 //! 2. it is one generic at most, and no type is beside a generic
 //!    ([`named`]);
-//! 3. no function of generics is beside what it met: each is an instance of
+//! 3. nothing more holds of it than it says: what a case of a `where` says
+//!    where it is the one left is drawn ([`held`]), whatever the case is, a
+//!    function beside what it met too;
+//! 4. no function of generics is beside what it met: each is an instance of
 //!    itself, and those are joined ([`opened`]);
-//! 4. nothing more holds of it than it says: what a case of a `where` says
-//!    where it is the one left is drawn ([`held`]);
 //! 5. each place of its layer has one variable ([`placed`]).
 //!
 //! A generic and what it is within are both types of the semilattice, so
@@ -52,8 +53,8 @@ where
 {
     let value = merged(value, read);
     let value = named(value, read, draw);
-    let value = opened(value, drawn, draw);
     let value = held(value, draw);
+    let value = opened(value, drawn, draw);
     placed(value, read, draw)
 }
 

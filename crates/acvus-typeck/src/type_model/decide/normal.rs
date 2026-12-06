@@ -34,6 +34,11 @@ where
 /// generic has no head to check, so what is above it is above its part,
 /// which is decided after every variable the generic is below.
 ///
+/// What is in the type of a function has each part in it too: the part of a
+/// generic, a place of a layer, of a function or of a case, and what a case
+/// says something of. The parts are those the solver decides after the tie
+/// (`Quotient::parts`), so none is left out.
+///
 /// # Panics
 /// A generic of `value` has a part that is decided: the generic was given
 /// here after what it is within was said.
@@ -53,12 +58,20 @@ fn of_parts<S, D>(
         );
         draw.above(name.part, Domain::part_of(name));
     }
-    let Some(level) = above.map(Domain::level) else {
+    let Some(above) = above else {
         return;
     };
+    if let Some(of) = above.depth().in_type {
+        for part in value.parts() {
+            if prefix.quotient(part).is_none() {
+                draw.above(part, Domain::in_type(of));
+            }
+        }
+    }
     // The places of a function are of its own lambda, deeper than the
     // function is: its level is not theirs. What is one of several has the
     // places of each case.
+    let level = above.level();
     for case in value.cases() {
         let Some(layer) = case.as_shape() else {
             continue;

@@ -191,6 +191,11 @@ where
 ///
 /// Where a variable of it is the part of a generic, it is that generic with
 /// no part, one of `either`: nothing more is said of the generic than that.
+/// That is where the generic is in the type of a function of its lambda.
+/// One that is not is said by no use of any function, and is no generic: it
+/// is what it is outside every lambda, the case of `either` that is the
+/// default, the error where no one case is, and `!` where nothing is below
+/// it.
 ///
 /// Where each variable of it is of a lambda, and one is drawn in one, it is
 /// a generic of the lambda, of the shallowest that one of them is of. A
@@ -215,10 +220,22 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
+    // What is one of several, where nothing says which and no use will:
+    // the case that is the default.
+    let by_default = |either: &Quotient<S>| {
+        either.default_case().unwrap_or_else(|| {
+            Quotient::error(Reason::NoDefault {
+                by: Vars::default(),
+            })
+        })
+    };
     let drawn = above.map(Domain::depth).filter(|depth| depth.drawn > 0);
-    if let Some(name) = drawn.and_then(|depth| depth.part_of) {
-        let either = either.cloned().unwrap_or_else(Quotient::never);
-        return Quotient::of_generic(name, either);
+    if let Some((name, depth)) = drawn.and_then(|depth| Some((depth.part_of?, depth))) {
+        if depth.in_type.is_some_and(|of| of <= name.level) {
+            let either = either.cloned().unwrap_or_else(Quotient::never);
+            return Quotient::of_generic(name, either);
+        }
+        return either.map_or_else(Quotient::never, by_default);
     }
     if let Some(depth) = drawn.filter(|depth| depth.limit > 0) {
         let name = Name {
@@ -231,11 +248,7 @@ where
         return Quotient::of_name(name);
     }
     match (either, drawn) {
-        (Some(either), _) => either.default_case().unwrap_or_else(|| {
-            Quotient::error(Reason::NoDefault {
-                by: Vars::default(),
-            })
-        }),
+        (Some(either), _) => by_default(either),
         (None, Some(depth)) => Quotient::error(Reason::GenericEscapesLevel {
             name: Name {
                 part: named_by,

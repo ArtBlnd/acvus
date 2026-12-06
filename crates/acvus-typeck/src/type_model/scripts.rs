@@ -2989,3 +2989,198 @@ fn the_place_of_a_case_an_instance_makes_in_a_lambda_is_a_generic_of_the_lambda(
     assert_eq!(body.show(first), "{a: &str}");
     assert_eq!(body.show(second), "u8");
 }
+
+// -- A generic is in the type of a function -------------------------------------------------------
+//
+// What each use of a function says is what is in the function's type. A
+// variable of a lambda that is in the type of no function of it is said by
+// no use: it is no generic, and is what it is outside every lambda, once
+// everything in the lambda that could say what it is has.
+
+/// `let f = |x| { let n = 1; x };`: the literal is in the lambda and not in
+/// its type. It is its default, and the lambda binds the parameter alone.
+#[test]
+fn a_literal_in_a_lambda_and_not_in_its_type_is_its_default() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let one = body.integer();
+    let n = body.bind(one);
+    let lambda = body.lambda(&[x], x);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(n), "i32");
+    assert_eq!(body.show(f), "forall<T0> fn(T0) -> T0");
+}
+
+/// `|| { let v; () }`: what nothing says anything of, and is in the type of
+/// no function, is `!`, as it is outside every lambda.
+#[test]
+fn what_nothing_says_in_a_lambda_and_is_not_in_its_type_is_never() {
+    let mut body = Body::new();
+    body.open();
+    let v = body.variable();
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(v), "!");
+    assert_eq!(body.show(f), "fn() -> ()");
+}
+
+/// `|| { let v; let g = |y| { v = y; }; g(1u8); () }`: `v` is in the type
+/// of `g` and of no function of its own lambda. What says what it is in
+/// that lambda says so before it is decided: it is `u8`, by the call of
+/// `g`.
+#[test]
+fn what_is_not_in_the_type_of_its_lambda_is_what_the_lambda_says_it_is() {
+    let mut body = Body::new();
+    body.open();
+    let v = body.variable();
+    body.open();
+    let y = body.parameter();
+    body.assign(v, y);
+    let unit = body.scalar(Scalar::Unit);
+    let inner = body.lambda(&[y], unit);
+    let g = body.bind(inner);
+    let byte = body.scalar(Scalar::U8);
+    body.call(g, &[byte]);
+    let unit = body.scalar(Scalar::Unit);
+    let outer = body.lambda(&[], unit);
+    let f = body.bind(outer);
+    body.finish(f);
+
+    assert_eq!(body.show(v), "u8");
+    assert_eq!(body.show(g), "fn(u8) -> ()");
+}
+
+/// `let f = || { let v; |y| { v = y; } }; f()(1u8)`: `v` is in the type of
+/// the function `f` gives, which is in the type of `f`: it is a generic of
+/// `f`, and each use of `f` says what it is.
+#[test]
+fn what_is_in_the_type_of_a_function_in_the_type_of_its_lambda_is_a_generic() {
+    let mut body = Body::new();
+    body.open();
+    let v = body.variable();
+    body.open();
+    let y = body.parameter();
+    body.assign(v, y);
+    let unit = body.scalar(Scalar::Unit);
+    let inner = body.lambda(&[y], unit);
+    let outer = body.lambda(&[], inner);
+    let f = body.bind(outer);
+    let g = body.call(f, &[]);
+    let byte = body.scalar(Scalar::U8);
+    let done = body.call(g, &[byte]);
+    body.finish(done);
+
+    assert_eq!(body.show(f), "forall<T0> fn() -> fn(T0) -> ()");
+    assert_eq!(body.show(g), "fn(u8) -> ()");
+}
+
+/// `let f = || widen(1); f()`: the literal is in the type of no function,
+/// so it is its default, `i32`, and what holds of that case is what `f`
+/// gives: `str`, as `widen(1)` is outside every lambda.
+#[test]
+fn a_case_chosen_by_default_in_a_lambda_says_what_holds_of_it() {
+    let mut body = Body::new();
+    let widen = body.widen();
+    body.open();
+    let literal = body.integer();
+    let given = body.call(widen, &[literal]);
+    let lambda = body.lambda(&[], given);
+    let f = body.bind(lambda);
+    let got = body.call(f, &[]);
+    body.finish(got);
+
+    assert_eq!(body.show(literal), "i32");
+    assert_eq!(body.show(f), "fn() -> str");
+    assert_eq!(body.show(got), "str");
+}
+
+/// `let f = |x| { let r = widen(x); take_i32(r); r }; f(1u8); f(2i32);`:
+/// what a case says something of is `i32` in `f`, and no generic of it. An
+/// instance has a variable of its own for it, in its mapping: where `x` is
+/// `u8` the case says `i32` of it, which holds; where `x` is `i32` the case
+/// says `str`, and the variable is the error.
+#[test]
+fn what_a_case_says_of_what_is_no_generic_is_checked_in_each_instance() {
+    let mut body = Body::new();
+    let widen = body.widen();
+    let take_i32 = body.function(&[Scalar::I32], Scalar::Unit);
+    body.open();
+    let x = body.parameter();
+    let got = body.call(widen, &[x]);
+    body.call(take_i32, &[got]);
+    let lambda = body.lambda(&[x], got);
+    let f = body.bind(lambda);
+    let byte = body.scalar(Scalar::U8);
+    let (first, at_first) = body.call_at(f, &[byte]);
+    let int = body.scalar(Scalar::I32);
+    let (_, at_second) = body.call_at(f, &[int]);
+    body.finish(first);
+
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> i32");
+    assert_eq!(body.show(first), "i32");
+    let mapping = |body: &mut Body, call| {
+        let mut shown = body.instance(call);
+        shown.sort();
+        shown
+    };
+    assert_eq!(mapping(&mut body, at_first), ["i32", "u8"]);
+    assert_eq!(mapping(&mut body, at_second), ["Error", "i32"]);
+}
+
+/// `pick: fn(T) -> U where T: fn(u8) -> u8 then U: u8 or T: u8 then U:
+/// i32`, given `|x| x` and given `|x| "s"`: a function that meets a case
+/// something holds of meets an instance of itself, as one that meets a
+/// layer does. What holds is said, and what the function gives is checked
+/// against what the case takes it to give.
+#[test]
+fn a_function_that_meets_a_case_something_holds_of_is_an_instance() {
+    let pick = |body: &mut Body| {
+        body.drawing().enter();
+        let taken = body.drawing().generic();
+        let given = body.drawing().generic();
+        let (takes, gives) = (body.scalar(Scalar::U8), body.scalar(Scalar::U8));
+        let function = Layer::new(
+            C::Fn(1),
+            I::Unit,
+            [(P::Param(0), takes), (P::Result, gives)],
+        );
+        let (byte, int) = (body.scalar(Scalar::U8), body.scalar(Scalar::I32));
+        let cases = [
+            Case::of(function).then(given, byte),
+            Case::of(scalar(Scalar::U8)).then(given, int),
+        ];
+        body.drawing().within(taken, cases);
+        let parameter = body.variable();
+        body.drawing().is_generic(parameter, taken);
+        let result = body.variable();
+        body.drawing().is_generic(result, given);
+        let places = [(P::Param(0), parameter), (P::Result, result)];
+        body.drawing()
+            .function(Layer::new(C::Fn(1), I::Unit, places))
+    };
+
+    let mut body = Body::new();
+    let pick_of = pick(&mut body);
+    let id = body.identity();
+    let (first, _, uses) = body.call_used(pick_of, &[id]);
+    body.finish(first);
+    assert_eq!(body.show(first), "u8");
+    assert_eq!(body.show(uses[0]), "fn(u8) -> u8");
+
+    let mut body = Body::new();
+    let pick_of = pick(&mut body);
+    body.open();
+    let x = body.parameter();
+    let text = body.string();
+    let lambda = body.lambda(&[x], text);
+    let (second, _, uses) = body.call_used(pick_of, &[lambda]);
+    body.finish(second);
+    assert_eq!(body.show(second), "u8");
+    assert_eq!(body.show(uses[0]), "fn(u8) -> Error");
+}

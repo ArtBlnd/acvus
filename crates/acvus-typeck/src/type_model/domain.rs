@@ -19,7 +19,9 @@ pub struct Domain {
 ///
 /// It says what the variable is where it is no one type and no layer is
 /// left: a generic of a lambda, a generic with no part, or, in no lambda,
-/// the default of what it is one of.
+/// the default of what it is one of. And it says whether the variable is in
+/// the type of a function: a generic that is in the type of no function of
+/// its lambda is said by no use, and is no generic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Depth {
     /// The deepest lambda a generic of the variable may be of: of the
@@ -34,11 +36,16 @@ pub struct Depth {
     /// the generics of the variables that met, the one of the shallowest
     /// lambda.
     pub part_of: Option<Name>,
+    /// The shallowest lambda whose function has the variable in its type:
+    /// at a place of the function, or a part of what is. None where it is
+    /// in the type of no function.
+    pub in_type: Option<u32>,
 }
 
 impl Depth {
-    /// Both: the shallower limit, the deeper lambda drawn in, and the
-    /// generic of the shallower lambda.
+    /// Both: the shallower limit, the deeper lambda drawn in, the generic of
+    /// the shallower lambda, and the shallower function it is in the type
+    /// of.
     fn met(self, other: Self) -> Self {
         // Of two generics of one lambda, the one whose variable was made
         // first: either is the generic the two are, and it is one of them
@@ -50,10 +57,15 @@ impl Depth {
             }
             (a, b) => a.or(b),
         };
+        let in_type = match (self.in_type, other.in_type) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         Self {
             limit: self.limit.min(other.limit),
             drawn: self.drawn.max(other.drawn),
             part_of,
+            in_type,
         }
     }
 }
@@ -76,6 +88,7 @@ impl Domain {
             limit: level,
             drawn: 0,
             part_of: None,
+            in_type: None,
         };
         Self { depth }
     }
@@ -88,6 +101,7 @@ impl Domain {
             limit: level,
             drawn: level,
             part_of: None,
+            in_type: None,
         };
         Self { depth }
     }
@@ -98,6 +112,20 @@ impl Domain {
             limit: name.level,
             drawn: name.level,
             part_of: Some(name),
+            in_type: None,
+        };
+        Self { depth }
+    }
+
+    /// What is in the type of the function of the lambda `level` deep, and
+    /// says no more: a place of the function, and each part of what is in
+    /// its type.
+    pub fn in_type(level: u32) -> Self {
+        let depth = Depth {
+            limit: u32::MAX,
+            drawn: 0,
+            part_of: None,
+            in_type: Some(level),
         };
         Self { depth }
     }
