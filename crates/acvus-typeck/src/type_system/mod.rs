@@ -9,11 +9,13 @@
 //!
 //! | module | types |
 //! |---|---|
-//! | [`scalar`](mod@scalar) | `bool`, `char`, the integers, the floats, `str` |
+//! | [`scalar`](mod@scalar) | `bool`, `char`, the integers, `usize`, the floats, `str`, `String` |
 //! | [`reference`](mod@reference) | `&T`, `&mut T` |
 //! | [`tuple`](mod@tuple) | `(A, B)`, `()` |
 //! | [`sequence`] | `[T; n]`, `[T]` |
 //! | [`record`](mod@record) | `{a: T, b: U}` |
+//! | [`enumeration`](mod@enumeration) | `A(T) \| B(U)`, an enum with no name |
+//! | [`closed`] | `Option<T>`, `Result<T, E>` |
 //! | [`function`](mod@function) | `fn(A, B) -> R` |
 //! | [`nominal`](mod@nominal) | a struct, an enum, a type from outside, at its types |
 //!
@@ -25,6 +27,8 @@
 //! No rule reads a layer: a call, a read of a field, a method are drawn as
 //! joins ([`Never`] is the rules there are).
 
+pub mod closed;
+pub mod enumeration;
 pub mod function;
 pub mod nominal;
 pub mod record;
@@ -39,6 +43,8 @@ use std::collections::BTreeMap;
 
 use acvus_utils::Astr;
 
+pub use closed::Closed;
+pub use enumeration::Enum;
 pub use function::Function;
 pub use nominal::Nominal;
 pub use record::Record;
@@ -70,6 +76,8 @@ pub enum Kind {
     Tuple(Tuple),
     Sequence(Sequence),
     Record(Record),
+    Enum(Enum),
+    Closed(Closed),
     Function(Function),
     Nominal(Nominal),
 }
@@ -77,11 +85,12 @@ pub enum Kind {
 /// An index of a constructor: of the kind the constructor is of.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Index {
-    /// Of a constructor of one index: a scalar, a tuple, a sequence, a
-    /// function, a nominal type.
+    /// Of a constructor of one index: a scalar, a tuple, a sequence, an
+    /// enum whose variants are fixed, a function, a nominal type.
     Unit,
     Reference(reference::Exclusive),
     Record(record::Fields),
+    Enum(enumeration::Variants),
 }
 
 /// A place of a constructor: of the kind the constructor is of.
@@ -91,6 +100,8 @@ pub enum Place {
     Tuple(tuple::Element),
     Sequence(sequence::Item),
     Record(record::Field),
+    Enum(enumeration::Variant),
+    Closed(closed::Holding),
     Function(function::Signature),
     Nominal(nominal::Argument),
 }
@@ -105,6 +116,7 @@ impl system::Constructor for Kind {
                 Index::Reference(of.join(a, b))
             }
             (Self::Record(of), Index::Record(a), Index::Record(b)) => Index::Record(of.join(a, b)),
+            (Self::Enum(of), Index::Enum(a), Index::Enum(b)) => Index::Enum(of.join(a, b)),
             (_, Index::Unit, Index::Unit) if self.is_of_one_index() => Index::Unit,
             _ => panic!("{self:?} is given {a:?} and {b:?}, indices of another constructor"),
         }
@@ -116,6 +128,7 @@ impl system::Constructor for Kind {
                 Index::Reference(of.meet(a, b))
             }
             (Self::Record(of), Index::Record(a), Index::Record(b)) => Index::Record(of.meet(a, b)),
+            (Self::Enum(of), Index::Enum(a), Index::Enum(b)) => Index::Enum(of.meet(a, b)),
             (_, Index::Unit, Index::Unit) if self.is_of_one_index() => Index::Unit,
             _ => panic!("{self:?} is given {a:?} and {b:?}, indices of another constructor"),
         }
@@ -144,6 +157,12 @@ impl system::Constructor for Kind {
                 Index::Record(upper),
                 Place::Record(place),
             ) => of.is_invariant(lower, upper, place),
+            (Self::Enum(of), Index::Enum(lower), Index::Enum(upper), Place::Enum(place)) => {
+                of.is_invariant(lower, upper, place)
+            }
+            (Self::Closed(of), Index::Unit, Index::Unit, Place::Closed(place)) => {
+                of.is_invariant(&(), &(), place)
+            }
             (Self::Function(of), Index::Unit, Index::Unit, Place::Function(place)) => {
                 of.is_invariant(&(), &(), place)
             }
@@ -169,7 +188,7 @@ impl system::Constructor for Kind {
 impl Kind {
     /// Whether the constructor has one index, [`Index::Unit`].
     fn is_of_one_index(&self) -> bool {
-        !matches!(self, Self::Reference(_) | Self::Record(_))
+        !matches!(self, Self::Reference(_) | Self::Record(_) | Self::Enum(_))
     }
 }
 
@@ -255,6 +274,39 @@ where
     });
     let index = Index::Record(record::Fields(names.collect()));
     Layer::new(Kind::Record(Record), index, places)
+}
+
+/// `A(a) | B(b) ..`: an enum of `variants`, each with what it holds; a
+/// variant that holds nothing holds `()`.
+pub fn enumeration<I>(variants: I) -> Layer
+where
+    I: IntoIterator<Item = (Astr, Variable)>,
+{
+    let places: Vec<(Place, Variable)> = variants
+        .into_iter()
+        .map(|(name, holds)| (Place::Enum(enumeration::Variant(name)), holds))
+        .collect();
+    let names = places.iter().map(|(place, _)| match place {
+        Place::Enum(enumeration::Variant(name)) => *name,
+        _ => unreachable!("a place of an enum is a variant"),
+    });
+    let index = Index::Enum(enumeration::Variants(names.collect()));
+    Layer::new(Kind::Enum(Enum), index, places)
+}
+
+/// `Option<some>`.
+pub fn option(some: Variable) -> Layer {
+    let places = [(Place::Closed(closed::Holding::Some), some)];
+    Layer::new(Kind::Closed(Closed::Option), Index::Unit, places)
+}
+
+/// `Result<ok, err>`.
+pub fn result(ok: Variable, err: Variable) -> Layer {
+    let places = [
+        (Place::Closed(closed::Holding::Ok), ok),
+        (Place::Closed(closed::Holding::Err), err),
+    ];
+    Layer::new(Kind::Closed(Closed::Result), Index::Unit, places)
 }
 
 /// `fn(parameters..) -> result`.

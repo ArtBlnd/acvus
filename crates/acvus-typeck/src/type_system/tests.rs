@@ -54,6 +54,13 @@ fn each_constructor_is_a_lattice() {
     is_a_lattice(&Sequence::Array(3), &[()]);
     is_a_lattice(&Sequence::Slice, &[()]);
     is_a_lattice(&Record, &fields(&interner));
+    let variants: Vec<enumeration::Variants> = fields(&interner)
+        .into_iter()
+        .map(|fields| enumeration::Variants(fields.0))
+        .collect();
+    is_a_lattice(&Enum, &variants);
+    is_a_lattice(&Closed::Option, &[()]);
+    is_a_lattice(&Closed::Result, &[()]);
     is_a_lattice(&Function(1), &[()]);
     is_a_lattice(&Nominal(0), &[()]);
 }
@@ -70,24 +77,32 @@ fn the_sum_is_a_lattice_at_each_constructor() {
     is_a_lattice(&Kind::Tuple(Tuple(0)), &unit);
     is_a_lattice(&Kind::Sequence(Sequence::Slice), &unit);
     is_a_lattice(&Kind::Record(Record), &fields);
+    let variants: Vec<Index> = (super::tests::fields(&interner).into_iter())
+        .map(|fields| Index::Enum(enumeration::Variants(fields.0)))
+        .collect();
+    is_a_lattice(&Kind::Enum(Enum), &variants);
+    is_a_lattice(&Kind::Closed(Closed::Option), &unit);
     is_a_lattice(&Kind::Function(Function(2)), &unit);
     is_a_lattice(&Kind::Nominal(Nominal(7)), &unit);
 }
 
-/// A shared reference is above an exclusive one; what two references are
-/// to is one type, whichever each is; and a reference alone is a layer of
-/// the stack.
+/// A shared reference is above an exclusive one; what an exclusive one is
+/// to is held fixed, and what a shared one is to varies; and a reference
+/// alone is a layer of the stack.
 #[test]
 fn a_reference_is_exclusive_or_shared_and_is_stacked() {
     let (shared, exclusive) = (reference::Exclusive(false), reference::Exclusive(true));
     assert_eq!(Reference.join(&exclusive, &shared), shared);
     assert_eq!(Reference.meet(&exclusive, &shared), exclusive);
     let referent = reference::Referent;
-    for lower in [shared, exclusive] {
-        for upper in [shared, exclusive] {
-            assert!(Reference.is_invariant(&lower, &upper, &referent));
-        }
+    for (lower, upper) in [
+        (exclusive, exclusive),
+        (exclusive, shared),
+        (shared, exclusive),
+    ] {
+        assert!(Reference.is_invariant(&lower, &upper, &referent));
     }
+    assert!(!Reference.is_invariant(&shared, &shared, &referent));
 
     let of_reference = Kind::Reference(Reference);
     let index = Index::Reference(shared);
@@ -238,6 +253,25 @@ impl Shown {
         }
     }
 
+    /// The places of `layer`, each named as `name_of` says, with what is
+    /// shown of it, in the order of the names' text: the order the language
+    /// gives fields and variants.
+    fn by_text<F>(&self, layer: &Layer, parts: &[String], name_of: F) -> Vec<(String, String)>
+    where
+        F: Fn(&Place) -> Astr,
+    {
+        let mut named: Vec<(String, String)> = (layer.places.keys().zip(parts))
+            .map(|(place, part)| {
+                (
+                    self.interner.resolve(name_of(place)).to_string(),
+                    part.clone(),
+                )
+            })
+            .collect();
+        named.sort();
+        named
+    }
+
     fn layer(&mut self, layer: &Layer) -> String {
         let parts: Vec<String> = layer.places.values().map(|part| self.show(*part)).collect();
         match (&layer.constructor, &layer.index) {
@@ -250,14 +284,27 @@ impl Shown {
             (Kind::Sequence(Sequence::Array(length)), _) => format!("[{}; {length}]", parts[0]),
             (Kind::Sequence(Sequence::Slice), _) => format!("[{}]", parts[0]),
             (Kind::Record(_), _) => {
-                let fields = layer.places.keys().zip(&parts).map(|(place, part)| {
-                    let Place::Record(record::Field(name)) = place else {
-                        unreachable!("a place of a record is a field");
-                    };
-                    format!("{}: {part}", self.interner.resolve(*name))
+                let fields = self.by_text(layer, &parts, |place| match place {
+                    Place::Record(record::Field(name)) => *name,
+                    _ => unreachable!("a place of a record is a field"),
                 });
+                let fields = fields
+                    .into_iter()
+                    .map(|(name, part)| format!("{name}: {part}"));
                 format!("{{{}}}", fields.collect::<Vec<_>>().join(", "))
             }
+            (Kind::Enum(_), _) => {
+                let variants = self.by_text(layer, &parts, |place| match place {
+                    Place::Enum(enumeration::Variant(name)) => *name,
+                    _ => unreachable!("a place of an enum is a variant"),
+                });
+                let variants = variants
+                    .into_iter()
+                    .map(|(name, part)| format!("{name}({part})"));
+                variants.collect::<Vec<_>>().join(" | ")
+            }
+            (Kind::Closed(Closed::Option), _) => format!("Option<{}>", parts[0]),
+            (Kind::Closed(Closed::Result), _) => format!("Result<{}, {}>", parts[0], parts[1]),
             (Kind::Function(Function(count)), _) => {
                 format!("fn({}) -> {}", parts[..*count].join(", "), parts[*count])
             }
@@ -559,4 +606,62 @@ fn what_would_have_itself_as_a_part_is_not_decided() {
     let called = program.call(m, &[o]);
     program.typing.function(function([o], called));
     assert!(program.typing.solve().is_err());
+}
+
+// -- Enums, and the scalars of the language ----------------------------------------
+
+/// `if c { A(1u8) } else { B("s") }`: an enum of the variants of either,
+/// each with what it holds.
+#[test]
+fn two_variants_that_meet_are_an_enum_of_both() {
+    let mut program = Program::new();
+    let (a, b) = (program.interner.intern("A"), program.interner.intern("B"));
+    let byte = program.of(Scalar::U8);
+    let first = program.value(enumeration([(a, byte)]));
+    let text = program.of(Scalar::Str);
+    let to_text = program.value(reference(false, text));
+    let second = program.value(enumeration([(b, to_text)]));
+    let both = program.branch(first, second);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(both), "A(u8) | B(&str)");
+}
+
+/// `if c { Some(&mut a) } else { Some(&b) }` is `Option<&u8>`: what a
+/// variant holds varies with the enum. `Option` and `Result` are of two
+/// constructors, with no type above both.
+#[test]
+fn an_option_holds_what_its_values_hold_and_is_no_result() {
+    let mut program = Program::new();
+    let exclusive = program.reference_to_byte(true);
+    let first = program.value(option(exclusive));
+    let shared = program.reference_to_byte(false);
+    let second = program.value(option(shared));
+    let both = program.branch(first, second);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(both), "Option<&u8>");
+
+    let mut program = Program::new();
+    let byte = program.of(Scalar::U8);
+    let some = program.value(option(byte));
+    let (ok, err) = (program.of(Scalar::U8), program.of(Scalar::Str));
+    let result = program.value(super::result(ok, err));
+    let both = program.branch(some, result);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(result), "Result<u8, str>");
+    assert_eq!(shown.show(both), "Error");
+}
+
+/// `get(1)`, `get: fn(usize)`: an integer literal may be a `usize`; and a
+/// `String` is a scalar of its own.
+#[test]
+fn a_literal_may_be_a_usize_and_a_string_is_a_scalar() {
+    let mut program = Program::new();
+    let get = program.declared(vec![scalar(Scalar::Usize)], tuple([]));
+    let literal = program.typing.variable();
+    program.typing.bound(Lower::one_of(integer()), literal);
+    program.call(get, &[literal]);
+    let owned = program.of(Scalar::String);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(literal), "usize");
+    assert_eq!(shown.show(owned), "string");
 }

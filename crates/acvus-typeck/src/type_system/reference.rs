@@ -30,11 +30,11 @@ impl Constructor for Reference {
         Exclusive(a.0 || b.0)
     }
 
-    /// What two references are to is one type, shared or exclusive either:
-    /// which of the two a reference is, is its index, and the order of
-    /// references is that of their indices alone.
-    fn is_invariant(&self, _: &Exclusive, _: &Exclusive, _: &Referent) -> bool {
-        true
+    /// What an exclusive reference is to is written through it, so it is
+    /// held fixed: where either of the two is exclusive, what they are to is
+    /// one type. What a shared one is to is read alone, and varies with it.
+    fn is_invariant(&self, lower: &Exclusive, upper: &Exclusive, _: &Referent) -> bool {
+        lower.0 || upper.0
     }
 
     /// A reference is a layer of the stack an adjustment takes off or puts
