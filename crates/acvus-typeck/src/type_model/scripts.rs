@@ -176,27 +176,19 @@ impl Body {
         id
     }
 
-    /// A function, `layer`, of the lambda `level` deep: it binds the
-    /// generics of that level in its type, which are read once, as its type
-    /// is decided, onto a variable that is a part of it.
+    /// A function, `layer`, of the lambda `level` deep: it is placed once
+    /// its type is all read, with the generics in it, those of its lambda
+    /// bound and the shallower free.
     fn function_of(&mut self, level: u32, layer: Layer<Script>) -> ClassId {
         let function = self.variable();
-        let binds = self.solver.variable();
         let parts: Vec<ClassId> = layer.places.values().flat_map(Vars::iter).collect();
-        self.solver.gather(
-            Mapping::Generics {
-                level,
-                found: Vec::new(),
-            },
-            parts,
-            [binds],
-        );
-        let forall = Forall {
-            binds: Vars::one(binds),
+        let read = Mapping::Function {
             level,
             layer,
+            bound: Vec::new(),
+            free: Vec::new(),
         };
-        self.solver.below(function, Quotient::of_forall(forall));
+        self.solver.gather(read, parts, [function]);
         function
     }
 
@@ -437,13 +429,7 @@ impl Body {
             .map(|(at, parameter)| (P::Param(at), *parameter))
             .chain([(P::Result, result)]);
         let layer = Layer::new(C::Fn(args.len()), I::Unit, places);
-        // What is called is used as a function, which binds nothing.
-        let used_as = Forall {
-            binds: Vars::default(),
-            level: 0,
-            layer,
-        };
-        self.solver.below(c, Quotient::of_forall(used_as));
+        self.solver.below(c, Quotient::of_layer(layer));
         (result, c, uses, taken)
     }
 
@@ -475,12 +461,12 @@ impl Body {
         let mut shown: Vec<String> = heads
             .iter()
             .map(|head| match head {
-                Head::Layer(forall) => self.show_layer(&forall.layer),
+                Head::Layer(layer) => self.show_layer(layer),
+                Head::Function(forall) => self.show_layer(&forall.layer),
                 Head::Bottom
                 | Head::Met { .. }
                 | Head::Instance(_)
                 | Head::Generic { .. }
-                | Head::Binds(_)
                 | Head::Either(_) => {
                     unreachable!("layers met")
                 }
@@ -642,8 +628,8 @@ impl Body {
         }
         // A layer; a function as its layer, the generics it binds being
         // those shown in it.
-        if let Some(forall) = quotient.as_forall() {
-            return self.show_layer(&forall.layer);
+        if let Some(layer) = quotient.head_layer().filter(|_| !quotient.is_generic()) {
+            return self.show_layer(&layer.clone());
         }
         // One of several: each case, `or` the next.
         if quotient.is_several() {
@@ -2173,7 +2159,7 @@ fn a_generic_that_meets_what_is_one_of_several_is_within_them() {
 }
 
 /// `add`, at `u8` and at `i32`: one function of one generic, `fn(T, T) ->
-/// T`, where `T` is `u8` or `i32`. It binds `T`.
+/// T`, where `T` is `u8` or `i32`. It binds `T`, and nothing is free in it.
 #[test]
 fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_another() {
     let mut body = Body::new();
@@ -2185,17 +2171,9 @@ fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_anoth
         "fn(T0 where u8 or i32, T0 where u8 or i32) -> T0 where u8 or i32"
     );
     let function = body.solver.quotient(add).expect("decided");
-    let binds: Vec<ClassId> = function
-        .as_forall()
-        .expect("a function")
-        .binds
-        .iter()
-        .collect();
-    let bound: Vec<Name> = binds
-        .into_iter()
-        .flat_map(|binds| body.solver.quotient(binds).expect("decided").binds())
-        .collect();
-    assert_eq!(bound.len(), 1);
+    let forall = function.as_forall().expect("a function");
+    assert_eq!(forall.bound.iter().count(), 1);
+    assert!(forall.free.is_empty());
 }
 
 // -- Instances ---------------------------------------------------------------------------------
@@ -2344,4 +2322,106 @@ fn a_function_of_generics_given_to_a_function_is_as_it_was() {
     assert_eq!(body.show(f2), "fn(fn(u8) -> T1) -> T1");
     assert_eq!(body.show(first), "u8");
     assert_eq!(body.show(second), "&str");
+}
+
+// -- What a function is of ---------------------------------------------------------------------
+//
+// A function is a type once its type is all read: its layer, the generics of
+// its own lambda in it, which it binds, and those of a lambda it is in, which
+// are free in it.
+
+/// `|x| { let g = || x; () }`: `g` binds nothing, and the generic of the
+/// lambda it is in is free in it.
+#[test]
+fn a_generic_of_an_outer_lambda_is_free_in_a_function() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let inner = body.lambda(&[], x);
+    let g = body.bind(inner);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    let function = body.solver.quotient(g).expect("decided");
+    let forall = function.as_forall().expect("a function");
+    assert!(forall.bound.is_empty());
+    assert_eq!(forall.free.iter().count(), 1);
+    assert_eq!(body.show(g), "fn() -> T0");
+}
+
+/// `let mk = |x| |y| (x, y); let g1 = mk(1u8); g1("s"); g1('c');`: the
+/// function `mk` gives has a generic of `mk` free in it, so it is opened
+/// with `mk`, whole: what `mk(1u8)` gives is a function of no generic, one
+/// type, and the two calls of it meet at what it takes.
+#[test]
+fn a_function_a_generic_of_the_opened_one_is_free_in_is_opened_with_it() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let y = body.parameter();
+    let pair = body.tuple(&[x, y]);
+    let inner = body.lambda(&[y], pair);
+    let outer = body.lambda(&[x], inner);
+    let mk = body.bind(outer);
+    let one = body.scalar(Scalar::U8);
+    let made = body.call(mk, &[one]);
+    let g1 = body.bind(made);
+    let text = body.string();
+    let first = body.call(g1, &[text]);
+    let letter = body.scalar(Scalar::Char);
+    let second = body.call(g1, &[letter]);
+    body.finish(second);
+
+    assert_eq!(body.show(mk), "fn(T0) -> fn(T1) -> (T0, T1)");
+    assert_eq!(body.show(g1), "fn(Error) -> (u8, Error)");
+    assert_eq!(body.show(first), "(u8, Error)");
+}
+
+/// `let f = |x| { take_u8(x); |v| v }; let g = f(1u8); g("s"); g('c');`: no
+/// generic of `f` is free in the function it gives, which is in an instance
+/// of `f` as it is, a function of its own generic still.
+#[test]
+fn a_function_no_generic_of_the_opened_one_is_free_in_is_as_it_is() {
+    let mut body = Body::new();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    body.open();
+    let x = body.parameter();
+    body.call(take_u8, &[x]);
+    body.open();
+    let v = body.parameter();
+    let inner = body.lambda(&[v], v);
+    let outer = body.lambda(&[x], inner);
+    let f = body.bind(outer);
+    let one = body.scalar(Scalar::U8);
+    let made = body.call(f, &[one]);
+    let g = body.bind(made);
+    let text = body.string();
+    let first = body.call(g, &[text]);
+    let letter = body.scalar(Scalar::Char);
+    let second = body.call(g, &[letter]);
+    body.finish(second);
+
+    assert_eq!(body.show(g), "fn(T0) -> T0");
+    assert_eq!(body.show(first), "&str");
+    assert_eq!(body.show(second), "char");
+}
+
+/// `let f = |x| f(x);`: a function is a type once its type is read, and the
+/// type of one that calls itself waits for the function. It is not decided:
+/// what a function that calls itself is is not said yet.
+#[test]
+fn a_function_that_calls_itself_is_not_decided() {
+    let mut body = Body::new();
+    let f = body.variable();
+    body.open();
+    let x = body.parameter();
+    let given = body.call(f, &[x]);
+    let lambda = body.lambda(&[x], given);
+    body.solver.bound(lambda, f);
+
+    assert!(!body.finish_left(f).is_empty());
 }

@@ -23,19 +23,21 @@ where
 {
     /// What is below crosses as it is.
     Identity,
-    /// The generics of this level in what is below, placed below what the
-    /// edge is onto: those in what each variable read is, and, by an edge
-    /// more, those in what their parts are. It reads the variables of a
-    /// function's layer, and so gives the generics the function binds, once
-    /// its type is all decided: `found` is those of what is read so far, and
-    /// they are placed once nothing is left to read. A generic placed
-    /// before that would wait, by its part, for what waits for it.
-    Generics { level: u32, found: Vec<Name> },
-    /// What a function binds is read, and the instance of it is placed
-    /// below what the edge is onto: of the function, with a fresh variable
-    /// for each generic it binds, which is within what the generic is
-    /// ([`Within`](Self::Within)).
-    Names,
+    /// The type of a function is read, and the function is placed below
+    /// what the edge is onto once nothing of it is left to read: `layer`,
+    /// with the generics in its type, those of `level` or deeper `bound` and
+    /// the shallower `free`. It reads the variables of the layer, and by an
+    /// edge more what their parts are; `bound` and `free` are those of what
+    /// is read so far.
+    ///
+    /// So a function is a type once its type is decided, and not before: it
+    /// says of itself what generics are in it.
+    Function {
+        level: u32,
+        layer: Layer<S>,
+        bound: Vec<Name>,
+        free: Vec<Name>,
+    },
     /// What is below is the part of a generic: what the generic is within
     /// is placed on what the edge is onto, the variable an instance has for
     /// it.
@@ -44,14 +46,19 @@ where
     /// instance: a layer with parts of its own, each taken so; a generic of
     /// a lambda shallower than `level`, which the function does not bind, as
     /// it is; and a generic of `level` or deeper by what its part is
-    /// ([`Substitute`](Self::Substitute)). `instance` is the variable that
-    /// is the instance.
-    Take { level: u32, instance: ClassId },
-    /// What is below is the part of a generic of the function, and the
-    /// instance: where the part is the generic itself, the variable the
-    /// instance has for it is bound below what the edge is onto; where it is
-    /// a type, that is taken as any is.
-    Substitute { level: u32, instance: ClassId },
+    /// ([`Substitute`](Self::Substitute)). `mapping` is the instance's: the
+    /// part of each generic it has anew, and the variable it has for it.
+    Take {
+        level: u32,
+        mapping: Vec<(ClassId, ClassId)>,
+    },
+    /// What is below is the part of a generic of the function: where it is
+    /// the generic itself, the variable `mapping` has for it is bound below
+    /// what the edge is onto; where it is a type, that is taken as any is.
+    Substitute {
+        level: u32,
+        mapping: Vec<(ClassId, ClassId)>,
+    },
     /// A rule of the type system reads the layer.
     Rule {
         rule: RuleOf<S>,
@@ -66,19 +73,25 @@ where
     fn clone(&self) -> Self {
         match self {
             Self::Identity => Self::Identity,
-            Self::Generics { level, found } => Self::Generics {
+            Self::Function {
+                level,
+                layer,
+                bound,
+                free,
+            } => Self::Function {
                 level: *level,
-                found: found.clone(),
+                layer: layer.clone(),
+                bound: bound.clone(),
+                free: free.clone(),
             },
-            Self::Names => Self::Names,
             Self::Within => Self::Within,
-            Self::Take { level, instance } => Self::Take {
+            Self::Take { level, mapping } => Self::Take {
                 level: *level,
-                instance: *instance,
+                mapping: mapping.clone(),
             },
-            Self::Substitute { level, instance } => Self::Substitute {
+            Self::Substitute { level, mapping } => Self::Substitute {
                 level: *level,
-                instance: *instance,
+                mapping: mapping.clone(),
             },
             Self::Rule { rule, operands } => Self::Rule {
                 rule: rule.clone(),
@@ -96,8 +109,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity => f.write_str("Identity"),
-            Self::Generics { .. } => f.write_str("Generics"),
-            Self::Names => f.write_str("Names"),
+            Self::Function { .. } => f.write_str("Function"),
             Self::Within => f.write_str("Within"),
             Self::Take { .. } => f.write_str("Take"),
             Self::Substitute { .. } => f.write_str("Substitute"),

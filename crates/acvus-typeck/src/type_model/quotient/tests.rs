@@ -36,10 +36,12 @@ fn heads(error: &N) -> usize {
     error.broken().expect("the error").heads().len()
 }
 
-/// A function from `parameter` to `result`, which binds what `binds` is.
-fn function(binds: ClassId, parameter: ClassId, result: ClassId) -> Forall<Small> {
+/// A function from `parameter` to `result`, which binds the generic whose
+/// part is `part`.
+fn function(part: ClassId, parameter: ClassId, result: ClassId) -> Forall<Small> {
     Forall {
-        binds: Vars::one(binds),
+        bound: Set::one(Name { part, level: 1 }),
+        free: Set::new(),
         level: 1,
         layer: Layer::new(
             C::Fn(1),
@@ -94,8 +96,6 @@ fn samples() -> Vec<N> {
         N::of_forall(function(g, x, y)),
         N::of_forall(function(h, y, z)),
         N::of_layer(function(g, x, z).layer),
-        N::of_binds(names()),
-        N::of_binds([names()[0]]),
         instance(g, &[]),
         instance(g, &[(x, y)]),
         instance(g, &[(x, z), (y, z)]),
@@ -322,12 +322,6 @@ fn a_function_of_generics_is_kept_as_it_is_beside_what_it_met() {
     };
     assert!(schemes.len() == 1 && schemes[0] == lambda);
     assert_eq!(*used, both);
-    // What two functions bind is what either does.
-    let [first, second] = names();
-    assert_eq!(
-        N::of_binds([first]).join(&N::of_binds([second])).binds(),
-        [first, second]
-    );
     // A function and what is not one, or functions of two arities, are the
     // error.
     let of_two = |joined: N| heads(&joined) == 2;
