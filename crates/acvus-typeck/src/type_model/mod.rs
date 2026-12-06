@@ -150,6 +150,21 @@ where
                     }
                 }
             }
+            Demand::Binds => {
+                let Some(quotient) = decided.quotient(of) else {
+                    return Settled::Pending;
+                };
+                let binds = quotient.as_function().map(|forall| &forall.binds);
+                let is_bound = binds
+                    .into_iter()
+                    .flat_map(Vars::iter)
+                    .all(|bound| decided.quotient(bound).is_some());
+                if is_bound {
+                    Settled::Ready(of)
+                } else {
+                    Settled::Pending
+                }
+            }
         }
     }
 

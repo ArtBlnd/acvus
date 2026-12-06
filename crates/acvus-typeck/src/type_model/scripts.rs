@@ -390,7 +390,7 @@ impl Body {
         }
         let result = self.variable();
         let c = self.variable();
-        self.solver.bound(function, c);
+        self.solver.settle(Demand::Binds, function, c);
         let places = taken
             .iter()
             .enumerate()

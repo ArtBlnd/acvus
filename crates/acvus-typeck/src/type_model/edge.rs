@@ -14,6 +14,11 @@ pub enum Demand {
     /// place below it (`Constructor::stacked`), and what is no such layer is
     /// where it is settled.
     BelowStack,
+    /// What the variable binds: where it is a function, each variable of
+    /// what it binds ([`Forall::binds`]) is waited for, and it is settled at
+    /// the variable itself. What is no function binds nothing, and is
+    /// settled at once.
+    Binds,
 }
 
 /// What a `gather` edge makes of the variable it reads.
