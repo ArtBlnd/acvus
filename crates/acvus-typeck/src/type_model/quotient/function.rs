@@ -59,3 +59,23 @@ where
         self.binds == other.binds && self.layer == other.layer
     }
 }
+
+/// An instance of a function: the function, and which variable each
+/// variable of the function is in this instance.
+///
+/// The function is a part of it: `of` is the variables that are the
+/// function, the original type, as it is. The mapping is its value, a
+/// relation of pairs: a variable of the function, and the variable of the
+/// instance it is. So an instance says of itself all that it is: of which
+/// function, with what for what; and nothing of it is in another instance.
+///
+/// Two instances are joined as layers are: of the functions of both, with
+/// the pairs of both. An instance is joined with nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instance {
+    /// The variables that are the function it is an instance of.
+    pub of: Vars,
+    /// Each pair is a variable of the function, and the variable of the
+    /// instance that it is.
+    pub mapping: Set<(ClassId, ClassId)>,
+}

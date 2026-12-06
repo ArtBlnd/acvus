@@ -5,10 +5,9 @@
 //! what the solver asks:
 //!
 //! - **Quotient** ([`Quotient`]): a type in its normal form: the generics
-//!   joined, a head (`!`, one layer of a constructor, or the set of the
-//!   functions it may be), and what each generic is within; or the error.
-//!   Joined, the generics are united and the heads joined; two constructors
-//!   have the error above them.
+//!   joined and a head (`!`, one layer of a constructor, a function, an
+//!   instance of a function); or the error. Joined, the generics are united
+//!   and the heads joined; two constructors have the error above them.
 //! - **Domain** ([`Domain`]): the heads a variable may be. No bound, a range
 //!   of the type system, or none.
 //! - **Deciding**: a component is decided at its last layer, each variable
@@ -36,11 +35,11 @@
 //!
 //! | File | What it has |
 //! |---|---|
-//! | `quotient/` | [`Quotient`] in its normal form, [`Forall`], [`Name`], and join |
+//! | `quotient/` | [`Quotient`] in its normal form, [`Forall`], [`quotient::Instance`], [`Name`], and join |
 //! | `domain.rs` | [`Domain`], and meet |
 //! | `layer.rs`, `vars.rs` | [`Layer`], [`Vars`] |
 //! | `edge.rs` | [`Mapping`], [`Demand`] |
-//! | `decide.rs` | what a component is decided as |
+//! | `decide/` | what a component is decided as |
 //! | `across.rs` | what is taken across a phase |
 //! | `rules.rs` | what a rule of the type system draws |
 //! | `mod.rs` | [`Lift`] and its [`TypeModel`] |

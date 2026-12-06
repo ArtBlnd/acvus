@@ -6,8 +6,8 @@ use std::fmt;
 use super::*;
 
 /// What is known of a type below its atoms: nothing (`!`), one layer of a
-/// constructor, a function ([`Forall`]), a generic with no part, or the
-/// generics a function binds.
+/// constructor, a function ([`Forall`]), an instance of a function
+/// ([`Instance`]), a generic with no part, or the generics a function binds.
 ///
 /// Two layers are joined place by place, as the layers of two functions
 /// are: the places of a function are invariant, so what two joined
@@ -22,6 +22,8 @@ where
     Layer(Layer<S>),
     /// A function.
     Function(Forall<S>),
+    /// An instance of a function.
+    Instance(Instance),
     /// The generics a function binds: what a variable of [`Forall::binds`]
     /// is. Each is a part of it, by its own part.
     Binds(Set<Name>),
@@ -63,6 +65,17 @@ where
                 Some(Self::Binds(names.union(&other_names)))
             }
             (Self::Binds(_), _) | (_, Self::Binds(_)) => None,
+            // Two instances are one: of the functions of both, with the
+            // pairs of both; nothing else is joined with one.
+            (Self::Instance(instance), Self::Instance(other_instance)) => {
+                let mut of = instance.of;
+                of.extend(&other_instance.of);
+                Some(Self::Instance(Instance {
+                    of,
+                    mapping: instance.mapping.union(&other_instance.mapping),
+                }))
+            }
+            (Self::Instance(_), _) | (_, Self::Instance(_)) => None,
             (Self::Layer(a), Self::Layer(b)) => join_layers(a, &b).map(Self::Layer),
             // A layer of a function's constructor is a function that binds
             // nothing.
@@ -115,6 +128,7 @@ where
             Self::Bottom => Self::Bottom,
             Self::Layer(layer) => Self::Layer(layer.clone()),
             Self::Function(forall) => Self::Function(forall.clone()),
+            Self::Instance(instance) => Self::Instance(instance.clone()),
             Self::Binds(names) => Self::Binds(names.clone()),
             Self::Generic { name, domain } => Self::Generic {
                 name: *name,
@@ -133,6 +147,9 @@ where
             (Self::Bottom, Self::Bottom) => true,
             (Self::Layer(a), Self::Layer(b)) => a == b,
             (Self::Function(forall), Self::Function(other_forall)) => forall == other_forall,
+            (Self::Instance(instance), Self::Instance(other_instance)) => {
+                instance == other_instance
+            }
             (Self::Binds(names), Self::Binds(other_names)) => names == other_names,
             (
                 Self::Generic { name, domain },
@@ -163,6 +180,7 @@ where
                 .field("binds", &forall.binds)
                 .field("layer", &forall.layer)
                 .finish(),
+            Self::Instance(instance) => instance.fmt(f),
             Self::Binds(names) => f.debug_tuple("Binds").field(names).finish(),
             Self::Generic { name, domain } => f
                 .debug_struct("Generic")

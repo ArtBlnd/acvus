@@ -51,6 +51,15 @@ fn function(binds: ClassId, parameter: ClassId, result: ClassId) -> Forall<Small
     }
 }
 
+/// An instance of the function `of`, with `pairs`: a variable of the function
+/// and the variable of the instance it is.
+fn instance(of: ClassId, pairs: &[(ClassId, ClassId)]) -> N {
+    N::of_instance(Instance {
+        of: Vars::one(of),
+        mapping: pairs.iter().copied().collect(),
+    })
+}
+
 /// The places of both layers, each place with the variables of both.
 fn join_of(a: &Layer<Small>, b: &Layer<Small>) -> Layer<Small> {
     let mut places = a.places.clone();
@@ -98,6 +107,10 @@ fn samples() -> Vec<N> {
         N::of_layer(function(g, x, z).layer),
         N::of_binds(names()),
         N::of_binds([names()[0]]),
+        instance(g, &[]),
+        instance(g, &[(x, y)]),
+        instance(g, &[(x, z), (y, z)]),
+        instance(h, &[(x, y)]),
         alone(0, Domain::Range(R::Byte)),
         alone(0, Domain::Range(R::Wide)),
         alone(0, Domain::Range(R::Int)),
@@ -240,6 +253,35 @@ fn two_functions_join_into_one_that_binds_what_both_do() {
         ],
     );
     assert!(of_two(written.join(&N::of_layer(two))));
+}
+
+/// Two instances are one: of the functions of both, with the pairs of both.
+/// Its parts are the functions and the variables of the instance. An
+/// instance and anything else are the error with both in it.
+#[test]
+fn two_instances_join_into_one_of_both_functions_with_the_pairs_of_both() {
+    let mut graph = Graph::default();
+    let [x, y, z, g, h] = [(); 5].map(|()| graph.add());
+    // Of one function: one instance, where a variable of the function is
+    // the variables of both.
+    let joined = instance(g, &[(x, y)]).join(&instance(g, &[(x, z)]));
+    assert_eq!(joined, instance(g, &[(x, z), (x, y)]));
+    assert_eq!(joined.parts(), [g, y, z]);
+    // Of two functions: of both.
+    let joined = instance(g, &[(x, y)]).join(&instance(h, &[(y, z)]));
+    let Some(both) = joined.as_instance() else {
+        panic!("one instance: {joined:?}");
+    };
+    assert_eq!(both.of, [g, h].into_iter().collect());
+    assert_eq!(both.mapping, [(y, z), (x, y)].into_iter().collect());
+    // With a function, or a layer of a function's constructor: the error.
+    let of_two = |joined: N| heads(&joined) == 2;
+    assert!(of_two(
+        instance(g, &[(x, y)]).join(&N::of_functions([function(g, x, y)]))
+    ));
+    assert!(of_two(
+        instance(g, &[(x, y)]).join(&N::of_layer(function(g, x, y).layer))
+    ));
 }
 
 /// `u8`, `u16` with `T0`, and `T1`: two constructors and two generics.

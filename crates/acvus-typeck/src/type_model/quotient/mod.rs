@@ -3,9 +3,9 @@
 //! however it was joined, and no join is a case of its own.
 //!
 //! A type is two things: the generics joined, and its head (`!`, one layer,
-//! a function, a generic with no part, or the generics a function binds).
-//! The join
-//! of two is the union of the generics and the join of the heads.
+//! a function, an instance of a function, a generic with no part, or the
+//! generics a function binds). The join of two is the union of the generics
+//! and the join of the heads.
 //!
 //! A type is one layer deep: what is at a place of its layer is a variable,
 //! a part, decided after it. A generic is so too: what it is within is a
@@ -34,7 +34,7 @@ mod tests;
 use std::fmt;
 
 pub use broken::Broken;
-pub use function::{Forall, Name};
+pub use function::{Forall, Instance, Name};
 pub use head::Head;
 pub use reason::Reason;
 pub use set::Set;
@@ -91,6 +91,22 @@ where
             made = made.join(&one);
         }
         made
+    }
+
+    /// An instance of a function.
+    pub fn of_instance(instance: Instance) -> Self {
+        Self::of(Set::new(), Head::Instance(instance))
+    }
+
+    /// The instance this is, where it is one and no generic.
+    pub fn as_instance(&self) -> Option<&Instance> {
+        match self {
+            Self::Is(form) if form.names.is_empty() => match &form.head {
+                Head::Instance(instance) => Some(instance),
+                _ => None,
+            },
+            Self::Error(_) | Self::Is(_) => None,
+        }
     }
 
     /// The generics `names`, as what a function binds.
@@ -183,7 +199,11 @@ where
         match self {
             Self::Is(form) if form.names.is_empty() => match &form.head {
                 Head::Layer(layer) => Some(layer),
-                Head::Bottom | Head::Function(_) | Head::Generic { .. } | Head::Binds(_) => None,
+                Head::Bottom
+                | Head::Function(_)
+                | Head::Instance(_)
+                | Head::Generic { .. }
+                | Head::Binds(_) => None,
             },
             Self::Error(_) | Self::Is(_) => None,
         }
@@ -194,7 +214,11 @@ where
         match self {
             Self::Is(form) if form.names.is_empty() => match &form.head {
                 Head::Function(forall) => Some(forall),
-                Head::Bottom | Head::Layer(_) | Head::Generic { .. } | Head::Binds(_) => None,
+                Head::Bottom
+                | Head::Layer(_)
+                | Head::Instance(_)
+                | Head::Generic { .. }
+                | Head::Binds(_) => None,
             },
             Self::Error(_) | Self::Is(_) => None,
         }
@@ -207,7 +231,7 @@ where
             Self::Is(form) => match &form.head {
                 Head::Layer(layer) => Some(layer),
                 Head::Function(forall) => Some(&forall.layer),
-                Head::Bottom | Head::Generic { .. } | Head::Binds(_) => None,
+                Head::Bottom | Head::Instance(_) | Head::Generic { .. } | Head::Binds(_) => None,
             },
             Self::Error(_) => None,
         }
@@ -231,6 +255,7 @@ where
             Head::Bottom => panic!("`!` has no layer"),
             Head::Generic { .. } => panic!("a generic has no layer"),
             Head::Binds(_) => panic!("what a function binds has no layer"),
+            Head::Instance(_) => panic!("an instance has no layer of its own"),
         };
         Self::Is(Form {
             names: form.names.clone(),
@@ -267,9 +292,9 @@ where
     }
 
     /// The parts of what this is: the variables at the places of its layer,
-    /// what its function binds, what each generic
-    /// joined in it is within, and, of the generics a function binds, what
-    /// each is within.
+    /// what its function binds, what each generic joined in it is within,
+    /// of the generics a function binds, what each is within, and, of an
+    /// instance, the function and each variable of the instance.
     pub fn parts(&self) -> Vec<ClassId> {
         let of_head: Vec<ClassId> = match self {
             Self::Is(Form {
@@ -280,6 +305,14 @@ where
                 head: Head::Binds(names),
                 ..
             }) => names.iter().map(|name| name.part).collect(),
+            Self::Is(Form {
+                head: Head::Instance(instance),
+                ..
+            }) => instance
+                .of
+                .iter()
+                .chain(instance.mapping.iter().map(|(_, taken)| *taken))
+                .collect(),
             _ => Vec::new(),
         };
         self.head_layer()

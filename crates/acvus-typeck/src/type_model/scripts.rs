@@ -422,7 +422,9 @@ impl Body {
             .map(|head| match head {
                 Head::Layer(layer) => self.show_layer(layer),
                 Head::Function(forall) => self.show_layer(&forall.layer),
-                Head::Bottom | Head::Generic { .. } | Head::Binds(_) => unreachable!("layers met"),
+                Head::Bottom | Head::Instance(_) | Head::Generic { .. } | Head::Binds(_) => {
+                    unreachable!("layers met")
+                }
             })
             .collect();
         shown.sort();
