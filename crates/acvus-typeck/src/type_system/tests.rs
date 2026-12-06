@@ -50,6 +50,11 @@ fn each_constructor_is_a_lattice() {
     is_a_lattice(&Scalar::U8, &[()]);
     let exclusive = [reference::Exclusive(false), reference::Exclusive(true)];
     is_a_lattice(&Reference, &exclusive);
+    let origins: Vec<lifetime::Origins> = [&[][..], &[0], &[1], &[0, 1], &[0, 1, 2]]
+        .into_iter()
+        .map(|origins| lifetime::Origins(origins.iter().map(|at| lifetime::Origin(*at)).collect()))
+        .collect();
+    is_a_lattice(&Lifetime, &origins);
     is_a_lattice(&Tuple(2), &[()]);
     is_a_lattice(&Sequence::Array(3), &[()]);
     is_a_lattice(&Sequence::Slice, &[()]);
@@ -94,13 +99,14 @@ fn a_reference_is_exclusive_or_shared_and_is_stacked() {
     let (shared, exclusive) = (reference::Exclusive(false), reference::Exclusive(true));
     assert_eq!(Reference.join(&exclusive, &shared), shared);
     assert_eq!(Reference.meet(&exclusive, &shared), exclusive);
-    let referent = reference::Referent;
+    let (referent, lifetime) = (reference::Part::Referent, reference::Part::Lifetime);
     for (lower, upper) in [
         (exclusive, exclusive),
         (exclusive, shared),
         (shared, exclusive),
     ] {
         assert!(Reference.is_invariant(&lower, &upper, &referent));
+        assert!(!Reference.is_invariant(&lower, &upper, &lifetime));
     }
     assert!(!Reference.is_invariant(&shared, &shared, &referent));
 
@@ -120,6 +126,8 @@ fn a_reference_is_exclusive_or_shared_and_is_stacked() {
 struct Program {
     typing: Typing<Acvus>,
     interner: Interner,
+    /// The lends made so far.
+    lends: u32,
 }
 
 impl Program {
@@ -127,7 +135,31 @@ impl Program {
         Self {
             typing: Typing::default(),
             interner: Interner::new(),
+            lends: 0,
         }
+    }
+
+    /// The lifetime of a lend of its own: of the loan it makes.
+    fn lent(&mut self) -> Variable {
+        let origin = lifetime::Origin(self.lends);
+        self.lends += 1;
+        self.value(lifetime([origin]))
+    }
+
+    /// `&referent`, or `&mut referent`, a lend of its own.
+    fn lend(&mut self, is_exclusive: bool, referent: Variable) -> Variable {
+        let lifetime = self.lent();
+        self.value(reference(is_exclusive, referent, lifetime))
+    }
+
+    /// A function declared as `fn(&u8) -> ()`, or `fn(&mut u8) -> ()`: the
+    /// lifetime of what it takes is its own, whatever a call lends it.
+    fn borrowing(&mut self, is_exclusive: bool) -> Variable {
+        self.typing.enter();
+        let (byte, lifetime) = (self.of(Scalar::U8), self.typing.variable());
+        let taken = self.value(reference(is_exclusive, byte, lifetime));
+        let given = self.value(tuple([]));
+        self.typing.function(super::function([taken], given))
     }
 
     /// A value of `layer`.
@@ -205,7 +237,7 @@ impl Program {
     /// `&u8` or `&mut u8`, a value of its own.
     fn reference_to_byte(&mut self, is_exclusive: bool) -> Variable {
         let byte = self.of(Scalar::U8);
-        self.value(reference(is_exclusive, byte))
+        self.lend(is_exclusive, byte)
     }
 
     fn solve(self) -> Shown {
@@ -308,6 +340,16 @@ impl Shown {
             (Kind::Function(Function(count)), _) => {
                 format!("fn({}) -> {}", parts[..*count].join(", "), parts[*count])
             }
+            (Kind::Lifetime(_), Index::Lifetime(lifetime::Origins(origins))) => {
+                let origins: Vec<String> = origins
+                    .iter()
+                    .map(|origin| format!("'{}", origin.0))
+                    .collect();
+                format!("'{{{}}}", origins.join(", "))
+            }
+            (Kind::Lifetime(_), index) => {
+                panic!("a lifetime is indexed by its origins, not {index:?}")
+            }
             (Kind::Nominal(Nominal(of)), _) if parts.is_empty() => format!("#{of}"),
             (Kind::Nominal(Nominal(of)), _) => format!("#{of}<{}>", parts.join(", ")),
         }
@@ -380,7 +422,7 @@ fn two_records_that_meet_are_a_record_of_the_fields_of_either() {
     let byte = program.of(Scalar::U8);
     let left = program.value(record([(a, byte)]));
     let text = program.of(Scalar::Str);
-    let to_text = program.value(reference(false, text));
+    let to_text = program.lend(false, text);
     let right = program.value(record([(b, to_text)]));
     let met = program.typing.variable();
     program.typing.bound(left, met);
@@ -411,7 +453,7 @@ fn a_type_from_outside_is_at_the_type_its_uses_say() {
     let of = program.typing.variable();
     program.typing.bound(generic, of);
     let vec = program.value(nominal(VEC, [of]));
-    let to_vec = program.value(reference(true, vec));
+    let to_vec = program.lend(true, vec);
     let pushed = program.typing.variable();
     program.typing.bound(generic, pushed);
     let unit = program.value(tuple([]));
@@ -419,7 +461,7 @@ fn a_type_from_outside_is_at_the_type_its_uses_say() {
 
     let fresh = program.call(new, &[]);
     let v = program.bind(fresh, None);
-    let to_v = program.value(reference(true, v));
+    let to_v = program.lend(true, v);
     let byte = program.of(Scalar::U8);
     let done = program.call(push, &[to_v, byte]);
 
@@ -511,8 +553,7 @@ fn a_branch_is_the_join_of_what_it_gives_and_what_nothing_says_is_what_is_above_
 #[test]
 fn an_argument_goes_where_what_it_is_below_is_taken() {
     let mut program = Program::new();
-    let byte = program.of(Scalar::U8);
-    let f = program.declared(vec![reference(false, byte)], tuple([]));
+    let f = program.borrowing(false);
     let given = program.reference_to_byte(true);
     let (result, taken) = program.call_taken(f, &[given]);
     let mut shown = program.solve();
@@ -520,8 +561,7 @@ fn an_argument_goes_where_what_it_is_below_is_taken() {
     assert_eq!(shown.show(taken[0]), "&u8");
 
     let mut program = Program::new();
-    let byte = program.of(Scalar::U8);
-    let take = program.declared(vec![reference(true, byte)], tuple([]));
+    let take = program.borrowing(true);
     let given = program.reference_to_byte(false);
     let (_, taken) = program.call_taken(take, &[given]);
     let mut shown = program.solve();
@@ -539,10 +579,8 @@ fn an_argument_goes_where_what_it_is_below_is_taken() {
 #[test]
 fn a_parameter_given_to_two_functions_is_the_meet_of_what_they_take() {
     let mut program = Program::new();
-    let byte = program.of(Scalar::U8);
-    let g = program.declared(vec![reference(true, byte)], tuple([]));
-    let byte = program.of(Scalar::U8);
-    let k = program.declared(vec![reference(false, byte)], tuple([]));
+    let g = program.borrowing(true);
+    let k = program.borrowing(false);
     program.typing.enter();
     let h = program.typing.variable();
     let (first, second) = (program.call(g, &[h]), program.call(k, &[h]));
@@ -579,8 +617,8 @@ fn a_field_is_read_of_what_is_below_the_references_and_says_what_that_is_at_leas
     let a = program.interner.intern("a");
     let one = program.of(Scalar::U8);
     let r = program.value(record([(a, one)]));
-    let inner = program.value(reference(true, r));
-    let p = program.value(reference(false, inner));
+    let inner = program.lend(true, r);
+    let p = program.lend(false, inner);
     let read = program.field(p, "a");
     let mut shown = program.solve();
     assert_eq!(shown.show(p), "&&mut {a: u8}");
@@ -619,7 +657,7 @@ fn two_variants_that_meet_are_an_enum_of_both() {
     let byte = program.of(Scalar::U8);
     let first = program.value(enumeration([(a, byte)]));
     let text = program.of(Scalar::Str);
-    let to_text = program.value(reference(false, text));
+    let to_text = program.lend(false, text);
     let second = program.value(enumeration([(b, to_text)]));
     let both = program.branch(first, second);
     let mut shown = program.solve();
@@ -664,4 +702,57 @@ fn a_literal_may_be_a_usize_and_a_string_is_a_scalar() {
     let mut shown = program.solve();
     assert_eq!(shown.show(literal), "usize");
     assert_eq!(shown.show(owned), "string");
+}
+
+// -- Lifetimes -----------------------------------------------------------------------
+
+impl Shown {
+    /// The lifetime of the reference `variable` is.
+    fn lifetime_of(&mut self, variable: Variable) -> String {
+        let (Type::Layer(layer) | Type::Instance { layer, .. }) = self.types.of(variable) else {
+            panic!("a reference is a layer");
+        };
+        let lifetime = layer.places[&Place::Reference(reference::Part::Lifetime)];
+        self.show(lifetime)
+    }
+}
+
+/// `if c { &a } else { &b }`: the reference is of the loans of both lends.
+#[test]
+fn references_that_meet_are_of_the_loans_of_each() {
+    let mut program = Program::new();
+    let (a, b) = (program.of(Scalar::U8), program.of(Scalar::U8));
+    let (to_a, to_b) = (program.lend(false, a), program.lend(false, b));
+    let met = program.branch(to_a, to_b);
+    let mut shown = program.solve();
+
+    assert_eq!(shown.show(met), "&u8");
+    assert_eq!(shown.lifetime_of(met), "'{'0, '1}");
+    assert_eq!(shown.lifetime_of(to_a), "'{'0}");
+}
+
+/// `fn first<'l>(x: &'l u8, y: &u8) -> &'l u8`, called on two lends: what it
+/// gives is of the loan of the first alone, as the lifetime the two share
+/// says; the second's is the function's own.
+#[test]
+fn what_a_function_gives_is_of_the_loans_of_what_shares_its_lifetime() {
+    let mut program = Program::new();
+    program.typing.enter();
+    let (l, m) = (program.typing.variable(), program.typing.variable());
+    let (x_of, y_of, given_of) = (
+        program.of(Scalar::U8),
+        program.of(Scalar::U8),
+        program.of(Scalar::U8),
+    );
+    let x = program.value(reference(false, x_of, l));
+    let y = program.value(reference(false, y_of, m));
+    let given = program.value(reference(false, given_of, l));
+    let first = program.typing.function(function([x, y], given));
+    let (a, b) = (program.of(Scalar::U8), program.of(Scalar::U8));
+    let (to_a, to_b) = (program.lend(false, a), program.lend(false, b));
+    let result = program.call(first, &[to_a, to_b]);
+    let mut shown = program.solve();
+
+    assert_eq!(shown.show(result), "&u8");
+    assert_eq!(shown.lifetime_of(result), "'{'0}");
 }

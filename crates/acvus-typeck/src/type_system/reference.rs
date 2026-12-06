@@ -1,4 +1,4 @@
-//! References: `&T` and `&mut T`.
+//! References: `&T` and `&mut T`, each of a lifetime.
 
 use crate::system::Constructor;
 
@@ -14,13 +14,16 @@ pub struct Reference;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Exclusive(pub bool);
 
-/// What a reference is to.
+/// A place of a reference: what it is to, and how long that is lent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Referent;
+pub enum Part {
+    Referent,
+    Lifetime,
+}
 
 impl Constructor for Reference {
     type Index = Exclusive;
-    type Place = Referent;
+    type Place = Part;
 
     fn join(&self, a: &Exclusive, b: &Exclusive) -> Exclusive {
         Exclusive(a.0 && b.0)
@@ -33,13 +36,18 @@ impl Constructor for Reference {
     /// What an exclusive reference is to is written through it, so it is
     /// held fixed: where either of the two is exclusive, what they are to is
     /// one type. What a shared one is to is read alone, and varies with it.
-    fn is_invariant(&self, lower: &Exclusive, upper: &Exclusive, _: &Referent) -> bool {
-        lower.0 || upper.0
+    /// The lifetime of either varies with it: a reference that is lent
+    /// longer goes where one that is lent shorter does.
+    fn is_invariant(&self, lower: &Exclusive, upper: &Exclusive, place: &Part) -> bool {
+        match place {
+            Part::Referent => lower.0 || upper.0,
+            Part::Lifetime => false,
+        }
     }
 
     /// A reference is a layer of the stack an adjustment takes off or puts
     /// on: a receiver is seen below its references.
-    fn stacked(&self, _: &Exclusive) -> Option<Referent> {
-        Some(Referent)
+    fn stacked(&self, _: &Exclusive) -> Option<Part> {
+        Some(Part::Referent)
     }
 }

@@ -11,6 +11,7 @@
 //! |---|---|
 //! | [`scalar`](mod@scalar) | `bool`, `char`, the integers, `usize`, the floats, `str`, `String` |
 //! | [`reference`](mod@reference) | `&T`, `&mut T` |
+//! | [`lifetime`](mod@lifetime) | how long a reference lends |
 //! | [`tuple`](mod@tuple) | `(A, B)`, `()` |
 //! | [`sequence`] | `[T; n]`, `[T]` |
 //! | [`record`](mod@record) | `{a: T, b: U}` |
@@ -30,6 +31,7 @@
 pub mod closed;
 pub mod enumeration;
 pub mod function;
+pub mod lifetime;
 pub mod nominal;
 pub mod record;
 pub mod reference;
@@ -46,6 +48,7 @@ use acvus_utils::Astr;
 pub use closed::Closed;
 pub use enumeration::Enum;
 pub use function::Function;
+pub use lifetime::Lifetime;
 pub use nominal::Nominal;
 pub use record::Record;
 pub use reference::Reference;
@@ -73,6 +76,7 @@ pub type Layer = crate::typing::Layer<Acvus>;
 pub enum Kind {
     Scalar(Scalar),
     Reference(Reference),
+    Lifetime(Lifetime),
     Tuple(Tuple),
     Sequence(Sequence),
     Record(Record),
@@ -89,6 +93,7 @@ pub enum Index {
     /// enum whose variants are fixed, a function, a nominal type.
     Unit,
     Reference(reference::Exclusive),
+    Lifetime(lifetime::Origins),
     Record(record::Fields),
     Enum(enumeration::Variants),
 }
@@ -96,7 +101,7 @@ pub enum Index {
 /// A place of a constructor: of the kind the constructor is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Place {
-    Reference(reference::Referent),
+    Reference(reference::Part),
     Tuple(tuple::Element),
     Sequence(sequence::Item),
     Record(record::Field),
@@ -115,6 +120,9 @@ impl system::Constructor for Kind {
             (Self::Reference(of), Index::Reference(a), Index::Reference(b)) => {
                 Index::Reference(of.join(a, b))
             }
+            (Self::Lifetime(of), Index::Lifetime(a), Index::Lifetime(b)) => {
+                Index::Lifetime(of.join(a, b))
+            }
             (Self::Record(of), Index::Record(a), Index::Record(b)) => Index::Record(of.join(a, b)),
             (Self::Enum(of), Index::Enum(a), Index::Enum(b)) => Index::Enum(of.join(a, b)),
             (_, Index::Unit, Index::Unit) if self.is_of_one_index() => Index::Unit,
@@ -127,6 +135,9 @@ impl system::Constructor for Kind {
             (Self::Reference(of), Index::Reference(a), Index::Reference(b)) => {
                 Index::Reference(of.meet(a, b))
             }
+            (Self::Lifetime(of), Index::Lifetime(a), Index::Lifetime(b)) => {
+                Index::Lifetime(of.meet(a, b))
+            }
             (Self::Record(of), Index::Record(a), Index::Record(b)) => Index::Record(of.meet(a, b)),
             (Self::Enum(of), Index::Enum(a), Index::Enum(b)) => Index::Enum(of.meet(a, b)),
             (_, Index::Unit, Index::Unit) if self.is_of_one_index() => Index::Unit,
@@ -138,6 +149,9 @@ impl system::Constructor for Kind {
         match (self, lower, upper, place) {
             (Self::Scalar(of), Index::Unit, Index::Unit, _) => {
                 panic!("{of:?} is given {place:?}, and has no place")
+            }
+            (Self::Lifetime(_), Index::Lifetime(_), Index::Lifetime(_), _) => {
+                panic!("a lifetime is given {place:?}, and has no place")
             }
             (
                 Self::Reference(of),
@@ -188,7 +202,10 @@ impl system::Constructor for Kind {
 impl Kind {
     /// Whether the constructor has one index, [`Index::Unit`].
     fn is_of_one_index(&self) -> bool {
-        !matches!(self, Self::Reference(_) | Self::Record(_) | Self::Enum(_))
+        !matches!(
+            self,
+            Self::Reference(_) | Self::Lifetime(_) | Self::Record(_) | Self::Enum(_)
+        )
     }
 }
 
@@ -228,11 +245,25 @@ pub fn scalar(of: Scalar) -> Layer {
     Layer::new(Kind::Scalar(of), Index::Unit, [])
 }
 
-/// `&referent`, or `&mut referent` where it `is_exclusive`.
-pub fn reference(is_exclusive: bool, referent: Variable) -> Layer {
+/// `&referent`, or `&mut referent` where it `is_exclusive`, lent for
+/// `lifetime`.
+pub fn reference(is_exclusive: bool, referent: Variable, lifetime: Variable) -> Layer {
     let index = Index::Reference(reference::Exclusive(is_exclusive));
-    let places = [(Place::Reference(reference::Referent), referent)];
+    let places = [
+        (Place::Reference(reference::Part::Referent), referent),
+        (Place::Reference(reference::Part::Lifetime), lifetime),
+    ];
     Layer::new(Kind::Reference(Reference), index, places)
+}
+
+/// The lifetime of the loans `origins`: of one, what one lend makes; of
+/// none, what lends nothing of the program.
+pub fn lifetime<I>(origins: I) -> Layer
+where
+    I: IntoIterator<Item = lifetime::Origin>,
+{
+    let index = Index::Lifetime(lifetime::Origins(origins.into_iter().collect()));
+    Layer::new(Kind::Lifetime(Lifetime), index, [])
 }
 
 /// `(a, b)`: a tuple of `elements`, and `()` of none.
