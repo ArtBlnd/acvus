@@ -27,8 +27,10 @@ where
     /// edge is onto: those in what each variable read is, and, by an edge
     /// more, those in what their parts are. It reads the variables of a
     /// function's layer, and so gives the generics the function binds, once
-    /// its type is all decided.
-    Generics { level: u32 },
+    /// its type is all decided: `found` is those of what is read so far, and
+    /// they are placed once nothing is left to read. A generic placed
+    /// before that would wait, by its part, for what waits for it.
+    Generics { level: u32, found: Vec<Name> },
     /// A rule of the type system reads the layer.
     Rule {
         rule: RuleOf<S>,
@@ -43,7 +45,10 @@ where
     fn clone(&self) -> Self {
         match self {
             Self::Identity => Self::Identity,
-            Self::Generics { level } => Self::Generics { level: *level },
+            Self::Generics { level, found } => Self::Generics {
+                level: *level,
+                found: found.clone(),
+            },
             Self::Rule { rule, operands } => Self::Rule {
                 rule: rule.clone(),
                 operands: operands.clone(),

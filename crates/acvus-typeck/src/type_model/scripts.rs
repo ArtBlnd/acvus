@@ -183,8 +183,14 @@ impl Body {
         let function = self.variable();
         let binds = self.solver.variable();
         let parts: Vec<ClassId> = layer.places.values().flat_map(Vars::iter).collect();
-        self.solver
-            .gather(Mapping::Generics { level }, parts, [binds]);
+        self.solver.gather(
+            Mapping::Generics {
+                level,
+                found: Vec::new(),
+            },
+            parts,
+            [binds],
+        );
         let forall = Forall {
             binds: Vars::one(binds),
             layer,
@@ -1986,4 +1992,24 @@ fn a_generic_of_a_deeper_lambda_is_the_error_in_what_a_shallower_one_is_within()
 
     assert_eq!(body.show(x), "T0 where {a: Error}");
     assert_eq!(body.show(y), "T1");
+}
+
+/// `|x| (x.a, 1u8)`: what a function binds is placed once its type is all
+/// read. The pair is decided before what is read of `x` is, and a generic
+/// placed as bound then would wait, by its part, for the rest of the type,
+/// which waits for that part.
+#[test]
+fn what_a_function_binds_is_placed_once_its_type_is_all_read() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let (read, _) = body.field(x, "a");
+    let one = body.scalar(Scalar::U8);
+    let pair = body.tuple(&[read, one]);
+    let lambda = body.lambda(&[x], pair);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where {a: T1}");
+    assert_eq!(body.show(f), "fn(T0 where {a: T1}) -> (T1, u8)");
 }

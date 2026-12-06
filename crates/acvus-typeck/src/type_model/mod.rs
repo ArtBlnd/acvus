@@ -112,8 +112,8 @@ where
             panic!("a mapping is onto no variable");
         };
         // The generics in a type are in what several variables are.
-        if let Mapping::Generics { level } = mapping {
-            generics(*level, from, *to, draw);
+        if let Mapping::Generics { level, found } = mapping {
+            generics(*level, found, from, *to, draw);
             return;
         }
         // Each other mapping reads one variable, and what it makes is below
@@ -279,18 +279,24 @@ where
     step_one(rule, operands, read, layer, draw)
 }
 
-/// The generics of `level` in what each of `from` is, placed below `to` as
-/// what a function binds; and those in what their parts are, by an edge more
-/// onto `to`, which waits for it. So `to` is the generics of `level` in a
-/// type, once the type is all decided.
+/// The generics of `level` in what each of `from` is, with `so_far`, those
+/// read before: placed below `to` as what a function binds where nothing is
+/// left to read, and read on, in what the parts of `from` are, by an edge
+/// more onto `to`, where there is. So `to` is the generics of `level` in a
+/// type, once the type is all decided, and is nothing before.
 ///
 /// A function inside is gone into: its type may be of these generics.
-fn generics<S, D>(level: u32, from: &[(ClassId, &Quotient<S>)], to: ClassId, draw: &mut D)
-where
+fn generics<S, D>(
+    level: u32,
+    so_far: &[Name],
+    from: &[(ClassId, &Quotient<S>)],
+    to: ClassId,
+    draw: &mut D,
+) where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let mut found: Vec<Name> = Vec::new();
+    let mut found: Vec<Name> = so_far.to_vec();
     let mut parts: Vec<ClassId> = Vec::new();
     for (_, quotient) in from {
         found.extend(quotient.names().filter(|name| name.level == level));
@@ -298,8 +304,9 @@ where
             parts.extend(layer.places.values().flat_map(Vars::iter));
         }
     }
-    if !parts.is_empty() {
-        draw.gather(Mapping::Generics { level }, parts, [to]);
+    if parts.is_empty() {
+        draw.below(to, Quotient::of_binds(found));
+    } else {
+        draw.gather(Mapping::Generics { level, found }, parts, [to]);
     }
-    draw.below(to, Quotient::of_binds(found));
 }
