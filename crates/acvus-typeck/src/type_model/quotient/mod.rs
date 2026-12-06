@@ -157,7 +157,11 @@ where
         Self::either_marked(each.chain([(default, true)]))
     }
 
-    fn either_marked<I>(each: I) -> Self
+    /// One of `each`, each with whether it is a default.
+    ///
+    /// # Panics
+    /// As [`either`](Self::either).
+    pub fn either_marked<I>(each: I) -> Self
     where
         I: IntoIterator<Item = (Self, bool)>,
     {
@@ -215,6 +219,20 @@ where
                 .map(|case| Self::of(Set::new(), case.clone()))
                 .collect(),
             None => vec![self.clone()],
+        }
+    }
+
+    /// The cases this is one of, each with whether it is a default: itself,
+    /// and none, where it is not one of several, or a generic is joined
+    /// with it.
+    pub fn marked(&self) -> Vec<(Self, bool)> {
+        match self.alone() {
+            Some(head) => head
+                .marked()
+                .into_iter()
+                .map(|(case, is_default)| (Self::of(Set::new(), case), is_default))
+                .collect(),
+            None => vec![(self.clone(), false)],
         }
     }
 

@@ -10,30 +10,30 @@ impl<T> Set<T>
 where
     T: PartialEq,
 {
-    pub(in crate::type_model) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Vec::new())
     }
 
-    pub(in crate::type_model) fn one(element: T) -> Self {
+    pub(crate) fn one(element: T) -> Self {
         Self(vec![element])
     }
 
-    pub(in crate::type_model) fn insert(&mut self, element: T) {
+    pub(crate) fn insert(&mut self, element: T) {
         if !self.0.contains(&element) {
             self.0.push(element);
         }
     }
 
-    pub(in crate::type_model) fn iter(&self) -> impl Iterator<Item = &T> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         self.0.iter()
     }
 
-    pub(in crate::type_model) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The elements, in the order they were put in.
-    pub(in crate::type_model) fn as_slice(&self) -> &[T] {
+    pub(crate) fn as_slice(&self) -> &[T] {
         &self.0
     }
 }
@@ -43,7 +43,7 @@ where
     T: PartialEq + Clone,
 {
     /// Every element of either.
-    pub(in crate::type_model) fn union(mut self, other: &Self) -> Self {
+    pub(crate) fn union(mut self, other: &Self) -> Self {
         for element in other.iter() {
             self.insert(element.clone());
         }

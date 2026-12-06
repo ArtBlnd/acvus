@@ -48,6 +48,8 @@
 //! | `across.rs` | what is taken across a phase |
 //! | `rules.rs` | what a rule of the type system draws |
 //! | `mod.rs` | [`Lift`] and its [`TypeModel`] |
+//!
+//! What a lowerer draws with and reads from is above this, in `typing.rs`.
 
 mod across;
 mod decide;
@@ -70,6 +72,7 @@ use domain::meet_of;
 pub use domain::{Depth, Domain};
 pub use edge::{Demand, Mapping};
 pub use layer::Layer;
+pub(crate) use quotient::merged;
 pub use quotient::{Broken, Forall, Head, Name, Quotient, Reason};
 use rules::DrawRules;
 pub use vars::Vars;

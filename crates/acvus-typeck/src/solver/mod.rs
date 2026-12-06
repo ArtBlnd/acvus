@@ -259,6 +259,21 @@ where
         self.classes.of(class).quotient()
     }
 
+    /// The canonical representative of each id's class, by the index of the
+    /// id. It is what [`find`](Self::find) says of each, said once: while no
+    /// class is merged after, as none is once solving is over, an id is read
+    /// through it with no change to the graph ([`decided`](Self::decided)).
+    pub fn names(&mut self) -> Vec<ClassId> {
+        let ids: Vec<ClassId> = self.graph.ids().collect();
+        ids.into_iter().map(|id| self.graph.find(id)).collect()
+    }
+
+    /// The decided quotient of the class `name` is the canonical
+    /// representative of, if decided.
+    pub fn decided(&self, name: ClassId) -> Option<&M::Quotient> {
+        self.classes.of(name).quotient()
+    }
+
     // -- Solving -------------------------------------------------------------
 
     /// Runs the solver to completion.

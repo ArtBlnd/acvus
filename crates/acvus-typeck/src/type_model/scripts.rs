@@ -1,5 +1,6 @@
 //! The scripts of `acvus-frontend`'s tests (`tests/script.rs`), drawn by hand
-//! as `acvus-frontend` draws them (`src/body.rs`), on `Lift`.
+//! as `acvus-frontend` draws them (`src/body.rs`), with [`Typing`], and read
+//! from [`Types`]: what a lowerer has, and nothing under it.
 //!
 //! `acvus-frontend` draws on the type model that was removed and does not
 //! build. What it draws for each construct is kept here:
@@ -30,9 +31,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::*;
-use crate::solver::Solver;
-use crate::system::{Rule, Rules, Shape, Stepped};
+use crate::graph::ClassId;
+use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
+use crate::typing::{Case, Error, Generic, Layer, Reason, Type, Types, Typing, Variable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scalar {
@@ -131,114 +132,109 @@ impl TypeSystem for Script {
 
 /// What `acvus-frontend` draws, construct by construct.
 struct Body {
-    solver: Solver<Lift<Script>>,
+    /// The program, until it is solved.
+    typing: Option<Typing<Script>>,
+    /// Its types, once it is.
+    types: Option<Types<Script>>,
     /// The script's result: what its tail and each `return` are below.
-    result: ClassId,
-    /// How deep in lambdas what is drawn now is: 0 outside every lambda.
-    depth: u32,
+    result: Variable,
     /// The generics shown, in the order they were first shown: `T0`, `T1`.
-    shown: Vec<Name>,
+    shown: Vec<Generic>,
     /// What the generics of the type being shown are within, each once.
     wheres: Vec<String>,
 }
 
+/// The layer of `scalar`.
+fn scalar(scalar: Scalar) -> Layer<Script> {
+    Layer::new(C::Scalar(scalar), I::Unit, [])
+}
+
 impl Body {
     fn new() -> Self {
-        let mut solver = Solver::default();
-        let result = solver.variable();
+        let mut typing = Typing::default();
+        let result = typing.variable();
         Self {
-            solver,
+            typing: Some(typing),
+            types: None,
             result,
-            depth: 0,
             shown: Vec::new(),
             wheres: Vec::new(),
         }
     }
 
-    /// A variable for a node of the program: of the depth it is drawn at,
-    /// which is 0 outside every lambda.
-    fn variable(&mut self) -> ClassId {
-        let id = self.solver.variable();
-        self.solver.above(id, Domain::in_lambda(self.depth));
-        id
+    /// The program being drawn.
+    fn drawing(&mut self) -> &mut Typing<Script> {
+        self.typing.as_mut().expect("the script is not solved yet")
     }
 
-    /// A function, `layer`, of the lambda `level` deep: it is placed once
-    /// its type is all read, with the generics in it, those of its lambda
-    /// bound and the shallower free.
-    fn function_of(&mut self, level: u32, layer: Layer<Script>) -> ClassId {
-        let function = self.variable();
-        let parts: Vec<ClassId> = layer.places.values().flat_map(Vars::iter).collect();
-        let read = Mapping::Function {
-            level,
-            layer,
-            bound: Vec::new(),
-            free: Vec::new(),
-        };
-        self.solver.gather(read, parts, [function]);
-        function
+    /// The types of the solved program.
+    fn types(&self) -> &Types<Script> {
+        self.types.as_ref().expect("the script is solved")
     }
 
-    /// A function from outside, `layer`, as it is exported: of no lambda,
-    /// it binds no generic.
-    fn known(&mut self, layer: Layer<Script>) -> ClassId {
-        self.function_of(0, layer)
+    /// A variable for a node of the program: of the lambda it is drawn in.
+    fn variable(&mut self) -> Variable {
+        self.drawing().variable()
+    }
+
+    /// A function from outside, `layer`, as it is exported: a function of
+    /// its own, that binds no generic.
+    fn known(&mut self, layer: Layer<Script>) -> Variable {
+        self.drawing().enter();
+        self.drawing().function(layer)
     }
 
     /// A value whose type is known: at least it.
-    fn written(&mut self, layer: Layer<Script>) -> ClassId {
+    fn written(&mut self, layer: Layer<Script>) -> Variable {
         let id = self.variable();
-        self.solver.below(id, Quotient::of_layer(layer));
+        self.drawing().is(id, layer);
         id
     }
 
-    fn scalar(&mut self, scalar: Scalar) -> ClassId {
-        self.written(Layer::new(C::Scalar(scalar), I::Unit, []))
+    fn scalar(&mut self, of: Scalar) -> Variable {
+        self.written(scalar(of))
     }
 
     /// `1`.
-    fn integer(&mut self) -> ClassId {
+    fn integer(&mut self) -> Variable {
         let id = self.variable();
-        let of = |scalar| Quotient::of_layer(Layer::new(C::Scalar(scalar), I::Unit, []));
-        self.solver
-            .below(id, Quotient::either_or([of(Scalar::U8)], of(Scalar::I32)));
+        let cases = [
+            Case::of(scalar(Scalar::U8)),
+            Case::of(scalar(Scalar::I32)).by_default(),
+        ];
+        self.drawing().is_one_of(id, cases);
         id
     }
 
     /// `"s"`: a `&str`.
-    fn string(&mut self) -> ClassId {
+    fn string(&mut self) -> Variable {
         let text = self.scalar(Scalar::Str);
         self.borrow(false, text)
     }
 
     /// `&e`, `&mut e`.
-    fn borrow(&mut self, is_mut: bool, target: ClassId) -> ClassId {
-        let layer = Layer::new(C::Ref, I::Ref { is_mut }, [(P::Referent, target)]);
-        let id = self.variable();
-        self.solver.below(id, Quotient::of_layer(layer));
-        id
+    fn borrow(&mut self, is_mut: bool, target: Variable) -> Variable {
+        self.written(Layer::new(
+            C::Ref,
+            I::Ref { is_mut },
+            [(P::Referent, target)],
+        ))
     }
 
     /// `(a, b, ..)`.
-    fn tuple(&mut self, elements: &[ClassId]) -> ClassId {
+    fn tuple(&mut self, elements: &[Variable]) -> Variable {
         let places = elements
             .iter()
             .enumerate()
             .map(|(at, element)| (P::Element(at), *element));
-        let layer = Layer::new(C::Tuple(elements.len()), I::Unit, places);
-        let id = self.variable();
-        self.solver.below(id, Quotient::of_layer(layer));
-        id
+        self.written(Layer::new(C::Tuple(elements.len()), I::Unit, places))
     }
 
     /// `{name: value, ..}`.
-    fn record(&mut self, fields: &[(&'static str, ClassId)]) -> ClassId {
+    fn record(&mut self, fields: &[(&'static str, Variable)]) -> Variable {
         let names = fields.iter().map(|(name, _)| *name).collect();
         let places = fields.iter().map(|(name, id)| (P::Field(name), *id));
-        let layer = Layer::new(C::Record, I::Fields(names), places);
-        let id = self.variable();
-        self.solver.below(id, Quotient::of_layer(layer));
-        id
+        self.written(Layer::new(C::Record, I::Fields(names), places))
     }
 
     /// `of.name`: what is below the references of `of`, which is decided
@@ -246,62 +242,60 @@ impl Body {
     /// field alone, whose field is what is read: the two are joined, and
     /// what is read is with the field of that name. Returns what is read,
     /// and the read's own variable, where what breaks in it is the error.
-    fn field(&mut self, of: ClassId, name: &'static str) -> (ClassId, ClassId) {
-        let below = self.variable();
-        self.solver.settle(Demand::BelowStack, of, below);
+    fn field(&mut self, of: Variable, name: &'static str) -> (Variable, Variable) {
+        let below = self.drawing().below_references(of);
         let read = self.variable();
         let c = self.variable();
-        self.solver.bound(below, c);
+        self.drawing().flows(below, c);
         let layer = Layer::new(
             C::Record,
             I::Fields(BTreeSet::from([name])),
             [(P::Field(name), read)],
         );
-        self.solver.below(c, Quotient::of_layer(layer));
+        self.drawing().is(c, layer);
         (read, c)
     }
 
     /// What is below the references of `of`: `of` is decided before it. A
     /// method and a read of a field see their receiver so.
-    fn below_stack(&mut self, of: ClassId) -> ClassId {
-        let below = self.variable();
-        self.solver.settle(Demand::BelowStack, of, below);
-        below
+    fn below_stack(&mut self, of: Variable) -> Variable {
+        self.drawing().below_references(of)
     }
 
     /// `let x = given`: the variable `x` names.
-    fn bind(&mut self, given: ClassId) -> ClassId {
+    fn bind(&mut self, given: Variable) -> Variable {
         let place = self.variable();
-        self.solver.bound(given, place);
+        self.drawing().flows(given, place);
         place
     }
 
     /// `x = given`.
-    fn assign(&mut self, place: ClassId, given: ClassId) {
-        self.solver.bound(given, place);
+    fn assign(&mut self, place: Variable, given: Variable) {
+        self.drawing().flows(given, place);
     }
 
     /// `if condition { then } else { otherwise }`.
-    fn branch(&mut self, condition: ClassId, then: ClassId, otherwise: ClassId) -> ClassId {
+    fn branch(&mut self, condition: Variable, then: Variable, otherwise: Variable) -> Variable {
         let truth = self.scalar(Scalar::Bool);
-        self.solver.bound(condition, truth);
+        self.drawing().flows(condition, truth);
         let met = self.variable();
-        self.solver.bound(then, met);
-        self.solver.bound(otherwise, met);
+        self.drawing().flows(then, met);
+        self.drawing().flows(otherwise, met);
         met
     }
 
     /// `return given`: it is `!`.
-    fn ret(&mut self, given: ClassId) -> ClassId {
-        self.solver.bound(given, self.result);
+    fn ret(&mut self, given: Variable) -> Variable {
+        let result = self.result;
+        self.drawing().flows(given, result);
         let never = self.variable();
-        self.solver.below(never, Quotient::never());
+        self.drawing().is_never(never);
         never
     }
 
     /// A function from outside: `(parameters) -> result`, as it is exported.
-    fn function(&mut self, parameters: &[Scalar], result: Scalar) -> ClassId {
-        let parameters: Vec<ClassId> = parameters
+    fn function(&mut self, parameters: &[Scalar], result: Scalar) -> Variable {
+        let parameters: Vec<Variable> = parameters
             .iter()
             .map(|parameter| self.scalar(*parameter))
             .collect();
@@ -318,42 +312,33 @@ impl Body {
     /// A function from outside that is several: `(T, ..) -> T` of
     /// `parameters` parameters, where `T` is one of `cases`. It is one
     /// function, of one generic, and that it is several is what the generic
-    /// is within: the first of them `or` the second, below its part.
-    fn function_where(&mut self, parameters: usize, cases: &[Scalar]) -> ClassId {
+    /// is within: the first of them `or` the second.
+    fn function_where(&mut self, parameters: usize, cases: &[Scalar]) -> Variable {
         self.function_within(parameters, |_| {
-            let cases = cases
-                .iter()
-                .map(|case| Quotient::of_layer(Layer::new(C::Scalar(*case), I::Unit, [])));
-            Quotient::either(cases)
+            cases.iter().map(|case| Case::of(scalar(*case))).collect()
         })
     }
 
     /// A function from outside, `(T, ..) -> T` of `parameters` parameters,
-    /// where `T` is within what `within` draws, in the function.
-    fn function_within<F>(&mut self, parameters: usize, within: F) -> ClassId
+    /// where `T` is one of the cases `within` draws, in the function.
+    fn function_within<F>(&mut self, parameters: usize, within: F) -> Variable
     where
-        F: FnOnce(&mut Self) -> Quotient<Script>,
+        F: FnOnce(&mut Self) -> Vec<Case<Script>>,
     {
-        self.open();
-        let part = self.solver.variable();
-        let name = Name {
-            part,
-            level: self.depth,
-        };
+        self.drawing().enter();
+        let generic = self.drawing().generic();
         let within = within(self);
-        self.solver.below(part, within);
-        let places: Vec<ClassId> = (0..=parameters)
+        self.drawing().within(generic, within);
+        let places: Vec<Variable> = (0..=parameters)
             .map(|_| {
                 let place = self.variable();
-                self.solver.below(place, Quotient::of_name(name));
+                self.drawing().is_generic(place, generic);
                 place
             })
             .collect();
         let places = (0..parameters).map(P::Param).chain([P::Result]).zip(places);
         let layer = Layer::new(C::Fn(parameters), I::Unit, places);
-        let level = self.depth;
-        self.depth -= 1;
-        self.function_of(level, layer)
+        self.drawing().function(layer)
     }
 
     /// A function from outside whose result is by what it takes: `fn(T) -> U`
@@ -361,49 +346,45 @@ impl Body {
     /// `where T: u8 then U: i32 or T: i32 then U: &str`. It is one function
     /// of two generics; that it is several is the cases `T` is one of, and
     /// what `U` is is what holds where `T` is each.
-    fn function_then(&mut self, cases: &[(Scalar, Scalar)]) -> ClassId {
-        self.open();
-        let (taken, given) = (self.solver.variable(), self.solver.variable());
-        let level = self.depth;
-        let name = |part| Name { part, level };
-        let cases: Vec<Quotient<Script>> = cases
+    fn function_then(&mut self, cases: &[(Scalar, Scalar)]) -> Variable {
+        self.drawing().enter();
+        let taken = self.drawing().generic();
+        let given = self.drawing().generic();
+        let cases: Vec<Case<Script>> = cases
             .iter()
             .map(|(of, then)| {
                 let is = self.scalar(*then);
-                let of = Layer::new(C::Scalar(*of), I::Unit, []);
-                Quotient::of_layer(of).then([(is, given)])
+                Case::of(scalar(*of)).then(given, is)
             })
             .collect();
-        self.solver.below(taken, Quotient::either(cases));
+        self.drawing().within(taken, cases);
         let parameter = self.variable();
-        self.solver.below(parameter, Quotient::of_name(name(taken)));
+        self.drawing().is_generic(parameter, taken);
         let result = self.variable();
-        self.solver.below(result, Quotient::of_name(name(given)));
+        self.drawing().is_generic(result, given);
         let places = [(P::Param(0), parameter), (P::Result, result)];
-        self.depth -= 1;
-        self.function_of(level, Layer::new(C::Fn(1), I::Unit, places))
+        self.drawing()
+            .function(Layer::new(C::Fn(1), I::Unit, places))
     }
 
     /// What is one of `cases`, the first `or` the next: declared so, as
     /// what a function that is several takes is.
-    fn one_of(&mut self, cases: &[Scalar]) -> ClassId {
+    fn one_of(&mut self, cases: &[Scalar]) -> Variable {
         let id = self.variable();
-        let either = cases
-            .iter()
-            .map(|case| Quotient::of_layer(Layer::new(C::Scalar(*case), I::Unit, [])));
-        self.solver.below(id, Quotient::either(either));
+        let cases = cases.iter().map(|case| Case::of(scalar(*case)));
+        self.drawing().is_one_of(id, cases);
         id
     }
 
     /// `function(args..)`: what the call gives.
-    fn call(&mut self, function: ClassId, args: &[ClassId]) -> ClassId {
+    fn call(&mut self, function: Variable, args: &[Variable]) -> Variable {
         self.call_at(function, args).0
     }
 
     /// `function(args..)`, and the call's own variable: the function as the
     /// call takes it, and the error where what is called is no function of
     /// that many parameters.
-    fn call_at(&mut self, function: ClassId, args: &[ClassId]) -> (ClassId, ClassId) {
+    fn call_at(&mut self, function: Variable, args: &[Variable]) -> (Variable, Variable) {
         let (result, c, _) = self.call_used(function, args);
         (result, c)
     }
@@ -414,9 +395,9 @@ impl Body {
     /// error.
     fn call_used(
         &mut self,
-        function: ClassId,
-        args: &[ClassId],
-    ) -> (ClassId, ClassId, Vec<ClassId>) {
+        function: Variable,
+        args: &[Variable],
+    ) -> (Variable, Variable, Vec<Variable>) {
         let (result, c, uses, _) = self.call_taken(function, args);
         (result, c, uses)
     }
@@ -425,76 +406,83 @@ impl Body {
     /// argument, and each parameter as the call takes it.
     ///
     /// The call's own variable is the function as the call takes it: the
-    /// function is bound below it, and a function from what the call takes
-    /// to what it gives is below it too, which binds nothing. Where the
-    /// function is of generics, the two are kept apart and an instance of
-    /// the function is joined with what the call takes; what is no function
-    /// of that many parameters is the error there.
+    /// function flows to it, and it is a function from what the call takes
+    /// to what it gives. Where the function is of generics, what the
+    /// variable is is an instance of it; what is no function of that many
+    /// parameters is the error there.
     ///
-    /// What is given and what is taken are both bound below the use: so
-    /// where they are two types, the use is the error by the two of them,
-    /// each a variable of the program.
+    /// What is given and what is taken both flow to the use: so where they
+    /// are two types, the use is the error by the two of them, each a
+    /// variable of the program.
     fn call_taken(
         &mut self,
-        function: ClassId,
-        args: &[ClassId],
-    ) -> (ClassId, ClassId, Vec<ClassId>, Vec<ClassId>) {
+        function: Variable,
+        args: &[Variable],
+    ) -> (Variable, Variable, Vec<Variable>, Vec<Variable>) {
         let mut uses = Vec::with_capacity(args.len());
         let mut taken = Vec::with_capacity(args.len());
         for given in args {
             let used = self.variable();
-            self.solver.bound(*given, used);
+            self.drawing().flows(*given, used);
             let parameter = self.variable();
-            self.solver.bound(parameter, used);
+            self.drawing().flows(parameter, used);
             uses.push(used);
             taken.push(parameter);
         }
         let result = self.variable();
         let c = self.variable();
-        self.solver.bound(function, c);
+        self.drawing().flows(function, c);
         let places = taken
             .iter()
             .enumerate()
             .map(|(at, parameter)| (P::Param(at), *parameter))
             .chain([(P::Result, result)]);
         let layer = Layer::new(C::Fn(args.len()), I::Unit, places);
-        self.solver.below(c, Quotient::of_layer(layer));
+        self.drawing().is(c, layer);
         (result, c, uses, taken)
     }
 
-    /// Each reason a check or a rule gave that `id` is the error.
-    fn reasons(&mut self, id: ClassId) -> Vec<Reason> {
-        let quotient = self.solver.quotient(id).expect("a decided variable");
-        quotient.reasons().cloned().collect()
+    /// `id`, which is the error.
+    fn error(&self, id: Variable) -> Error<Script> {
+        match self.types().of(id) {
+            Type::Error(error) => error,
+            other => panic!("the error: {other:?}"),
+        }
     }
 
-    /// The variables `id`, the error, was made of: each by the id that names
-    /// its class.
-    fn by(&mut self, id: ClassId) -> Vars {
-        let quotient = self.solver.quotient(id).expect("a decided variable");
-        let by: Vec<ClassId> = quotient.broken().expect("the error").by().iter().collect();
+    /// Each reason a check or a rule gave that `id` is the error.
+    fn reasons(&mut self, id: Variable) -> Vec<Reason> {
+        self.error(id).reasons
+    }
+
+    /// The variables `id`, the error, was made of: each by the variable
+    /// that names its class.
+    fn by(&mut self, id: Variable) -> BTreeSet<Variable> {
+        let by = self.error(id).by;
         self.classes(&by)
     }
 
-    /// The classes of `ids`: each by the id that names its class. Two
+    /// The classes of `ids`: each by the variable that names its class. Two
     /// variables that are one class are one of them.
-    fn classes(&mut self, ids: &[ClassId]) -> Vars {
-        ids.iter().map(|id| self.solver.find(*id)).collect()
+    fn classes(&mut self, ids: &[Variable]) -> BTreeSet<Variable> {
+        ids.iter().map(|id| self.types().class(*id)).collect()
     }
 
     /// The types that met in `id`, the error, each as the language writes
     /// it, in the order of what is written.
-    fn met(&mut self, id: ClassId) -> Vec<String> {
-        let quotient = self.solver.quotient(id).expect("a decided variable");
-        let met = quotient.broken().expect("the error").met();
-        let mut shown: Vec<String> = met.into_iter().map(|met| self.show_quotient(met)).collect();
+    fn met(&mut self, id: Variable) -> Vec<String> {
+        let met = self.error(id).met;
+        let mut shown: Vec<String> = met
+            .into_iter()
+            .map(|cases| self.show_cases(cases))
+            .collect();
         shown.sort();
         shown
     }
 
     /// `base` under `references`, the innermost first: `&&mut u8` is `u8`
     /// under `[true, false]`.
-    fn stack(&mut self, base: Scalar, references: &[bool]) -> ClassId {
+    fn stack(&mut self, base: Scalar, references: &[bool]) -> Variable {
         let mut value = self.scalar(base);
         for is_mut in references {
             value = self.borrow(*is_mut, value);
@@ -504,7 +492,7 @@ impl Body {
 
     /// A function from outside whose one parameter, `self`, is written as
     /// `references` over `of`, and which gives `gives`.
-    fn function_of_self(&mut self, references: &[bool], of: Scalar, gives: Scalar) -> ClassId {
+    fn function_of_self(&mut self, references: &[bool], of: Scalar, gives: Scalar) -> Variable {
         let this = self.stack(of, references);
         let result = self.scalar(gives);
         let layer = Layer::new(
@@ -524,99 +512,101 @@ impl Body {
     /// variable, and the use of the adjusted receiver.
     fn method(
         &mut self,
-        function: ClassId,
+        function: Variable,
         references: &[bool],
-        receiver: ClassId,
-        args: &[ClassId],
-    ) -> (ClassId, ClassId, ClassId) {
-        let below = self.variable();
-        self.solver.settle(Demand::BelowStack, receiver, below);
+        receiver: Variable,
+        args: &[Variable],
+    ) -> (Variable, Variable, Variable) {
+        let below = self.drawing().below_references(receiver);
         let mut adjusted = below;
         for is_mut in references {
             adjusted = self.borrow(*is_mut, adjusted);
         }
-        let given: Vec<ClassId> = [adjusted].into_iter().chain(args.iter().copied()).collect();
+        let given: Vec<Variable> = [adjusted].into_iter().chain(args.iter().copied()).collect();
         let (result, c, uses) = self.call_used(function, &given);
         (result, c, uses[0])
     }
 
     /// `left + right`: `core::add` at `u8` and at `i32`, of `Self × Self →
-    /// Self`, chosen by the receiver, `left`. Drawn as bounds: the receiver's
-    /// use is one of the candidates' `Self` (the one or the other), and is
-    /// below the place of `right` and below the result. So the operands meet
+    /// Self`, chosen by the receiver, `left`. Drawn as flows: the receiver's
+    /// use is one of the candidates' `Self` (the one or the other), and
+    /// flows to the place of `right` and to the result. So the operands meet
     /// at the place of `right`, which is the error where they are two types,
-    /// and a receiver that no candidate takes is the error at its use. A
-    /// literal is nothing below and takes what is above it.
-    fn add(&mut self, left: (ClassId, bool), right: (ClassId, bool)) -> ClassId {
+    /// and a receiver that no candidate takes is the error at its use.
+    fn add(&mut self, left: (Variable, bool), right: (Variable, bool)) -> Variable {
         let (_, _, result) = self.add_at(left.0, right.0);
         result
     }
 
     /// `receiver + operand`, and the use of the receiver and the place of
     /// the operand.
-    fn add_at(&mut self, receiver: ClassId, operand: ClassId) -> (ClassId, ClassId, ClassId) {
+    fn add_at(&mut self, receiver: Variable, operand: Variable) -> (Variable, Variable, Variable) {
         let used = self.variable();
-        self.solver.bound(receiver, used);
-        let of = |scalar| Quotient::of_layer(Layer::new(C::Scalar(scalar), I::Unit, []));
-        self.solver
-            .below(used, Quotient::either([of(Scalar::U8), of(Scalar::I32)]));
+        self.drawing().flows(receiver, used);
+        let cases = [Case::of(scalar(Scalar::U8)), Case::of(scalar(Scalar::I32))];
+        self.drawing().is_one_of(used, cases);
         let place = self.variable();
-        self.solver.bound(operand, place);
-        self.solver.bound(used, place);
+        self.drawing().flows(operand, place);
+        self.drawing().flows(used, place);
         let result = self.variable();
-        self.solver.bound(used, result);
+        self.drawing().flows(used, result);
         (used, place, result)
     }
 
     /// `|..| ..` begins: what is drawn until [`lambda`](Self::lambda) is
     /// drawn in it.
     fn open(&mut self) {
-        self.depth += 1;
+        self.drawing().enter();
     }
 
     /// A parameter of the lambda being drawn, whose type is not written: a
     /// variable of the lambda.
-    fn parameter(&mut self) -> ClassId {
-        assert!(self.depth > 0, "a parameter is of a lambda");
+    fn parameter(&mut self) -> Variable {
         self.variable()
     }
 
-    /// `|parameters| given`, the lambda being drawn, ends: the function of
-    /// its depth from its parameters to its result, which what the body
-    /// gives is below. Its places are the variables of the body as they are.
-    fn lambda(&mut self, parameters: &[ClassId], given: ClassId) -> ClassId {
+    /// `|parameters| given`, the lambda being drawn, ends: the function from
+    /// its parameters to its result, which what the body gives flows to. Its
+    /// places are the variables of the body as they are.
+    fn lambda(&mut self, parameters: &[Variable], given: Variable) -> Variable {
         let result = self.variable();
-        self.solver.bound(given, result);
+        self.drawing().flows(given, result);
         let places = parameters
             .iter()
             .enumerate()
             .map(|(at, parameter)| (P::Param(at), *parameter))
             .chain([(P::Result, result)]);
         let layer = Layer::new(C::Fn(parameters.len()), I::Unit, places);
-        let level = self.depth;
-        self.depth -= 1;
-        self.function_of(level, layer)
+        self.drawing().function(layer)
     }
 
-    /// The tail of the script, and solving it.
     /// The tail of the script, and solving it: the variables left undecided,
     /// where any are.
-    fn finish_left(&mut self, tail: ClassId) -> Vec<ClassId> {
-        self.solver.bound(tail, self.result);
-        self.solver.solve(&()).err().unwrap_or_default()
+    fn finish_left(&mut self, tail: Variable) -> Vec<Variable> {
+        let result = self.result;
+        self.drawing().flows(tail, result);
+        let typing = self.typing.take().expect("the script is not solved yet");
+        match typing.solve() {
+            Ok(types) => {
+                self.types = Some(types);
+                Vec::new()
+            }
+            Err(unsolved) => unsolved.left,
+        }
     }
 
-    fn finish(&mut self, tail: ClassId) {
-        self.solver.bound(tail, self.result);
-        self.solver
-            .solve(&())
-            .expect("every variable of the script is decided");
+    fn finish(&mut self, tail: Variable) {
+        let left = self.finish_left(tail);
+        assert!(
+            left.is_empty(),
+            "every variable of the script is decided: {left:?}"
+        );
     }
 
     /// The type of `id`, as the language writes it: the type, and after it
     /// what each generic in it is within, once for the whole of it: `fn(T0,
     /// T0) -> T0 where T0: u8 or i32`.
-    fn show(&mut self, id: ClassId) -> String {
+    fn show(&mut self, id: Variable) -> String {
         let outer = std::mem::take(&mut self.wheres);
         let shown = self.shown_of(id);
         let wheres = std::mem::replace(&mut self.wheres, outer);
@@ -629,83 +619,59 @@ impl Body {
 
     /// The type of `id` without what its generics are within, which is
     /// kept for the whole type it is in (`wheres`).
-    fn shown_of(&mut self, id: ClassId) -> String {
-        match self.solver.quotient(id).cloned() {
-            Some(quotient) => self.show_quotient(quotient),
-            None => "_".to_string(),
-        }
+    fn shown_of(&mut self, id: Variable) -> String {
+        let of = self.types().of(id);
+        self.show_type(of)
     }
 
     /// A generic as it is shown: `T` and how many were shown before it.
-    fn named(&mut self, name: Name) -> String {
-        let at = match self.shown.iter().position(|shown| *shown == name) {
+    fn named(&mut self, generic: Generic) -> String {
+        let at = match self.shown.iter().position(|shown| *shown == generic) {
             Some(at) => at,
             None => {
-                self.shown.push(name);
+                self.shown.push(generic);
                 self.shown.len() - 1
             }
         };
         format!("T{at}")
     }
 
-    fn show_quotient(&mut self, quotient: Quotient<Script>) -> String {
-        // A generic that is one type with what it is within is shown as
-        // that.
-        let quotient = quotient::merged(quotient, &mut |id| self.solver.quotient(id).cloned());
-        if quotient.is_error() {
-            return "Error".to_string();
-        }
-        if quotient.is_never() {
-            return "!".to_string();
-        }
-        // A layer; a function as its layer, the generics it binds being
-        // those shown in it.
-        if let Some(layer) = quotient.head_layer().filter(|_| !quotient.is_generic()) {
-            return self.show_layer(&layer.clone());
-        }
-        // One of several: each case, `or` the next.
-        if quotient.is_several() {
-            let cases: Vec<String> = quotient
-                .cases()
-                .into_iter()
-                .map(|case| self.show_quotient(case))
-                .collect();
-            return cases.join(" or ");
-        }
-        // Generics, each with what it is within: the domain its part, the
-        // generic itself, is of.
-        let names: Vec<Name> = quotient.names().collect();
-        let mut joined: Vec<String> = names.iter().map(|name| self.named(*name)).collect();
-        let concrete = quotient.concrete();
-        if !concrete.is_never() {
-            joined.push(self.show_quotient(concrete));
-        }
-        for name in names {
-            // What it is within: the cases its part is one of. It is said
+    fn show_type(&mut self, of: Type<Script>) -> String {
+        match of {
+            Type::Error(_) => "Error".to_string(),
+            Type::Never => "!".to_string(),
+            // A function and an instance as their layers: the generics a
+            // function binds are those shown in it.
+            Type::Layer(layer) | Type::Function { layer, .. } | Type::Instance { layer, .. } => {
+                self.show_layer(&layer)
+            }
+            // What a generic is within, the cases it is one of, is said
             // once, of the whole type.
-            let part = self.solver.quotient(name.part).cloned();
-            let Some((_, either)) = part.as_ref().and_then(|part| part.as_generic()) else {
-                continue;
-            };
-            if either.is_never() {
-                continue;
-            }
-            let said = format!("{}: {}", self.named(name), self.show_quotient(either));
-            if !self.wheres.contains(&said) {
-                self.wheres.push(said);
+            Type::Generic { generic, cases } => {
+                let name = self.named(generic);
+                if !cases.is_empty() {
+                    let cases = cases.into_iter().map(|case| case.is).collect();
+                    let said = format!("{name}: {}", self.show_cases(cases));
+                    if !self.wheres.contains(&said) {
+                        self.wheres.push(said);
+                    }
+                }
+                name
             }
         }
-        joined.join(" | ")
+    }
+
+    /// Each case, `or` the next.
+    fn show_cases(&mut self, cases: Vec<Type<Script>>) -> String {
+        let cases: Vec<String> = cases.into_iter().map(|case| self.show_type(case)).collect();
+        cases.join(" or ")
     }
 
     fn show_layer(&mut self, layer: &Layer<Script>) -> String {
         let parts: Vec<String> = layer
             .places
-            .keys()
-            .map(|place| layer.at(place).expect("one variable at a place"))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|part| self.shown_of(part))
+            .values()
+            .map(|part| self.shown_of(*part))
             .collect();
         match (layer.constructor, &layer.index) {
             (C::Scalar(Scalar::Unit), _) => "()".to_string(),
@@ -1136,7 +1102,7 @@ fn a_call_of_what_is_not_a_function_is_the_error_at_the_call() {
 
 /// `x + "s"` and `"s" + x` break alike: no candidate takes `&str`. Each is
 /// below an `if` that `x`, of a generic, is below too.
-fn either_side_of_a_string(text_first: bool) -> (Vec<ClassId>, String) {
+fn either_side_of_a_string(text_first: bool) -> (Vec<Variable>, String) {
     let mut body = Body::new();
     body.open();
     let x = body.parameter();
@@ -1243,7 +1209,7 @@ fn a_generic_and_what_an_operator_on_it_gives_are_decided_in_one_step() {
     let lambda = body.lambda(&[x], met);
     let left = body.finish_left(lambda);
 
-    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(left, Vec::<Variable>::new());
     assert_eq!(body.show(used), "T0 where T0: u8 or i32");
     assert_eq!(body.show(sum), "T0 where T0: u8 or i32");
 }
@@ -1268,7 +1234,7 @@ fn a_string_on_either_side_of_an_operator_is_the_error_where_it_is() {
         let lambda = body.lambda(&[x], met);
         let left = body.finish_left(lambda);
 
-        assert_eq!(left, Vec::<ClassId>::new(), "{text_first}");
+        assert_eq!(left, Vec::<Variable>::new(), "{text_first}");
         let broken = if text_first { used } else { place };
         assert_eq!(body.show(broken), "Error", "{text_first}");
     }
@@ -1288,7 +1254,7 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
     let lambda = body.lambda(&[x], sum);
     let left = body.finish_left(lambda);
 
-    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(left, Vec::<Variable>::new());
     // The parameter is of the partition its generic reaches, and says what
     // the generic is within as each variable of it does: it is the
     // parameter of the function itself.
@@ -1311,7 +1277,7 @@ fn a_literal_in_a_branch_with_a_generic_is_of_the_generic() {
     let lambda = body.lambda(&[x], met);
     let left = body.finish_left(lambda);
 
-    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(left, Vec::<Variable>::new());
     assert_eq!(body.show(one), "T0 where T0: u8 or i32");
     assert_eq!(body.show(met), "T0 where T0: u8 or i32");
 }
@@ -1332,7 +1298,7 @@ fn parameters_that_meet_one_literal_are_one_generic() {
     let lambda = body.lambda(&[x, u], sum);
     let left = body.finish_left(lambda);
 
-    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(left, Vec::<Variable>::new());
     for id in [x, u, literal, one, first, second] {
         assert_eq!(body.show(id), "T0 where T0: u8 or i32");
     }
@@ -1351,7 +1317,7 @@ fn a_literal_in_a_lambda_that_nothing_says_is_a_generic_of_the_lambda() {
     let lambda = body.lambda(&[x], pair);
     let left = body.finish_left(lambda);
 
-    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(left, Vec::<Variable>::new());
     assert_eq!(body.show(one), "T0 where T0: u8 or i32");
     assert_eq!(body.show(pair), "(T0, T1) where T0: u8 or i32");
     assert_eq!(body.show(lambda), "fn(T1) -> (T0, T1) where T0: u8 or i32");
@@ -1372,7 +1338,7 @@ fn a_literal_that_meets_a_generic_is_of_it_whatever_is_above_it() {
     let lambda = body.lambda(&[x], sum);
     let left = body.finish_left(lambda);
 
-    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(left, Vec::<Variable>::new());
     for id in [literal, y, z, place] {
         assert_eq!(body.show(id), "T0 where T0: u8 or i32");
     }
@@ -1388,8 +1354,7 @@ fn what_is_below_the_references_of_a_value_is_settled_once_they_are_decided() {
     let byte = body.scalar(Scalar::U8);
     let inner = body.borrow(false, byte);
     let outer = body.borrow(false, inner);
-    let below = body.variable();
-    body.solver.settle(Demand::BelowStack, outer, below);
+    let below = body.below_stack(outer);
     body.finish(outer);
 
     assert_eq!(body.show(outer), "&&u8");
@@ -1404,8 +1369,7 @@ fn an_exclusive_reference_is_gone_through_as_a_shared_one_is() {
     let byte = body.scalar(Scalar::U8);
     let inner = body.borrow(true, byte);
     let outer = body.borrow(false, inner);
-    let below = body.variable();
-    body.solver.settle(Demand::BelowStack, outer, below);
+    let below = body.below_stack(outer);
     body.finish(outer);
 
     assert_eq!(body.show(below), "u8");
@@ -1418,8 +1382,7 @@ fn what_is_below_the_references_of_a_literal_is_the_literal() {
     let mut body = Body::new();
     let one = body.integer();
     let to_one = body.borrow(false, one);
-    let below = body.variable();
-    body.solver.settle(Demand::BelowStack, to_one, below);
+    let below = body.below_stack(to_one);
     body.finish(to_one);
 
     assert_eq!(body.show(one), "i32");
@@ -1652,7 +1615,7 @@ fn the_error_is_made_at_one_variable_and_propagated_from_it() {
     assert_eq!(body.reasons(used), []);
     assert_eq!(body.met(used), ["&u8", "u8 or i32"]);
     assert_eq!(body.by(used), body.classes(&[r]));
-    let from = |id| [Reason::Propagated { by: Vars::one(id) }];
+    let from = |id| [Reason::Propagated { by: vec![id] }];
     assert_eq!(body.reasons(place), from(used));
     assert_eq!(body.reasons(sum), from(used));
     assert_eq!(body.reasons(s), from(sum));
@@ -1683,7 +1646,7 @@ fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
     ] {
         assert_eq!(body.reasons(one), []);
         assert_eq!(body.met(one), ["str", "u8"]);
-        let by: Vec<ClassId> = taken.iter().chain(others).copied().collect();
+        let by: Vec<Variable> = taken.iter().chain(others).copied().collect();
         assert_eq!(body.by(one), body.classes(&by));
     }
 }
@@ -1784,7 +1747,7 @@ fn a_record_given_what_is_read_of_its_own_field_is_decided() {
     body.assign(r, second);
     let left = body.finish_left(r);
 
-    assert_eq!(left, Vec::<ClassId>::new());
+    assert_eq!(left, Vec::<Variable>::new());
     assert_eq!(body.show(r), "{a: u8}");
     assert_eq!(body.show(read), "u8");
 }
@@ -2119,12 +2082,7 @@ fn what_is_one_of_several_outside_a_lambda_is_the_default_among_them() {
     let mut body = Body::new();
     let v = body.one_of(&[Scalar::U8, Scalar::I32]);
     body.finish(v);
-    assert_eq!(
-        body.reasons(v),
-        [Reason::NoDefault {
-            by: Vars::default()
-        }]
-    );
+    assert_eq!(body.reasons(v), [Reason::NoDefault { by: Vec::new() }]);
 }
 
 /// `|x| if c { x } else { v }` with `v: u8 or i32`: in a lambda, what is
@@ -2174,10 +2132,11 @@ fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_anoth
     body.finish(add);
 
     assert_eq!(body.show(add), "fn(T0, T0) -> T0 where T0: u8 or i32");
-    let function = body.solver.quotient(add).expect("decided");
-    let forall = function.as_forall().expect("a function");
-    assert_eq!(forall.bound.iter().count(), 1);
-    assert!(forall.free.is_empty());
+    let Type::Function { bound, free, .. } = body.types().of(add) else {
+        panic!("a function");
+    };
+    assert_eq!(bound.len(), 1);
+    assert!(free.is_empty());
 }
 
 // -- Instances ---------------------------------------------------------------------------------
@@ -2188,7 +2147,7 @@ fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_anoth
 
 impl Body {
     /// `|x| x`, bound to a name.
-    fn identity(&mut self) -> ClassId {
+    fn identity(&mut self) -> Variable {
         self.open();
         let x = self.parameter();
         let lambda = self.lambda(&[x], x);
@@ -2197,13 +2156,13 @@ impl Body {
 
     /// What each generic of the function is in the instance that `call`,
     /// the variable of a call, is, as the language writes it.
-    fn instance(&mut self, call: ClassId) -> Vec<String> {
-        let quotient = self.solver.quotient(call).expect("decided");
-        let instance = quotient.as_instance().expect("an instance");
-        let variables: Vec<ClassId> = instance.mapping.iter().map(|(_, is)| *is).collect();
-        variables
+    fn instance(&mut self, call: Variable) -> Vec<String> {
+        let Type::Instance { mapping, .. } = self.types().of(call) else {
+            panic!("an instance");
+        };
+        mapping
             .into_iter()
-            .map(|variable| self.show(variable))
+            .map(|(_, variable)| self.show(variable))
             .collect()
     }
 }
@@ -2362,10 +2321,11 @@ fn a_generic_of_an_outer_lambda_is_free_in_a_function() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    let function = body.solver.quotient(g).expect("decided");
-    let forall = function.as_forall().expect("a function");
-    assert!(forall.bound.is_empty());
-    assert_eq!(forall.free.iter().count(), 1);
+    let Type::Function { bound, free, .. } = body.types().of(g) else {
+        panic!("a function");
+    };
+    assert!(bound.is_empty());
+    assert_eq!(free.len(), 1);
     assert_eq!(body.show(g), "fn() -> T0");
 }
 
@@ -2439,7 +2399,7 @@ fn a_call_of_the_function_being_defined_drawn_as_any_call_is_not_decided() {
     let x = body.parameter();
     let given = body.call(f, &[x]);
     let lambda = body.lambda(&[x], given);
-    body.solver.bound(lambda, f);
+    body.assign(f, lambda);
 
     assert!(!body.finish_left(f).is_empty());
 }
@@ -2457,8 +2417,7 @@ fn the_places_of_the_cases_of_a_generic_are_an_instance_s_own() {
             I::Fields(BTreeSet::from(["a"])),
             [(P::Field("a"), field)],
         );
-        let byte = Layer::new(C::Scalar(Scalar::U8), I::Unit, []);
-        Quotient::either([Quotient::of_layer(record), Quotient::of_layer(byte)])
+        vec![Case::of(record), Case::of(scalar(Scalar::U8))]
     });
     let one = body.scalar(Scalar::U8);
     let of_byte = body.record(&[("a", one)]);
@@ -2489,12 +2448,17 @@ impl Body {
     /// `f(args..)` in the body of `f` itself, whose parameters and result
     /// are `parameters` and `result`: what is given is bound with the
     /// parameter, and what the call gives is the result.
-    fn call_own(&mut self, parameters: &[ClassId], result: ClassId, args: &[ClassId]) -> ClassId {
+    fn call_own(
+        &mut self,
+        parameters: &[Variable],
+        result: Variable,
+        args: &[Variable],
+    ) -> Variable {
         assert_eq!(parameters.len(), args.len(), "a call gives each parameter");
         for (given, parameter) in args.iter().zip(parameters) {
             let used = self.variable();
-            self.solver.bound(*given, used);
-            self.solver.bound(*parameter, used);
+            self.drawing().flows(*given, used);
+            self.drawing().flows(*parameter, used);
         }
         result
     }
@@ -2514,7 +2478,7 @@ fn a_function_that_calls_itself_is_one_type_in_its_body_and_of_generics_outside(
     let one = body.scalar(Scalar::U8);
     let condition = body.scalar(Scalar::Bool);
     let given = body.branch(condition, one, again);
-    body.solver.bound(given, own);
+    body.assign(own, given);
     let lambda = body.lambda(&[n], own);
     let fact = body.bind(lambda);
     let two = body.scalar(Scalar::U8);
@@ -2536,7 +2500,7 @@ fn a_function_that_only_calls_itself_gives_a_generic() {
     let x = body.parameter();
     let own = body.variable();
     let again = body.call_own(&[x], own, &[x]);
-    body.solver.bound(again, own);
+    body.assign(own, again);
     let lambda = body.lambda(&[x], own);
     let f = body.bind(lambda);
     body.finish(f);
@@ -2555,7 +2519,7 @@ fn a_function_that_calls_itself_at_another_type_is_not_decided() {
     let own = body.variable();
     let reference = body.borrow(false, x);
     let again = body.call_own(&[x], own, &[reference]);
-    body.solver.bound(again, own);
+    body.assign(own, again);
     let lambda = body.lambda(&[x], own);
     let f = body.bind(lambda);
 
@@ -2570,7 +2534,7 @@ fn a_function_that_calls_itself_at_another_type_is_not_decided() {
 // left.
 
 impl Body {
-    fn widen(&mut self) -> ClassId {
+    fn widen(&mut self) -> Variable {
         self.function_then(&[(Scalar::U8, Scalar::I32), (Scalar::I32, Scalar::Str)])
     }
 }
@@ -2647,4 +2611,116 @@ fn what_holds_of_each_case_is_the_lambda_s_where_and_is_said_at_each_call() {
     assert_eq!(body.show(f), "fn(T0) -> T1 where T0: u8 or i32");
     assert_eq!(body.show(first), "i32");
     assert_eq!(body.show(second), "str");
+}
+
+// -- What is read of a `where`, and what a variable is of ---------------------------------------
+
+/// `widen: fn(T) -> U where T: u8 then U: i32 or T: i32 then U: &str`, and
+/// a literal: what a generic is one of is read case by case, each with what
+/// holds where it is the case, and whether it is the default.
+#[test]
+fn the_cases_of_a_generic_are_read_with_what_holds_of_each_and_the_default() {
+    let mut body = Body::new();
+    let widen = body.widen();
+    body.open();
+    let literal = body.integer();
+    let lambda = body.lambda(&[], literal);
+    let gives = body.bind(lambda);
+    body.finish(gives);
+
+    let Type::Function { layer, bound, .. } = body.types().of(widen) else {
+        panic!("a function");
+    };
+    assert_eq!(bound.len(), 2);
+    let Type::Generic { cases, .. } = body.types().of(layer.places[&P::Param(0)]) else {
+        panic!("a generic");
+    };
+    let Type::Generic { generic: given, .. } = body.types().of(layer.places[&P::Result]) else {
+        panic!("a generic");
+    };
+    // Each case says one thing more: what flows to what the result is.
+    let mut said = Vec::new();
+    for case in cases {
+        let [(from, to)] = case.then[..] else {
+            panic!("one thing holds of each case");
+        };
+        assert!(!case.is_default);
+        let Type::Generic { generic, .. } = body.types().of(to) else {
+            panic!("what holds is of a generic");
+        };
+        assert_eq!(generic, given);
+        said.push((body.show_type(case.is), body.show(from)));
+    }
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            ("i32".to_string(), "str".to_string()),
+            ("u8".to_string(), "i32".to_string())
+        ]
+    );
+
+    // A literal in a lambda: `u8`, or `i32` by default.
+    let Type::Function { layer, .. } = body.types().of(gives) else {
+        panic!("a function");
+    };
+    let Type::Generic { cases, .. } = body.types().of(layer.places[&P::Result]) else {
+        panic!("a generic");
+    };
+    let mut defaults: Vec<(String, bool)> = Vec::new();
+    for case in cases {
+        defaults.push((body.show_type(case.is), case.is_default));
+    }
+    defaults.sort();
+    assert_eq!(
+        defaults,
+        [("i32".to_string(), true), ("u8".to_string(), false)]
+    );
+}
+
+/// A variable of one program is said nothing of in another.
+#[test]
+#[should_panic(expected = "a variable of another program is said nothing of in this one")]
+fn a_variable_of_another_program_is_not_drawn_with() {
+    let mut other = Body::new();
+    let theirs = other.scalar(Scalar::U8);
+    let mut body = Body::new();
+    let ours = body.variable();
+    body.drawing().flows(theirs, ours);
+}
+
+/// Nor is it read in another: where the two have a variable of that number,
+/// what would be read is the type of another variable.
+#[test]
+#[should_panic(expected = "a variable of another program is read nothing of in this one")]
+fn a_variable_of_another_program_is_not_read() {
+    let mut other = Body::new();
+    let theirs = other.scalar(Scalar::Bool);
+    other.finish(theirs);
+    let mut body = Body::new();
+    let ours = body.scalar(Scalar::U8);
+    body.finish(ours);
+    body.types().of(theirs);
+}
+
+/// The types of a solved program are read from any thread, by any number of
+/// readers: nothing of them changes.
+#[test]
+fn the_types_of_a_program_are_shared_between_threads() {
+    fn shared<T>()
+    where
+        T: Send + Sync,
+    {
+    }
+    shared::<Types<Script>>();
+}
+
+/// A program whose lambda is not ended is not solved.
+#[test]
+#[should_panic(expected = "a lambda that was entered is not ended")]
+fn a_program_with_a_lambda_that_is_not_ended_is_not_solved() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.finish(x);
 }

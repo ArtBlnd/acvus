@@ -228,7 +228,7 @@ where
 
     /// The cases this is one of, each with whether it is a default: itself,
     /// and no default, where it is not one of several.
-    fn marked(&self) -> Vec<(Self, bool)> {
+    pub(super) fn marked(&self) -> Vec<(Self, bool)> {
         match self {
             Self::Either { cases, default } => cases
                 .iter()
