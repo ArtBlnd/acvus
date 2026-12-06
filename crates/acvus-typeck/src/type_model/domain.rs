@@ -1,38 +1,27 @@
 //! What is met above a variable, and how two are met.
 
-use std::fmt;
-
 use super::*;
 
-/// What is met above a variable: the heads it may be (`INITIAL_DESIGN.md`
-/// T5).
-///
-/// `!` is below every type, and is within every domain but `Empty`.
-pub enum Domain<S>
-where
-    S: TypeSystem,
-{
-    /// Any head.
+/// What is met above a variable: how deep in lambdas it is, where anything
+/// says. What a variable may be, as what a literal may be, is no domain: it
+/// is a type that is one of several, below the variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Domain {
+    /// Nothing is said.
     Any,
-    /// The heads of the constructors in this range.
-    Range(RangeOf<S>),
-    /// No head.
-    Empty,
-    /// The heads of the domain, of a variable this deep in lambdas
-    /// ([`Depth`]): what the AST says of a variable drawn in a lambda, and
-    /// of one a lambda deeper than it reaches; and what is above the part
-    /// of a generic. What a type of a level may have as
-    /// its parts is of that level too. Never of `Empty`, and never of
-    /// another `AtLevel`.
-    AtLevel(Box<Domain<S>>, Depth),
+    /// A variable this deep in lambdas ([`Depth`]): what the AST says of a
+    /// variable drawn in a lambda, and of one a lambda deeper than it
+    /// reaches; and what is above the part of a generic. What a type of a
+    /// level may have as its parts is of that level too.
+    AtLevel(Depth),
 }
 
 /// How deep in lambdas a variable is, by the variables that met above it.
 /// A lambda in no lambda is 1 deep; what is in no lambda is at 0.
 ///
-/// It says what the variable is where nothing is below it and no layer is
-/// left: the default of the domain, a generic of a lambda, or a generic with
-/// no part.
+/// It says what the variable is where it is no one type and no layer is
+/// left: a generic of a lambda, a generic with no part, or, in no lambda,
+/// the default of what it is one of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Depth {
     /// The deepest lambda a generic of the variable may be of: of the
@@ -71,18 +60,7 @@ impl Depth {
     }
 }
 
-impl<S> Domain<S>
-where
-    S: TypeSystem,
-{
-    /// The domain apart from its level.
-    pub fn inner(&self) -> &Domain<S> {
-        match self {
-            Self::AtLevel(inner, _) => inner,
-            other => other,
-        }
-    }
-
+impl Domain {
     /// The level the generics of a type in the domain are at most of.
     pub fn level(&self) -> Option<u32> {
         self.depth().map(|depth| depth.limit)
@@ -91,106 +69,43 @@ where
     /// How deep in lambdas a variable of the domain is, where it says.
     pub fn depth(&self) -> Option<Depth> {
         match self {
-            Self::AtLevel(_, depth) => Some(*depth),
-            _ => None,
+            Self::AtLevel(depth) => Some(*depth),
+            Self::Any => None,
         }
     }
 
     /// The types of generics of a level at most `level`: what a variable a
     /// lambda deeper than it reaches may be, and what its parts may.
     pub fn at_level(level: u32) -> Self {
-        let depth = Depth {
+        Self::AtLevel(Depth {
             limit: level,
             drawn: 0,
             part_of: None,
-        };
-        Self::AtLevel(Box::new(Self::Any), depth)
+        })
     }
 
     /// What a variable drawn in the lambda `level` deep may be: any type of
     /// generics of that level at most, and, where nothing says what it is, a
     /// generic of the lambda.
     pub fn in_lambda(level: u32) -> Self {
-        let depth = Depth {
+        Self::AtLevel(Depth {
             limit: level,
             drawn: level,
             part_of: None,
-        };
-        Self::AtLevel(Box::new(Self::Any), depth)
+        })
     }
 
-    /// What is above the part of the generic `name`: `domain`, which the
-    /// generic met. `Empty` where `domain` is.
-    pub fn part_of(name: Name, domain: Self) -> Self {
-        let depth = Depth {
+    /// What is above the part of the generic `name`.
+    pub fn part_of(name: Name) -> Self {
+        Self::AtLevel(Depth {
             limit: name.level,
             drawn: name.level,
             part_of: Some(name),
-        };
-        leveled(domain, depth)
+        })
     }
 }
 
-/// `inner` at `depth`: `Empty` where `inner` is.
-fn leveled<S>(inner: Domain<S>, depth: Depth) -> Domain<S>
-where
-    S: TypeSystem,
-{
-    match inner {
-        Domain::Empty => Domain::Empty,
-        inner => Domain::AtLevel(Box::new(inner), depth),
-    }
-}
-
-impl<S> Clone for Domain<S>
-where
-    S: TypeSystem,
-{
-    fn clone(&self) -> Self {
-        match self {
-            Self::Any => Self::Any,
-            Self::Range(range) => Self::Range(range.clone()),
-            Self::Empty => Self::Empty,
-            Self::AtLevel(inner, depth) => Self::AtLevel(inner.clone(), *depth),
-        }
-    }
-}
-
-impl<S> PartialEq for Domain<S>
-where
-    S: TypeSystem,
-{
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Any, Self::Any) | (Self::Empty, Self::Empty) => true,
-            (Self::Range(a), Self::Range(b)) => a == b,
-            (Self::AtLevel(a, l), Self::AtLevel(b, m)) => a == b && l == m,
-            _ => false,
-        }
-    }
-}
-
-impl<S> fmt::Debug for Domain<S>
-where
-    S: TypeSystem,
-    RangeOf<S>: fmt::Debug,
-    ConstructorOf<S>: fmt::Debug,
-    IndexOf<S>: fmt::Debug,
-    PlaceOf<S>: fmt::Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Any => f.write_str("Any"),
-            Self::Range(range) => f.debug_tuple("Range").field(range).finish(),
-            Self::Empty => f.write_str("Empty"),
-            Self::AtLevel(inner, depth) => {
-                f.debug_tuple("AtLevel").field(inner).field(depth).finish()
-            }
-        }
-    }
-}
-
-impl<S> SemiLatticeMeet<Lift<S>> for Domain<S>
+impl<S> SemiLatticeMeet<Lift<S>> for Domain
 where
     S: TypeSystem,
 {
@@ -199,43 +114,11 @@ where
     }
 }
 
-/// The meet of two domains. It draws nothing, so what is met is a function
-/// of the two alone.
-pub(super) fn meet_of<S>(this: Domain<S>, other: &Domain<S>) -> Domain<S>
-where
-    S: TypeSystem,
-{
-    match (this, other) {
-        (Domain::Any, other) => other.clone(),
+/// The meet of two domains: of both depths.
+pub(super) fn meet_of(this: Domain, other: &Domain) -> Domain {
+    match (this, *other) {
+        (Domain::Any, other) => other,
         (this, Domain::Any) => this,
-        (Domain::Empty, _) | (_, Domain::Empty) => Domain::Empty,
-        (Domain::AtLevel(inner, depth), Domain::AtLevel(other, also)) => {
-            leveled(meet_of(*inner, other), depth.met(*also))
-        }
-        (Domain::AtLevel(inner, depth), other) => leveled(meet_of(*inner, other), depth),
-        (this, Domain::AtLevel(other, depth)) => leveled(meet_of(this, other), *depth),
-        (Domain::Range(a), Domain::Range(b)) => a.meet(b).map_or(Domain::Empty, Domain::Range),
-    }
-}
-
-/// Whether the head of `quotient` is within `domain`: its layer of a
-/// constructor of the range. What generics are joined with it is not looked
-/// at.
-pub(super) fn is_within<S>(quotient: &Quotient<S>, domain: &Domain<S>) -> bool
-where
-    S: TypeSystem,
-{
-    if let Domain::AtLevel(inner, _) = domain {
-        return is_within(quotient, inner);
-    }
-    if *domain == Domain::Empty || quotient.is_error() {
-        return false;
-    }
-    if *domain == Domain::Any || quotient.is_never() {
-        return true;
-    }
-    match (quotient.head_layer(), domain) {
-        (Some(layer), Domain::Range(range)) => range.contains(&layer.constructor),
-        _ => false,
+        (Domain::AtLevel(depth), Domain::AtLevel(other)) => Domain::AtLevel(depth.met(other)),
     }
 }

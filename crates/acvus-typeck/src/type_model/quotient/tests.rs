@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::graph::Graph;
-use crate::type_model::tests::{C, R, Small, pair, record, reference, scalar};
+use crate::type_model::tests::{C, Small, pair, record, reference, scalar};
 
 type N = Quotient<Small>;
 
@@ -21,9 +21,9 @@ fn generic(at: usize) -> N {
     N::of_name(names()[at])
 }
 
-/// The generic `at` with no part, of `domain`.
-fn alone(at: usize, domain: Domain<Small>) -> N {
-    N::of_generic(names()[at], domain)
+/// The generic `at` with no part, which nothing says what it is one of.
+fn alone(at: usize) -> N {
+    N::of_generic(names()[at], N::never())
 }
 
 /// What is no type: a byte and a wide, joined.
@@ -102,11 +102,11 @@ fn samples() -> Vec<N> {
         instance(g, &[(x, y)]),
         instance(g, &[(x, z), (y, z)]),
         instance(h, &[(x, y)]),
-        alone(0, Domain::Range(R::Byte)),
-        alone(0, Domain::Range(R::Wide)),
-        alone(0, Domain::Range(R::Int)),
-        alone(1, Domain::Range(R::Byte)),
-        alone(1, Domain::Any),
+        alone(0),
+        alone(1),
+        N::either_or([N::of_layer(scalar(C::U8))], N::of_layer(scalar(C::U16))),
+        N::either_or([N::of_layer(scalar(C::U16))], N::of_layer(scalar(C::U8))),
+        N::either_or([N::of_layer(scalar(C::Str))], N::of_layer(scalar(C::U8))),
         N::either([N::of_layer(scalar(C::U8)), N::of_layer(scalar(C::U16))]),
         N::either([N::of_layer(scalar(C::U16)), N::of_layer(scalar(C::Str))]),
         N::either([
@@ -119,9 +119,8 @@ fn samples() -> Vec<N> {
             N::of_layer(record(&[("a", y)])),
         ]),
         N::either([N::of_layer(record(&[("a", x)])), N::of_layer(scalar(C::U8))]),
-        N::of_generic_either(
+        N::of_generic(
             names()[0],
-            Domain::Any,
             N::either([N::of_layer(scalar(C::U8)), N::of_layer(scalar(C::U16))]),
         ),
     ];
@@ -186,19 +185,27 @@ fn what_two_constructors_are_together_is_the_error() {
     assert_eq!(heads(&byte.join(&wide)), 2);
 }
 
-/// A generic with no part is of the domains said of it, met; two of them,
-/// or one and a type, are the error with both in it.
+/// What is one of several has the case it is by default. A case both of
+/// two have is a default where it is one of either; a default that is left
+/// no more is none; and where two defaults are left, no one is.
 #[test]
-fn a_generic_with_no_part_is_of_the_domains_said_of_it_met() {
-    let int = || alone(0, Domain::Range(R::Int));
-    let byte = || alone(0, Domain::Range(R::Byte));
-    assert_eq!(int().join(&byte()), byte());
+fn a_default_is_of_the_cases_both_leave() {
+    let of = |constructor: C| N::of_layer(scalar(constructor));
+    let literal = || N::either_or([of(C::U8)], of(C::U16));
+    assert_eq!(literal().default_case(), Some(of(C::U16)));
+    assert_eq!(N::either([of(C::U8), of(C::U16)]).default_case(), None);
+    // With what has no default: the default, as it is.
+    let both = literal().join(&N::either([of(C::U8), of(C::U16), of(C::Str)]));
+    assert_eq!(both, literal());
+    // With what leaves the other case alone: that case.
     assert_eq!(
-        byte().join(&alone(0, Domain::Range(R::Wide))),
-        alone(0, Domain::Empty)
+        literal().join(&N::either([of(C::U8), of(C::Str)])),
+        of(C::U8)
     );
-    assert_eq!(heads(&byte().join(&alone(1, Domain::Range(R::Byte)))), 2);
-    assert_eq!(heads(&byte().join(&N::of_layer(scalar(C::U8)))), 2);
+    // With what has the other as its default: two defaults, and no one.
+    let two = literal().join(&N::either_or([of(C::U16)], of(C::U8)));
+    assert!(two.is_several());
+    assert_eq!(two.default_case(), None);
 }
 
 /// A type that is one case `or` another is joined case by case: the cases
@@ -257,7 +264,7 @@ fn what_is_one_of_several_is_joined_case_by_case() {
 fn a_generic_that_is_one_of_several_is_one_of_the_cases_both_leave() {
     let name = names()[0];
     let layer = |constructor: C| N::of_layer(scalar(constructor));
-    let of = |either: N| N::of_generic_either(name, Domain::Any, either);
+    let of = |either: N| N::of_generic(name, either);
     let either = of(N::either([layer(C::U8), layer(C::U16)]));
     assert_eq!(
         either
@@ -266,7 +273,7 @@ fn a_generic_that_is_one_of_several_is_one_of_the_cases_both_leave() {
         of(layer(C::U16))
     );
     // With what says nothing of which: as it is.
-    assert_eq!(either.clone().join(&alone(0, Domain::Any)), either);
+    assert_eq!(either.clone().join(&alone(0)), either);
     // With what is neither: no case, the error.
     assert!(either.join(&of(layer(C::Str))).is_error());
 }

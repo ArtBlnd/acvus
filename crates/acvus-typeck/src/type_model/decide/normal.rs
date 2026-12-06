@@ -13,7 +13,7 @@ use super::*;
 /// tie, which is drawn above its parts.
 pub(super) fn normal<S, D>(
     value: Quotient<S>,
-    above: Option<&Domain<S>>,
+    above: Option<&Domain>,
     prefix: &Prefix<'_, Lift<S>>,
     draw: &mut D,
 ) -> Quotient<S>
@@ -38,22 +38,21 @@ where
 /// here after what it is within was said.
 fn of_parts<S, D>(
     value: &Quotient<S>,
-    above: Option<&Domain<S>>,
+    above: Option<&Domain>,
     prefix: &Prefix<'_, Lift<S>>,
     draw: &mut D,
 ) where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let inner = above.map_or(Domain::Any, |above| above.inner().clone());
     for name in value.names() {
         assert!(
             prefix.quotient(name.part).is_none(),
             "a generic is met after its part is decided"
         );
-        draw.above(name.part, Domain::part_of(name, inner.clone()));
+        draw.above(name.part, Domain::part_of(name));
     }
-    let Some(level) = above.and_then(Domain::level) else {
+    let Some(level) = above.and_then(|above| above.level()) else {
         return;
     };
     // The places of a function are of its own lambda, deeper than the

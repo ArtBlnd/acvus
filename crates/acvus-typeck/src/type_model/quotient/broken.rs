@@ -88,6 +88,17 @@ where
         &self.heads
     }
 
+    /// What met, each as a type: a layer, or one of several.
+    pub fn met(&self) -> Vec<Quotient<S>> {
+        let alone = |head: &Head<S>| {
+            Quotient::Is(Form {
+                names: Set::new(),
+                head: head.clone(),
+            })
+        };
+        self.heads.iter().map(alone).collect()
+    }
+
     /// The variables this was made of.
     pub fn by(&self) -> &Vars {
         &self.by
@@ -158,7 +169,6 @@ where
 impl<S> fmt::Debug for Broken<S>
 where
     S: TypeSystem,
-    RangeOf<S>: fmt::Debug,
     ConstructorOf<S>: fmt::Debug,
     IndexOf<S>: fmt::Debug,
     PlaceOf<S>: fmt::Debug,

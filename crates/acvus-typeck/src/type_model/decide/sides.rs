@@ -81,13 +81,13 @@ where
 
     /// What is above the tie of `members`: what is met above each of them,
     /// met. Nothing where nothing is above any.
-    pub(super) fn above(&self, members: &[usize]) -> Option<Domain<S>> {
+    pub(super) fn above(&self, members: &[usize]) -> Option<Domain> {
         members
             .iter()
             .filter_map(|member| self.over[*member])
             .fold(None, |met, domain| match met {
                 Some(met) => Some(meet_of(met, domain)),
-                None => Some(domain.clone()),
+                None => Some(*domain),
             })
     }
 
@@ -97,8 +97,7 @@ where
     /// a tie that one read before it reads. Draws nothing.
     pub(super) fn values(&self, ties: &Ties) -> Vec<Below<S>> {
         let each = ties.each();
-        let above: Vec<Option<Domain<S>>> =
-            each.iter().map(|members| self.above(members)).collect();
+        let above: Vec<Option<Domain>> = each.iter().map(|members| self.above(members)).collect();
         // Whether a tie before each reads it: a variable of the one is
         // above a variable of the other.
         let mut is_read_before = vec![false; each.len()];
@@ -155,29 +154,22 @@ where
     }
 }
 
-/// What is below, checked against what is above: itself where it is within
-/// that, and the error otherwise. Not known where what is below is not,
-/// whatever is above. Draws nothing.
+/// What is below, checked against what is above: itself, where no generic
+/// of it is of a lambda deeper than the variable, and the error otherwise.
+/// Not known where what is below is not. Draws nothing.
 ///
-/// A generic has no head to check: it is of its level, and what is above it
-/// is placed above what it is within, where the tie is given its parts
-/// (`normal`).
-pub(super) fn within<S>(below: &Below<S>, above: Option<&Domain<S>>) -> Below<S>
+/// What is above says how deep a variable is, and no more: what a variable
+/// may be is said below it, a type that is one of several.
+pub(super) fn within<S>(below: &Below<S>, above: Option<&Domain>) -> Below<S>
 where
     S: TypeSystem,
 {
-    let inner = above.map_or(&Domain::Any, Domain::inner);
-    let level = above.and_then(Domain::level);
-    if let Below::Is(error @ Quotient::Error(_)) = below {
-        return Below::Is(error.clone());
-    }
+    let level = above.and_then(|above| above.level());
     let Below::Is(below) = below else {
         return Below::Unknown;
     };
-    if *inner == Domain::Empty {
-        return Below::Is(Quotient::error(Reason::EmptyDomain {
-            by: Vars::default(),
-        }));
+    if below.is_error() {
+        return Below::Is(below.clone());
     }
     // A generic of a lambda deeper than the variable has left its lambda.
     let escaped = below
@@ -190,27 +182,7 @@ where
             })
         })
         .reduce(|joined, one| joined.join(&one));
-    if let Some(escaped) = escaped {
-        return Below::Is(escaped);
-    }
-    // What is joined with the generics is within what is above: of what is
-    // one of several, the cases that are.
-    let met = below.concrete();
-    let cases: Vec<Quotient<S>> = met
-        .cases()
-        .into_iter()
-        .filter(|case| is_within(case, inner))
-        .collect();
-    if cases.is_empty() {
-        return Below::Is(Quotient::error(Reason::OutOfDomain {
-            by: Vars::default(),
-        }));
-    }
-    if cases.len() == met.cases().len() {
-        return Below::Is(below.clone());
-    }
-    let names = below.names().map(Quotient::of_name);
-    Below::Is(names.fold(Quotient::either(cases), |within, name| within.join(&name)))
+    Below::Is(escaped.unwrap_or_else(|| below.clone()))
 }
 
 /// What a tie that is no one type is, by what is above it, once no layer is
@@ -218,8 +190,7 @@ where
 /// several. `named_by` is a variable of it.
 ///
 /// Where a variable of it is the part of a generic, it is that generic with
-/// no part, of what is above, and one of `either`: nothing more is said of
-/// the generic than that.
+/// no part, one of `either`: nothing more is said of the generic than that.
 ///
 /// Where a variable of it is drawn in a lambda, it is a generic of the
 /// lambda, of the shallowest that one of them is of. A generic is a type of
@@ -228,12 +199,11 @@ where
 /// use of the lambda says. Where one of the variables is in no lambda, no
 /// lambda has that generic, and it is the error.
 ///
-/// Where none of them is drawn in a lambda, it is the default of what is
-/// above: of its range, where that is one of `either`; the error where the
-/// range has none, it is none of `either`, or nothing is within what is
-/// above; and `!` where nothing bounds it and nothing is below.
+/// Where none of them is drawn in a lambda, it is the case of `either` that
+/// is the default, the error where no one case is, and `!` where nothing is
+/// below it.
 pub(super) fn fallen<S, D>(
-    above: Option<&Domain<S>>,
+    above: Option<&Domain>,
     either: Option<&Quotient<S>>,
     named_by: ClassId,
     draw: &mut D,
@@ -242,47 +212,22 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let inner = above.map_or(&Domain::Any, Domain::inner);
     let Some(depth) = above
-        .and_then(Domain::depth)
+        .and_then(|above| above.depth())
         .filter(|depth| depth.drawn > 0)
     else {
-        let no_default = || {
+        let Some(either) = either else {
+            return Quotient::never();
+        };
+        return either.default_case().unwrap_or_else(|| {
             Quotient::error(Reason::NoDefault {
                 by: Vars::default(),
             })
-        };
-        let default = match inner {
-            Domain::Range(range) => match range.default() {
-                Some((constructor, index)) => {
-                    Quotient::of_layer(Layer::new(constructor, index, []))
-                }
-                None => return no_default(),
-            },
-            Domain::Empty => {
-                return Quotient::error(Reason::EmptyDomain {
-                    by: Vars::default(),
-                });
-            }
-            _ if either.is_some() => return no_default(),
-            _ => return Quotient::never(),
-        };
-        // The default, where it is one of the cases: as that case is.
-        return match either {
-            Some(either) => {
-                let chosen = either.clone().join(&default);
-                if chosen.is_error() {
-                    no_default()
-                } else {
-                    chosen
-                }
-            }
-            None => default,
-        };
+        });
     };
     if let Some(name) = depth.part_of {
         let either = either.cloned().unwrap_or_else(Quotient::never);
-        return Quotient::of_generic_either(name, inner.clone(), either);
+        return Quotient::of_generic(name, either);
     }
     if depth.limit == 0 {
         let name = Name {

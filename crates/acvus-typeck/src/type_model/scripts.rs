@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::solver::Solver;
-use crate::system::{Range, Rule, Rules, Shape, Stepped};
+use crate::system::{Rule, Rules, Shape, Stepped};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scalar {
@@ -102,26 +102,6 @@ impl Constructor for C {
     }
 }
 
-/// An integer literal without a suffix: `u8` or `i32`, `i32` by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Integer;
-
-impl Range for Integer {
-    type Constructor = C;
-
-    fn meet(&self, _: &Integer) -> Option<Integer> {
-        Some(Integer)
-    }
-
-    fn contains(&self, constructor: &C) -> bool {
-        matches!(constructor, C::Scalar(Scalar::U8 | Scalar::I32))
-    }
-
-    fn default(&self) -> Option<(C, I)> {
-        Some((C::Scalar(Scalar::I32), I::Unit))
-    }
-}
-
 /// No rule reads a layer: a call and a read of a field are joins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Use {}
@@ -146,7 +126,6 @@ struct Script;
 
 impl TypeSystem for Script {
     type Constructor = C;
-    type Range = Integer;
     type Rule = Use;
 }
 
@@ -220,7 +199,9 @@ impl Body {
     /// `1`.
     fn integer(&mut self) -> ClassId {
         let id = self.variable();
-        self.solver.above(id, Domain::Range(Integer));
+        let of = |scalar| Quotient::of_layer(Layer::new(C::Scalar(scalar), I::Unit, []));
+        self.solver
+            .below(id, Quotient::either_or([of(Scalar::U8)], of(Scalar::I32)));
         id
     }
 
@@ -477,21 +458,8 @@ impl Body {
     /// it, in the order of what is written.
     fn met(&mut self, id: ClassId) -> Vec<String> {
         let quotient = self.solver.quotient(id).expect("a decided variable");
-        let heads = quotient.broken().expect("the error").heads().to_vec();
-        let mut shown: Vec<String> = heads
-            .iter()
-            .map(|head| match head {
-                Head::Layer(layer) => self.show_layer(layer),
-                Head::Function(forall) => self.show_layer(&forall.layer),
-                Head::Bottom
-                | Head::Met { .. }
-                | Head::Instance(_)
-                | Head::Generic { .. }
-                | Head::Either(_) => {
-                    unreachable!("layers met")
-                }
-            })
-            .collect();
+        let met = quotient.broken().expect("the error").met();
+        let mut shown: Vec<String> = met.into_iter().map(|met| self.show_quotient(met)).collect();
         shown.sort();
         shown
     }
@@ -546,7 +514,7 @@ impl Body {
 
     /// `left + right`: `core::add` at `u8` and at `i32`, of `Self × Self →
     /// Self`, chosen by the receiver, `left`. Drawn as bounds: the receiver's
-    /// use is one of the candidates' `Self` (the range of the two), and is
+    /// use is one of the candidates' `Self` (the one or the other), and is
     /// below the place of `right` and below the result. So the operands meet
     /// at the place of `right`, which is the error where they are two types,
     /// and a receiver that no candidate takes is the error at its use. A
@@ -561,11 +529,12 @@ impl Body {
     fn add_at(&mut self, receiver: ClassId, operand: ClassId) -> (ClassId, ClassId, ClassId) {
         let used = self.variable();
         self.solver.bound(receiver, used);
-        self.solver.above(used, Domain::Range(Integer));
+        let of = |scalar| Quotient::of_layer(Layer::new(C::Scalar(scalar), I::Unit, []));
+        self.solver
+            .below(used, Quotient::either([of(Scalar::U8), of(Scalar::I32)]));
         let place = self.variable();
         self.solver.bound(operand, place);
         self.solver.bound(used, place);
-        self.solver.above(place, Domain::Range(Integer));
         let result = self.variable();
         self.solver.bound(used, result);
         (used, place, result)
@@ -684,37 +653,21 @@ impl Body {
             joined.push(self.show_quotient(concrete));
         }
         for name in names {
-            // What it is within: the range its part is of, and the cases
-            // its part is one of. Each is said once, of the whole type.
+            // What it is within: the cases its part is one of. It is said
+            // once, of the whole type.
             let part = self.solver.quotient(name.part).cloned();
-            let Some((domain, either)) = part
-                .as_ref()
-                .and_then(|part| part.as_generic())
-                .map(|(_, domain, either)| (domain.clone(), either))
-            else {
+            let Some((_, either)) = part.as_ref().and_then(|part| part.as_generic()) else {
                 continue;
             };
-            let within = [
-                self.show_domain(domain),
-                (!either.is_never()).then(|| self.show_quotient(either)),
-            ];
-            for within in within.into_iter().flatten() {
-                let said = format!("{}: {within}", self.named(name));
-                if !self.wheres.contains(&said) {
-                    self.wheres.push(said);
-                }
+            if either.is_never() {
+                continue;
+            }
+            let said = format!("{}: {}", self.named(name), self.show_quotient(either));
+            if !self.wheres.contains(&said) {
+                self.wheres.push(said);
             }
         }
         joined.join(" | ")
-    }
-
-    fn show_domain(&mut self, domain: Domain<Script>) -> Option<String> {
-        match domain {
-            Domain::Any => None,
-            Domain::Range(Integer) => Some("integer".to_string()),
-            Domain::Empty => Some("nothing".to_string()),
-            Domain::AtLevel(inner, _) => self.show_domain(*inner),
-        }
     }
 
     fn show_layer(&mut self, layer: &Layer<Script>) -> String {
@@ -1263,8 +1216,8 @@ fn a_generic_and_what_an_operator_on_it_gives_are_decided_in_one_step() {
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
-    assert_eq!(body.show(used), "T0 where T0: integer");
-    assert_eq!(body.show(sum), "T0 where T0: integer");
+    assert_eq!(body.show(used), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(sum), "T0 where T0: u8 or i32");
 }
 
 /// `|x| if true { x } else { x + "s" }` and `|x| if true { x } else { "s" +
@@ -1312,9 +1265,9 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
     // the generic is within as each variable of it does: it is the
     // parameter of the function itself.
     for id in [x, one, used, place, sum] {
-        assert_eq!(body.show(id), "T0 where T0: integer");
+        assert_eq!(body.show(id), "T0 where T0: u8 or i32");
     }
-    assert_eq!(body.show(lambda), "fn(T0) -> T0 where T0: integer");
+    assert_eq!(body.show(lambda), "fn(T0) -> T0 where T0: u8 or i32");
 }
 
 /// `|x| if true { x } else { 1 }`: the literal is of the generic of `x`,
@@ -1331,8 +1284,8 @@ fn a_literal_in_a_branch_with_a_generic_is_of_the_generic() {
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
-    assert_eq!(body.show(one), "T0 where T0: integer");
-    assert_eq!(body.show(met), "T0 where T0: integer");
+    assert_eq!(body.show(one), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(met), "T0 where T0: u8 or i32");
 }
 
 /// `|x, u| { let one = 1; x + one; u + one }`: the literal meets both
@@ -1353,7 +1306,7 @@ fn parameters_that_meet_one_literal_are_one_generic() {
 
     assert_eq!(left, Vec::<ClassId>::new());
     for id in [x, u, literal, one, first, second] {
-        assert_eq!(body.show(id), "T0 where T0: integer");
+        assert_eq!(body.show(id), "T0 where T0: u8 or i32");
     }
 }
 
@@ -1371,9 +1324,9 @@ fn a_literal_in_a_lambda_that_nothing_says_is_a_generic_of_the_lambda() {
     let left = body.finish_left(lambda);
 
     assert_eq!(left, Vec::<ClassId>::new());
-    assert_eq!(body.show(one), "T0 where T0: integer");
-    assert_eq!(body.show(pair), "(T0, T1) where T0: integer");
-    assert_eq!(body.show(lambda), "fn(T1) -> (T0, T1) where T0: integer");
+    assert_eq!(body.show(one), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(pair), "(T0, T1) where T0: u8 or i32");
+    assert_eq!(body.show(lambda), "fn(T1) -> (T0, T1) where T0: u8 or i32");
 }
 
 /// `|x| { let y = 1; let z = y; x + y }`: `y` meets the generic of `x` and
@@ -1393,7 +1346,7 @@ fn a_literal_that_meets_a_generic_is_of_it_whatever_is_above_it() {
 
     assert_eq!(left, Vec::<ClassId>::new());
     for id in [literal, y, z, place] {
-        assert_eq!(body.show(id), "T0 where T0: integer");
+        assert_eq!(body.show(id), "T0 where T0: u8 or i32");
     }
 }
 
@@ -1648,8 +1601,8 @@ fn a_call_of_what_is_not_a_function_is_the_error_by_what_is_called() {
 }
 
 /// `let s = r + 2u8; let rr = {a: s}; let v = rr.a;` with `r: &u8`: the
-/// error is made at the receiver of `+`, by `r`, and is propagated from
-/// there. What is read and `v` are one type with the field of the read, and
+/// error is made at the receiver of `+`, where `r` meets what `+` takes, and
+/// is propagated from there. What is read and `v` are one type with the field of the read, and
 /// are the error propagated from `s`, which is below them.
 #[test]
 fn the_error_is_made_at_one_variable_and_propagated_from_it() {
@@ -1667,10 +1620,10 @@ fn the_error_is_made_at_one_variable_and_propagated_from_it() {
     let v = body.bind(read);
     body.finish(v);
 
-    assert_eq!(
-        body.reasons(used),
-        [Reason::OutOfDomain { by: Vars::one(r) }]
-    );
+    // No check says why: what met is in it, and what it was made of.
+    assert_eq!(body.reasons(used), []);
+    assert_eq!(body.met(used), ["&u8", "u8 or i32"]);
+    assert_eq!(body.by(used), body.classes(&[r]));
     let from = |id| [Reason::Propagated { by: Vars::one(id) }];
     assert_eq!(body.reasons(place), from(used));
     assert_eq!(body.reasons(sum), from(used));
@@ -1786,8 +1739,8 @@ fn what_a_generic_is_within_by_a_field_read_is_in_the_function_s_type() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where T0: integer");
-    assert_eq!(body.show(f), "fn(T0) -> () where T0: integer");
+    assert_eq!(body.show(x), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "fn(T0) -> () where T0: u8 or i32");
 }
 
 /// `let mut r = {a: 1u8}; r = {a: r.a};`: a record given what is read of
@@ -1816,7 +1769,8 @@ fn a_record_given_what_is_read_of_its_own_field_is_decided() {
 // is decided after everything the generic reaches. In each of these the
 // parameter is seen so.
 
-/// `|x| { x + 1; () }`: a range the generic meets is what it is within.
+/// `|x| { x + 1; () }`: what is one of several, which the generic meets, is
+/// what it is within.
 #[test]
 fn a_generic_is_within_the_range_it_meets_after_it_is_decided() {
     let mut body = Body::new();
@@ -1830,8 +1784,8 @@ fn a_generic_is_within_the_range_it_meets_after_it_is_decided() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where T0: integer");
-    assert_eq!(body.show(f), "fn(T0) -> () where T0: integer");
+    assert_eq!(body.show(x), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "fn(T0) -> () where T0: u8 or i32");
 }
 
 /// `|x| { take_u8(x); () }`: a type the generic meets is what it is within.
@@ -1867,8 +1821,8 @@ fn a_generic_a_field_is_read_of_is_within_a_record_of_the_field() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "{a: T0} where T0: integer");
-    assert_eq!(body.show(f), "fn({a: T0}) -> T0 where T0: integer");
+    assert_eq!(body.show(x), "{a: T0} where T0: u8 or i32");
+    assert_eq!(body.show(f), "fn({a: T0}) -> T0 where T0: u8 or i32");
 }
 
 /// `|x| { x.a; x.b }`: two reads are one record the generic is within.
@@ -1925,7 +1879,8 @@ fn a_generic_that_meets_two_types_is_within_the_error() {
     assert_eq!(body.show(x), "Error");
 }
 
-/// `|x| { x + 1; x.a }`: a range and a type that is not of it are the error
+/// `|x| { x + 1; x.a }`: what is one of several and a type that is none of
+/// them are the error
 /// in what the generic is within.
 #[test]
 fn a_generic_that_meets_a_range_and_a_type_not_of_it_is_within_the_error() {
@@ -1958,8 +1913,8 @@ fn two_generics_that_meet_are_within_one_generic() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where T0: integer");
-    assert_eq!(body.show(y), "T0 where T0: integer");
+    assert_eq!(body.show(x), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(y), "T0 where T0: u8 or i32");
 }
 
 /// `|x| { let r = &x; take(r); () }` with `take: fn(&u8)`: a generic under
@@ -2035,7 +1990,7 @@ fn a_generic_is_within_what_it_meets_in_a_deeper_lambda() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where T0: integer");
+    assert_eq!(body.show(x), "T0 where T0: u8 or i32");
 }
 
 /// `|x| { let g = |y| if c { x } else { {a: y} }; () }`: a generic of a
@@ -2284,11 +2239,8 @@ fn a_lambda_that_calls_a_function_that_is_several_is_within_its_cases() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where T0: integer, T0: u8 or i32");
-    assert_eq!(
-        body.show(f),
-        "fn(T0) -> T0 where T0: integer, T0: u8 or i32"
-    );
+    assert_eq!(body.show(x), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "fn(T0) -> T0 where T0: u8 or i32");
 }
 
 /// `|x| { let g = || x; g() + 1; () }`: a generic of the outer lambda in
@@ -2310,8 +2262,8 @@ fn a_generic_of_an_outer_lambda_is_in_an_instance_as_it_is() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where T0: integer");
-    assert_eq!(body.show(f), "fn(T0) -> () where T0: integer");
+    assert_eq!(body.show(x), "T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "fn(T0) -> () where T0: u8 or i32");
 }
 
 /// `|x| { let r = &mut x; take(r); () }` with `take: fn(&mut u8)`: a call

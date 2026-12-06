@@ -9,8 +9,9 @@
 //!   is defined, an instance of a function, or one of several of these); or
 //!   the error. Joined, the generics are united and the heads joined; two
 //!   constructors have the error above them.
-//! - **Domain** ([`Domain`]): the heads a variable may be. No bound, a range
-//!   of the type system, or none.
+//! - **Domain** ([`Domain`]): what is met above a variable: how deep in
+//!   lambdas it is. What a variable may be, as a literal may, is a type that
+//!   is one of several, with the one it is by default.
 //! - **Deciding**: a component is decided at its last layer, each variable
 //!   by what is below it and what is above it, one layer; a variable that
 //!   nothing below says anything of is of the generics above it, or its
@@ -20,8 +21,8 @@
 //!   is `fn(u8) -> u8`. A generic is a type of one part ([`Name`]), what it
 //!   is within, as `&mut ?` is of what it is to: the part is decided after
 //!   every variable the generic is below, so what the generic meets, when
-//!   it meets it, is said of the part. A range it meets is above the part;
-//!   a type or another generic it meets is joined, the two a generic of a
+//!   it meets it, is said of the part. What it
+//!   meets, a type or another generic, is joined, the two a generic of a
 //!   new part that the parts of both and the type are below. A part nothing
 //!   is below is the generic with no part. A function ([`Forall`]) is a type once
 //!   its type is all read: its layer, the generics of its lambda in its
@@ -65,8 +66,8 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use across::across;
+use domain::meet_of;
 pub use domain::{Depth, Domain};
-use domain::{is_within, meet_of};
 pub use edge::{Demand, Mapping};
 pub use layer::Layer;
 pub use quotient::{Broken, Forall, Head, Name, Quotient, Reason};
@@ -76,10 +77,9 @@ pub use vars::Vars;
 use crate::graph::ClassId;
 use crate::model::{Draw, Settled, Step, TypeModel};
 use crate::solver::{Decided, Prefix, SemiLatticeJoin, SemiLatticeMeet};
-use crate::system::{Constructor, Range, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
+use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
 
 type ConstructorOf<S> = <S as TypeSystem>::Constructor;
-type RangeOf<S> = <S as TypeSystem>::Range;
 type RuleOf<S> = <S as TypeSystem>::Rule;
 type OperandOf<S> = <RuleOf<S> as Rule>::Operand;
 type IndexOf<S> = <ConstructorOf<S> as Constructor>::Index;
@@ -98,7 +98,7 @@ where
     S: TypeSystem,
 {
     type Quotient = Quotient<S>;
-    type Domain = Domain<S>;
+    type Domain = Domain;
     type Mapping = Mapping<S>;
     type Demand = Demand;
     type Context = ();
@@ -340,7 +340,7 @@ fn function<S, D>(
                 free.push(name);
             }
         }
-        if let Some((name, _, either)) = quotient.as_generic() {
+        if let Some((name, either)) = quotient.as_generic() {
             let of = if name.level >= level {
                 &mut bound
             } else {
@@ -432,9 +432,9 @@ where
 }
 
 /// What a generic is within, `lower`, which its part `read` is, placed on
-/// `to`, the variable an instance has for the generic: its domain above, and
-/// what it is one of below, each case taken as a place of the function is,
-/// with places of the instance's own.
+/// `to`, the variable an instance has for the generic: what it is one of,
+/// below, each case taken as a place of the function is, with places of the
+/// instance's own.
 fn within<S, D>(
     level: u32,
     mapping: &[(ClassId, ClassId)],
@@ -450,10 +450,9 @@ fn within<S, D>(
         draw.below(to, propagated(read));
         return;
     }
-    let Some((_, domain, either)) = lower.as_generic() else {
+    let Some((_, either)) = lower.as_generic() else {
         panic!("a generic a function binds is one with no part");
     };
-    draw.above(to, domain.inner().clone());
     if either.is_never() {
         return;
     }
@@ -461,17 +460,13 @@ fn within<S, D>(
         level,
         mapping: mapping.to_vec(),
     };
-    let cases = either
-        .cases()
-        .into_iter()
-        .map(|case| match case.as_layer() {
-            Some(layer) => Quotient::of_layer(across(layer, draw, |draw, part, copy| {
-                draw.gather(take.clone(), [part], [copy]);
-            })),
-            None => case,
-        });
-    let cases: Vec<Quotient<S>> = cases.collect();
-    draw.below(to, Quotient::either(cases));
+    let taken = either.map_cases(|case| match case.as_layer() {
+        Some(layer) => Quotient::of_layer(across(layer, draw, |draw, part, copy| {
+            draw.gather(take.clone(), [part], [copy]);
+        })),
+        None => case,
+    });
+    draw.below(to, taken);
 }
 
 /// `lower`, what `read` is, taken onto `to`, a place of an instance of a

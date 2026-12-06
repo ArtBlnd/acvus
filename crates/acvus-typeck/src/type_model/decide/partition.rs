@@ -21,7 +21,7 @@ where
     /// ([`quotient::merged`]).
     pub(super) own: Vec<Option<Quotient<S>>>,
     /// What is met above each.
-    pub(super) over: Vec<Option<&'c Domain<S>>>,
+    pub(super) over: Vec<Option<&'c Domain>>,
 }
 
 impl<'c, S> Partition<'c, S>

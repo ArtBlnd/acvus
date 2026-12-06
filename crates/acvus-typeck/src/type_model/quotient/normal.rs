@@ -161,8 +161,7 @@ where
 {
     // What is one of several has one variable at each place of each case.
     if value.is_several() {
-        let cases = value.cases();
-        return Quotient::either(cases.into_iter().map(|case| placed(case, read, draw)));
+        return value.map_cases(|case| placed(case, read, draw));
     }
     let Some(layer) = value.head_layer() else {
         return value;

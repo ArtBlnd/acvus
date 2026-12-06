@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::graph::Graph;
 use crate::solver::Solver;
-use crate::system::{Range, Rule, Rules, Shape, Stepped};
+use crate::system::{Rule, Rules, Shape, Stepped};
 
 /// Scalars, references, records and pairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,40 +78,21 @@ impl Constructor for C {
     }
 }
 
-/// Integer literals: `Int` may be either width and is `U16` by default,
-/// `Byte` may be `U8` alone, and `Wide` `U16` alone: no type is of both.
+/// What an integer literal may be: `Int` either width, `U16` by default;
+/// `Byte` is `U8` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum R {
     Int,
     Byte,
-    Wide,
 }
 
-impl Range for R {
-    type Constructor = C;
-
-    fn meet(&self, other: &R) -> Option<R> {
-        match (self, other) {
-            (R::Int, other) => Some(*other),
-            (this, R::Int) => Some(*this),
-            (this, other) if this == other => Some(*this),
-            _ => None,
-        }
-    }
-
-    fn contains(&self, constructor: &C) -> bool {
+impl R {
+    /// The type a literal of this is: one of several, or the one.
+    fn of(self) -> Quotient<Small> {
+        let of = |constructor| Quotient::of_layer(scalar(constructor));
         match self {
-            R::Int => matches!(constructor, C::U8 | C::U16),
-            R::Byte => *constructor == C::U8,
-            R::Wide => *constructor == C::U16,
-        }
-    }
-
-    fn default(&self) -> Option<(C, I)> {
-        match self {
-            R::Int => Some((C::U16, I::Unit)),
-            R::Byte => Some((C::U8, I::Unit)),
-            R::Wide => Some((C::U16, I::Unit)),
+            R::Int => Quotient::either_or([of(C::U8)], of(C::U16)),
+            R::Byte => of(C::U8),
         }
     }
 }
@@ -165,7 +146,6 @@ pub(super) struct Small;
 
 impl TypeSystem for Small {
     type Constructor = C;
-    type Range = R;
     type Rule = Op;
 }
 
@@ -186,10 +166,10 @@ fn written(solver: &mut Solver<Model>, layer: Layer<Small>) -> ClassId {
     id
 }
 
-/// A literal: a variable with nothing below it, within `range`.
+/// A literal: a variable that what a literal of `range` may be is below.
 fn literal(solver: &mut Solver<Model>, range: R) -> ClassId {
     let id = solver.variable();
-    solver.above(id, Domain::Range(range));
+    solver.below(id, range.of());
     id
 }
 
@@ -382,38 +362,6 @@ fn each_constructor_of_the_small_system_is_a_lattice() {
 }
 
 #[test]
-fn the_ranges_of_the_small_system_hold_their_laws() {
-    let ranges = [R::Int, R::Byte, R::Wide];
-    let constructors = [
-        C::U8,
-        C::U16,
-        C::Str,
-        C::Ref,
-        C::Record,
-        C::Pair,
-        C::Fn(1),
-        C::Call,
-    ];
-    for a in &ranges {
-        assert_eq!(a.meet(a), Some(*a));
-        let (constructor, _) = a.default().expect("every range has a default");
-        assert!(a.contains(&constructor));
-        for b in &ranges {
-            assert_eq!(a.meet(b), b.meet(a));
-            for c in &constructors {
-                let both = a.contains(c) && b.contains(c);
-                assert_eq!(a.meet(b).is_some_and(|met| met.contains(c)), both);
-            }
-            for d in &ranges {
-                let left = a.meet(b).and_then(|ab| ab.meet(d));
-                let right = b.meet(d).and_then(|bd| a.meet(&bd));
-                assert_eq!(left, right);
-            }
-        }
-    }
-}
-
-#[test]
 fn the_join_and_the_meet_of_lift_are_semilattices() {
     let mut graph = Graph::default();
     let [x, y, z] = [(); 3].map(|()| graph.add());
@@ -435,19 +383,12 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         .into_iter()
         .chain(layers.iter().cloned().map(Quotient::of_layer))
         .collect();
-    let domains: Vec<Domain<Small>> = [
+    let domains: Vec<Domain> = [
         Domain::Any,
-        Domain::Range(R::Wide),
-        Domain::Empty,
-        Domain::Range(R::Int),
-        Domain::Range(R::Byte),
         Domain::at_level(1),
         Domain::at_level(2),
         Domain::in_lambda(1),
         Domain::in_lambda(3),
-        Domain::Range(R::Int).meet(&Domain::at_level(1), &()),
-        Domain::Range(R::Byte).meet(&Domain::in_lambda(2), &()),
-        Domain::Range(R::Wide).meet(&Domain::at_level(2), &()),
     ]
     .into_iter()
     .collect();
@@ -465,7 +406,7 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         }
     }
 
-    let meet = |a: &Domain<Small>, b: &Domain<Small>| a.clone().meet(b, &());
+    let meet = |a: &Domain, b: &Domain| SemiLatticeMeet::<Model>::meet(*a, b, &());
     for a in &domains {
         assert_eq!(meet(a, a), *a);
         for b in &domains {
@@ -876,7 +817,7 @@ fn id_of_a_literal(held: bool) -> Vec<(String, String)> {
                 Step::Function => {
                     solver.below(id, Quotient::of_layer(function(&[parameter], parameter)))
                 }
-                Step::Literal => solver.above(one, Domain::Range(R::Int)),
+                Step::Literal => solver.below(one, R::Int.of()),
                 Step::Hold if held => hold(&mut solver, c, &[one], r),
                 Step::Hold => {}
                 Step::Call => {
@@ -936,7 +877,9 @@ fn two_calls_of_one_function_are_decided_apart() {
     let (first, _) = call(&mut solver, id, &[byte]);
     let (second, _) = call(&mut solver, id, &[any]);
     solved(&mut solver);
-    assert_eq!(show(&mut solver, byte, 4), "Error");
+    // What is a byte alone is a byte: where it is given for a `u16`, it is
+    // the place it is given at that is the error, and not it.
+    assert_eq!(show(&mut solver, byte, 4), "u8");
     assert_eq!(show(&mut solver, any, 4), "u16");
     assert_eq!(show(&mut solver, parameter, 4), "u16");
     assert_eq!(show(&mut solver, second, 4), "u16");
@@ -1140,7 +1083,7 @@ fn outcome(count: usize, stmts: &[Stmt], creation: &[usize]) -> (Vec<String>, Ve
                 let layer = shape.layer(&ids);
                 solver.below(ids[*at], Quotient::of_layer(layer));
             }
-            Stmt::Literal(at, range) => solver.above(ids[*at], Domain::Range(*range)),
+            Stmt::Literal(at, range) => solver.below(ids[*at], range.of()),
             Stmt::Bound(lower, upper) => solver.bound(ids[*lower], ids[*upper]),
             Stmt::Call {
                 function,

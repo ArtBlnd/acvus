@@ -11,10 +11,10 @@
 //! type) and the error (the top, above every type): that is the separated sum
 //! of the constructors (`INITIAL_DESIGN.md` T2), and it is the same for every
 //! type system, so it is in [`Lift`](crate::Lift) and not here. What a type
-//! system says is the order within each constructor, the [`Range`]s that a
-//! variable with no type yet may be within (what a literal may be), and its
-//! [`Rule`]s: what a call, or any other step from a type to a type, makes of
-//! one layer.
+//! system says is the order within each constructor, and its [`Rule`]s: what
+//! a call, or any other step from a type to a type, makes of one layer. What
+//! a variable with no type yet may be, as a literal is, is no part of it: it
+//! is a type that is one of several.
 
 use std::collections::BTreeMap;
 
@@ -78,38 +78,6 @@ where
     fn stacked(&self, _index: &Self::Index) -> Option<Self::Place> {
         None
     }
-}
-
-/// The constructors that a variable may be of, and the one it is where
-/// nothing else says: what a literal is (`INITIAL_DESIGN.md` T5).
-///
-/// A range has constructors, not indices: of each constructor it has every
-/// index or none. So what is within a range and below a layer is that layer,
-/// where the range has its constructor, and nothing otherwise.
-///
-/// # Laws
-///
-/// 1. [`meet`](Self::meet) is commutative, associative and idempotent.
-/// 2. A constructor is in what two ranges meet at exactly where it is in
-///    both, and two ranges meet at none exactly where no constructor is in
-///    both.
-/// 3. The [`default`](Self::default) of a range is of a constructor in it,
-///    and a type of it has no places.
-pub trait Range
-where
-    Self: Clone + Eq,
-{
-    type Constructor: Constructor;
-
-    /// The range of the constructors in both, if there is any.
-    fn meet(&self, other: &Self) -> Option<Self>;
-
-    /// Whether `constructor` is in the range.
-    fn contains(&self, constructor: &Self::Constructor) -> bool;
-
-    /// The type a variable of this range is where nothing else says, if it
-    /// has one.
-    fn default(&self) -> Option<(Self::Constructor, <Self::Constructor as Constructor>::Index)>;
 }
 
 /// One decided layer of a type, as a [`Rule`] reads it: a constructor, an
@@ -210,9 +178,8 @@ where
 }
 
 /// A type system: the set of its constructors, which are the values of
-/// [`TypeSystem::Constructor`], its ranges and its rules.
+/// [`TypeSystem::Constructor`], and its rules.
 pub trait TypeSystem {
     type Constructor: Constructor;
-    type Range: Range<Constructor = Self::Constructor>;
     type Rule: Rule<Constructor = Self::Constructor>;
 }

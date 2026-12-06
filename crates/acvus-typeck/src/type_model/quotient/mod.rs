@@ -112,33 +112,26 @@ where
         Self::of(Set::new(), Head::Instance(instance))
     }
 
-    /// The generic `name` with no part, of the heads of `domain`: what the
-    /// part of a generic is where nothing is below it.
-    pub fn of_generic(name: Name, domain: Domain<S>) -> Self {
-        Self::of_generic_either(name, domain, Self::never())
-    }
-
-    /// The generic `name` with no part, of the heads of `domain`, that is
-    /// one of the cases `either` is: what the part of a generic is where
-    /// what is below it is several.
+    /// The generic `name` with no part, that is one of the cases `either`
+    /// is: what the part of a generic is where no one type is below it. `!`
+    /// where nothing says which it may be.
     ///
     /// # Panics
     /// `either` is the error, or of a generic: neither is a case.
-    pub fn of_generic_either(name: Name, domain: Domain<S>, either: Self) -> Self {
+    pub fn of_generic(name: Name, either: Self) -> Self {
         let Self::Is(Form { names, head }) = either else {
             panic!("the error is no case");
         };
         assert!(names.is_empty(), "a generic is no case");
         let head = Head::Generic {
             name,
-            domain,
             either: Box::new(head),
         };
         Self::of(Set::new(), head)
     }
 
-    /// One of `each`, `or`: the cases of all of them. The error is no case;
-    /// `!` where one of them is `!`, which says nothing.
+    /// One of `each`, `or`: the cases of all of them, none a default. The
+    /// error is no case; `!` where one of them is `!`, which says nothing.
     ///
     /// # Panics
     /// One of `each` is of a generic: a generic is no case. None of `each`
@@ -147,8 +140,29 @@ where
     where
         I: IntoIterator<Item = Self>,
     {
-        let mut heads: Vec<Head<S>> = Vec::new();
-        for one in each {
+        Self::either_marked(each.into_iter().map(|one| (one, false)))
+    }
+
+    /// One of `each`, or `default`, which is the one it is where nothing
+    /// says which: what an integer literal may be, and what it is by
+    /// default.
+    ///
+    /// # Panics
+    /// As [`either`](Self::either).
+    pub fn either_or<I>(each: I, default: Self) -> Self
+    where
+        I: IntoIterator<Item = Self>,
+    {
+        let each = each.into_iter().map(|one| (one, false));
+        Self::either_marked(each.chain([(default, true)]))
+    }
+
+    fn either_marked<I>(each: I) -> Self
+    where
+        I: IntoIterator<Item = (Self, bool)>,
+    {
+        let mut heads: Vec<(Head<S>, bool)> = Vec::new();
+        for (one, is_default) in each {
             match one {
                 Self::Error(_) => {}
                 Self::Is(form) => {
@@ -156,7 +170,7 @@ where
                     if matches!(form.head, Head::Bottom) {
                         return Self::never();
                     }
-                    heads.push(form.head);
+                    heads.push((form.head, is_default));
                 }
             }
         }
@@ -164,6 +178,31 @@ where
             panic!("what is one of no case");
         };
         Self::of(Set::new(), head)
+    }
+
+    /// The case this is by default, where it is one of several, no generic,
+    /// and one of them alone is the default.
+    pub fn default_case(&self) -> Option<Self> {
+        let default = self.alone()?.default_case()?;
+        Some(Self::of(Set::new(), default.clone()))
+    }
+
+    /// This with each case it is one of made `to` of it, a default where it
+    /// was: `to` of this, where it is not one of several.
+    pub fn map_cases<F>(&self, mut to: F) -> Self
+    where
+        F: FnMut(Self) -> Self,
+    {
+        if !self.is_several() {
+            return to(self.clone());
+        }
+        let head = self.alone().and_then(|head| {
+            head.map_cases(|case| match to(Self::of(Set::new(), case)) {
+                Self::Is(form) => form.head,
+                Self::Error(_) => Head::Bottom,
+            })
+        });
+        head.map_or_else(Self::never, |head| Self::of(Set::new(), head))
     }
 
     /// The cases this is one of, each a type: itself, where it is not one
@@ -182,7 +221,7 @@ where
     /// Whether this is one of several cases, and no generic: what a generic
     /// is joined with is what the generic is within, one of several or not.
     pub fn is_several(&self) -> bool {
-        matches!(self.alone(), Some(Head::Either(_)))
+        matches!(self.alone(), Some(Head::Either { .. }))
     }
 
     /// The error, for one reason.
@@ -349,19 +388,14 @@ where
         }
     }
 
-    /// The generic this is, its domain, and what it is one of, where it is
-    /// a generic with no part.
-    pub fn as_generic(&self) -> Option<(Name, &Domain<S>, Self)> {
+    /// The generic this is and what it is one of, where it is a generic
+    /// with no part.
+    pub fn as_generic(&self) -> Option<(Name, Self)> {
         match self {
             Self::Is(Form {
-                head:
-                    Head::Generic {
-                        name,
-                        domain,
-                        either,
-                    },
+                head: Head::Generic { name, either },
                 ..
-            }) => Some((*name, domain, Self::of(Set::new(), (**either).clone()))),
+            }) => Some((*name, Self::of(Set::new(), (**either).clone()))),
             _ => None,
         }
     }
@@ -418,7 +452,6 @@ where
 impl<S> fmt::Debug for Quotient<S>
 where
     S: TypeSystem,
-    RangeOf<S>: fmt::Debug,
     ConstructorOf<S>: fmt::Debug,
     IndexOf<S>: fmt::Debug,
     PlaceOf<S>: fmt::Debug,
