@@ -348,27 +348,52 @@ where
     }
 
     /// This with `layer` as the layer of its head, the generics joined with
-    /// it and those of the function as they are.
+    /// it and whatever else its head has as they are.
     ///
     /// # Panics
-    /// The head of this is neither a layer nor a function.
+    /// The head of this has no layer.
     pub fn with_head_layer(&self, layer: Layer<S>) -> Self {
         let Self::Is(form) = self else {
             panic!("the error has no head");
         };
-        let head = match &form.head {
-            Head::Layer(_) => Head::Layer(layer),
-            Head::Function(forall) => Head::Function(Forall {
-                layer,
-                ..forall.clone()
-            }),
-            Head::Instance(instance) => Head::Instance(Instance {
-                layer,
-                ..instance.clone()
-            }),
-            _ => panic!("the head is no layer"),
+        let Some(head) = form.head.with_layer(layer) else {
+            panic!("the head is no layer");
         };
         Self::of(form.names.clone(), head)
+    }
+
+    /// This, and `then` where a variable is it: each pair a variable and
+    /// one that is to be above it, drawn where a tie is decided as this.
+    ///
+    /// # Panics
+    /// This is the error, `!`, or one of several: nothing holds of them.
+    pub fn then<I>(self, then: I) -> Self
+    where
+        I: IntoIterator<Item = (ClassId, ClassId)>,
+    {
+        let Self::Is(Form { names, head }) = self else {
+            panic!("nothing holds of the error");
+        };
+        assert!(
+            !matches!(head, Head::Bottom | Head::Either { .. }),
+            "what holds is said of one head"
+        );
+        Self::of(names, Head::then(head, then.into_iter().collect()))
+    }
+
+    /// What holds where a variable is this: each pair a variable and one
+    /// that is to be above it. Nothing where a generic is joined with it.
+    pub fn consequents(&self) -> Vec<(ClassId, ClassId)> {
+        self.alone()
+            .map_or(Vec::new(), |head| head.consequents().1.to_vec())
+    }
+
+    /// This without what holds where a variable is it.
+    pub fn without_consequents(&self) -> Self {
+        match self.alone() {
+            Some(head) => Self::of(Set::new(), head.consequents().0.clone()),
+            None => self.clone(),
+        }
     }
 
     /// The generics joined in this.

@@ -15,7 +15,9 @@
 //!    ([`named`]);
 //! 3. no function of generics is beside what it met: each is an instance of
 //!    itself, and those are joined ([`opened`]);
-//! 4. each place of its layer has one variable ([`placed`]).
+//! 4. nothing more holds of it than it says: what a case of a `where` says
+//!    where it is the one left is drawn ([`held`]);
+//! 5. each place of its layer has one variable ([`placed`]).
 //!
 //! A generic and what it is within are both types of the semilattice, so
 //! the two being one, either stands for the other in any join, and the join
@@ -43,7 +45,28 @@ where
     let value = merged(value, read);
     let value = named(value, read, draw);
     let value = opened(value, draw);
+    let value = held(value, draw);
     placed(value, read, draw)
+}
+
+/// `value` with what holds where a variable is it drawn: each pair, the one
+/// variable bound below the other. A case of a `where` that is the one left
+/// says so what it says more than its head, and a case that was not left
+/// says nothing. What the pairs are of is a part of the value, decided after
+/// it.
+fn held<S, D>(value: Quotient<S>, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
+    let then = value.consequents();
+    if then.is_empty() {
+        return value;
+    }
+    for (below, above) in then {
+        draw.bound(below, above);
+    }
+    value.without_consequents()
 }
 
 /// `value` with each function of generics that met something an instance of

@@ -123,6 +123,13 @@ fn samples() -> Vec<N> {
             names()[0],
             N::either([N::of_layer(scalar(C::U8)), N::of_layer(scalar(C::U16))]),
         ),
+        N::of_layer(scalar(C::U8)).then([(x, y)]),
+        N::of_layer(scalar(C::U8)).then([(y, z)]),
+        N::of_layer(scalar(C::U16)).then([(x, z)]),
+        N::either([
+            N::of_layer(scalar(C::U8)).then([(x, y)]),
+            N::of_layer(scalar(C::U16)).then([(x, z)]),
+        ]),
     ];
     samples.push(generic(0).join(&byte));
     samples.push(generic(0).join(&generic(1)));
@@ -206,6 +213,30 @@ fn a_default_is_of_the_cases_both_leave() {
     let two = literal().join(&N::either_or([of(C::U16)], of(C::U8)));
     assert!(two.is_several());
     assert_eq!(two.default_case(), None);
+}
+
+/// What holds where a variable is a case is said with the case: joined, the
+/// cases that are both, each with what held of either; a case that is left
+/// no more says nothing.
+#[test]
+fn what_holds_of_a_case_is_with_the_case_that_is_left() {
+    let mut graph = Graph::default();
+    let [x, y, z] = [(); 3].map(|()| graph.add());
+    let of = |constructor: C| N::of_layer(scalar(constructor));
+    let cases = || N::either([of(C::U8).then([(x, y)]), of(C::U16).then([(x, z)])]);
+    // With the one case: that case, and what holds of it alone.
+    let byte = cases().join(&of(C::U8));
+    assert_eq!(byte, of(C::U8).then([(x, y)]));
+    assert_eq!(byte.consequents(), [(x, y)]);
+    assert_eq!(byte.without_consequents(), of(C::U8));
+    // With neither: the error.
+    assert!(cases().join(&of(C::Str)).is_error());
+    // What holds of one head twice is both.
+    let both = of(C::U8).then([(x, y)]).join(&of(C::U8).then([(y, z)]));
+    assert_eq!(both, of(C::U8).then([(x, y), (y, z)]));
+    // What holds is of the parts of what it holds of.
+    let parts = cases().parts();
+    assert!([x, y, z].iter().all(|part| parts.contains(part)));
 }
 
 /// A type that is one case `or` another is joined case by case: the cases

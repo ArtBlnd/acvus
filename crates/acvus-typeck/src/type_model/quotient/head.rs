@@ -39,6 +39,16 @@ where
     /// be another generic than the one whose part this is, where the parts
     /// of the two are one type.
     Generic { name: Name, either: Box<Head<S>> },
+    /// `head`, and what holds where a variable is it: each pair of `then` is
+    /// a variable and one that is to be above it. It is what a case of a
+    /// `where` says more than its head: `T: u8 then U: i32`. The pairs are
+    /// drawn where a tie is decided as this (`normal`), so what they say is
+    /// said once the case is the one left, and of no case that was not.
+    /// `head` is neither `!`, one of several, nor this.
+    Then {
+        head: Box<Head<S>>,
+        then: Set<(ClassId, ClassId)>,
+    },
     /// One of `cases`, `or`: each a head that is neither `!` nor one of
     /// several itself. At least two, and none of them says all that another
     /// does: such a one is that other and more, and adds no case.
@@ -72,6 +82,15 @@ where
                     })
                 });
                 Self::either(both)
+            }
+            // What holds where a variable is a head holds where it is that
+            // head and more: the heads joined, and what holds of either.
+            (Self::Then { head, then }, other) | (other, Self::Then { head, then }) => {
+                let (other, also) = match other {
+                    Self::Then { head, then } => (*head, then),
+                    other => (other, Set::new()),
+                };
+                Some(Self::then(head.join(&other)?, then.union(&also)))
             }
             // An instance is a layer: with another or with a layer it is an
             // instance still, and with a function it meets as its layer does.
@@ -164,6 +183,49 @@ where
         }
     }
 
+    /// `head`, and `then` where a variable is it: `head` alone where `then`
+    /// is nothing, and with what holds of `head` already where it is one
+    /// that something holds of.
+    pub(super) fn then(head: Self, then: Set<(ClassId, ClassId)>) -> Self {
+        match head {
+            head if then.is_empty() => head,
+            Self::Then { head, then: also } => Self::Then {
+                head,
+                then: then.union(&also),
+            },
+            head => Self::Then {
+                head: Box::new(head),
+                then,
+            },
+        }
+    }
+
+    /// What holds where a variable is this, and this without it.
+    pub(super) fn consequents(&self) -> (&Self, &[(ClassId, ClassId)]) {
+        match self {
+            Self::Then { head, then } => (head, then.as_slice()),
+            alone => (alone, &[]),
+        }
+    }
+
+    /// This with `layer` as its layer, where it is a layer, a function, an
+    /// instance, or one of these that something holds of.
+    pub(super) fn with_layer(&self, layer: Layer<S>) -> Option<Self> {
+        Some(match self {
+            Self::Layer(_) => Self::Layer(layer),
+            Self::Function(forall) => Self::Function(Forall {
+                layer,
+                ..forall.clone()
+            }),
+            Self::Instance(instance) => Self::Instance(Instance {
+                layer,
+                ..instance.clone()
+            }),
+            Self::Then { head, then } => Self::then(head.with_layer(layer)?, then.clone()),
+            _ => return None,
+        })
+    }
+
     /// The cases this is one of, each with whether it is a default: itself,
     /// and no default, where it is not one of several.
     fn marked(&self) -> Vec<(Self, bool)> {
@@ -244,6 +306,7 @@ where
             Self::Layer(layer) => Some(layer),
             Self::Function(forall) => Some(&forall.layer),
             Self::Instance(instance) => Some(&instance.layer),
+            Self::Then { head, .. } => head.layer(),
             _ => None,
         }
     }
@@ -280,6 +343,12 @@ where
                 parts.extend(instance.mapping.iter().map(|(_, taken)| *taken));
             }
             Self::Generic { either, .. } => either.parts(parts),
+            Self::Then { head, then } => {
+                head.parts(parts);
+                for (below, above) in then.iter() {
+                    parts.extend([*below, *above]);
+                }
+            }
             Self::Either { cases, .. } => {
                 for case in cases.iter() {
                     case.parts(parts);
@@ -306,6 +375,10 @@ where
             Self::Generic { name, either } => Self::Generic {
                 name: *name,
                 either: either.clone(),
+            },
+            Self::Then { head, then } => Self::Then {
+                head: head.clone(),
+                then: then.clone(),
             },
             Self::Either { cases, default } => Self::Either {
                 cases: cases.clone(),
@@ -339,6 +412,13 @@ where
                     either: other_either,
                 },
             ) => name == other_name && either == other_either,
+            (
+                Self::Then { head, then },
+                Self::Then {
+                    head: other_head,
+                    then: other_then,
+                },
+            ) => head == other_head && then == other_then,
             (
                 Self::Either { cases, default },
                 Self::Either {
@@ -389,6 +469,11 @@ where
                 .debug_struct("Generic")
                 .field("name", name)
                 .field("either", either)
+                .finish(),
+            Self::Then { head, then } => f
+                .debug_struct("Then")
+                .field("head", head)
+                .field("then", then)
                 .finish(),
             Self::Either { cases, default } => f
                 .debug_struct("Either")

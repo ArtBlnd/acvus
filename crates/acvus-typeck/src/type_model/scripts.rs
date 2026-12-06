@@ -356,6 +356,34 @@ impl Body {
         self.function_of(level, layer)
     }
 
+    /// A function from outside whose result is by what it takes: `fn(T) -> U`
+    /// where `T` is one of `cases`, and `U` is what is beside the case:
+    /// `where T: u8 then U: i32 or T: i32 then U: &str`. It is one function
+    /// of two generics; that it is several is the cases `T` is one of, and
+    /// what `U` is is what holds where `T` is each.
+    fn function_then(&mut self, cases: &[(Scalar, Scalar)]) -> ClassId {
+        self.open();
+        let (taken, given) = (self.solver.variable(), self.solver.variable());
+        let level = self.depth;
+        let name = |part| Name { part, level };
+        let cases: Vec<Quotient<Script>> = cases
+            .iter()
+            .map(|(of, then)| {
+                let is = self.scalar(*then);
+                let of = Layer::new(C::Scalar(*of), I::Unit, []);
+                Quotient::of_layer(of).then([(is, given)])
+            })
+            .collect();
+        self.solver.below(taken, Quotient::either(cases));
+        let parameter = self.variable();
+        self.solver.below(parameter, Quotient::of_name(name(taken)));
+        let result = self.variable();
+        self.solver.below(result, Quotient::of_name(name(given)));
+        let places = [(P::Param(0), parameter), (P::Result, result)];
+        self.depth -= 1;
+        self.function_of(level, Layer::new(C::Fn(1), I::Unit, places))
+    }
+
     /// What is one of `cases`, the first `or` the next: declared so, as
     /// what a function that is several takes is.
     fn one_of(&mut self, cases: &[Scalar]) -> ClassId {
@@ -2532,4 +2560,91 @@ fn a_function_that_calls_itself_at_another_type_is_not_decided() {
     let f = body.bind(lambda);
 
     assert!(!body.finish_left(f).is_empty());
+}
+
+// -- A function whose result is by what it takes -----------------------------------------------
+//
+// `widen: fn(T) -> U where T: u8 then U: i32 or T: i32 then U: &str`. It is
+// one function of two generics. The cases are of `T` alone, by its head; what
+// `U` is holds where `T` is each case, and is said once that case is the one
+// left.
+
+impl Body {
+    fn widen(&mut self) -> ClassId {
+        self.function_then(&[(Scalar::U8, Scalar::I32), (Scalar::I32, Scalar::Str)])
+    }
+}
+
+/// `widen(1u8)`, `widen(2i32)`, `widen(true)`: what it gives is what holds
+/// of the case what it takes leaves, and what leaves none is the error.
+#[test]
+fn what_a_call_gives_is_what_holds_of_the_case_it_leaves() {
+    let mut body = Body::new();
+    let widen = body.widen();
+    let byte = body.scalar(Scalar::U8);
+    let first = body.call(widen, &[byte]);
+    let int = body.scalar(Scalar::I32);
+    let second = body.call(widen, &[int]);
+    let flag = body.scalar(Scalar::Bool);
+    let (_, _, uses) = body.call_used(widen, &[flag]);
+    body.finish(second);
+
+    assert_eq!(body.show(widen), "fn(T0) -> T1 where T0: u8 or i32");
+    assert_eq!(body.show(first), "i32");
+    assert_eq!(body.show(second), "str");
+    assert_eq!(body.show(uses[0]), "Error");
+}
+
+/// `widen(1)`: a literal leaves both cases, and is the one that is its
+/// default, `i32`: what holds of that case is what the call gives.
+#[test]
+fn a_literal_given_is_its_default_and_what_holds_of_that_case_is_given() {
+    let mut body = Body::new();
+    let widen = body.widen();
+    let literal = body.integer();
+    let given = body.call(widen, &[literal]);
+    body.finish(given);
+
+    assert_eq!(body.show(literal), "i32");
+    assert_eq!(body.show(given), "str");
+}
+
+/// `take_u8(widen(1u8))`: what a case says a result is and what the result
+/// is used as are joined as any two types are: `i32` and `u8`, the error
+/// where they meet.
+#[test]
+fn what_holds_of_a_case_meets_what_the_result_is_used_as() {
+    let mut body = Body::new();
+    let widen = body.widen();
+    let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+    let byte = body.scalar(Scalar::U8);
+    let given = body.call(widen, &[byte]);
+    let (done, _, uses) = body.call_used(take_u8, &[given]);
+    body.finish(done);
+
+    assert_eq!(body.show(given), "i32");
+    assert_eq!(body.show(uses[0]), "Error");
+}
+
+/// `let f = |x| widen(x); f(1u8); f(2i32);`: where a call leaves both
+/// cases, they are what the lambda's parameter is within, each with what
+/// holds of it, and each call of the lambda leaves its own.
+#[test]
+fn what_holds_of_each_case_is_the_lambda_s_where_and_is_said_at_each_call() {
+    let mut body = Body::new();
+    let widen = body.widen();
+    body.open();
+    let x = body.parameter();
+    let given = body.call(widen, &[x]);
+    let lambda = body.lambda(&[x], given);
+    let f = body.bind(lambda);
+    let byte = body.scalar(Scalar::U8);
+    let first = body.call(f, &[byte]);
+    let int = body.scalar(Scalar::I32);
+    let second = body.call(f, &[int]);
+    body.finish(second);
+
+    assert_eq!(body.show(f), "fn(T0) -> T1 where T0: u8 or i32");
+    assert_eq!(body.show(first), "i32");
+    assert_eq!(body.show(second), "str");
 }

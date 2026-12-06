@@ -460,11 +460,36 @@ fn within<S, D>(
         level,
         mapping: mapping.to_vec(),
     };
-    let taken = either.map_cases(|case| match case.as_layer() {
-        Some(layer) => Quotient::of_layer(across(layer, draw, |draw, part, copy| {
-            draw.gather(take.clone(), [part], [copy]);
-        })),
-        None => case,
+    let taken = either.map_cases(|case| {
+        // What holds where the generic is this case is of the instance too:
+        // the variable below taken as a place is, and the one above the
+        // instance's for a generic it has anew, or taken so too.
+        let then: Vec<(ClassId, ClassId)> = case.consequents();
+        let then: Vec<(ClassId, ClassId)> = then
+            .into_iter()
+            .map(|(below, above)| {
+                let mut copy = |of: ClassId| {
+                    let copy = draw.variable();
+                    draw.gather(take.clone(), [of], [copy]);
+                    copy
+                };
+                let anew = mapping.iter().find(|(generic, _)| *generic == above);
+                let above = anew.map_or_else(|| copy(above), |(_, variable)| *variable);
+                (copy(below), above)
+            })
+            .collect();
+        let case = case.without_consequents();
+        let case = match case.as_layer() {
+            Some(layer) => Quotient::of_layer(across(layer, draw, |draw, part, copy| {
+                draw.gather(take.clone(), [part], [copy]);
+            })),
+            None => case,
+        };
+        if then.is_empty() {
+            case
+        } else {
+            case.then(then)
+        }
     });
     draw.below(to, taken);
 }
