@@ -23,6 +23,12 @@ pub enum Reason {
     /// A variable the variable is made of is the error already. By those
     /// variables.
     Propagated { by: Vars },
+    /// The variable is below a decided type, and is not below it: what goes
+    /// where that type is taken is more than it. By the decided variable.
+    Exceeds { by: Vars },
+    /// The variable is one type with a decided type, below and above it, and
+    /// is another. By the decided variable.
+    Differs { by: Vars },
 }
 
 impl Reason {
@@ -34,7 +40,10 @@ impl Reason {
         match self {
             Self::GenericEscapesLevel { name, .. } => Self::GenericEscapesLevel { name: *name, by },
             Self::NoDefault { .. } => Self::NoDefault { by },
-            Self::RuleDoesNotHold { .. } | Self::Propagated { .. } => self.clone(),
+            Self::RuleDoesNotHold { .. }
+            | Self::Propagated { .. }
+            | Self::Exceeds { .. }
+            | Self::Differs { .. } => self.clone(),
         }
     }
 }

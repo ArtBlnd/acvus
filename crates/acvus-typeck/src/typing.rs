@@ -530,6 +530,12 @@ pub enum Reason {
     /// A variable the variable is made of is the error already. By those
     /// variables.
     Propagated { by: Vec<Variable> },
+    /// The variable is below a decided type, and is not below it. By the
+    /// decided variable.
+    Exceeds { by: Vec<Variable> },
+    /// The variable is one type with a decided type, and is another. By the
+    /// decided variable.
+    Differs { by: Vec<Variable> },
 }
 
 impl<S> Types<S>
@@ -611,6 +617,8 @@ where
                     Reason::RuleDoesNotHold { by: variables(by) }
                 }
                 type_model::Reason::Propagated { by } => Reason::Propagated { by: variables(by) },
+                type_model::Reason::Exceeds { by } => Reason::Exceeds { by: variables(by) },
+                type_model::Reason::Differs { by } => Reason::Differs { by: variables(by) },
             });
             let met = broken.met().into_iter().map(|met| {
                 let cases = met.cases().into_iter();

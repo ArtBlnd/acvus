@@ -55,7 +55,7 @@ where
     let value = named(value, read, draw);
     let value = held(value, draw);
     let value = opened(value, drawn, draw);
-    placed(value, read, draw)
+    placed(value, draw)
 }
 
 /// `value` with what holds where a variable is it drawn: each pair, the one
@@ -183,29 +183,26 @@ where
 }
 
 /// `value` with one variable at each place of its layer: a hole above the
-/// variables there, and below each of them that is not decided and that the
-/// constructor says is one type with it, by the index it came with, the
-/// lower, and the layer's, the upper. Where a place has one variable, that
-/// one is the hole.
-fn placed<S, R, D>(value: Quotient<S>, read: &mut R, draw: &mut D) -> Quotient<S>
+/// variables there, and below each of them that the constructor says is one
+/// type with it, by the index it came with, the lower, and the layer's, the
+/// upper; a decided one too, which the hole is decided against. Where a
+/// place has one variable, that one is the hole.
+fn placed<S, D>(value: Quotient<S>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
-    R: FnMut(ClassId) -> Option<Quotient<S>>,
     D: Draw<Lift<S>>,
 {
     // What is one of several has one variable at each place of each case.
     if value.is_several() {
-        return value.map_cases(|case| placed(case, read, draw));
+        return value.map_cases(|case| placed(case, draw));
     }
     let Some(layer) = value.head_layer() else {
         return value;
     };
     let mut places = BTreeMap::new();
     for (place, holes) in &layer.places {
-        let uppers = holes.each().iter().filter(|(part, lower)| {
-            let is_invariant = layer.constructor.is_invariant(lower, &layer.index, place);
-            is_invariant && read(*part).is_none()
-        });
+        let uppers = (holes.each().iter())
+            .filter(|(_, lower)| layer.constructor.is_invariant(lower, &layer.index, place));
         let uppers: Vec<ClassId> = uppers.map(|(part, _)| *part).collect();
         let hole = draw.bound_between(holes.iter(), uppers);
         places.insert(place.clone(), Holes::one(hole, layer.index.clone()));

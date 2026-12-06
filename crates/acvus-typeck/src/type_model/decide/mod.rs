@@ -49,6 +49,51 @@ use reasons::Reasons;
 use sides::Below;
 use ties::Ties;
 
+/// `values`, each tie's checked against the decided variables above a
+/// variable of it: what is decided is not changed by what is below it, so a
+/// tie below one is below what it is, as a layer: the constructor and the
+/// index. Where it is below and above one, the two are one type, and the
+/// index is the same. A tie that is not is the error, by the decided
+/// variable. What is no layer is not checked here: `!` is below any type,
+/// and a generic is checked as what it is within.
+fn against_decided<'c, S>(
+    mut values: Vec<Quotient<S>>,
+    ties: &Ties,
+    partition: &Partition<'c, S>,
+    prefix: &Prefix<'c, Lift<S>>,
+) -> Vec<Quotient<S>>
+where
+    S: TypeSystem,
+{
+    for members in ties.each() {
+        let Some(layer) = values[members[0]].as_shape() else {
+            continue;
+        };
+        let above = members
+            .iter()
+            .flat_map(|member| prefix.decided_above(partition.pending[*member]));
+        let broken = above.into_iter().find_map(|(upper, decided, is_one)| {
+            let decided = decided.as_shape()?;
+            let by = Vars::one(upper);
+            let is_of_one = layer.constructor == decided.constructor;
+            if is_one {
+                let is_same = is_of_one && layer.index == decided.index;
+                (!is_same).then_some(Reason::Differs { by })
+            } else {
+                let joined =
+                    is_of_one.then(|| layer.constructor.join(&layer.index, &decided.index));
+                (joined.as_ref() != Some(&decided.index)).then_some(Reason::Exceeds { by })
+            }
+        });
+        if let Some(reason) = broken {
+            for &member in members {
+                values[member] = Quotient::error(reason.clone());
+            }
+        }
+    }
+    values
+}
+
 /// The variables observed and not decided, as one partition, where each of
 /// them is said what it is or no layer is left; skips otherwise.
 pub(super) fn decide<'c, S, D>(prefix: &Prefix<'c, Lift<S>>, draw: &mut D) -> Step<'c, Lift<S>>
@@ -79,6 +124,7 @@ where
         return Step::Skip;
     }
     let values = partition.fallen(&ties, is, draw);
+    let values = against_decided(values, &ties, &partition, prefix);
 
     let reasons = Reasons {
         partition: &partition,

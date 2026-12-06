@@ -536,9 +536,13 @@ impl Instantiate {
         match value.normal_form() {
             Normal::Error => draw.below(to, propagated(read)),
             Normal::Never => {}
+            // What the function has at a place is one type with what the
+            // instance has there: the instance has it with places of its
+            // own, and is below what the function has, which is decided.
             Normal::Layer(layer) | Normal::Instance(quotient::Instance { layer, .. }) => {
                 let layer = self.layer(layer, draw);
                 draw.below(to, Quotient::of_layer(layer));
+                draw.bound(to, read);
             }
             Normal::Function(function) => {
                 draw.gather(self.edge(), [read, function.generics, self.mapping], [to]);

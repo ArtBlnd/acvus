@@ -146,6 +146,28 @@ where
         })
     }
 
+    /// The variables above `variable` that are decided, each with what it is
+    /// decided as, and whether it is below `variable` too, so that the two
+    /// are one type. `variable` is decided against each: it is not changed by
+    /// what is below it.
+    pub fn decided_above(&self, variable: Observed<'c>) -> Vec<(ClassId, &'c M::Quotient, bool)> {
+        let mut graph = self.graph.borrow_mut();
+        let above: Vec<ClassId> = graph.above(variable.class).iter().copied().collect();
+        let below: Vec<ClassId> = graph.below(variable.class).iter().copied().collect();
+        let below: Vec<ClassId> = below.into_iter().map(|id| graph.find(id)).collect();
+        let mut found: Vec<(ClassId, &'c M::Quotient, bool)> = Vec::new();
+        for upper in above {
+            let upper = graph.find(upper);
+            if !self.classes.is_class(upper) || found.iter().any(|(at, ..)| *at == upper) {
+                continue;
+            }
+            if let Some(quotient) = self.classes.of(upper).quotient() {
+                found.push((upper, quotient, below.contains(&upper)));
+            }
+        }
+        found
+    }
+
     /// The variables below `variable` that are observed and not decided.
     pub fn lowers(&self, variable: Observed<'c>) -> Vec<Observed<'c>> {
         self.among_pending(|graph| graph.below(variable.class).clone())

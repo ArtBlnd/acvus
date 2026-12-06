@@ -895,22 +895,6 @@ fn s6_gather_can_draw_new_variables_for_later_phases() {
 }
 
 #[test]
-#[should_panic(expected = "which is decided")]
-fn a_bound_to_a_decided_variable_is_refused() {
-    let mut solver = Solver::<Proto>::default();
-    let trace = Trace::default();
-    let upper = solver.variable();
-    solver.below(upper, Ty::U8);
-    assert_eq!(solver.solve(&trace), Ok(()));
-    assert_eq!(solver.quotient(upper), Some(&Ty::U8));
-
-    // What is decided bounds nothing drawn after it.
-    let lower = solver.variable();
-    solver.above(lower, Dom::Int);
-    solver.bound(lower, upper);
-}
-
-#[test]
 fn incremental_solve_evaluates_edges_from_already_decided_variables() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();

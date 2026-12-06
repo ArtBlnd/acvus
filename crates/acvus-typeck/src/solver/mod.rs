@@ -105,8 +105,10 @@ type Partition<M> = (Vec<(ClassId, <M as TypeModel>::Quotient)>, bool);
 /// - `gather` and `settle` onto a decided variable;
 /// - `bound` between two decided variables.
 ///
-/// A `bound` with one decided end places on the undecided end only, and is
-/// drawn.
+/// A `bound` with one decided end is drawn, and places on the undecided end
+/// only. A decided lower places what it is below the upper. A decided upper
+/// is not changed: the lower is decided against it, which the model reads
+/// ([`Prefix::decided_above`]).
 pub struct Solver<M>
 where
     M: TypeModel,
@@ -210,10 +212,11 @@ where
                     .clone();
                 self.place_below_on_undecided(upper, quotient);
             }
-            // What is decided bounds nothing drawn after it: a variable that
-            // is to be below a type is bound to it before either is decided,
-            // and decided with it.
-            (_, true) => {
+            // What is decided is not changed by what is drawn below it: the
+            // lower is decided against it, which the model reads
+            // (`Prefix::decided_above`).
+            (false, true) => {}
+            (true, true) => {
                 panic!("a bound is drawn from {lower:?} to {upper:?}, which is decided")
             }
         }
