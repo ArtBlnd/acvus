@@ -102,6 +102,8 @@ struct Trace {
     always_skip: bool,
     /// If true, `decide` decides nothing.
     decide_nothing: bool,
+    /// If true, a partition decided in a cut step is not committed.
+    never_commit: bool,
     /// A variable whose visibility each step of deciding records.
     watch: Cell<Option<ClassId>>,
     /// If true, `settle` is always pending.
@@ -384,22 +386,26 @@ impl TypeModel for Proto {
         }
         // One variable at the place of a reference: a hole above those
         // joined there, and below them too where the reference is mutable.
-        Step::Decide(
-            pending
-                .into_iter()
-                .map(|variable| {
-                    let quotient = decided.remove(&variable).expect("every one is decided");
-                    let quotient = match quotient {
-                        Ty::Ref(Ids(ids)) if ids.len() > 1 => Ty::reference(draw.join_of(ids)),
-                        Ty::RefMut(Ids(ids)) if ids.len() > 1 => {
-                            Ty::reference_mut(draw.bound_between(ids.clone(), ids))
-                        }
-                        other => other,
-                    };
-                    (variable, quotient)
-                })
-                .collect(),
-        )
+        let decided = pending
+            .into_iter()
+            .map(|variable| {
+                let quotient = decided.remove(&variable).expect("every one is decided");
+                let quotient = match quotient {
+                    Ty::Ref(Ids(ids)) if ids.len() > 1 => Ty::reference(draw.join_of(ids)),
+                    Ty::RefMut(Ids(ids)) if ids.len() > 1 => {
+                        Ty::reference_mut(draw.bound_between(ids.clone(), ids))
+                    }
+                    other => other,
+                };
+                (variable, quotient)
+            })
+            .collect();
+        // A step of some classes of a component only commits its partition.
+        if prefix.is_cut() && !context.never_commit {
+            Step::Commit(decided)
+        } else {
+            Step::Decide(decided)
+        }
     }
 
     fn parts(quotient: &Ty) -> impl Iterator<Item = ClassId> {
@@ -715,11 +721,13 @@ fn s2_s7_mut_ref_join_draws_mutual_bounds_on_parts_for_next_phase() {
     assert_eq!(solver.quotient(z), Some(&Ty::I32));
 }
 
-/// S2: `p` is a part of `x`, whose component `{x, v, w}` waits for `w`'s
-/// incoming `gather`, which never comes. The component is decided as one
-/// step, so none of it is, and `p` waits with it.
+/// S9, S10: `p` is a part of `x`, whose component `{x, v, w}` waits for
+/// `w`'s incoming `gather`, which never comes. `x` and `v` wait for nothing
+/// and are said, so they are decided, and what is left is `w` alone. The
+/// model commits what it decides so, and `p`, a part of what `x` is, is
+/// scheduled: it waits no more for `w`, which has what `x` is.
 #[test]
-fn s2_part_waits_for_entire_bound_connected_component() {
+fn s9_s10_what_is_below_what_waits_is_decided_and_its_parts_wait_no_more() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [p, x, v, w, trigger] = [(); 5].map(|()| solver.variable());
@@ -731,10 +739,13 @@ fn s2_part_waits_for_entire_bound_connected_component() {
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
-        .expect_err("trigger cycle blocks w, its component, and p")
+        .expect_err("the trigger waits for itself, and w for it")
         .into_iter()
         .collect();
-    assert_eq!(stuck, HashSet::from([p, x, v, w, trigger]));
+    assert_eq!(stuck, HashSet::from([w, trigger]));
+    assert!(matches!(solver.quotient(x), Some(Ty::Ref(_))));
+    assert!(matches!(solver.quotient(v), Some(Ty::Ref(_))));
+    assert!(solver.quotient(p).is_some());
 }
 
 #[test]
@@ -776,10 +787,13 @@ fn s2_s7_multi_phase_nested_parts_solve_outer_to_inner() {
     assert_eq!(solver.quotient(inner1), Some(&Ty::I32));
 }
 
-/// A part connected as its owner is decided waits for the rest of the
-/// owner's component, which waits here for `top`'s incoming `gather`.
+/// S9, S10: `top` waits for a `gather` that never comes, and `{v1, v2, u}`
+/// below it are decided and committed. Their parts are scheduled once
+/// nothing else can be decided: so after `u` is decided and has connected
+/// them, `y, z ≤ w`. They are decided together, and `y` takes what `w` above
+/// it is.
 #[test]
-fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
+fn s9_s10_parts_connected_below_what_waits_are_decided_together() {
     let mut solver = Solver::<Proto>::default();
     let trace = Trace::default();
     let [y, z, v1, v2, u, top, blocker] = [(); 7].map(|()| solver.variable());
@@ -794,10 +808,59 @@ fn s2_parts_of_a_component_wait_while_any_of_it_waits() {
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
-        .expect_err("blocker cycle must block top, its component, and the parts")
+        .expect_err("the blocker waits for itself, and top for it")
         .into_iter()
         .collect();
-    assert_eq!(stuck, HashSet::from([y, z, v1, v2, u, top, blocker]));
+    assert_eq!(stuck, HashSet::from([top, blocker]));
+    assert_eq!(solver.quotient(z), Some(&Ty::I32));
+    assert_eq!(solver.quotient(y), Some(&Ty::I32));
+}
+
+/// S10: a partition that is decided in such a step and not committed has
+/// its parts wait as any do: `p` waits for `w`, which has what `x` is, and
+/// `w` waits for ever.
+#[test]
+fn s10_the_parts_of_what_is_not_committed_wait_for_what_has_it() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace {
+        never_commit: true,
+        ..Trace::default()
+    };
+    let [p, x, v, w, trigger] = [(); 5].map(|()| solver.variable());
+    solver.below(x, Ty::reference(p));
+    solver.bound(x, v);
+    solver.bound(x, w);
+    solver.gather(Map::Identity, [trigger], [trigger]);
+    solver.gather(Map::Identity, [trigger], [w]);
+
+    let stuck: HashSet<ClassId> = solver
+        .solve(&trace)
+        .expect_err("the trigger waits for itself, w for it, and p for w")
+        .into_iter()
+        .collect();
+    assert_eq!(stuck, HashSet::from([p, w, trigger]));
+    assert!(matches!(solver.quotient(x), Some(Ty::Ref(_))));
+}
+
+/// S9: `c` has `&p`, and `p` is of `c`'s component by way of `a` alone: `a ≤
+/// c`, `a ≤ u`, `p ≤ u`. So `p` waits for the component it is of. `a` is said
+/// and waits for nothing: it is decided, and what is left is `{c}` and
+/// `{u, p}`, connected no more. `c` is decided, then `p`, then `u`.
+#[test]
+fn s9_a_component_is_split_by_a_decided_class_that_connected_it() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [a, c, u, p] = [(); 4].map(|()| solver.variable());
+    solver.below(a, Ty::U8);
+    solver.below(c, Ty::reference(p));
+    solver.below(p, Ty::I32);
+    solver.bound(a, c);
+    solver.bound(a, u);
+    solver.bound(p, u);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(a), Some(&Ty::U8));
+    assert_eq!(solver.quotient(p), Some(&Ty::I32));
 }
 
 // -- S6 (`gather`) --------------------------------------------------------------
@@ -934,23 +997,41 @@ fn s8_detects_direct_and_indirect_part_cycles() {
         assert_eq!(err, vec![v]);
     }
 
-    // Indirect part cycle: `v` has `&p`, `bound(v, u)`, and `gather(p, u)`:
-    // `u` waits for `p`, which waits for the component of `v` and `u`.
+    // Indirect recursive part: `v` has `&p`, and `bound(v, p)`: `p` is of
+    // the component of `v`, which has it as a part by no class below it.
     {
         let mut solver = Solver::<Proto>::default();
         let trace = Trace::default();
-        let [v, u, p] = [(); 3].map(|()| solver.variable());
+        let [v, p] = [(); 2].map(|()| solver.variable());
         solver.below(v, Ty::reference(p));
-        solver.bound(v, u);
-        solver.gather(Map::Identity, [p], [u]);
+        solver.bound(v, p);
 
         let stuck: HashSet<ClassId> = solver
             .solve(&trace)
-            .expect_err("part->gather->bound cycle must be reported")
+            .expect_err("a part above its owner must cycle")
             .into_iter()
             .collect();
-        assert_eq!(stuck, HashSet::from([v, u, p]));
+        assert_eq!(stuck, HashSet::from([v, p]));
     }
+}
+
+/// S9, S10: `v` has `&p`, `bound(v, u)`, and `gather(p, u)`: `u` waits for
+/// `p`, which waits for the component of `v` and `u`. `v` waits for nothing:
+/// it is decided and committed, and `p`, a part of what it is, is scheduled.
+/// Nothing of these is a part of itself.
+#[test]
+fn s9_s10_a_part_that_what_is_above_its_owner_waits_for_is_decided() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [v, u, p] = [(); 3].map(|()| solver.variable());
+    solver.below(v, Ty::reference(p));
+    solver.below(p, Ty::U8);
+    solver.bound(v, u);
+    solver.gather(Map::Identity, [p], [u]);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert!(matches!(solver.quotient(v), Some(Ty::Ref(_))));
+    assert_eq!(solver.quotient(p), Some(&Ty::U8));
 }
 
 #[test]

@@ -51,6 +51,8 @@ where
     /// Where each class of `pending` is in it.
     position: &'c HashMap<ClassId, usize>,
     is_last: bool,
+    /// Whether the step is of some classes of a component only (S9).
+    is_partial: bool,
 }
 
 impl<'c, M> Prefix<'c, M>
@@ -64,6 +66,7 @@ where
         pending: &'c [ClassId],
         position: &'c HashMap<ClassId, usize>,
         is_last: bool,
+        is_partial: bool,
     ) -> Self {
         debug_assert_eq!(pending.len(), position.len());
         Self {
@@ -72,6 +75,7 @@ where
             pending,
             position,
             is_last,
+            is_partial,
         }
     }
 
@@ -114,6 +118,32 @@ where
         let mut below: Vec<ClassId> = graph.below(variable.class).iter().copied().collect();
         below.sort_by_key(|class| class.index());
         below
+    }
+
+    /// Whether the step is of some classes of a component only, the lowest
+    /// that wait for nothing (S9): the rest of the component waits. No layer
+    /// of such a step is the last.
+    pub fn is_cut(&self) -> bool {
+        self.is_partial
+    }
+
+    /// Whether what is above `variable` is cut off from it in this step: the
+    /// step is of the lowest classes of a component some class of which
+    /// waits (S9), and a variable `variable` is `bound` below is neither
+    /// decided nor observed. Such a one may never be observed in the step:
+    /// what `variable` is is not to be decided by what is above it.
+    pub fn is_cut_above(&self, variable: Observed<'c>) -> bool {
+        if !self.is_partial {
+            return false;
+        }
+        let mut graph = self.graph.borrow_mut();
+        let above: Vec<ClassId> = graph.above(variable.class).iter().copied().collect();
+        above.into_iter().any(|upper| {
+            let upper = graph.find(upper);
+            self.classes.is_class(upper)
+                && self.classes.of(upper).is_undecided()
+                && !self.position.contains_key(&upper)
+        })
     }
 
     /// The variables below `variable` that are observed and not decided.

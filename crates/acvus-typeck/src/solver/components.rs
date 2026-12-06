@@ -9,42 +9,16 @@
 //!
 //! Rule S2 states that a variable `p` that is a `part` of `v` is solved only
 //! after every variable in `v`'s `bound`-connected component is decided. This
-//! module maintains those components with a union-find table alongside each
-//! component's `undecided_count` and set of raw `part` ids waiting on it.
+//! module maintains those components, by the name of the component each id
+//! is of, alongside each component's `undecided_count` and set of raw `part`
+//! ids waiting on it. A component is of undecided classes: one some classes
+//! of which are decided is split into the components the rest are
+//! ([`BoundComponents::split`]).
 
 use std::collections::HashSet;
 use std::mem;
 
-use ena::unify::{InPlaceUnificationTable, UnifyKey};
-
 use crate::graph::ClassId;
-
-/// Union-find key for a `bound`-connected component, matching [`ClassId`]
-/// allocation order.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ComponentKey(u32);
-
-impl ComponentKey {
-    fn of(id: ClassId) -> Self {
-        Self(u32::try_from(id.index()).expect("class id index fits in u32"))
-    }
-}
-
-impl UnifyKey for ComponentKey {
-    type Value = ();
-
-    fn index(&self) -> u32 {
-        self.0
-    }
-
-    fn from_index(index: u32) -> Self {
-        Self(index)
-    }
-
-    fn tag() -> &'static str {
-        "BoundComponent"
-    }
-}
 
 /// State of one live `bound`-connected component.
 struct ComponentState {
@@ -65,8 +39,8 @@ struct ComponentState {
     queued: bool,
 }
 
-/// Union-find over `bound`-connected components with per-component undecided
-/// counts and S2 `part` waiting sets.
+/// The `bound`-connected components, with per-component undecided counts and
+/// S2 `part` waiting sets.
 ///
 /// # Invariant
 ///
@@ -76,9 +50,9 @@ struct ComponentState {
 /// `graph.find(p) == X`.
 #[derive(Default)]
 pub(super) struct BoundComponents {
-    table: InPlaceUnificationTable<ComponentKey>,
-    /// Canonical component representative name stored at each `ena` root.
-    names: Vec<ClassId>,
+    /// The canonical name of the component each id is of, by the id's
+    /// index.
+    of: Vec<ClassId>,
     /// State stored at each canonical component representative; `None` once
     /// merged away.
     states: Vec<Option<ComponentState>>,
@@ -88,13 +62,12 @@ impl BoundComponents {
     /// Registers a freshly allocated undecided variable `id` as its own
     /// singleton `bound`-connected component with `undecided_count == 1`.
     pub(super) fn add(&mut self, id: ClassId) {
-        let key = self.table.new_key(());
         debug_assert_eq!(
-            key.0 as usize,
+            self.of.len(),
             id.index(),
             "component ids must mirror ClassId allocation order"
         );
-        self.names.push(id);
+        self.of.push(id);
         self.states.push(Some(ComponentState {
             undecided_count: 1,
             waiting_parts: HashSet::new(),
@@ -107,8 +80,7 @@ impl BoundComponents {
     /// Returns the canonical representative of `id`'s `bound`-connected
     /// component.
     pub(super) fn find(&mut self, id: ClassId) -> ClassId {
-        let root = self.table.find(ComponentKey::of(id));
-        self.names[root.0 as usize]
+        self.of[id.index()]
     }
 
     /// Merges the `bound`-connected components of `a` and `b`.
@@ -122,17 +94,16 @@ impl BoundComponents {
         if a == b {
             return Vec::new();
         }
-        let len_a = self.state(a).waiting_parts.len();
-        let len_b = self.state(b).waiting_parts.len();
+        let len_a = self.state(a).members.len();
+        let len_b = self.state(b).members.len();
         let (into, from) = if len_a >= len_b { (a, b) } else { (b, a) };
 
         let moved = self.states[from.index()]
             .take()
             .expect("canonical component has state");
-        self.table
-            .union(ComponentKey::of(into), ComponentKey::of(from));
-        let root = self.table.find(ComponentKey::of(into));
-        self.names[root.0 as usize] = into;
+        for member in &moved.members {
+            self.of[member.index()] = into;
+        }
 
         let kept = self.state_mut(into);
         kept.undecided_count += moved.undecided_count;
@@ -146,6 +117,45 @@ impl BoundComponents {
             }
         }
         deduplicated
+    }
+
+    /// Replaces `component`, some classes of which are decided, by the
+    /// components of those that are not: each of `groups` is the raw ids of
+    /// the undecided classes that are `bound`-connected by way of undecided
+    /// classes, with how many classes they are, and `decided` the raw ids of
+    /// the decided ones. Each group is a component that nothing waits on and
+    /// none of whose classes is counted blocked.
+    ///
+    /// Returns the raw part ids that waited on `component`; the caller must
+    /// decrement `pending_part_components` once for each, and register anew
+    /// what waits on each group.
+    #[must_use]
+    pub(super) fn split(
+        &mut self,
+        component: ClassId,
+        groups: Vec<(usize, Vec<ClassId>)>,
+        decided: Vec<ClassId>,
+    ) -> HashSet<ClassId> {
+        let old = self.states[component.index()]
+            .take()
+            .expect("canonical component has state");
+        let finished = (0, decided);
+        for (undecided_count, members) in groups.into_iter().chain([finished]) {
+            let Some(&name) = members.first() else {
+                continue;
+            };
+            for member in &members {
+                self.of[member.index()] = name;
+            }
+            self.states[name.index()] = Some(ComponentState {
+                undecided_count,
+                waiting_parts: HashSet::new(),
+                members,
+                blocked: 0,
+                queued: false,
+            });
+        }
+        old.waiting_parts
     }
 
     /// Registers `part` as waiting on `owner`'s `bound`-connected component.

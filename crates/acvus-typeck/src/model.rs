@@ -100,6 +100,11 @@ where
     /// The solver panics where it skips at the last layer, draws in a step
     /// it skips, draws onto a variable of the component, or decides other
     /// than every variable observed and not decided.
+    ///
+    /// Where the step is of some classes of a component only
+    /// ([`Prefix::is_cut`]), no layer is the last: the model decides what is
+    /// observed where that is said whatever is above it, and skips
+    /// otherwise.
     fn decide<'c, D>(
         prefix: &Prefix<'c, Self>,
         draw: &mut D,
@@ -155,6 +160,18 @@ where
     Skip,
     /// Each variable observed and not decided yet, with its quotient.
     Decide(Vec<(Observed<'c>, M::Quotient)>),
+    /// As [`Decide`](Self::Decide), and the partition is committed: the
+    /// parts of what its variables are decided as are scheduled, once
+    /// nothing else can be decided. They wait no more, as parts, for the
+    /// rest of the component, nor for a variable above that has what one of
+    /// these is: what is decided here is taken to be all that is said of its
+    /// parts from above, and a variable above it is to put nothing below a
+    /// part of it.
+    ///
+    /// A model commits where the step is of some classes of a component
+    /// only ([`Prefix::is_cut`]): the rest of the component waits, for what
+    /// may be one of these parts.
+    Commit(Vec<(Observed<'c>, M::Quotient)>),
 }
 
 /// The drawing handle used by both graph builders (e.g., AST lowering) and the

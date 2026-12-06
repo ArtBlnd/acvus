@@ -64,6 +64,13 @@ where
         .iter()
         .map(|alone| !matches!(alone, Below::Is(known) if !known.is_several()))
         .collect();
+    // One that is tied to what is above it is not decided where what is
+    // above it is cut off: the step is of some classes of a component only.
+    let is_cut = (partition.pending.iter().zip(&unsaid))
+        .any(|(variable, unsaid)| *unsaid && prefix.is_cut_above(*variable));
+    if is_cut {
+        return Step::Skip;
+    }
     let ties = Ties::of_unsaid(&partition.lowers, &unsaid);
     // Each tie is said what it is, one type, or a layer more is observed.
     let is = partition.values(&ties);
@@ -96,5 +103,13 @@ where
     let decided = decided
         .into_iter()
         .map(|decided| decided.expect("each variable is of one tie"));
-    Step::Decide(partition.pending.iter().copied().zip(decided).collect())
+    let decided = partition.pending.iter().copied().zip(decided).collect();
+    // A step of some classes of a component only is of what is said
+    // whatever is above it: the partition is committed, and the parts of
+    // what it is are scheduled. The rest of the component may wait for one.
+    if prefix.is_cut() {
+        Step::Commit(decided)
+    } else {
+        Step::Decide(decided)
+    }
 }

@@ -22,6 +22,36 @@
 //! - `part(v, p)`: across phases. `p` waits until every variable in `v`'s
 //!   `bound`-connected component (phase) is decided (S2, S7).
 //!
+//! # Where the phases wait for one another
+//!
+//! Where no edge and no component is ready and variables are left, the
+//! phases wait in a cycle. A cycle is not all of one kind: a type that has
+//! itself as a part is one, and so is a component some class of which waits
+//! for what only a lower class of the same component can let go. Two steps
+//! are taken there, and nowhere else, so what is solved without them is
+//! solved as it was:
+//!
+//! 1. **A component is of undecided classes** (S9). The lowest classes of a
+//!    component that wait for nothing, have no part of the component, and
+//!    have nothing below them but such classes, are given to the model by
+//!    layers, never as the last layer: it decides them where that is said
+//!    whatever is above them, and skips otherwise. What is left undecided is
+//!    then split into the components it is: classes that were connected by
+//!    way of a decided class alone are connected no more.
+//! 2. **The parts of what a committed partition is are scheduled** (S10).
+//!    The model says of a partition it decides whether it is committed
+//!    ([`Step::Commit`]), which it does in such a step. The parts of what the
+//!    classes of a committed partition are decided as are scheduled once
+//!    nothing else can be decided: they wait no more as parts, neither for
+//!    the rest of the component, nor for a class above that has what one of
+//!    these is. What is decided is taken to be all that is said of its
+//!    parts from above, and a class above it is to put nothing below a part
+//!    of it.
+//!
+//! What is left after both waits in a cycle that neither opens: a class
+//! that has, as a part of what is below it, a class of its own component, as
+//! `x` has where `x ≥ &x`.
+//!
 //! # State layout
 //!
 //! | Owner | Primary state | Derived O(1) indices |
@@ -55,6 +85,10 @@ use worklist::Worklist;
 use crate::graph::{ClassId, Graph, Merged};
 use crate::model::{Draw, Settled, Step, TypeModel};
 
+/// What a step decides: each class with its quotient, and whether the
+/// partition is committed.
+type Partition<M> = (Vec<(ClassId, <M as TypeModel>::Quotient)>, bool);
+
 /// A constraint graph over [`ClassId`]s and the solver state for a [`TypeModel`].
 ///
 /// Build a graph using [`Draw`] methods (`variable`, `below`, `above`, `bound`,
@@ -87,6 +121,9 @@ where
     /// The component being decided, onto which nothing is drawn: what a step
     /// of deciding it draws is onto no class of it.
     deciding: Option<ClassId>,
+    /// The parts of what committed partitions are decided as, which are
+    /// scheduled once nothing else can be decided (S10).
+    committed_parts: Vec<ClassId>,
 }
 
 impl<M> Default for Solver<M>
@@ -102,6 +139,7 @@ where
             worklist: Worklist::default(),
             undecided_total: 0,
             deciding: None,
+            committed_parts: Vec::new(),
         }
     }
 }
@@ -284,7 +322,8 @@ where
     /// `Err(remaining)` (canonical [`ClassId`]s in ascending id order) when
     /// undecided variables remain with no runnable variable or edge, which by
     /// rule S8 / Argument A.6 indicates a cycle in `gather`, `settle`, or
-    /// `part`.
+    /// `part`, that deciding the lower classes of a component (S9) and
+    /// scheduling the parts of what the model commits (S10) do not open.
     ///
     /// A solved graph can be extended via [`Draw`] and solved again.
     pub fn solve(&mut self, context: &M::Context) -> Result<(), Vec<ClassId>> {
@@ -297,6 +336,12 @@ where
             }
             if let Some(component) = self.pop_ready_component() {
                 self.decide_component(component, context);
+                continue;
+            }
+            if self.decide_below_what_waits(context) {
+                continue;
+            }
+            if self.schedule_committed_parts() {
                 continue;
             }
             break;
@@ -538,15 +583,24 @@ where
 
     /// Decides `component`: by layers, each class once every undecided class
     /// of it below is observed; at each layer the model decides every class
-    /// observed and not decided, or skips.
+    /// observed and not decided, or skips. Returns whether a partition was
+    /// decided.
     ///
     /// Its bound cycles are one class each already (S1), so its undecided
     /// classes and the bounds between them are acyclic, and the layers are
     /// those of a topological order of them: a class's count of undecided
     /// classes below, which every class keeps, is taken down as each of
     /// those is observed.
-    fn decide_component(&mut self, component: ClassId, context: &M::Context) {
+    ///
+    /// Where a class of it waits (S9), the step is cut: a class that waits,
+    /// or that has a part of the component, is not observed, nor is any
+    /// class above one. No layer is the last, so the model decides what is
+    /// observed only where that is said whatever is above it. Once it does,
+    /// the component is split by what is left undecided.
+    fn decide_component(&mut self, component: ClassId, context: &M::Context) -> bool {
         let members = self.undecided_members(component);
+        let held = self.held(component, &members, context);
+        let is_cut = !held.is_empty();
         let mut unobserved_below: HashMap<ClassId, usize> = members
             .iter()
             .map(|&class| (class, self.classes.of(class).undecided_below()))
@@ -554,13 +608,14 @@ where
         let mut layer: Vec<ClassId> = members
             .iter()
             .copied()
-            .filter(|class| unobserved_below[class] == 0)
+            .filter(|class| unobserved_below[class] == 0 && !held.contains(class))
             .collect();
         let mut left = members.len();
         let mut pending: Vec<ClassId> = Vec::new();
         // Where each class of `pending` is in it, kept as it grows, so that
         // what is observed is found at once.
         let mut position: HashMap<ClassId, usize> = HashMap::new();
+        let mut is_any_decided = false;
         while !layer.is_empty() {
             left -= layer.len();
             let mut next = Vec::new();
@@ -572,7 +627,7 @@ where
                         continue;
                     };
                     *count -= 1;
-                    if *count == 0 {
+                    if *count == 0 && !held.contains(&upper) {
                         next.push(upper);
                     }
                 }
@@ -582,7 +637,7 @@ where
                 pending.push(class);
             }
             layer = next;
-            let is_last = layer.is_empty();
+            let is_last = !is_cut && layer.is_empty();
             assert!(
                 !is_last || left == 0,
                 "a component has a bound cycle that is not one class"
@@ -591,22 +646,19 @@ where
                 self.fold_class(class, context);
             }
             let (decided, drawn) = {
-                let prefix =
-                    Prefix::new(&mut self.graph, &self.classes, &pending, &position, is_last);
+                let prefix = Prefix::new(
+                    &mut self.graph,
+                    &self.classes,
+                    &pending,
+                    &position,
+                    is_last,
+                    is_cut,
+                );
                 let mut drawn = Drawn::new(&prefix);
-                let decided: Option<Vec<(ClassId, M::Quotient)>> =
-                    match M::decide(&prefix, &mut drawn, context) {
-                        Step::Skip => None,
-                        Step::Decide(decided) => Some(
-                            decided
-                                .into_iter()
-                                .map(|(variable, quotient)| (variable.class(), quotient))
-                                .collect(),
-                        ),
-                    };
+                let decided = Self::decided_of(M::decide(&prefix, &mut drawn, context));
                 (decided, drawn.into_drawn())
             };
-            let Some(decided) = decided else {
+            let Some((decided, is_committed)) = decided else {
                 assert!(!is_last, "a component is skipped at its last layer");
                 assert!(
                     drawn.is_empty(),
@@ -615,9 +667,165 @@ where
                 continue;
             };
             self.draw_of_step(component, drawn);
-            self.commit_partition(component, &pending, decided, context);
+            self.commit_partition(component, &pending, decided, is_committed, context);
+            if is_cut {
+                // What is left is of other components than it was.
+                self.split(component);
+                return true;
+            }
+            is_any_decided = true;
             pending.clear();
             position.clear();
+        }
+        is_any_decided
+    }
+
+    /// The classes of `component` that a step of deciding it does not
+    /// observe: one that waits, and one that has a part of the component,
+    /// which what decides it would draw onto. None where the component is
+    /// ready.
+    fn held(
+        &mut self,
+        component: ClassId,
+        members: &[ClassId],
+        context: &M::Context,
+    ) -> HashSet<ClassId> {
+        let mut held: HashSet<ClassId> = HashSet::new();
+        if self.components.is_ready(component) {
+            return held;
+        }
+        for &class in members {
+            self.fold_class(class, context);
+            let state = self.classes.of(class);
+            let below = state.joined().below.iter();
+            let parts: Vec<ClassId> = below.flat_map(|below| M::parts(below)).collect();
+            let mut is_held = state.is_blocked();
+            for part in parts {
+                let part = self.graph.find(part);
+                is_held |=
+                    self.classes.of(part).is_undecided() && self.components.find(part) == component;
+            }
+            if is_held {
+                held.insert(class);
+            }
+        }
+        held
+    }
+
+    /// S9, where no component is ready: decides the lowest classes of a
+    /// component some class of which waits, which wait for nothing
+    /// themselves, and splits the component by what is left undecided.
+    /// Returns whether any class was decided.
+    fn decide_below_what_waits(&mut self, context: &M::Context) -> bool {
+        let ids: Vec<ClassId> = self.graph.ids().collect();
+        let mut tried: HashSet<ClassId> = HashSet::new();
+        for id in ids {
+            if !self.classes.is_class(id) || self.classes.of(id).is_decided() {
+                continue;
+            }
+            let component = self.components.find(id);
+            if tried.insert(component) && self.decide_component(component, context) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// S10, where nothing else can be decided: the parts of what committed
+    /// partitions are decided as are scheduled. Each waits for no component
+    /// as a part from now on. Returns whether any was scheduled.
+    ///
+    /// They are scheduled here and not where the partition is committed:
+    /// whatever can be decided without them is decided first, and has drawn
+    /// what it draws onto them. A use of a function draws so the edges that
+    /// take its places, and a join draws so what is above a part.
+    fn schedule_committed_parts(&mut self) -> bool {
+        let mut is_any = false;
+        for part in std::mem::take(&mut self.committed_parts) {
+            let part = self.graph.find(part);
+            let state = self.classes.of(part);
+            if state.is_undecided() && !state.is_scheduled() {
+                self.classes.of_mut(part).schedule();
+                self.sync_blocked(part);
+                is_any = true;
+            }
+        }
+        is_any
+    }
+
+    /// Splits `component`, some classes of which were decided, by its
+    /// classes that are not: those `bound`-connected by way of undecided
+    /// classes are a component. What waited on `component` waits on each of
+    /// them that has it as a part of what is below a class of it.
+    fn split(&mut self, component: ClassId) {
+        let raw = self.components.members(component);
+        let mut left: Vec<ClassId> = Vec::new();
+        let mut ids_of: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
+        let mut decided: Vec<ClassId> = Vec::new();
+        for id in raw {
+            let class = self.graph.find(id);
+            if self.classes.of(class).is_decided() {
+                decided.push(id);
+                continue;
+            }
+            let ids = ids_of.entry(class).or_default();
+            if ids.is_empty() {
+                left.push(class);
+            }
+            ids.push(id);
+        }
+        if left.is_empty() {
+            return;
+        }
+        for &class in &left {
+            self.classes.of_mut(class).set_counted_blocked(false);
+        }
+        // The groups: each class with those it is bound to that are not
+        // decided, and those they are.
+        let mut grouped: HashSet<ClassId> = HashSet::new();
+        let mut groups: Vec<(usize, Vec<ClassId>)> = Vec::new();
+        for &start in &left {
+            if !grouped.insert(start) {
+                continue;
+            }
+            let (mut count, mut ids, mut stack) = (0, Vec::new(), vec![start]);
+            while let Some(class) = stack.pop() {
+                count += 1;
+                ids.extend(ids_of[&class].iter().copied());
+                let bounds: Vec<ClassId> = (self.graph.above(class).iter())
+                    .chain(self.graph.below(class))
+                    .copied()
+                    .collect();
+                for other in bounds {
+                    let other = self.graph.find(other);
+                    if self.classes.of(other).is_undecided() && grouped.insert(other) {
+                        stack.push(other);
+                    }
+                }
+            }
+            groups.push((count, ids));
+        }
+        let released: Vec<ClassId> = self
+            .components
+            .split(component, groups, decided)
+            .into_iter()
+            .collect();
+        for &part in &released {
+            self.forget_part_wait(part);
+        }
+        for &class in &left {
+            let state = self.classes.of(class);
+            let below = state.joined().below.iter().chain(state.pending_below());
+            let parts: Vec<ClassId> = below.flat_map(|below| M::parts(below)).collect();
+            for part in parts {
+                self.register_part(class, part);
+            }
+        }
+        for class in left.into_iter().chain(released) {
+            let class = self.graph.find(class);
+            if self.classes.of(class).is_undecided() {
+                self.sync_blocked(class);
+            }
         }
     }
 
@@ -644,15 +852,35 @@ where
         self.deciding = None;
     }
 
+    /// What a step decides, by class, and whether it commits the partition:
+    /// nothing where it skips.
+    fn decided_of(step: Step<'_, M>) -> Option<Partition<M>> {
+        let (decided, is_committed) = match step {
+            Step::Skip => return None,
+            Step::Decide(decided) => (decided, false),
+            Step::Commit(decided) => (decided, true),
+        };
+        let decided = decided.into_iter();
+        let decided = decided.map(|(variable, quotient)| (variable.class(), quotient));
+        Some((decided.collect(), is_committed))
+    }
+
     /// Commits a partition of `component`: each class of `pending`, lower ones
-    /// first, as it is decided.
+    /// first, as it is decided. Where the model commits the partition
+    /// (S10), the parts of what its classes are decided as are kept, to be
+    /// scheduled once nothing else can be decided.
     fn commit_partition(
         &mut self,
         component: ClassId,
         pending: &[ClassId],
         decided: Vec<(ClassId, M::Quotient)>,
+        is_committed: bool,
         context: &M::Context,
     ) {
+        if is_committed {
+            let parts = decided.iter().flat_map(|(_, quotient)| M::parts(quotient));
+            self.committed_parts.extend(parts);
+        }
         let mut by_class: HashMap<ClassId, M::Quotient> = HashMap::new();
         for (class, quotient) in decided {
             assert!(
@@ -826,15 +1054,28 @@ where
     }
 
     fn release_part_wait(&mut self, part: ClassId) {
+        if self.forget_part_wait(part) {
+            self.sync_blocked(part);
+        }
+    }
+
+    /// Counts one wait of `part` on a component less; `false` where it is
+    /// decided, and counts none. A part that is decided while a component it
+    /// was registered on is not finished is one that was scheduled (S10).
+    fn forget_part_wait(&mut self, part: ClassId) -> bool {
         let part_class = self.graph.find(part);
-        debug_assert!(
-            self.classes.of(part_class).is_undecided(),
-            "a part waiting on an unfinished component cannot already be decided"
-        );
+        let state = self.classes.of(part_class);
+        if state.is_decided() {
+            debug_assert!(
+                state.is_scheduled(),
+                "a part waiting on an unfinished component is decided, and was not scheduled"
+            );
+            return false;
+        }
         self.classes
             .of_mut(part_class)
             .dec_pending_part_components();
-        self.sync_blocked(part_class);
+        true
     }
 
     /// Counts `class` among its component's blocked classes where it waits for

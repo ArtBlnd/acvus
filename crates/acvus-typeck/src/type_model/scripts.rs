@@ -3184,3 +3184,123 @@ fn a_function_that_meets_a_case_something_holds_of_is_an_instance() {
     assert_eq!(body.show(second), "u8");
     assert_eq!(body.show(uses[0]), "fn(u8) -> Error");
 }
+
+// -- What is given to what it is, or to what is of it ----------------------------------------------
+//
+// A function given to itself, and a record given to a function that is a
+// field of it, are of one component with what the call takes: what is given
+// and what is called are one variable, or one is a part of the other. The
+// call waits there for a part of what is decided below it, and the solver
+// lets that go. No type of these has itself as a part; one that would is
+// not decided.
+
+/// `let id = |x| x; id(id)`: what it takes is `id` itself, a function of
+/// generics, and so is what it gives. `id` is as it was.
+#[test]
+fn a_function_given_to_itself_is_decided() {
+    let mut body = Body::new();
+    let id = body.identity();
+    let (given, _, uses) = body.call_used(id, &[id]);
+    let got = body.bind(given);
+    let one = body.scalar(Scalar::U8);
+    let first = body.call(got, &[one]);
+    let text = body.string();
+    let second = body.call(got, &[text]);
+    body.finish(second);
+
+    assert_eq!(body.show(id), "forall<T0> fn(T0) -> T0");
+    assert_eq!(body.show(uses[0]), "forall<T0> fn(T0) -> T0");
+    assert_eq!(body.show(got), "forall<T0> fn(T0) -> T0");
+    assert_eq!(body.show(first), "u8");
+    assert_eq!(body.show(second), "&str");
+}
+
+/// `let obj = {m: |s| 1u8, n: 2u8}; obj.m(obj)`: the function is read of
+/// the record it is given.
+#[test]
+fn a_record_given_to_a_function_that_is_a_field_of_it_is_decided() {
+    let mut body = Body::new();
+    body.open();
+    let s = body.parameter();
+    let one = body.scalar(Scalar::U8);
+    let method = body.lambda(&[s], one);
+    let two = body.scalar(Scalar::U8);
+    let record = body.record(&[("m", method), ("n", two)]);
+    let obj = body.bind(record);
+    let (m, _) = body.field(obj, "m");
+    let (given, _, uses) = body.call_used(m, &[obj]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "u8");
+    assert_eq!(body.show(obj), "{m: forall<T0> fn(T0) -> u8, n: u8}");
+    assert_eq!(body.show(uses[0]), "{m: forall<T0> fn(T0) -> u8, n: u8}");
+}
+
+/// `let f = |x| { let g = |y| x; g(g) + 1 }; f`: in a lambda, with a generic
+/// of it in the type of the function that is given to itself: the generic
+/// is within what it meets where the call gives it.
+#[test]
+fn a_function_of_a_generic_of_the_lambda_it_is_in_given_to_itself_is_decided() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let y = body.parameter();
+    let inner = body.lambda(&[y], x);
+    let g = body.bind(inner);
+    let called = body.call(g, &[g]);
+    let literal = body.integer();
+    let sum = body.add((called, VALUE), (literal, LITERAL));
+    let outer = body.lambda(&[x], sum);
+    let f = body.bind(outer);
+    body.finish(f);
+
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> T0");
+}
+
+/// `let h = if c { f } else { f(f2) };`: a function and what a call of it
+/// gives meet at one variable.
+#[test]
+fn a_function_and_what_a_call_of_it_gives_meet() {
+    let mut body = Body::new();
+    let f = body.identity();
+    let f2 = body.identity();
+    let called = body.call(f, &[f2]);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, f, called);
+    let h = body.bind(met);
+    let one = body.scalar(Scalar::U8);
+    let given = body.call(h, &[one]);
+    body.finish(given);
+
+    assert_eq!(body.show(given), "u8");
+}
+
+/// `|h| h(h)` and `|o| o.m(o)`: what is called would take itself: a
+/// function whose parameter is the function, a record whose field takes the
+/// record. These have themselves as a part, and are not decided.
+#[test]
+fn what_would_take_itself_is_not_decided() {
+    let mut body = Body::new();
+    body.open();
+    let h = body.parameter();
+    let called = body.call(h, &[h]);
+    let lambda = body.lambda(&[h], called);
+    let f = body.bind(lambda);
+    assert!(!body.finish_left(f).is_empty());
+
+    let mut body = Body::new();
+    body.open();
+    let o = body.parameter();
+    let (m, _) = body.field(o, "m");
+    let called = body.call(m, &[o]);
+    let lambda = body.lambda(&[o], called);
+    let f = body.bind(lambda);
+    assert!(!body.finish_left(f).is_empty());
+
+    let mut body = Body::new();
+    let x = body.variable();
+    let reference = body.borrow(false, x);
+    body.assign(x, reference);
+    assert!(!body.finish_left(x).is_empty());
+}

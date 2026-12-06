@@ -52,6 +52,10 @@ where
     /// Count of `(unfinished bound-component, raw part id)` pairs targeting
     /// this class.
     pending_part_components: usize,
+    /// Whether this class is a part of what a committed partition is
+    /// decided as, and the solver has come to it: it waits for no component
+    /// as a part.
+    scheduled: bool,
     /// Whether this class is counted among its component's blocked classes.
     counted_blocked: bool,
     /// Lazy deduplication flag for `Worklist::cycle_roots`.
@@ -74,6 +78,7 @@ where
             pending_incoming_gather: 0,
             pending_incoming_settle: 0,
             pending_part_components: 0,
+            scheduled: false,
             counted_blocked: false,
             dirty_for_cycles: false,
         }
@@ -103,7 +108,18 @@ where
         self.is_undecided()
             && (self.pending_incoming_gather > 0
                 || self.pending_incoming_settle > 0
-                || self.pending_part_components > 0)
+                || (self.pending_part_components > 0 && !self.scheduled))
+    }
+
+    /// Whether this class is a part of what a committed partition is decided
+    /// as.
+    pub(super) fn is_scheduled(&self) -> bool {
+        self.scheduled
+    }
+
+    /// This class is a part of what a committed partition is decided as.
+    pub(super) fn schedule(&mut self) {
+        self.scheduled = true;
     }
 
     pub(super) fn is_counted_blocked(&self) -> bool {
@@ -163,6 +179,11 @@ where
         if self.is_undecided() {
             self.pending_above.push(domain);
         }
+    }
+
+    /// The quotients placed on the lower side that are not folded yet.
+    pub(super) fn pending_below(&self) -> &[M::Quotient] {
+        &self.pending_below
     }
 
     pub(super) fn take_pending_below(&mut self) -> Vec<M::Quotient> {
@@ -368,6 +389,7 @@ where
         kept.pending_incoming_gather += moved.pending_incoming_gather;
         kept.pending_incoming_settle += moved.pending_incoming_settle;
         kept.pending_part_components += moved.pending_part_components;
+        kept.scheduled |= moved.scheduled;
 
         counted
     }
