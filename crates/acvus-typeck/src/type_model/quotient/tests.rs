@@ -40,6 +40,7 @@ fn heads(error: &N) -> usize {
 fn function(binds: ClassId, parameter: ClassId, result: ClassId) -> Forall<Small> {
     Forall {
         binds: Vars::one(binds),
+        level: 1,
         layer: Layer::new(
             C::Fn(1),
             crate::type_model::tests::I::Unit,
@@ -58,18 +59,6 @@ fn instance(of: ClassId, pairs: &[(ClassId, ClassId)]) -> N {
         of: Vars::one(of),
         mapping: pairs.iter().copied().collect(),
     })
-}
-
-/// The places of both layers, each place with the variables of both.
-fn join_of(a: &Layer<Small>, b: &Layer<Small>) -> Layer<Small> {
-    let mut places = a.places.clone();
-    for (place, vars) in &b.places {
-        places.entry(place.clone()).or_default().extend(vars);
-    }
-    Layer {
-        places,
-        ..a.clone()
-    }
 }
 
 /// Types of every kind the normal form has, and of two kinds at once.
@@ -280,11 +269,11 @@ fn a_generic_that_is_one_of_several_is_one_of_the_cases_both_leave() {
     assert!(either.join(&of(layer(C::Str))).is_error());
 }
 
-/// Two functions are one: it binds what both do, and its layer is their
-/// layers joined place by place. A layer that binds nothing is joined with
-/// one so too: a function is a layer.
+/// Two layers that bind nothing are one, joined place by place. A function
+/// of generics is joined with nothing: with a layer it is used as, or with
+/// another function, it is kept as it is beside what it met, in any order.
 #[test]
-fn two_functions_join_into_one_that_binds_what_both_do() {
+fn a_function_of_generics_is_kept_as_it_is_beside_what_it_met() {
     let mut graph = Graph::default();
     let [x, y, z, g, h] = [(); 5].map(|()| graph.add());
     let written = N::of_layer(function(g, x, y).layer);
@@ -306,31 +295,33 @@ fn two_functions_join_into_one_that_binds_what_both_do() {
         ..function(g, x, y).layer
     };
     assert_eq!(written.clone().join(&other), N::of_layer(both.clone()));
-    // Two functions: what both bind, and the layers joined.
-    let joined = N::of_forall(function(g, x, y)).join(&N::of_forall(function(h, y, z)));
-    let Some(forall) = joined.as_forall() else {
-        panic!("one function: {joined:?}");
-    };
-    assert_eq!(forall.binds, [g, h].into_iter().collect());
-    assert_eq!(forall.layer, both);
+    // Two functions of generics: each as it is, and nothing they are used
+    // as. One joined with itself is itself.
+    let (first, second) = (function(g, x, y), function(h, y, z));
+    let joined = N::of_forall(first.clone()).join(&N::of_forall(second.clone()));
     assert_eq!(
         joined,
-        N::of_forall(function(h, y, z)).join(&N::of_forall(function(g, x, y)))
+        N::of_forall(second.clone()).join(&N::of_forall(first.clone()))
     );
-    // A layer that binds nothing, joined with a function: what the
-    // function binds, with the layers joined, in any order.
+    let Some((schemes, None)) = joined.as_met() else {
+        panic!("two functions that met: {joined:?}");
+    };
+    assert!(schemes.len() == 2 && schemes.contains(&first) && schemes.contains(&second));
+    assert_eq!(
+        N::of_forall(first.clone()).join(&N::of_forall(first.clone())),
+        N::of_forall(first)
+    );
+    // A function of generics with the layers it is used as: the function as
+    // it is, and the layers joined, in any order.
     let lambda = function(g, z, z);
     let generic = N::of_forall(lambda.clone());
     let joined = written.clone().join(&generic).join(&other);
     assert_eq!(joined, other.clone().join(&generic).join(&written));
-    let Some(forall) = joined.as_forall() else {
-        panic!("a function: {joined:?}");
+    let Some((schemes, Some(used))) = joined.as_met() else {
+        panic!("a function and what it is used as: {joined:?}");
     };
-    assert_eq!(forall.binds, [g].into_iter().collect());
-    assert!(
-        forall.layer == join_of(&both, &lambda.layer),
-        "the layers, joined"
-    );
+    assert!(schemes.len() == 1 && schemes[0] == lambda);
+    assert_eq!(*used, both);
     // What two functions bind is what either does.
     let [first, second] = names();
     assert_eq!(

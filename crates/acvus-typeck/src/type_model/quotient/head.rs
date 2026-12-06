@@ -20,6 +20,16 @@ where
     /// One layer of a constructor, with the generics it binds: none, but
     /// where it is a function of generics ([`Forall`]).
     Layer(Forall<S>),
+    /// Functions of generics and what they met: each of `schemes` as it is,
+    /// and `used`, the layer that binds nothing they met, where one did.
+    /// The places of a function of generics are joined with nothing, so
+    /// what met is kept apart; where it is decided, each is an instance of
+    /// itself, and those are joined (`normal`). All of one constructor; two
+    /// functions at least, or one and the layer.
+    Met {
+        schemes: Set<Forall<S>>,
+        used: Option<Layer<S>>,
+    },
     /// An instance of a function.
     Instance(Instance),
     /// The generics a function binds: what a variable of [`Forall::binds`]
@@ -59,7 +69,19 @@ where
                 });
                 Self::either(both)
             }
-            (Self::Layer(forall), Self::Layer(other)) => forall.join(&other).map(Self::Layer),
+            (
+                this @ (Self::Layer(_) | Self::Met { .. }),
+                other @ (Self::Layer(_) | Self::Met { .. }),
+            ) => {
+                let (mut schemes, used) = this.met();
+                let (other_schemes, other_used) = other.met();
+                schemes = schemes.union(&other_schemes);
+                let used = match (used, other_used) {
+                    (Some(used), Some(other)) => Some(join_layers(used, &other)?),
+                    (used, other) => used.or(other),
+                };
+                Self::of_met(schemes, used)
+            }
             (Self::Instance(instance), Self::Instance(other)) => {
                 Some(Self::Instance(instance.join(&other)))
             }
@@ -120,6 +142,47 @@ where
         }
     }
 
+    /// The functions of generics in this and the layer that binds nothing,
+    /// where this is of layers.
+    fn met(self) -> (Set<Forall<S>>, Option<Layer<S>>) {
+        match self {
+            Self::Layer(forall) if forall.binds.is_empty() => (Set::new(), Some(forall.layer)),
+            Self::Layer(forall) => (Set::one(forall), None),
+            Self::Met { schemes, used } => (schemes, used),
+            _ => (Set::new(), None),
+        }
+    }
+
+    /// The head of `schemes` and `used`, or nothing where they are of two
+    /// constructors: the layer, where there is no function of generics; the
+    /// function, where it met nothing; and what met, otherwise.
+    fn of_met(schemes: Set<Forall<S>>, used: Option<Layer<S>>) -> Option<Self> {
+        let is_one_constructor = {
+            let mut constructors = schemes
+                .iter()
+                .map(|forall| &forall.layer.constructor)
+                .chain(used.iter().map(|used| &used.constructor));
+            let first = constructors.next()?;
+            constructors.all(|constructor| constructor == first)
+        };
+        if !is_one_constructor {
+            return None;
+        }
+        let alone = match (schemes.as_slice(), &used) {
+            ([], Some(layer)) => Some(Forall {
+                binds: Vars::default(),
+                level: 0,
+                layer: layer.clone(),
+            }),
+            ([forall], None) => Some(forall.clone()),
+            _ => None,
+        };
+        Some(match alone {
+            Some(forall) => Self::Layer(forall),
+            None => Self::Met { schemes, used },
+        })
+    }
+
     /// The cases this is one of: itself, where it is not one of several.
     pub(super) fn cases(&self) -> &[Self] {
         match self {
@@ -148,6 +211,14 @@ where
                 parts.extend(forall.layer.places.values().flat_map(Vars::iter));
                 parts.extend(forall.binds.iter());
             }
+            Self::Met { schemes, used } => {
+                for forall in schemes.iter() {
+                    parts.extend(forall.layer.places.values().flat_map(Vars::iter));
+                    parts.extend(forall.binds.iter());
+                }
+                let used = used.iter().flat_map(|used| used.places.values());
+                parts.extend(used.flat_map(Vars::iter));
+            }
             Self::Instance(instance) => {
                 parts.extend(instance.of.iter());
                 parts.extend(instance.mapping.iter().map(|(_, taken)| *taken));
@@ -171,6 +242,10 @@ where
         match self {
             Self::Bottom => Self::Bottom,
             Self::Layer(forall) => Self::Layer(forall.clone()),
+            Self::Met { schemes, used } => Self::Met {
+                schemes: schemes.clone(),
+                used: used.clone(),
+            },
             Self::Instance(instance) => Self::Instance(instance.clone()),
             Self::Binds(names) => Self::Binds(names.clone()),
             Self::Generic {
@@ -195,6 +270,13 @@ where
         match (self, other) {
             (Self::Bottom, Self::Bottom) => true,
             (Self::Layer(forall), Self::Layer(other)) => forall == other,
+            (
+                Self::Met { schemes, used },
+                Self::Met {
+                    schemes: other_schemes,
+                    used: other_used,
+                },
+            ) => schemes == other_schemes && used == other_used,
             (Self::Instance(instance), Self::Instance(other)) => instance == other,
             (Self::Binds(names), Self::Binds(other)) => names == other,
             (
@@ -231,6 +313,17 @@ where
                 .debug_struct("Forall")
                 .field("binds", &forall.binds)
                 .field("layer", &forall.layer)
+                .finish(),
+            Self::Met { schemes, used } => f
+                .debug_struct("Met")
+                .field(
+                    "schemes",
+                    &schemes
+                        .iter()
+                        .map(|forall| (&forall.binds, &forall.layer))
+                        .collect::<Vec<_>>(),
+                )
+                .field("used", used)
                 .finish(),
             Self::Instance(instance) => instance.fmt(f),
             Self::Binds(names) => f.debug_tuple("Binds").field(names).finish(),

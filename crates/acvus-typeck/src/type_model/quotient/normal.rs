@@ -4,7 +4,8 @@
 //! A join draws nothing and reads nothing: it is a function of the two
 //! types alone. So what needs a variable to be one, it leaves as it is:
 //! several variables at one place, several generics, a generic beside a
-//! type; and a generic and what it is within, two values that are one type.
+//! type, a function of generics beside what it met; and a generic and what
+//! it is within, two values that are one type.
 //! A normal form has none of these:
 //!
 //! 1. a generic is in it only where what it is within is the generic
@@ -12,7 +13,9 @@
 //!    ([`merged`]);
 //! 2. it is one generic at most, and no type is beside a generic
 //!    ([`named`]);
-//! 3. each place of its layer has one variable ([`placed`]).
+//! 3. no function of generics is beside what it met: each is an instance of
+//!    itself, and those are joined ([`opened`]);
+//! 4. each place of its layer has one variable ([`placed`]).
 //!
 //! A generic and what it is within are both types of the semilattice, so
 //! the two being one, either stands for the other in any join, and the join
@@ -39,7 +42,32 @@ where
 {
     let value = merged(value, read);
     let value = named(value, read, draw);
+    let value = opened(value, draw);
     placed(value, read, draw)
+}
+
+/// `value` with each function of generics that met something an instance of
+/// itself, joined with what it met.
+///
+/// The places of a function of generics are its own. What meets it, a layer
+/// it is used as or another function, is joined with an instance of it: its
+/// layer with fresh variables, which each place of it is taken onto. So the
+/// function is as it was wherever it is met, and what is one type with what
+/// met it is a function of no generic.
+fn opened<S, D>(value: Quotient<S>, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    D: Draw<Lift<S>>,
+{
+    let Some((schemes, used)) = value.as_met() else {
+        return value;
+    };
+    let used = used
+        .cloned()
+        .map_or_else(Quotient::never, Quotient::of_layer);
+    schemes.iter().fold(used, |met, forall| {
+        met.join(&Quotient::of_layer(instance_of(forall, draw)))
+    })
 }
 
 /// `value` with each generic that is one type with what it is within merged

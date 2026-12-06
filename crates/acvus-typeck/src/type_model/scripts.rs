@@ -193,6 +193,7 @@ impl Body {
         );
         let forall = Forall {
             binds: Vars::one(binds),
+            level,
             layer,
         };
         self.solver.below(function, Quotient::of_forall(forall));
@@ -404,10 +405,10 @@ impl Body {
     ///
     /// The call's own variable is the function as the call takes it: the
     /// function is bound below it, and a function from what the call takes
-    /// to what it gives is below it too, a function that binds nothing. The
-    /// two are joined: a function that nothing says anything of is that
-    /// function, and what is no function of that many parameters is the
-    /// error there.
+    /// to what it gives is below it too, which binds nothing. Where the
+    /// function is of generics, the two are kept apart and an instance of
+    /// the function is joined with what the call takes; what is no function
+    /// of that many parameters is the error there.
     ///
     /// What is given and what is taken are both bound below the use: so
     /// where they are two types, the use is the error by the two of them,
@@ -429,7 +430,7 @@ impl Body {
         }
         let result = self.variable();
         let c = self.variable();
-        self.solver.settle(Demand::Binds, function, c);
+        self.solver.bound(function, c);
         let places = taken
             .iter()
             .enumerate()
@@ -439,6 +440,7 @@ impl Body {
         // What is called is used as a function, which binds nothing.
         let used_as = Forall {
             binds: Vars::default(),
+            level: 0,
             layer,
         };
         self.solver.below(c, Quotient::of_forall(used_as));
@@ -475,6 +477,7 @@ impl Body {
             .map(|head| match head {
                 Head::Layer(forall) => self.show_layer(&forall.layer),
                 Head::Bottom
+                | Head::Met { .. }
                 | Head::Instance(_)
                 | Head::Generic { .. }
                 | Head::Binds(_)
@@ -2193,4 +2196,152 @@ fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_anoth
         .flat_map(|binds| body.solver.quotient(binds).expect("decided").binds())
         .collect();
     assert_eq!(bound.len(), 1);
+}
+
+// -- Instances ---------------------------------------------------------------------------------
+//
+// What meets a function of generics meets an instance of it: the function's
+// layer with fresh variables, and a fresh variable for each generic the
+// function binds. The function is as it was, wherever it is met.
+
+impl Body {
+    /// `|x| x`, bound to a name.
+    fn identity(&mut self) -> ClassId {
+        self.open();
+        let x = self.parameter();
+        let lambda = self.lambda(&[x], x);
+        self.bind(lambda)
+    }
+}
+
+/// `let id = |x| x; id(1u8); id("s");`: each call has an instance of its
+/// own, and `id` is as it was.
+#[test]
+fn each_call_of_a_function_of_generics_has_an_instance_of_its_own() {
+    let mut body = Body::new();
+    let id = body.identity();
+    let one = body.scalar(Scalar::U8);
+    let first = body.call(id, &[one]);
+    let text = body.string();
+    let second = body.call(id, &[text]);
+    body.finish(second);
+
+    assert_eq!(body.show(id), "fn(T0) -> T0");
+    assert_eq!(body.show(first), "u8");
+    assert_eq!(body.show(second), "&str");
+}
+
+/// `add(1u8, 2u8)` and `add(1u8, "s")`, `add` being `fn(T, T) -> T` where
+/// `T` is `u8` or `i32`: what the generic is within is within the instance
+/// too, and the call leaves the case its operands are, or none.
+#[test]
+fn an_instance_is_one_of_the_cases_the_generic_is() {
+    let mut body = Body::new();
+    let add = body.function_where(2, &[Scalar::U8, Scalar::I32]);
+    let one = body.scalar(Scalar::U8);
+    let two = body.scalar(Scalar::U8);
+    let given = body.call(add, &[one, two]);
+    body.finish(given);
+    assert_eq!(body.show(given), "u8");
+
+    let mut body = Body::new();
+    let add = body.function_where(2, &[Scalar::U8, Scalar::I32]);
+    let one = body.scalar(Scalar::U8);
+    let text = body.scalar(Scalar::Str);
+    let (given, _, uses) = body.call_used(add, &[one, text]);
+    body.finish(given);
+    assert_eq!(body.show(uses[1]), "Error");
+    assert_eq!(body.show(given), "Error");
+}
+
+/// `|x| add(x, 1)`: where the call leaves several cases, the parameter is
+/// a generic of the lambda that is one of them: the `where` of `add` is the
+/// `where` of the lambda.
+#[test]
+fn a_lambda_that_calls_a_function_that_is_several_is_within_its_cases() {
+    let mut body = Body::new();
+    let add = body.function_where(2, &[Scalar::U8, Scalar::I32]);
+    body.open();
+    let x = body.parameter();
+    let one = body.integer();
+    let given = body.call(add, &[x, one]);
+    let lambda = body.lambda(&[x], given);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where integer, u8 or i32");
+    assert_eq!(
+        body.show(f),
+        "fn(T0 where integer, u8 or i32) -> T0 where integer, u8 or i32"
+    );
+}
+
+/// `|x| { let g = || x; g() + 1; () }`: a generic of the outer lambda in
+/// the type of a function the lambda calls is not the function's: it is in
+/// the instance as it is, and what it meets there is what it is within.
+#[test]
+fn a_generic_of_an_outer_lambda_is_in_an_instance_as_it_is() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let inner = body.lambda(&[], x);
+    let g = body.bind(inner);
+    let called = body.call(g, &[]);
+    let one = body.integer();
+    body.add_at(called, one);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where integer");
+    assert_eq!(body.show(f), "fn(T0 where integer) -> ()");
+}
+
+/// `|x| { let r = &mut x; take(r); () }` with `take: fn(&mut u8)`: a call
+/// has variables of its own for what the function takes, so what is given
+/// at an invariant place is not the function's variable, and the function
+/// is as it was.
+#[test]
+fn a_call_has_its_own_variables_for_what_the_function_takes() {
+    let mut body = Body::new();
+    let take = body.function_of_self(&[true], Scalar::U8, Scalar::Unit);
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    let r = body.borrow(true, seen);
+    body.call(take, &[r]);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "u8");
+    assert_eq!(body.show(take), "fn(&mut u8) -> ()");
+}
+
+/// `let f2 = |f| f(1u8); f2(id); id("s");`: a function of generics given
+/// where a function is taken meets what is taken there, and it is an
+/// instance of it that does: `id` is as it was, and is called with another
+/// type after.
+#[test]
+fn a_function_of_generics_given_to_a_function_is_as_it_was() {
+    let mut body = Body::new();
+    let id = body.identity();
+    body.open();
+    let f = body.parameter();
+    let one = body.scalar(Scalar::U8);
+    let called = body.call(f, &[one]);
+    let lambda = body.lambda(&[f], called);
+    let f2 = body.bind(lambda);
+    let first = body.call(f2, &[id]);
+    let text = body.string();
+    let second = body.call(id, &[text]);
+    body.finish(second);
+
+    assert_eq!(body.show(id), "fn(T0) -> T0");
+    assert_eq!(body.show(f2), "fn(fn(u8) -> T1) -> T1");
+    assert_eq!(body.show(first), "u8");
+    assert_eq!(body.show(second), "&str");
 }

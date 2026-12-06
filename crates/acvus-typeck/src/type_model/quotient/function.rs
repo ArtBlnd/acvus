@@ -29,42 +29,36 @@ pub struct Name {
 /// nothing is the layer alone, which every type that is no function of
 /// generics is.
 ///
-/// Two are joined as layers are: of one constructor, the join of the
-/// indices and the places of both, and what both bind. So a use of a
-/// function, which binds nothing, is joined with the function it is a use
-/// of into one.
+/// The places of what binds generics are its own, and are joined with
+/// nothing: what meets it meets an instance of it, its layer with variables
+/// of the instance's own (`Head::Met`).
 pub struct Forall<S>
 where
     S: TypeSystem,
 {
     /// The variables that are the generics it binds.
     pub binds: Vars,
+    /// How deep the lambda it is of is: the generics of this level or deeper
+    /// in its type are its own, and a shallower one is of a lambda it is in.
+    /// 0 where it binds nothing.
+    pub level: u32,
     pub layer: Layer<S>,
 }
 
-impl<S> Forall<S>
+/// Two layers joined: of one constructor, the join of the indices and the
+/// places of both. Nothing where the constructors are two.
+pub(super) fn join_layers<S>(mut layer: Layer<S>, other: &Layer<S>) -> Option<Layer<S>>
 where
     S: TypeSystem,
 {
-    /// Both, or nothing where they are of two constructors.
-    pub(super) fn join(mut self, other: &Self) -> Option<Self> {
-        if self.layer.constructor != other.layer.constructor {
-            return None;
-        }
-        self.binds.extend(&other.binds);
-        self.layer.index = self
-            .layer
-            .constructor
-            .join(&self.layer.index, &other.layer.index);
-        for (place, vars) in &other.layer.places {
-            self.layer
-                .places
-                .entry(place.clone())
-                .or_default()
-                .extend(vars);
-        }
-        Some(self)
+    if layer.constructor != other.constructor {
+        return None;
     }
+    layer.index = layer.constructor.join(&layer.index, &other.index);
+    for (place, vars) in &other.places {
+        layer.places.entry(place.clone()).or_default().extend(vars);
+    }
+    Some(layer)
 }
 
 impl<S> Clone for Forall<S>
@@ -74,6 +68,7 @@ where
     fn clone(&self) -> Self {
         Self {
             binds: self.binds.clone(),
+            level: self.level,
             layer: self.layer.clone(),
         }
     }
@@ -84,15 +79,16 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.binds == other.binds && self.layer == other.layer
+        self.binds == other.binds && self.level == other.level && self.layer == other.layer
     }
 }
 
 /// An instance of a function: the function, and which variable each
 /// variable of the function is in this instance.
 ///
-/// The function is a part of it: `of` is the variables that are the
-/// function, the original type, as it is. The mapping is its value, a
+/// The function is a part of it: `of` is the variables that are what the
+/// function binds, which the function is named by, as it is. The mapping is
+/// its value, a
 /// relation of pairs: a variable of the function, and the variable of the
 /// instance it is. So an instance says of itself all that it is: of which
 /// function, with what for what; and nothing of it is in another instance.
@@ -101,7 +97,7 @@ where
 /// the pairs of both. An instance is joined with nothing else.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Instance {
-    /// The variables that are the function it is an instance of.
+    /// The variables that are what the function it is an instance of binds.
     pub of: Vars,
     /// Each pair is a variable of the function, and the variable of the
     /// instance that it is.

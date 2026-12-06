@@ -14,11 +14,6 @@ pub enum Demand {
     /// place below it (`Constructor::stacked`), and what is no such layer is
     /// where it is settled.
     BelowStack,
-    /// What the variable binds: where it is a function, each variable of
-    /// what it binds ([`Forall::binds`]) is waited for, and it is settled at
-    /// the variable itself. What is no function binds nothing, and is
-    /// settled at once.
-    Binds,
 }
 
 /// What a `gather` edge makes of the variable it reads.
@@ -36,6 +31,27 @@ where
     /// they are placed once nothing is left to read. A generic placed
     /// before that would wait, by its part, for what waits for it.
     Generics { level: u32, found: Vec<Name> },
+    /// What a function binds is read, and the instance of it is placed
+    /// below what the edge is onto: of the function, with a fresh variable
+    /// for each generic it binds, which is within what the generic is
+    /// ([`Within`](Self::Within)).
+    Names,
+    /// What is below is the part of a generic: what the generic is within
+    /// is placed on what the edge is onto, the variable an instance has for
+    /// it.
+    Within,
+    /// What is below is taken onto what the edge is onto, a place of an
+    /// instance: a layer with parts of its own, each taken so; a generic of
+    /// a lambda shallower than `level`, which the function does not bind, as
+    /// it is; and a generic of `level` or deeper by what its part is
+    /// ([`Substitute`](Self::Substitute)). `instance` is the variable that
+    /// is the instance.
+    Take { level: u32, instance: ClassId },
+    /// What is below is the part of a generic of the function, and the
+    /// instance: where the part is the generic itself, the variable the
+    /// instance has for it is bound below what the edge is onto; where it is
+    /// a type, that is taken as any is.
+    Substitute { level: u32, instance: ClassId },
     /// A rule of the type system reads the layer.
     Rule {
         rule: RuleOf<S>,
@@ -54,6 +70,16 @@ where
                 level: *level,
                 found: found.clone(),
             },
+            Self::Names => Self::Names,
+            Self::Within => Self::Within,
+            Self::Take { level, instance } => Self::Take {
+                level: *level,
+                instance: *instance,
+            },
+            Self::Substitute { level, instance } => Self::Substitute {
+                level: *level,
+                instance: *instance,
+            },
             Self::Rule { rule, operands } => Self::Rule {
                 rule: rule.clone(),
                 operands: operands.clone(),
@@ -71,6 +97,10 @@ where
         match self {
             Self::Identity => f.write_str("Identity"),
             Self::Generics { .. } => f.write_str("Generics"),
+            Self::Names => f.write_str("Names"),
+            Self::Within => f.write_str("Within"),
+            Self::Take { .. } => f.write_str("Take"),
+            Self::Substitute { .. } => f.write_str("Substitute"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),
         }
     }

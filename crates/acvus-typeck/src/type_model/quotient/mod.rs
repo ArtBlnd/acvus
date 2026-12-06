@@ -52,6 +52,7 @@ mod tests;
 use std::fmt;
 
 pub use broken::Broken;
+use function::join_layers;
 pub use function::{Forall, Instance, Name};
 pub use head::Head;
 pub use normal::{merged, normal};
@@ -59,6 +60,10 @@ pub use reason::Reason;
 pub use set::Set;
 
 use super::*;
+
+/// Functions of generics that met, each as it is, and the layer that binds
+/// nothing they met, where one did.
+pub type Met<'q, S> = (Vec<Forall<S>>, Option<&'q Layer<S>>);
 
 /// What is joined below a variable, and what a decided variable is.
 pub enum Quotient<S>
@@ -97,6 +102,7 @@ where
     pub fn of_layer(layer: Layer<S>) -> Self {
         Self::of_forall(Forall {
             binds: Vars::default(),
+            level: 0,
             layer,
         })
     }
@@ -285,6 +291,17 @@ where
         self.alone().and_then(Head::layer)
     }
 
+    /// The functions of generics that met in this, and the layer that binds
+    /// nothing they met, where it is that and no generic.
+    pub fn as_met(&self) -> Option<Met<'_, S>> {
+        match self.alone() {
+            Some(Head::Met { schemes, used }) => {
+                Some((schemes.iter().cloned().collect(), used.as_ref()))
+            }
+            _ => None,
+        }
+    }
+
     /// The instance this is, where it is one and no generic.
     pub fn as_instance(&self) -> Option<&Instance> {
         match self.alone() {
@@ -317,6 +334,7 @@ where
         };
         let forall = Forall {
             binds: forall.binds.clone(),
+            level: forall.level,
             layer,
         };
         Self::of(names.clone(), Head::Layer(forall))
