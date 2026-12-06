@@ -14,7 +14,7 @@ Each use of a function value uses each of its closures afresh: the lambda's own 
 
 ## 3. Once and many rules
 
-A closure whose body moves a captured value out is called once; every other closure may be called many times. An extern fn's closure parameter is called once or many times, as its declared function type states.
+A closure whose body moves a captured value out is called once; every other closure may be called many times. An extern fn's closure parameter is called once or many times, as its declared function type states. A call of a closure called once takes it. A call of one called many times lends it, so whoever holds it keeps it: exclusively where it holds what it captured mutably, and shared otherwise.
 
 ## 4. Recursion
 
