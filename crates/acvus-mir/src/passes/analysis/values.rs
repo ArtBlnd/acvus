@@ -625,10 +625,10 @@ mod tests {
     use super::*;
     use crate::passes::analysis::AnalysisManager;
     use crate::decl::declared::{Comparison, Relation, Term};
-    use crate::decl::{Core, DeclaredFacts, GenericFunction, ImplKind, ImplOf, LoopMarkers, RawDeclarations, Scheme};
+    use crate::decl::{DeclaredFacts, RawDeclarations};
     use crate::ir::BinOp;
     use crate::passes::domain::{Bound, JoinSemiLattice};
-    use crate::ty::{Calls, Effect, EffectTerm, Holds, IntTy, Poly, Ty, TyId, TyKind};
+    use crate::ty::{Calls, Effect, EffectTerm, Holds, IntTy, Ty, TyKind};
 
     struct Fixture {
         module: Module,
@@ -651,25 +651,8 @@ mod tests {
         QualifiedRef::qualified(generic.namespace, interner.intern(&format!("{}#{at}", interner.resolve(generic.name))))
     }
 
-    fn declarations(
-        interner: &Interner,
-        functions: Vec<(QualifiedRef, Scheme)>,
-        generic_functions: Vec<(QualifiedRef, GenericFunction)>,
-        types: Types<Poly>,
-    ) -> Declarations {
-        Declarations::verify(RawDeclarations {
-            types,
-            functions,
-            generic_functions,
-            user_types: Vec::new(),
-            casts: Vec::new(),
-            conversions: Vec::new(),
-            contexts: Vec::new(),
-            entries: Vec::new(),
-            loop_markers: LoopMarkers::default(),
-            core: Core::of(interner),
-        })
-        .expect("the declarations verify")
+    fn declarations(functions: Vec<(QualifiedRef, DeclaredFacts)>) -> Declarations {
+        Declarations::new(RawDeclarations { functions, user_types: Vec::new() })
     }
 
     fn constant(n: i128) -> Op {
@@ -715,7 +698,7 @@ mod tests {
     #[test]
     fn a_straight_line_folds() {
         let mut f = fixture();
-        let decls = declarations(&f.interner, Vec::new(), Vec::new(), Types::new());
+        let decls = declarations(Vec::new());
         let (name, int, byte) = (f.interner.intern("a"), f.int, f.byte);
         let mut builder = f.module.build_body(false, int);
         let a = builder.param(name, int, acvus_ast::Span::ZERO);
@@ -747,7 +730,7 @@ mod tests {
     #[test]
     fn a_diamond_on_a_known_condition_runs_one_arm() {
         let mut f = fixture();
-        let decls = declarations(&f.interner, Vec::new(), Vec::new(), Types::new());
+        let decls = declarations(Vec::new());
         let (int, bool) = (f.int, f.bool);
         let mut builder = f.module.build_body(false, int);
         let one = builder.push(constant(1), int, Span::ZERO);
@@ -788,7 +771,7 @@ mod tests {
     #[test]
     fn a_switch_on_a_known_key_runs_one_arm() {
         let mut f = fixture();
-        let decls = declarations(&f.interner, Vec::new(), Vec::new(), Types::new());
+        let decls = declarations(Vec::new());
         let int = f.int;
         let mut builder = f.module.build_body(false, int);
         let k = builder.push(constant(2), int, Span::ZERO);
@@ -830,7 +813,7 @@ mod tests {
     #[test]
     fn a_loop_counter_comes_from_the_for_and_a_carried_value_widens() {
         let mut f = fixture();
-        let decls = declarations(&f.interner, Vec::new(), Vec::new(), Types::new());
+        let decls = declarations(Vec::new());
         let int = f.int;
         let mut builder = f.module.build_body(false, int);
         let at = builder.push(constant(0), int, Span::ZERO);
@@ -888,39 +871,13 @@ mod tests {
         let interner = Interner::new();
         let id_f = QualifiedRef::root(interner.intern("f"));
 
-        let mut poly = Types::<Poly>::new();
-        let poly_int: TyId<Poly> = poly.intern(TyKind::Int(IntTy::I64));
-        let declared = poly.intern(TyKind::Fn {
-            params: Box::new([poly_int]),
-            ret: poly_int,
-            effect: EffectTerm::Known(Effect::pure()),
-            flows: crate::decl::declared_fn_flows(),
-            calls: Calls::Many,
-            holds: Holds::Nothing,
-        });
         let relations = vec![
             Relation { left: Term::Const(0), comparison: Comparison::Le, right: Term::Atom(Atom::Result) },
             Relation { left: Term::Atom(Atom::Result), comparison: Comparison::Lt, right: Term::Atom(Atom::Arg(0)) },
         ];
-        let generic = GenericFunction {
-            ty: declared,
-            param_names: Box::new([interner.intern("p0")]),
-            bounds: Box::new([]),
-            specialized: Box::new([]),
-        };
         let at_impl = impl_id(&interner, id_f, 0);
-        let scheme = Scheme {
-            ty: declared,
-            param_names: Box::new([interner.intern("p0")]),
-            bounds: Box::new([]),
-            impl_of: Some(ImplOf { generic_function: id_f, kind: ImplKind::Generic }),
-            requires: Box::new([]),
-            facts: DeclaredFacts { relations: relations.into(), ..DeclaredFacts::default() },
-            runs: Box::new([]),
-            awaits: false,
-            specialized: Box::new([]),
-        };
-        let decls = declarations(&interner, vec![(at_impl, scheme)], vec![(id_f, generic)], poly);
+        let declared = DeclaredFacts { relations: relations.into(), ..DeclaredFacts::default() };
+        let decls = declarations(vec![(at_impl, declared)]);
 
         let mut types = Types::new();
         let int = types.intern(TyKind::Int(IntTy::I64));
@@ -928,7 +885,7 @@ mod tests {
             params: Box::new([int]),
             ret: int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: crate::decl::declared_fn_flows(),
+            lifetimes: crate::ty::Lifetimes::Every,
             calls: Calls::Many,
             holds: Holds::Nothing,
         });
@@ -960,37 +917,11 @@ mod tests {
         let interner = Interner::new();
         let succ = QualifiedRef::root(interner.intern("succ"));
 
-        let mut poly = Types::<Poly>::new();
-        let poly_int: TyId<Poly> = poly.intern(TyKind::Int(IntTy::I64));
-        let declared = poly.intern(TyKind::Fn {
-            params: Box::new([poly_int]),
-            ret: poly_int,
-            effect: EffectTerm::Known(Effect::pure()),
-            flows: crate::decl::declared_fn_flows(),
-            calls: Calls::Many,
-            holds: Holds::Nothing,
-        });
         let plus_one = Term::Add(Box::new(Term::Atom(Atom::Arg(0))), Box::new(Term::Const(1)));
         let relations = vec![Relation { left: Term::Atom(Atom::Result), comparison: Comparison::Eq, right: plus_one }];
-        let generic = GenericFunction {
-            ty: declared,
-            param_names: Box::new([interner.intern("p0")]),
-            bounds: Box::new([]),
-            specialized: Box::new([]),
-        };
         let at_impl = impl_id(&interner, succ, 0);
-        let scheme = Scheme {
-            ty: declared,
-            param_names: Box::new([interner.intern("p0")]),
-            bounds: Box::new([]),
-            impl_of: Some(ImplOf { generic_function: succ, kind: ImplKind::Generic }),
-            requires: Box::new([]),
-            facts: DeclaredFacts { relations: relations.into(), ..DeclaredFacts::default() },
-            runs: Box::new([]),
-            awaits: false,
-            specialized: Box::new([]),
-        };
-        let decls = declarations(&interner, vec![(at_impl, scheme)], vec![(succ, generic)], poly);
+        let declared = DeclaredFacts { relations: relations.into(), ..DeclaredFacts::default() };
+        let decls = declarations(vec![(at_impl, declared)]);
 
         let mut types = Types::new();
         let int = types.intern(TyKind::Int(IntTy::I64));
@@ -998,7 +929,7 @@ mod tests {
             params: Box::new([int]),
             ret: int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: crate::decl::declared_fn_flows(),
+            lifetimes: crate::ty::Lifetimes::Every,
             calls: Calls::Many,
             holds: Holds::Nothing,
         });
@@ -1028,7 +959,7 @@ mod tests {
     #[test]
     fn a_body_parameter_lies_in_its_type() {
         let mut f = fixture();
-        let decls = declarations(&f.interner, Vec::new(), Vec::new(), Types::new());
+        let decls = declarations(Vec::new());
         let (name, byte) = (f.interner.intern("a"), f.byte);
         let mut builder = f.module.build_body(false, byte);
         let a = builder.param(name, byte, Span::ZERO);
@@ -1053,7 +984,7 @@ mod tests {
     #[test]
     fn an_arrays_counter_and_element_lie_in_their_types() {
         let mut f = fixture();
-        let decls = declarations(&f.interner, Vec::new(), Vec::new(), Types::new());
+        let decls = declarations(Vec::new());
         let (name, byte) = (f.interner.intern("xs"), f.byte);
         let array = f.module.types_mut().intern(TyKind::Array(byte, crate::ty::LenTerm::Known(3)));
         let count = f.module.types_mut().intern(TyKind::Int(IntTy::U64));

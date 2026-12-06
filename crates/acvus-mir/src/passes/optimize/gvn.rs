@@ -383,7 +383,7 @@ fn commutes(op: BinOp, operand: &TyKind<Concrete>) -> bool {
                 | BinOp::Max
         ),
         TyKind::Bool => matches!(op, BinOp::Eq | BinOp::Neq | BinOp::And | BinOp::Or | BinOp::Xor),
-        TyKind::Float | TyKind::Char => matches!(op, BinOp::Eq | BinOp::Neq),
+        TyKind::Float(_) | TyKind::Char => matches!(op, BinOp::Eq | BinOp::Neq),
         TyKind::String
         | TyKind::Unit
         | TyKind::Never

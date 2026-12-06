@@ -6,7 +6,7 @@
 mod arg;
 mod effect;
 mod facts;
-mod flow;
+mod lifetimes;
 mod kind;
 mod num;
 pub mod print;
@@ -24,10 +24,10 @@ use rustc_hash::FxBuildHasher;
 
 pub use arg::{IdentityId, IdentityTerm, LenTerm, Mark};
 pub use effect::{Contexts, Cost, Effect, EffectTerm, Reissue, SplitCost};
-pub use flow::{Alignment, Declared, Flow, FlowEnd, Flows, Source};
+pub use lifetimes::{FlowEnd, Lifetime, Lifetimes};
 pub use facts::{LifetimesOf, PositionKind, Resolve, copies, copies_alone, copies_in, for_each_position, inhabited, lent_types, position_kinds, positions};
 pub use kind::{Calls, Holds, Mutability, TyKind};
-pub use num::{CastTy, IntTy, WordTy};
+pub use num::{CastTy, FloatTy, IntTy, WordTy};
 
 /// Which variables a type of a phase may hold.
 pub trait Phase: 'static + Copy + fmt::Debug + Eq + Hash {

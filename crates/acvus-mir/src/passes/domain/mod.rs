@@ -57,6 +57,7 @@ pub trait ValueDomain {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Scalar {
     Int(i128),
+    /// A float, held as the `f64` it is: every `f32` is one.
     F64(f64),
     Char(char),
     Bool(bool),
@@ -93,7 +94,7 @@ impl Scalar {
                 assert!(width.holds(n), "the constant {n} does not fit its type {}", width.name());
                 Scalar::Int(n)
             }
-            (Literal::Float(x), CastTy::F64) => Scalar::F64(x),
+            (Literal::Float(x), CastTy::Float(width)) => Scalar::F64(width.round(x)),
             (Literal::Char(c), CastTy::Char) => Scalar::Char(c),
             (Literal::Bool(b), CastTy::Bool) => Scalar::Bool(b),
             (literal, ty) => panic!("the constant {literal:?} is not a value of its type {ty:?}"),

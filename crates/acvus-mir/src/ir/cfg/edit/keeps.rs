@@ -266,7 +266,7 @@ impl TypeCheck<'_> {
                     acvus_ast::Literal::Int(_) => matches!(kind, TyKind::Int(_)),
                     acvus_ast::Literal::IntOf(suffixed) => *kind == TyKind::Int(suffixed.width.into()),
                     acvus_ast::Literal::String(_) => matches!(kind, TyKind::String),
-                    acvus_ast::Literal::Float(_) => matches!(kind, TyKind::Float),
+                    acvus_ast::Literal::Float(_) => matches!(kind, TyKind::Float(_)),
                     acvus_ast::Literal::Char(_) => matches!(kind, TyKind::Char),
                     acvus_ast::Literal::Bool(_) => matches!(kind, TyKind::Bool),
                     acvus_ast::Literal::Unit => matches!(kind, TyKind::Unit),
@@ -457,7 +457,14 @@ impl TypeCheck<'_> {
                     return Err(format!("the callee type {:?} is not a function", self.kind(*callee_ty)));
                 };
                 if let Callee::Indirect(function) = callee {
-                    self.same(*function, *callee_ty, "the callee type")?;
+                    let function_ty = self.ty(*function);
+                    found(crate::ir::lent_callee(self.types, function_ty, *callee_ty).is_some(), || {
+                        format!(
+                            "{function:?} is {:?}, which is neither the callee type {:?} nor lends a closure at it as the call may",
+                            self.kind(function_ty),
+                            self.kind(*callee_ty)
+                        )
+                    })?;
                 }
                 found(params.len() == args.len(), || {
                     format!("{} arguments are passed to {} parameters", args.len(), params.len())

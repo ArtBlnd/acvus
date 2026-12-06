@@ -5,7 +5,7 @@
 //! notation.
 //!
 //! What a function type or a declared type carries beyond that notation, its
-//! effect, flows, calls and holds, and a declared type's effect and identity
+//! effect, lifetimes, calls and holds, and a declared type's effect and identity
 //! arguments, prints in a bracket after it, each where it differs from its
 //! default (types §5) and by the ledger's own term: `fn(i64) -> i64 [pure,
 //! calls=once]`, `Vec<i64> [e0=pure, id0=3]`. A type equal to its defaults
@@ -18,7 +18,7 @@ use acvus_utils::{Interner, QualifiedRef};
 
 use crate::ir::{known_effect, known_len};
 use crate::ty::{
-    Alignment, Calls, Concrete, Effect, FlowEnd, Flows, Holds, IdentityTerm, Reissue,
+    Calls, Concrete, Effect, Holds, IdentityTerm, Lifetimes, Reissue,
     Mark, SplitCost, Ty, TyKind, Types,
 };
 
@@ -44,7 +44,7 @@ pub fn qualified(names: &Interner, name: QualifiedRef) -> String {
 fn write_ty(types: &Types<Concrete>, names: &Interner, ty: Ty, out: &mut String) {
     acvus_utils::grow(|| match types.kind(ty) {
         TyKind::Int(int) => out.push_str(int.name()),
-        TyKind::Float => out.push_str("f64"),
+        TyKind::Float(width) => out.push_str(width.name()),
         TyKind::Char => out.push_str("char"),
         TyKind::String => out.push_str("String"),
         TyKind::Bool => out.push_str("bool"),
@@ -104,13 +104,13 @@ fn write_ty(types: &Types<Concrete>, names: &Interner, ty: Ty, out: &mut String)
             }
             out.push('}');
         }
-        TyKind::Fn { params, ret, effect, flows, calls, holds } => {
+        TyKind::Fn { params, ret, effect, lifetimes, calls, holds } => {
             out.push_str("fn(");
             write_list(types, names, params, out);
             out.push_str(") -> ");
             write_ty(types, names, *ret, out);
             let mut carried = effect_terms(names, known_effect(effect));
-            carried.extend(flows_term(flows));
+            carried.extend(lifetimes_term(lifetimes));
             if *calls == Calls::Once {
                 carried.push("calls=once".to_string());
             }
@@ -245,29 +245,13 @@ pub fn effect(names: &Interner, effect: &Effect) -> String {
     }
 }
 
-/// `flows=[p0->ret, ..]` where the flows are listed, nothing for every flow
-/// (types §5).
-fn flows_term(flows: &Flows) -> Option<String> {
-    let Flows::Listed(listed) = flows else {
+/// `lifetimes=['0, '0, '1]`: the lifetime of each loan position, in order,
+/// where they are listed; nothing where every position is of one (types
+/// §5).
+fn lifetimes_term(lifetimes: &Lifetimes) -> Option<String> {
+    let Lifetimes::Labelled(labels) = lifetimes else {
         return None;
     };
-    let listed: Vec<String> = listed
-        .iter()
-        .map(|flow| {
-            let alignment = match &flow.alignment {
-                Alignment::Aligned => String::new(),
-                Alignment::Any => ":any".to_string(),
-            };
-            format!("{}->{}{alignment}", flow_end(flow.from), flow_end(flow.to))
-        })
-        .collect();
-    Some(format!("flows=[{}]", listed.join(", ")))
-}
-
-fn flow_end(end: FlowEnd) -> String {
-    match end {
-        FlowEnd::Result => "ret".to_string(),
-        FlowEnd::Param(index) => format!("p{index}"),
-        FlowEnd::Captures => "cap".to_string(),
-    }
+    let labels: Vec<String> = labels.iter().map(|label| format!("'{label}")).collect();
+    Some(format!("lifetimes=[{}]", labels.join(", ")))
 }

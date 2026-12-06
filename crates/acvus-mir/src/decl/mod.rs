@@ -1,193 +1,53 @@
-//! The declarations the compiler takes in (rfc_compiler: extern fn, context,
-//! programs), verified once. A `Declarations` exists only as
-//! `Declarations::verify` built it, so every reader holds a verified set:
-//! the casts form a tree (types §3), every cast and conversion joins two
-//! heads, every requirement is smaller than its declaration (extern-fn §6),
-//! and no declaration carries an array type (extern-fn §1).
+//! What the compiler is told of what is outside a program, as MIR's
+//! analyses read it: the facts each extern function declares (extern-fn
+//! §3-4), by the name a call reaches it by, and the lifetimes each
+//! extern-defined type declares (ownership §5).
 //!
-//! Every declared type lives in the one `Types<Poly>` table the set owns.
+//! What a declaration's types are is the front end's: a call carries its
+//! function type, whose flows say what its result takes (extern-fn §4).
 
-mod bound;
-mod call_flows;
-mod casts;
-mod conversions;
-mod core;
 pub mod declared;
-mod impl_fit;
-mod labels;
-mod lift;
-mod loop_markers;
-mod scheme;
-mod segments;
-mod user_type;
-mod verify;
 
-use acvus_utils::{Astr, QualifiedRef};
+use acvus_utils::QualifiedRef;
 use rustc_hash::FxHashMap;
 
-use crate::ty::{IdentityId, LifetimesOf, Poly, TyId, Types};
+use crate::ty::LifetimesOf;
 
-pub use bound::TyVarBound;
-pub use casts::{Base, CastRule, CastTree, Head, VerifiedExternCast};
-pub use conversions::{ConversionRule, VerifiedConversion};
-pub use core::{Core, Tags, unwrapped};
-pub use declared::NamedFact;
-pub use call_flows::{CallFlows, call_flows};
-pub use labels::{EndLabels, LabelledSignature, Lifetime, Outlives, SegmentLabel, declared_fn_flows};
-pub use lift::{Lift, LiftShape, Taking};
-pub use loop_markers::{KeyingMarkers, LoopMarkers};
-pub use segments::{Segment, segments};
-pub use scheme::{DeclaredFacts, Ends, GenericFunction, ImplKind, ImplOf, Impls, PairMember, Requirement, Scheme};
-pub(crate) use scheme::{effect_variables, identity_variables};
-pub use user_type::UserTypeDecl;
-pub use verify::{Refused, Written};
+pub use declared::{DeclaredFacts, Ends};
 
-/// What the embedder and the extern registries hand the compiler, before
-/// verification.
+/// Which of a `#` pair a call of a declaration with specialized types is
+/// (types §8): the uniform declaration, or its `#` counterpart, as its
+/// shared mark settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PairMember {
+    Uniform,
+    Specialized,
+}
+
+/// What the embedder and the extern registries hand the compiler.
+#[derive(Debug, Clone, Default)]
 pub struct RawDeclarations {
-    pub types: Types<Poly>,
-    /// Every declared function, impls among them: an impl of a lang item
-    /// names its `core` name.
-    pub functions: Vec<(QualifiedRef, Scheme)>,
-    /// Every generic function but the lang items, whose generic functions
-    /// the compiler builds (operators §2).
-    pub generic_functions: Vec<(QualifiedRef, GenericFunction)>,
-    pub user_types: Vec<UserTypeDecl>,
-    pub casts: Vec<CastRule>,
-    pub conversions: Vec<ConversionRule>,
-    /// Each context with its declaration (context).
-    pub contexts: Vec<(QualifiedRef, ContextDecl)>,
-    /// Each function a run may start at (programs).
-    pub entries: Vec<EntryDecl>,
-    pub loop_markers: LoopMarkers,
-    /// `core`'s names, from `Core::of`.
-    pub core: Core,
+    /// The facts of each function a call may reach: a declaration, or an
+    /// impl of a generic function.
+    pub functions: Vec<(QualifiedRef, DeclaredFacts)>,
+    /// Each extern-defined type with how many lifetimes it declares, each a
+    /// position of its values (ownership §5).
+    pub user_types: Vec<(QualifiedRef, usize)>,
 }
 
-/// A function a run may start at, with the types the host declares for its
-/// inputs, by name, and its result, where it declares one (host, programs).
-#[derive(Debug, Clone, PartialEq)]
-pub struct EntryDecl {
-    pub function: QualifiedRef,
-    pub inputs: Vec<(Astr, TyId<Poly>)>,
-    pub result: Option<TyId<Poly>>,
-}
-
-/// A context's declaration: its fixed type (context §2), and whether it is
-/// volatile, held in no slot, each read one load and each write one commit
-/// (context §3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContextDecl {
-    pub ty: TyId<Poly>,
-    pub volatile: bool,
-}
-
-/// A verified set of declarations.
+/// The declarations, as the analyses read them.
+#[derive(Debug, Clone, Default)]
 pub struct Declarations {
-    types: Types<Poly>,
-    functions: FxHashMap<QualifiedRef, Scheme>,
-    /// Each generic function with its impls, each of them one of
-    /// `functions`.
-    generic_functions: FxHashMap<QualifiedRef, (GenericFunction, Impls)>,
-    /// Every declaration a bare name may reach, for reach to decide among
-    /// (types §6, extern-fn §5).
-    overloads: FxHashMap<Astr, Box<[QualifiedRef]>>,
-    user_types: FxHashMap<QualifiedRef, UserTypeDecl>,
-    casts: CastTree,
-    /// Each head's declared conversions, in declaration order.
-    conversions: FxHashMap<Head, Box<[VerifiedConversion]>>,
-    /// Each generic function's impl at a transparent structured type, where
-    /// it has one (types §1).
-    lifts: FxHashMap<QualifiedRef, Lift>,
-    contexts: FxHashMap<QualifiedRef, ContextDecl>,
-    /// Each context's identities, one per identity placeholder its type
-    /// holds, made once when the declarations are verified: a context is
-    /// storage of its own, the same at every check (context §3).
-    context_identities: FxHashMap<(QualifiedRef, u32), IdentityId>,
-    entries: Vec<EntryDecl>,
-    loop_markers: LoopMarkers,
-    core: Core,
+    functions: FxHashMap<QualifiedRef, DeclaredFacts>,
+    user_types: FxHashMap<QualifiedRef, usize>,
 }
 
 impl Declarations {
-    /// The only way to a `Declarations`.
-    pub fn verify(raw: RawDeclarations) -> Result<Declarations, Vec<Refused>> {
-        verify::verify(raw)
-    }
-
-    pub fn types(&self) -> &Types<Poly> {
-        &self.types
-    }
-
-    pub fn scheme(&self, function: QualifiedRef) -> Option<&Scheme> {
-        self.functions.get(&function)
-    }
-
-    /// Whether a program names `function` itself: a declaration that is no
-    /// impl, or a generic function. An impl is reached only through its
-    /// generic function (extern-fn §6).
-    pub fn names_a_function(&self, function: QualifiedRef) -> bool {
-        self.generic_functions.contains_key(&function)
-            || self.functions.get(&function).is_some_and(|scheme| scheme.impl_of.is_none())
-    }
-
-    /// `function`'s signature and its impls, where it is a generic
-    /// function.
-    pub fn generic_function(&self, function: QualifiedRef) -> Option<(&GenericFunction, &Impls)> {
-        self.generic_functions.get(&function).map(|(generic, impls)| (generic, impls))
-    }
-
-    /// The declarations a bare name may reach; empty when none.
-    pub fn overloads(&self, name: Astr) -> &[QualifiedRef] {
-        self.overloads.get(&name).map_or(&[], |all| all)
-    }
-
-    pub fn user_type(&self, id: QualifiedRef) -> Option<&UserTypeDecl> {
-        self.user_types.get(&id)
-    }
-
-    pub fn casts(&self) -> &CastTree {
-        &self.casts
-    }
-
-    /// The declared conversions from a value of `head`; empty when none.
-    pub fn conversions_from(&self, head: Head) -> &[VerifiedConversion] {
-        self.conversions.get(&head).map_or(&[], |all| all)
-    }
-
-    /// How `function` has an impl at a transparent structured type, where
-    /// it has one (types §1).
-    pub fn lift(&self, function: QualifiedRef) -> Option<&Lift> {
-        self.lifts.get(&function)
-    }
-
-    pub fn context(&self, context: QualifiedRef) -> Option<TyId<Poly>> {
-        self.contexts.get(&context).map(|declared| declared.ty)
-    }
-
-    /// The identity of `context` at its type's identity placeholder
-    /// `placeholder`; `None` where its type holds no such placeholder.
-    pub fn context_identity(&self, context: QualifiedRef, placeholder: u32) -> Option<IdentityId> {
-        self.context_identities.get(&(context, placeholder)).copied()
-    }
-
-    /// Whether `context` is declared volatile; `None` where it is not
-    /// declared.
-    pub fn context_is_volatile(&self, context: QualifiedRef) -> Option<bool> {
-        self.contexts.get(&context).map(|declared| declared.volatile)
-    }
-
-    /// Every function a run may start at, as the host declared them.
-    pub fn entries(&self) -> &[EntryDecl] {
-        &self.entries
-    }
-
-    pub fn loop_markers(&self) -> &LoopMarkers {
-        &self.loop_markers
-    }
-
-    pub fn core(&self) -> &Core {
-        &self.core
+    pub fn new(raw: RawDeclarations) -> Declarations {
+        Declarations {
+            functions: raw.functions.into_iter().collect(),
+            user_types: raw.user_types.into_iter().collect(),
+        }
     }
 
     /// The facts a call of `function` reaches: a call names the
@@ -197,12 +57,9 @@ impl Declarations {
     /// # Panics
     /// `function` is not declared: a call names a declared function.
     pub(crate) fn call_facts(&self, function: QualifiedRef) -> &DeclaredFacts {
-        &self.scheme(function).unwrap_or_else(|| panic!("the call names {function:?}, which is not declared")).facts
-    }
-
-    /// Every declared function with its scheme, in no promised order.
-    pub fn functions(&self) -> impl Iterator<Item = (QualifiedRef, &Scheme)> {
-        self.functions.iter().map(|(id, scheme)| (*id, scheme))
+        self.functions
+            .get(&function)
+            .unwrap_or_else(|| panic!("the call names {function:?}, which is not declared"))
     }
 }
 
@@ -210,9 +67,9 @@ impl LifetimesOf for Declarations {
     /// # Panics
     /// `id` names no declared type: a type term names only declared types.
     fn lifetimes_of(&self, id: QualifiedRef) -> usize {
-        self.user_types
+        *self
+            .user_types
             .get(&id)
-            .map(|decl| decl.lifetimes)
             .expect("a user-defined type names a declared type")
     }
 }

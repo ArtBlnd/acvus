@@ -63,6 +63,38 @@ pub enum VariantKey {
     Enum(Astr),
 }
 
+/// The names the program writes the variants of the primitive `Option`
+/// and `Result` with (types §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tags {
+    pub some: Astr,
+    pub none: Astr,
+    pub ok: Astr,
+    pub err: Astr,
+}
+
+impl Tags {
+    pub fn of(interner: &acvus_utils::Interner) -> Tags {
+        Tags {
+            some: interner.intern("Some"),
+            none: interner.intern("None"),
+            ok: interner.intern("Ok"),
+            err: interner.intern("Err"),
+        }
+    }
+
+    /// The name the program writes `variant` with.
+    pub fn tag(&self, variant: VariantKey) -> Astr {
+        match variant {
+            VariantKey::Some => self.some,
+            VariantKey::None => self.none,
+            VariantKey::Ok => self.ok,
+            VariantKey::Err => self.err,
+            VariantKey::Enum(name) => name,
+        }
+    }
+}
+
 /// One variant of a variant type: which it is, and its payload's type
 /// where it carries one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +136,7 @@ where
         TyKind::Option(payload) => Some(Structure::Option(*payload)),
         TyKind::Result(ok, err) => Some(Structure::Result { ok: *ok, err: *err }),
         TyKind::Int(_)
-        | TyKind::Float
+        | TyKind::Float(_)
         | TyKind::Char
         | TyKind::String
         | TyKind::Bool

@@ -85,7 +85,7 @@ where
         kind,
         TyKind::Never
             | TyKind::Int(_)
-            | TyKind::Float
+            | TyKind::Float(_)
             | TyKind::Bool
             | TyKind::Char
             | TyKind::Unit
@@ -139,7 +139,7 @@ fn inhabited_level(types: &Types<Concrete>, ty: Ty, judged: &mut FxHashMap<Ty, b
         TyKind::Ref(_, target) => inhabited_in(types, *target, judged),
         TyKind::Slice(_)
         | TyKind::Int(_)
-        | TyKind::Float
+        | TyKind::Float(_)
         | TyKind::Char
         | TyKind::String
         | TyKind::Bool
@@ -196,7 +196,7 @@ fn for_each_position_level(
 ) {
     match types.kind(ty) {
         TyKind::Int(_)
-        | TyKind::Float
+        | TyKind::Float(_)
         | TyKind::Char
         | TyKind::String
         | TyKind::Bool

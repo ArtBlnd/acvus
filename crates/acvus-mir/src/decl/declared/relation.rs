@@ -2,10 +2,6 @@
 //! terms over one call's atoms (D83). This is the syntax only; its meaning
 //! is read by the affine value domain.
 
-use super::Stated;
-use crate::decl::Refused;
-use crate::ty::{Mutability, Poly, Types};
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relation {
     pub left: Term,
@@ -82,72 +78,5 @@ impl Term {
             }
         }
         atoms
-    }
-}
-
-/// Refuses each relation whose atoms are not integers at `stated`'s
-/// signature.
-pub(super) fn refuse_ill_formed(stated: &Stated<'_>, types: &Types<Poly>, relations: &[Relation], refused: &mut Vec<Refused>) {
-    for relation in relations {
-        for term in [&relation.left, &relation.right] {
-            refuse_ill_formed_term(stated, types, term, refused);
-        }
-    }
-}
-
-pub(super) fn refuse_ill_formed_term(stated: &Stated<'_>, types: &Types<Poly>, term: &Term, refused: &mut Vec<Refused>) {
-    for atom in term.atoms() {
-        refuse_ill_formed_atom(stated, types, atom, refused);
-    }
-}
-
-fn refuse_ill_formed_atom(stated: &Stated<'_>, types: &Types<Poly>, atom: Atom, refused: &mut Vec<Refused>) {
-    let declared = stated.declared;
-    let integer = |ty| stated.is_integer(types, ty) || stated.lent(types, ty).is_some_and(|(_, lent)| stated.is_integer(types, lent));
-    match atom {
-        Atom::Arg(at) => {
-            if let Some(ty) = stated.param(at, refused)
-                && !integer(ty)
-            {
-                refused.push(Refused::RelationOverNonInteger { declared, atom });
-            }
-        }
-        Atom::Result => {
-            if !integer(stated.ret) {
-                refused.push(Refused::RelationOverNonInteger { declared, atom });
-            }
-        }
-        Atom::Len(subject) => {
-            let ty = match subject {
-                Subject::Arg(at) => stated.param(at, refused),
-                Subject::Result => Some(stated.ret),
-            };
-            if let Some(ty) = ty
-                && !stated.has_length(types, ty)
-            {
-                refused.push(Refused::LengthOfNoSequence { declared, subject });
-            }
-        }
-        Atom::Old(before) => {
-            let param = match before {
-                Before::Lent(at) | Before::Len(at) => at,
-            };
-            let Some(ty) = stated.param(param, refused) else {
-                return;
-            };
-            let Some((Mutability::Mut, lent)) = stated.lent(types, ty) else {
-                refused.push(Refused::OldOfNoMutableReference { declared, param });
-                return;
-            };
-            match before {
-                Before::Lent(_) if !stated.is_integer(types, lent) => {
-                    refused.push(Refused::RelationOverNonInteger { declared, atom });
-                }
-                Before::Len(_) if !stated.has_length(types, ty) => {
-                    refused.push(Refused::LengthOfNoSequence { declared, subject: Subject::Arg(param) });
-                }
-                Before::Lent(_) | Before::Len(_) => {}
-            }
-        }
     }
 }

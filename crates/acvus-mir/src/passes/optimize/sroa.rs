@@ -50,7 +50,7 @@ mod tests {
     use acvus_utils::{Interner, QualifiedRef};
 
     use super::*;
-    use crate::decl::{Core, Declarations, LoopMarkers, RawDeclarations};
+    use crate::decl::Declarations;
     use crate::ir::cfg::{Body, Inst, Op, Terminator};
     use crate::ir::{PathSeg, RefTarget};
     use crate::ty::Mark;
@@ -82,20 +82,8 @@ mod tests {
         Fixture { module: Module::new(types), interner, int, pair, ref_pair, declared }
     }
 
-    fn declarations(interner: &Interner) -> Declarations {
-        Declarations::verify(RawDeclarations {
-            types: Types::new(),
-            functions: Vec::new(),
-            generic_functions: Vec::new(),
-            user_types: Vec::new(),
-            casts: Vec::new(),
-            conversions: Vec::new(),
-            contexts: Vec::new(),
-            entries: Vec::new(),
-            loop_markers: LoopMarkers::default(),
-            core: Core::of(interner),
-        })
-        .expect("empty declarations verify")
+    fn declarations(_: &Interner) -> Declarations {
+        Declarations::default()
     }
 
     fn constant(n: i128) -> Op {

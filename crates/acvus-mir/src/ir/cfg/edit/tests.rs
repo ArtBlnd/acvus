@@ -17,7 +17,7 @@ use crate::ir::{ForSource, SwitchKey};
 use crate::ty::structural::VariantKey;
 use crate::ty::Mark;
 use crate::ty::{
-    Calls, Concrete, Contexts, Cost, Effect as CallEffect, EffectTerm, Flows, Holds, IntTy, Mutability,
+    Calls, Concrete, Contexts, Cost, Effect as CallEffect, EffectTerm, Lifetimes, Holds, IntTy, Mutability,
     Reissue, TyKind, Types,
 };
 
@@ -60,7 +60,7 @@ fn fixture() -> Fixture {
             params: Box::new([]),
             ret: int,
             effect: EffectTerm::Known(effect),
-            flows: Flows::none(),
+            lifetimes: Lifetimes::none(),
             calls: Calls::Many,
             holds: Holds::Nothing,
         })
@@ -2032,7 +2032,7 @@ fn swap_refuses_a_call_that_reads_the_others_result() {
         params: Box::new([int]),
         ret: int,
         effect: EffectTerm::Known(CallEffect::opaque()),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     });
@@ -2188,7 +2188,7 @@ fn closure_ty(f: &mut Fixture, params: &[Ty], effect: CallEffect) -> Ty {
         params: params.into(),
         ret: int,
         effect: EffectTerm::Known(effect),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     })

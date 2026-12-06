@@ -119,7 +119,7 @@ impl ValueDomain for IntervalDomain {
             (UnaryOp::Neg, CastTy::Int(width)) if width.signed() => {
                 Interval::exactly(0).difference(operand).meet(&Interval::of_width(width))
             }
-            (UnaryOp::Neg, CastTy::F64) | (UnaryOp::Not, CastTy::Bool) => Interval::full(),
+            (UnaryOp::Neg, CastTy::Float(_)) | (UnaryOp::Not, CastTy::Bool) => Interval::full(),
             _ => not_an_operation(op, ty),
         }
     }
@@ -133,7 +133,7 @@ impl ValueDomain for IntervalDomain {
             CastTy::Int(_) => truncated_to_width(operand.clone(), width),
             CastTy::Bool => Interval::finite(0, 1),
             CastTy::Char => truncated_to_width(Interval::finite(0, i128::from(u32::from(char::MAX))), width),
-            CastTy::F64 => Interval::of_width(width),
+            CastTy::Float(_) => Interval::of_width(width),
         }
     }
 }
@@ -802,8 +802,8 @@ mod tests {
         let top = IntervalDomain.top();
         let i8_ty = CastTy::Int(IntTy::I8);
         assert_eq!(IntervalDomain.binary(BinOp::Lt, i8_ty, &finite(0, 1), &finite(5, 6)), top);
-        assert_eq!(IntervalDomain.binary(BinOp::Add, CastTy::F64, &top, &top), top);
-        assert_eq!(IntervalDomain.constant(&acvus_ast::Literal::Float(1.5), CastTy::F64), top);
+        assert_eq!(IntervalDomain.binary(BinOp::Add, CastTy::Float(crate::ty::FloatTy::F64), &top, &top), top);
+        assert_eq!(IntervalDomain.constant(&acvus_ast::Literal::Float(1.5), CastTy::Float(crate::ty::FloatTy::F64)), top);
         assert_eq!(IntervalDomain.constant(&acvus_ast::Literal::Int(-7), i8_ty), finite(-7, -7));
     }
 
@@ -814,9 +814,9 @@ mod tests {
         let top = IntervalDomain.top();
         assert_eq!(IntervalDomain.cast(i64_ty, u8_ty, &finite(3, 5)), finite(3, 5));
         assert_eq!(IntervalDomain.cast(i64_ty, u8_ty, &finite(250, 260)), finite(0, 255));
-        assert_eq!(IntervalDomain.cast(CastTy::F64, CastTy::Int(IntTy::I8), &top), finite(-128, 127));
+        assert_eq!(IntervalDomain.cast(CastTy::Float(crate::ty::FloatTy::F64), CastTy::Int(IntTy::I8), &top), finite(-128, 127));
         assert_eq!(IntervalDomain.cast(CastTy::Bool, i64_ty, &top), finite(0, 1));
-        assert_eq!(IntervalDomain.cast(i64_ty, CastTy::F64, &finite(3, 5)), top);
+        assert_eq!(IntervalDomain.cast(i64_ty, CastTy::Float(crate::ty::FloatTy::F64), &finite(3, 5)), top);
     }
 
 }

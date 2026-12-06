@@ -5,14 +5,14 @@ use acvus_ast::{Literal, Span};
 use acvus_utils::{Astr, Interner, QualifiedRef};
 
 use super::{Annotate, Names, View, body, module};
-use crate::decl::{Core, Declarations, LoopMarkers, RawDeclarations};
+use crate::decl::Declarations;
 use crate::ir::cfg::{BlockId, BodyId, Module, Op, Terminator};
 use crate::ir::{BinOp, Callee, PathSeg, RefTarget, ValOrigin};
 use crate::passes::analysis::{
     Analysis, AnalysisManager, InitAnnotations, Initialization, LiveAnnotations, Liveness, LoanAnnotations, Loans,
 };
 use crate::ty::{
-    Alignment, Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Flow, FlowEnd, Flows, Holds, IdentityId,
+    Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Lifetimes, Holds, IdentityId,
     IdentityTerm, IntTy, Mark, Mutability, Reissue, SplitCost, Ty, TyKind, Types,
 };
 
@@ -40,7 +40,7 @@ fn fixture() -> Fixture {
         params: Box::new([]),
         ret: int,
         effect: EffectTerm::Known(Effect::opaque()),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     });
@@ -120,19 +120,7 @@ impl Fixture {
     where
         A: Analysis,
     {
-        let decls = Declarations::verify(RawDeclarations {
-            generic_functions: Vec::new(),
-            types: Types::new(),
-            functions: Vec::new(),
-            user_types: Vec::new(),
-            casts: Vec::new(),
-            conversions: Vec::new(),
-            contexts: Vec::new(),
-            entries: Vec::new(),
-            loop_markers: LoopMarkers::default(),
-            core: Core::of(&self.names),
-        })
-        .expect("empty declarations verify");
+        let decls = Declarations::default();
         let mut am = AnalysisManager::new(&decls);
         am.get::<A>(&self.module, body)
     }
@@ -410,26 +398,25 @@ fn a_type_prints_what_differs_from_its_defaults_in_a_bracket() {
     let int = types.intern(TyKind::Int(IntTy::I64));
     let ref_int = types.intern(TyKind::Ref(Mutability::Shared, int));
     let (c, d) = (QualifiedRef::root(names.intern("c")), QualifiedRef::root(names.intern("d")));
-    let mut function = |params: &[Ty], ret: Ty, effect: Effect, flows: Flows, calls: Calls, holds: Holds| {
+    let mut function = |params: &[Ty], ret: Ty, effect: Effect, lifetimes: Lifetimes, calls: Calls, holds: Holds| {
         types.intern(TyKind::Fn {
             params: params.into(),
             ret,
             effect: EffectTerm::Known(effect),
-            flows,
+            lifetimes,
             calls,
             holds,
         })
     };
-    let defaults = function(&[int], int, Effect::opaque(), Flows::Every, Calls::Many, Holds::Nothing);
-    let pure_once = function(&[int], int, Effect::pure(), Flows::Every, Calls::Once, Holds::Nothing);
+    let defaults = function(&[int], int, Effect::opaque(), Lifetimes::Every, Calls::Many, Holds::Nothing);
+    let pure_once = function(&[int], int, Effect::pure(), Lifetimes::Every, Calls::Once, Holds::Nothing);
     let reading = Effect::new(Reissue::Idempotent, true, Contexts::from([c]), Contexts::new(), SplitCost::WithCost(Cost::stated(3)), false);
-    let flows = Flows::of([
-        Flow { to: FlowEnd::Result, from: FlowEnd::Captures, alignment: Alignment::Any },
-        Flow { to: FlowEnd::Result, from: FlowEnd::Param(0), alignment: Alignment::Aligned },
-    ]);
-    let everything = function(&[ref_int], ref_int, reading, flows, Calls::Many, Holds::Mut);
+    // The parameter's position, the result's and the captures' are of one
+    // lifetime.
+    let lifetimes = Lifetimes::Labelled(Box::new([0, 0, 0]));
+    let everything = function(&[ref_int], ref_int, reading, lifetimes, Calls::Many, Holds::Mut);
     let writing = Effect::new(Reissue::Opaque, true, Contexts::new(), Contexts::from([d]), SplitCost::Unavailable, false);
-    let no_flows = function(&[], int, writing, Flows::none(), Calls::Many, Holds::Shared);
+    let no_flows = function(&[], int, writing, Lifetimes::none(), Calls::Many, Holds::Shared);
     let vec = |types: &mut Types<Concrete>, effect: Option<EffectTerm<Concrete>>, identity: Option<IdentityTerm<Concrete>>, mark| {
         types.intern(TyKind::UserDefined {
             id: QualifiedRef::root(names.intern("Vec")),
@@ -455,9 +442,9 @@ fn a_type_prints_what_differs_from_its_defaults_in_a_bracket() {
     assert_eq!(shown(pure_once), "fn(i64) -> i64 [pure, no_suspend, calls=once]");
     assert_eq!(
         shown(everything),
-        "fn(&i64) -> &i64 [idempotent, commutative, reads=[@c], split=3, no_suspend, flows=[p0->ret, cap->ret:any], holds=mut]"
+        "fn(&i64) -> &i64 [idempotent, commutative, reads=[@c], split=3, no_suspend, lifetimes=['0, '0, '0], holds=mut]"
     );
-    assert_eq!(shown(no_flows), "fn() -> i64 [writes=[@d], no_suspend, flows=[], holds=shared]");
+    assert_eq!(shown(no_flows), "fn() -> i64 [writes=[@d], no_suspend, lifetimes=[], holds=shared]");
     assert_eq!(shown(plain_vec), "Vec<i64>");
     assert_eq!(shown(opaque_vec), "#Vec<i64> with opaque");
     assert_eq!(shown(pure_vec), "#Vec<i64> with (pure, no_suspend)");
@@ -484,7 +471,7 @@ fn an_extern_call_prints_its_impl_where_its_function_has_impls() {
             params: params.into(),
             ret,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: crate::decl::declared_fn_flows(),
+            lifetimes: crate::ty::Lifetimes::Every,
             calls: Calls::Many,
             holds: Holds::Nothing,
         })

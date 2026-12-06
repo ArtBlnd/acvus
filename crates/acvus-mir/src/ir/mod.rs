@@ -215,11 +215,38 @@ pub enum Callee {
         /// declaration that is no pair.
         member: PairMember,
     },
-    /// Runtime-determined callable (closure, variable holding a function).
+    /// A function value, called at the call's `callee_ty`: the value itself,
+    /// of that type, or a reference to it, of that type or of a closure that
+    /// has that signature among others (functions §3, `lent_callee`).
     Indirect(ValueId),
 }
 
-impl Callee {
+/// How a call of a function value of type `function_ty` at `callee_ty` is
+/// given its callee (functions §3): `None` where it cannot be.
+///
+/// A closure called once is taken by value. One called many times may be
+/// lent instead, so its holder keeps it: by an exclusive reference where it
+/// holds what it captured mutably, and by a shared one otherwise. A
+/// reference reaches the closure at any signature it has; a value is at the
+/// one it is called at.
+pub fn lent_callee(types: &Types<Concrete>, function_ty: Ty, callee_ty: Ty) -> Option<Option<Mutability>> {
+    use crate::ty::{Calls, Holds};
+    let TyKind::Fn { calls, holds, .. } = types.kind(callee_ty) else {
+        return None;
+    };
+    if function_ty == callee_ty {
+        return Some(None);
+    }
+    let TyKind::Ref(mutability, closure) = types.kind(function_ty) else {
+        return None;
+    };
+    let has = *closure == callee_ty || matches!(types.kind(*closure), TyKind::Closures(signatures) if signatures.contains(&callee_ty));
+    let lent_enough = match (calls, holds, mutability) {
+        (Calls::Once, _, _) => false,
+        (Calls::Many, Holds::Mut, Mutability::Shared) => false,
+        (Calls::Many, _, _) => true,
+    };
+    (has && lent_enough).then_some(Some(*mutability))
 }
 
 /// One node of the impl tree the checker chose: the impl a requirement
@@ -423,7 +450,7 @@ pub fn is_word(types: &Types<Concrete>, ty: Ty) -> bool {
 pub fn is_scalar(kind: &crate::ty::TyKind<Concrete>) -> bool {
     use crate::ty::TyKind;
     match kind {
-        TyKind::Int(_) | TyKind::Float | TyKind::Char | TyKind::Bool | TyKind::Unit | TyKind::Never | TyKind::Order => {
+        TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool | TyKind::Unit | TyKind::Never | TyKind::Order => {
             true
         }
         TyKind::String
@@ -478,5 +505,51 @@ pub fn fn_effect(types: &Types<Concrete>, ty: Ty) -> Option<&crate::ty::Effect> 
     match types.kind(ty) {
         crate::ty::TyKind::Fn { effect, .. } => Some(known_effect(effect)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ty::{Calls, Effect, EffectTerm, Holds, Lifetimes};
+
+    fn closure(types: &mut Types<Concrete>, of: Ty, calls: Calls, holds: Holds) -> Ty {
+        types.intern(TyKind::Fn {
+            params: Box::new([of]),
+            ret: of,
+            effect: EffectTerm::Known(Effect::pure()),
+            lifetimes: Lifetimes::Every,
+            calls,
+            holds,
+        })
+    }
+
+    /// A closure called many times is lent, exclusively where it holds what
+    /// it captured mutably; one called once is taken; a reference reaches
+    /// any signature of a closure it lends.
+    #[test]
+    fn a_callee_is_given_by_value_or_lent_as_it_is_called() {
+        let mut types = Types::<Concrete>::new();
+        let int = types.intern(TyKind::Int(IntTy::I64));
+        let text = types.intern(TyKind::Str);
+        let reading = closure(&mut types, int, Calls::Many, Holds::Shared);
+        let writing = closure(&mut types, int, Calls::Many, Holds::Mut);
+        let once = closure(&mut types, int, Calls::Once, Holds::Nothing);
+        let other = closure(&mut types, text, Calls::Many, Holds::Nothing);
+        let both = types.intern(TyKind::Closures(Box::new([reading, other])));
+        let lent = |types: &mut Types<Concrete>, mutability, to| types.intern(TyKind::Ref(mutability, to));
+
+        assert_eq!(lent_callee(&types, reading, reading), Some(None));
+        let shared = lent(&mut types, Mutability::Shared, reading);
+        assert_eq!(lent_callee(&types, shared, reading), Some(Some(Mutability::Shared)));
+        let shared = lent(&mut types, Mutability::Shared, writing);
+        assert_eq!(lent_callee(&types, shared, writing), None);
+        let exclusive = lent(&mut types, Mutability::Mut, writing);
+        assert_eq!(lent_callee(&types, exclusive, writing), Some(Some(Mutability::Mut)));
+        let shared = lent(&mut types, Mutability::Shared, once);
+        assert_eq!(lent_callee(&types, shared, once), None);
+        let shared = lent(&mut types, Mutability::Shared, both);
+        assert_eq!(lent_callee(&types, shared, other), Some(Some(Mutability::Shared)));
+        assert_eq!(lent_callee(&types, both, other), None);
     }
 }

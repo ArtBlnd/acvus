@@ -5,10 +5,10 @@ use acvus_ast::{Literal, Span};
 use acvus_utils::{Interner, QualifiedRef};
 
 use super::*;
-use crate::decl::{ContextDecl, Core, Declarations, LoopMarkers, RawDeclarations};
+use crate::decl::Declarations;
 use crate::ir::cfg::edit::{DefDominatesUses, Invariant, OrderChainWhole, TypesAgree};
 use crate::ir::cfg::{Builder, OrderUse};
-use crate::ty::{Effect, EffectTerm, Flows, Holds, IntTy};
+use crate::ty::{Effect, EffectTerm, Lifetimes, Holds, IntTy};
 
 struct Fixture {
     module: Module,
@@ -55,7 +55,7 @@ fn fixture() -> Fixture {
             params: params.into(),
             ret: int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: Flows::none(),
+            lifetimes: Lifetimes::none(),
             calls: Calls::Many,
             holds: Holds::Nothing,
         })
@@ -68,7 +68,7 @@ fn fixture() -> Fixture {
         params: Box::new([mut_int, mut_int]),
         ret: int,
         effect: EffectTerm::Known(Effect::pure()),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     });
@@ -92,32 +92,11 @@ impl Fixture {
     }
 }
 
-/// Four contexts: `page`, an `i64`; `clock`, a volatile `i64`; `note`, a
-/// `String`; and `tape`, a volatile `String`.
-fn declarations(interner: &Interner) -> Declarations {
-    let mut types = Types::<crate::ty::Poly>::new();
-    let int = types.intern(TyKind::Int(IntTy::I64));
-    let string = types.intern(TyKind::String);
-    let context =
-        |name: &str, ty, volatile: bool| (QualifiedRef::root(interner.intern(name)), ContextDecl { ty, volatile });
-    Declarations::verify(RawDeclarations {
-        types,
-        functions: Vec::new(),
-        user_types: Vec::new(),
-        casts: Vec::new(),
-        conversions: Vec::new(),
-        generic_functions: Vec::new(),
-        contexts: vec![
-            context("page", int, false),
-            context("clock", int, true),
-            context("note", string, false),
-            context("tape", string, true),
-        ],
-        entries: Vec::new(),
-        loop_markers: LoopMarkers::default(),
-        core: Core::of(interner),
-    })
-    .expect("four contexts under four names verify")
+/// What the required steps are told of what is outside: nothing. The
+/// contexts a body names, `page`, `clock`, `note` and `tape`, are the
+/// body's own, each with its type and whether it is volatile.
+fn declarations(_: &Interner) -> Declarations {
+    Declarations::default()
 }
 
 fn at(n: u32) -> Span {
@@ -922,7 +901,7 @@ fn two_strings(interner: &Interner, t: Tys, builder: &mut Builder<'_>) -> (Ty, T
         params: Box::new([t.string_ref]),
         ret: t.int,
         effect: EffectTerm::Known(Effect::pure()),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     });

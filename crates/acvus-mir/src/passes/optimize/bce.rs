@@ -64,12 +64,12 @@ mod tests {
 
     use super::*;
     use crate::decl::declared::{Atom, Comparison, Relation, Subject, Term};
-    use crate::decl::{Core, DeclaredFacts, GenericFunction, ImplKind, ImplOf, LoopMarkers, RawDeclarations, Scheme};
+    use crate::decl::{DeclaredFacts, RawDeclarations};
     use crate::decl::Declarations;
     use crate::ir::cfg::{BlockId, Inst, Terminator};
     use crate::ir::{Callee, ForSource, IndexMode, RefTarget, ValueId};
     use crate::ty::{
-        Calls, Concrete, Effect, EffectTerm, Holds, IntTy, LenTerm, Mutability, Poly, Ty, TyKind,
+        Calls, Concrete, Effect, EffectTerm, Holds, IntTy, LenTerm, Mutability, Ty, TyKind,
         Types,
     };
 
@@ -95,66 +95,17 @@ mod tests {
         let make = QualifiedRef::root(interner.intern("make"));
         let as_slice = QualifiedRef::root(interner.intern("as_slice"));
 
-        let mut poly = Types::<Poly>::new();
-        let poly_int = poly.intern(TyKind::Int(IntTy::I64));
-        let poly_index = poly.intern(TyKind::Int(IntTy::U64));
-        let poly_slice = poly.intern(TyKind::Slice(poly_int));
-        let poly_ref = poly.intern(TyKind::Ref(Mutability::Shared, poly_slice));
-        let declared = poly.intern(TyKind::Fn {
-            params: Box::new([poly_index]),
-            ret: poly_ref,
-            effect: EffectTerm::Known(Effect::pure()),
-            flows: crate::decl::declared_fn_flows(),
-            calls: Calls::Many,
-            holds: Holds::Nothing,
-        });
         let relations = vec![Relation {
             left: Term::Atom(Atom::Len(Subject::Result)),
             comparison: Comparison::Eq,
             right: Term::Atom(Atom::Arg(0)),
         }];
-        let make_function = GenericFunction {
-            ty: declared,
-            param_names: Box::new([interner.intern("n")]),
-            bounds: Box::new([]),
-            specialized: Box::new([]),
-        };
         let make_impl = QualifiedRef::qualified(make.namespace, interner.intern("make#0"));
-        let scheme = Scheme {
-            ty: declared,
-            param_names: Box::new([interner.intern("n")]),
-            bounds: Box::new([]),
-            impl_of: Some(ImplOf { generic_function: make, kind: ImplKind::Generic }),
-            requires: Box::new([]),
-            facts: DeclaredFacts { relations: relations.into(), ..DeclaredFacts::default() },
-            runs: Box::new([]),
-            awaits: false,
-            specialized: Box::new([]),
-        };
-        let as_slice_scheme = Scheme {
-            ty: declared,
-            param_names: Box::new([interner.intern("n")]),
-            bounds: Box::new([]),
-            impl_of: None,
-            requires: Box::new([]),
-            facts: DeclaredFacts::default(),
-            runs: Box::new([]),
-            awaits: false,
-            specialized: Box::new([]),
-        };
-        let decls = Declarations::verify(RawDeclarations {
-            types: poly,
-            functions: vec![(make_impl, scheme), (as_slice, as_slice_scheme)],
-            generic_functions: vec![(make, make_function)],
+        let facts = DeclaredFacts { relations: relations.into(), ..DeclaredFacts::default() };
+        let decls = Declarations::new(RawDeclarations {
+            functions: vec![(make_impl, facts), (as_slice, DeclaredFacts::default())],
             user_types: Vec::new(),
-            casts: Vec::new(),
-            conversions: Vec::new(),
-            contexts: Vec::new(),
-            entries: Vec::new(),
-            loop_markers: LoopMarkers::default(),
-            core: Core::of(&interner),
-        })
-        .expect("the declarations verify");
+        });
 
         let mut types = Types::<Concrete>::new();
         let int = types.intern(TyKind::Int(IntTy::I64));
@@ -165,7 +116,7 @@ mod tests {
             params: Box::new([index]),
             ret: slice_ref,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: crate::decl::declared_fn_flows(),
+            lifetimes: crate::ty::Lifetimes::Every,
             calls: Calls::Many,
             holds: Holds::Nothing,
         });

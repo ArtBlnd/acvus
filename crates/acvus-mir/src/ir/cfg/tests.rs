@@ -7,7 +7,7 @@ use acvus_utils::{Interner, QualifiedRef};
 use super::*;
 use crate::ir::{BinOp, Callee, OrderEdge, RefTarget, SwitchKey, UnaryOp, ValueId};
 use crate::ty::{
-    Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Flows, Holds, IntTy, Mutability, Reissue,
+    Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Lifetimes, Holds, IntTy, Mutability, Reissue,
     SplitCost, Ty, TyKind, Types,
 };
 
@@ -35,7 +35,7 @@ fn fixture() -> Fixture {
             params: Box::new([]),
             ret: int,
             effect: EffectTerm::Known(effect),
-            flows: Flows::none(),
+            lifetimes: Lifetimes::none(),
             calls: Calls::Many,
             holds: Holds::Nothing,
         })
@@ -995,7 +995,7 @@ fn a_nested_body_is_built_while_the_enclosing_one_is_open() {
         params: Box::new([int]),
         ret: int,
         effect: EffectTerm::Known(Effect::pure()),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     });

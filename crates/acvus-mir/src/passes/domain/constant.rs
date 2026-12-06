@@ -184,22 +184,29 @@ fn binary(op: BinOp, ty: CastTy, left: Scalar, right: Scalar) -> Computed {
                 Arithmetic::And | Arithmetic::Or => not_an_operation(op, ty),
             }
         }
-        (Scalar::F64(a), Scalar::F64(b)) => match arithmetic {
-            Arithmetic::Add => value(Scalar::F64(a + b)),
-            Arithmetic::Sub => value(Scalar::F64(a - b)),
-            Arithmetic::Mul => value(Scalar::F64(a * b)),
-            Arithmetic::Div => value(Scalar::F64(a / b)),
-            Arithmetic::Mod => value(Scalar::F64(a % b)),
-            Arithmetic::And
-            | Arithmetic::Or
-            | Arithmetic::Xor
-            | Arithmetic::BitAnd
-            | Arithmetic::BitOr
-            | Arithmetic::Shl
-            | Arithmetic::Shr
-            | Arithmetic::Min
-            | Arithmetic::Max => not_an_operation(op, ty),
-        },
+        (Scalar::F64(a), Scalar::F64(b)) => {
+            let CastTy::Float(width) = ty else { not_an_operation(op, ty) };
+            // An `f32` operation is the `f64` one rounded once: the `f64`
+            // result of two `f32`s rounds to the `f32` one for `+`, `-`,
+            // `*`, `/`, and `%` is exact.
+            let float = |x: f64| value(Scalar::F64(width.round(x)));
+            match arithmetic {
+                Arithmetic::Add => float(a + b),
+                Arithmetic::Sub => float(a - b),
+                Arithmetic::Mul => float(a * b),
+                Arithmetic::Div => float(a / b),
+                Arithmetic::Mod => float(a % b),
+                Arithmetic::And
+                | Arithmetic::Or
+                | Arithmetic::Xor
+                | Arithmetic::BitAnd
+                | Arithmetic::BitOr
+                | Arithmetic::Shl
+                | Arithmetic::Shr
+                | Arithmetic::Min
+                | Arithmetic::Max => not_an_operation(op, ty),
+            }
+        }
         (Scalar::Bool(a), Scalar::Bool(b)) => match arithmetic {
             Arithmetic::And | Arithmetic::BitAnd => value(Scalar::Bool(a & b)),
             Arithmetic::Or | Arithmetic::BitOr => value(Scalar::Bool(a | b)),
@@ -239,7 +246,7 @@ fn compare(comparison: Comparison, ty: CastTy, left: Scalar, right: Scalar) -> b
 fn unary(op: UnaryOp, ty: CastTy, operand: Scalar) -> Computed {
     match (op, ty, operand) {
         (UnaryOp::Neg, CastTy::Int(width), Scalar::Int(n)) if width.signed() => fitting(n.checked_neg(), width),
-        (UnaryOp::Neg, CastTy::F64, Scalar::F64(x)) => Computed::Value(Scalar::F64(-x)),
+        (UnaryOp::Neg, CastTy::Float(_), Scalar::F64(x)) => Computed::Value(Scalar::F64(-x)),
         (UnaryOp::Not, CastTy::Bool, Scalar::Bool(b)) => Computed::Value(Scalar::Bool(!b)),
         _ => not_an_operation(op, ty),
     }
@@ -253,10 +260,10 @@ fn cast(from: CastTy, to: CastTy, value: Scalar) -> Scalar {
     let wrap = |n: i128, width: IntTy| width.read(n as u64);
     match (value, to) {
         (Scalar::Int(n), CastTy::Int(width)) => Scalar::Int(wrap(n, width)),
-        (Scalar::Int(n), CastTy::F64) => Scalar::F64(n as f64),
+        (Scalar::Int(n), CastTy::Float(width)) => Scalar::F64(width.of_int(n)),
         (Scalar::Int(n), CastTy::Char) => Scalar::Char(char::from(n as u8)),
         (Scalar::F64(x), CastTy::Int(width)) => Scalar::Int((x as i128).clamp(width.min(), width.max())),
-        (Scalar::F64(x), CastTy::F64) => Scalar::F64(x),
+        (Scalar::F64(x), CastTy::Float(width)) => Scalar::F64(width.round(x)),
         (Scalar::Char(c), CastTy::Int(width)) => Scalar::Int(wrap(i128::from(u32::from(c)), width)),
         (Scalar::Bool(b), CastTy::Int(_)) => Scalar::Int(i128::from(b)),
         (value, to) => panic!("{value:?} as {} is admitted but has no value", to.name()),
@@ -456,7 +463,7 @@ mod tests {
 
     #[test]
     fn float_operations_are_ieee_and_nan_equals_itself() {
-        let f64_ty = CastTy::F64;
+        let f64_ty = CastTy::Float(crate::ty::FloatTy::F64);
         let domain = ConstantDomain;
         let division = domain.binary(BinOp::Div, f64_ty, &float(1.0), &float(0.0));
         assert_eq!(division, float(f64::INFINITY), "division by zero is an infinity, not a trap");
@@ -473,13 +480,32 @@ mod tests {
         let u8_ty = CastTy::Int(IntTy::U8);
         assert_eq!(domain.cast(I64, u8_ty, &int(300)), int(i128::from(300i64 as u8)));
         assert_eq!(domain.cast(I64, U64, &int(-1)), int(i128::from(-1i64 as u64)));
-        assert_eq!(domain.cast(CastTy::F64, I8, &float(1e300)), int(i128::from(1e300f64 as i8)));
-        assert_eq!(domain.cast(CastTy::F64, CastTy::Int(IntTy::I32), &float(f64::NAN)), int(0));
-        assert_eq!(domain.cast(CastTy::F64, u8_ty, &float(-1.5)), int(i128::from(-1.5f64 as u8)));
+        assert_eq!(domain.cast(CastTy::Float(crate::ty::FloatTy::F64), I8, &float(1e300)), int(i128::from(1e300f64 as i8)));
+        assert_eq!(domain.cast(CastTy::Float(crate::ty::FloatTy::F64), CastTy::Int(IntTy::I32), &float(f64::NAN)), int(0));
+        assert_eq!(domain.cast(CastTy::Float(crate::ty::FloatTy::F64), u8_ty, &float(-1.5)), int(i128::from(-1.5f64 as u8)));
         assert_eq!(domain.cast(CastTy::Char, u8_ty, &Constant::Known(Literal::Char('A'))), int(65));
         assert_eq!(domain.cast(u8_ty, CastTy::Char, &int(200)), Constant::Known(Literal::Char(200u8 as char)));
         assert_eq!(domain.cast(CastTy::Bool, I64, &truth(true)), int(1));
-        assert_eq!(domain.cast(U64, CastTy::F64, &int(i128::from(u64::MAX))), float(u64::MAX as f64));
+        assert_eq!(domain.cast(U64, CastTy::Float(crate::ty::FloatTy::F64), &int(i128::from(u64::MAX))), float(u64::MAX as f64));
+    }
+
+    /// An `f32` operation, folded, is the `f32` operation: the `f64` result
+    /// rounded once to `f32`.
+    #[test]
+    fn an_f32_operation_is_rounded_to_f32() {
+        let f32_ty = CastTy::Float(crate::ty::FloatTy::F32);
+        let (a, b) = (0.1f32, 0.2f32);
+        let sum = ConstantDomain.binary(BinOp::Add, f32_ty, &float(f64::from(a)), &float(f64::from(b)));
+        assert_eq!(sum, float(f64::from(a + b)));
+        assert_eq!(ConstantDomain.cast(U64, f32_ty, &int(i128::from(u64::MAX))), float(f64::from(u64::MAX as f32)));
+        assert_eq!(ConstantDomain.cast(CastTy::Float(crate::ty::FloatTy::F64), f32_ty, &float(0.1)), float(f64::from(0.1f32)));
+    }
+
+    #[test]
+    fn usize_and_the_float_widths_are_cast_targets_by_their_names() {
+        assert_eq!(CastTy::of_name("usize"), Some(CastTy::Int(IntTy::Usize)));
+        assert_eq!(CastTy::of_name("f32"), Some(CastTy::Float(crate::ty::FloatTy::F32)));
+        assert_eq!(CastTy::of_name("f64"), Some(CastTy::Float(crate::ty::FloatTy::F64)));
     }
 
     #[test]

@@ -244,7 +244,7 @@ impl ValueDomain for AffineDomain {
                 Affine::Top => Affine::Top,
                 Affine::Exactly(operand) => Affine::at_width(operand.checked_scale(-1), width),
             },
-            (UnaryOp::Neg, CastTy::F64) | (UnaryOp::Not, CastTy::Bool) => Affine::Top,
+            (UnaryOp::Neg, CastTy::Float(_)) | (UnaryOp::Not, CastTy::Bool) => Affine::Top,
             _ => not_an_operation(op, ty),
         }
     }

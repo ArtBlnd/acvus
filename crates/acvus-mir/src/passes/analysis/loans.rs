@@ -106,7 +106,7 @@ use std::ops::Range;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::decl::declared::{Access as DeclaredAccess, Element, Touch};
-use crate::decl::{CallFlows, Declarations, call_flows};
+use crate::decl::Declarations;
 use crate::ir::cfg::takings::{Taken, place_taking};
 use crate::ir::cfg::{Aspect, Block, BlockId, Body, BodyId, Definition, Edge, Inst, InstId, Module, Op, Site, Terminator};
 use crate::ir::parts::{Path, covers, overlap, step, step_ty};
@@ -117,7 +117,7 @@ use crate::passes::analysis::{Analysis, DenseAnalysis, Direction, Dominators, Qu
 use crate::passes::domain::{JoinSemiLattice, Widen};
 use crate::ty::structural::{self, PartKey, Variant, structure};
 use crate::ty::{
-    Alignment, Concrete, Declared, FlowEnd, Flows, Holds, Mutability, PositionKind, Reissue, Source, Ty, TyKind,
+    Concrete, FlowEnd, Holds, Lifetime, Lifetimes, Mutability, PositionKind, Reissue, Ty, TyKind,
     Types, lent_types, position_kinds, positions,
 };
 
@@ -1769,20 +1769,15 @@ impl Forward<'_> {
             panic!("a call is a `FunctionCall` or a `Spawn`, not {:?}", inst.op());
         };
         let site = Site::Inst(inst.id());
-        let TyKind::Fn { params, ret, flows, .. } = self.types.kind(*callee_ty) else {
+        let TyKind::Fn { ret, lifetimes, .. } = self.types.kind(*callee_ty) else {
             panic!("a call's callee type is a function type")
         };
-        let captured: Vec<LoanSet> = indirect(callee)
-            .map(|function| fold(&self.deepened(state, self.body.ty_of(*function), self.value(state, *function))))
-            .collect();
+        let captured: Vec<LoanSet> = indirect(callee).map(|function| fold(&self.captured_by(state, *function))).collect();
         let callee_value = indirect(callee).next().copied();
-        let (result, writes) = match callee {
-            Callee::Extern { id, .. } => match call_flows(self.decls, Declared { function: *id }, self.types, params, *ret) {
-                Some(flows) => (self.declared_result(&flows, *ret, passed), self.declared_writes(&flows, self.access(callee), passed)),
-                None => self.flowed(&Flows::Every, callee, *ret, passed, &captured, callee_value.is_some()),
-            },
-            Callee::Direct(_) | Callee::Indirect(_) => self.flowed(flows, callee, *ret, passed, &captured, callee_value.is_some()),
-        };
+        // Every callee says what its result takes by its function type's
+        // lifetimes: a declaration's are its signature's (extern-fn §4), a
+        // lambda's its body's.
+        let (result, writes) = self.flowed(lifetimes, callee, *ret, passed, &captured, callee_value.is_some());
         let result = self.taken_by_result(result, *ret, site, record);
         for (to, region) in writes {
             let into = match to {
@@ -1795,6 +1790,19 @@ impl Forward<'_> {
         result
     }
 
+    /// What the callee `function` reaches through its captures, position by
+    /// position: of a closure, every loan it holds; of a closure lent to the
+    /// call, those the closure it lends holds, and not the loan the lending
+    /// is, which is the call's to hold while it runs (functions §3).
+    fn captured_by(&self, state: &State, function: ValueId) -> Vec<LoanSet> {
+        let ty = self.body.ty_of(function);
+        let reached = self.deepened(state, ty, self.value(state, function));
+        match self.types.kind(ty) {
+            TyKind::Ref(..) => reached[1..].to_vec(),
+            _ => reached,
+        }
+    }
+
     /// `ArrayMap`'s result: `f` applied through its flows once to the one
     /// element part of each array (ownership §5), what it writes written
     /// through each element and into its captures, and each loan the result
@@ -1802,7 +1810,7 @@ impl Forward<'_> {
     fn array_map(&self, state: &mut State, args: &[ValueId], site: Site, record: &mut Record) -> Vec<LoanSet> {
         let [arrays @ .., function] = args else { panic!("`ArrayMap` takes `[a_1, …, a_k, f]`") };
         let function_ty = self.body.ty_of(*function);
-        let TyKind::Fn { params, ret, flows, .. } = self.types.kind(function_ty) else {
+        let TyKind::Fn { params, ret, lifetimes, .. } = self.types.kind(function_ty) else {
             panic!("`ArrayMap`'s `f` is a function value")
         };
         let elements: Vec<Vec<LoanSet>> =
@@ -1810,9 +1818,9 @@ impl Forward<'_> {
         let passed: Vec<Vec<LoanSet>> =
             elements.iter().zip(params.iter()).map(|(element, param)| self.deepened(state, *param, element.clone())).collect();
         let captured = vec![fold(&self.deepened(state, function_ty, self.value(state, *function)))];
-        let result = self.flowed_result(flows, *ret, &passed, &captured);
+        let result = self.flowed_result(lifetimes, *ret, &passed, &captured);
         let result = self.taken_by_result(result, *ret, site, record);
-        for (to, region) in self.flowed_writes(flows, None, &passed, &captured, true) {
+        for (to, region) in self.flowed_writes(lifetimes, *ret, None, &passed, &captured, true) {
             match to {
                 FlowEnd::Param(index) => {
                     self.write_through(state, params[index], &elements[index], &region);
@@ -1854,75 +1862,49 @@ impl Forward<'_> {
         element
     }
 
-    /// A call's result and writes by `flows`, a function type's: its
+    /// A call's result and writes by `lifetimes`, a function type's: its
     /// result of type `ret`, and what it writes through each argument and
     /// into its captures, where it has any.
     fn flowed(
         &self,
-        flows: &Flows,
+        lifetimes: &Lifetimes,
         callee: &Callee,
         ret: Ty,
         passed: &[Vec<LoanSet>],
         captured: &[LoanSet],
         captures: bool,
     ) -> (Vec<LoanSet>, Vec<(FlowEnd, LoanSet)>) {
-        let result = self.flowed_result(flows, ret, passed, captured);
-        let writes = self.flowed_writes(flows, self.access(callee), passed, captured, captures);
+        let result = self.flowed_result(lifetimes, ret, passed, captured);
+        let writes = self.flowed_writes(lifetimes, ret, self.access(callee), passed, captured, captures);
         (result, writes)
     }
 
-    /// What a callee's result of type `ret` takes by `flows` from its
-    /// arguments, `passed`, and its captures.
-    fn flowed_result(&self, flows: &Flows, ret: Ty, passed: &[Vec<LoanSet>], captured: &[LoanSet]) -> Vec<LoanSet> {
+    /// What a callee's result of type `ret` takes by `lifetimes` from its
+    /// arguments, `passed`, and its captures: each position, what every
+    /// input position of its lifetime holds. Where every position is of one
+    /// lifetime, every position takes every input's.
+    fn flowed_result(&self, lifetimes: &Lifetimes, ret: Ty, passed: &[Vec<LoanSet>], captured: &[LoanSet]) -> Vec<LoanSet> {
         let mut result = empty(self.width(ret));
-        for Source { from, alignment } in flows.into_end(FlowEnd::Result, passed.len()) {
-            let taken = flowed_input(from, passed, captured);
-            match &alignment {
-                Alignment::Aligned => {
-                    join_positions(&mut result, &taken);
-                }
-                Alignment::Any => spread(&mut result, &fold(&taken)),
-            }
+        let Some(lent) = Lent::of(lifetimes, passed, captured, result.len()) else {
+            let every: Vec<LoanSet> = passed.iter().flatten().chain(captured).cloned().collect();
+            spread(&mut result, &fold(&every));
+            return result;
+        };
+        for (at, position) in result.iter_mut().enumerate() {
+            position.extend(lent.taken_by(lent.result + at));
         }
         result
     }
 
-    /// What a declared function's result of type `ret` takes by `flows`,
-    /// each position the argument positions its flows name.
-    fn declared_result(&self, flows: &CallFlows, ret: Ty, passed: &[Vec<LoanSet>]) -> Vec<LoanSet> {
-        let mut result = empty(self.width(ret));
-        for (_, positions) in flows.into.iter().filter(|(to, _)| *to == FlowEnd::Result) {
-            assert_eq!(positions.len(), result.len(), "a declared call's flows name each position of its result");
-            for (position, takes) in result.iter_mut().zip(positions.iter()) {
-                for (param, at) in takes.iter() {
-                    position.extend(passed[*param][*at].iter().cloned());
-                }
-            }
-        }
-        result
-    }
-
-    /// What a declared function writes by `flows` through each argument, as
-    /// `access` allows where one is declared: into a parameter its flows
-    /// name as an output, the loans of the argument positions its flows
-    /// name for any position of that parameter.
-    fn declared_writes(&self, flows: &CallFlows, access: Option<&[Touch]>, passed: &[Vec<LoanSet>]) -> Vec<(FlowEnd, LoanSet)> {
-        flows
-            .into
-            .iter()
-            .filter(|(to, _)| matches!(to, FlowEnd::Param(_)) && written_by_access(access, to))
-            .map(|(to, positions)| {
-                let region = positions.iter().flatten().flat_map(|(param, at)| passed[*param][*at].iter().cloned()).collect();
-                (*to, region)
-            })
-            .collect()
-    }
-
-    /// What a callee writes by `flows` through each argument and into its
-    /// captures, where it has any, as `access` allows where one is declared.
+    /// What a callee writes by `lifetimes` through each argument and into
+    /// its captures, where it has any, as `access` allows where one is
+    /// declared: into each, what the other input positions of the
+    /// lifetimes of its positions hold. Where every position is of one
+    /// lifetime, every input's.
     fn flowed_writes(
         &self,
-        flows: &Flows,
+        lifetimes: &Lifetimes,
+        ret: Ty,
         access: Option<&[Touch]>,
         passed: &[Vec<LoanSet>],
         captured: &[LoanSet],
@@ -1930,15 +1912,15 @@ impl Forward<'_> {
     ) -> Vec<(FlowEnd, LoanSet)> {
         let arity = passed.len();
         let outputs = (0..arity).map(FlowEnd::Param).chain(captures.then_some(FlowEnd::Captures));
+        let lent = Lent::of(lifetimes, passed, captured, self.width(ret));
         outputs
             .filter(|to| written_by_access(access, to))
             .filter_map(|to| {
-                let sources = flows.into_end(to, arity);
-                if sources.is_empty() {
-                    return None;
-                }
-                let region = sources.into_iter().flat_map(|Source { from, .. }| fold(&flowed_input(from, passed, captured))).collect();
-                Some((to, region))
+                let region: LoanSet = match &lent {
+                    None => passed.iter().flatten().chain(captured).flatten().cloned().collect(),
+                    Some(lent) => lent.positions_of(to).flat_map(|at| lent.taken_by(at)).collect(),
+                };
+                (!region.is_empty()).then_some((to, region))
             })
             .collect()
     }
@@ -2172,11 +2154,62 @@ fn written_by_access(access: Option<&[Touch]>, to: &FlowEnd) -> bool {
     }
 }
 
-fn flowed_input(from: FlowEnd, passed: &[Vec<LoanSet>], captured: &[LoanSet]) -> Vec<LoanSet> {
-    match from {
-        FlowEnd::Param(index) => passed.get(index).expect("a flow names a parameter the call passes").clone(),
-        FlowEnd::Captures => captured.to_vec(),
-        FlowEnd::Result => panic!("a call's result is an output only"),
+/// The input positions of a call, each with its lifetime and what it
+/// holds, numbered as the function type numbers its positions: the
+/// arguments', the result's, then the captures'.
+struct Lent<'a> {
+    lifetimes: &'a Lifetimes,
+    /// The first position of each argument, and past the last the result's.
+    starts: Vec<usize>,
+    /// The first position of the result.
+    result: usize,
+    /// The position of the captures.
+    captures: usize,
+    /// What each input position holds, by its position.
+    held: Vec<(usize, &'a LoanSet)>,
+}
+
+impl<'a> Lent<'a> {
+    /// The positions of a call given `passed` and `captured`, whose result
+    /// has `result_width` positions; `None` where every position is of one
+    /// lifetime.
+    fn of(lifetimes: &'a Lifetimes, passed: &'a [Vec<LoanSet>], captured: &'a [LoanSet], result_width: usize) -> Option<Self> {
+        if *lifetimes == Lifetimes::Every {
+            return None;
+        }
+        let mut starts = Vec::with_capacity(passed.len() + 1);
+        let mut held = Vec::new();
+        let mut at = 0;
+        for argument in passed {
+            starts.push(at);
+            for loans in argument {
+                held.push((at, loans));
+                at += 1;
+            }
+        }
+        starts.push(at);
+        let (result, captures) = (at, at + result_width);
+        held.extend(captured.iter().map(|loans| (captures, loans)));
+        Some(Lent { lifetimes, starts, result, captures, held })
+    }
+
+    /// What the position `at` takes: what every other input position of its
+    /// lifetime holds.
+    fn taken_by(&self, at: usize) -> impl Iterator<Item = Loan> + '_ {
+        let lifetime: Option<Lifetime> = self.lifetimes.of(at);
+        self.held
+            .iter()
+            .filter(move |(from, _)| *from != at && self.lifetimes.of(*from) == lifetime)
+            .flat_map(|(_, loans)| loans.iter().cloned())
+    }
+
+    /// The positions of the output end `to`.
+    fn positions_of(&self, to: FlowEnd) -> std::ops::Range<usize> {
+        match to {
+            FlowEnd::Param(index) => self.starts[index]..self.starts[index + 1],
+            FlowEnd::Captures => self.captures..self.captures + 1,
+            FlowEnd::Result => self.result..self.captures,
+        }
     }
 }
 

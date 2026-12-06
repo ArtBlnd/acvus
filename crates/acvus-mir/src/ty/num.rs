@@ -2,7 +2,11 @@ use super::kind::TyKind;
 use super::Phase;
 
 /// The width and signedness of an integer type: `i8` to `i64`, `u8` to
-/// `u64` (operators §1).
+/// `u64`, and `usize` (operators §1).
+///
+/// `usize` is an integer type of its own, whose width the host gives. What
+/// is reasoned of its values here is reasoned at the widest a host gives, 64
+/// bits: a range that holds there holds at every host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IntTy {
@@ -14,10 +18,11 @@ pub enum IntTy {
     U16,
     U32,
     U64,
+    Usize,
 }
 
 impl IntTy {
-    pub const ALL: [IntTy; 8] = [
+    pub const ALL: [IntTy; 9] = [
         IntTy::I8,
         IntTy::I16,
         IntTy::I32,
@@ -26,6 +31,7 @@ impl IntTy {
         IntTy::U16,
         IntTy::U32,
         IntTy::U64,
+        IntTy::Usize,
     ];
 
     pub fn bits(self) -> u32 {
@@ -33,7 +39,7 @@ impl IntTy {
             IntTy::I8 | IntTy::U8 => 8,
             IntTy::I16 | IntTy::U16 => 16,
             IntTy::I32 | IntTy::U32 => 32,
-            IntTy::I64 | IntTy::U64 => 64,
+            IntTy::I64 | IntTy::U64 | IntTy::Usize => 64,
         }
     }
 
@@ -55,6 +61,7 @@ impl IntTy {
             IntTy::U16 => "u16",
             IntTy::U32 => "u32",
             IntTy::U64 => "u64",
+            IntTy::Usize => "usize",
         }
     }
 
@@ -90,7 +97,7 @@ impl IntTy {
             IntTy::U8 => bits as u8 as i128,
             IntTy::U16 => bits as u16 as i128,
             IntTy::U32 => bits as u32 as i128,
-            IntTy::U64 => bits as i128,
+            IntTy::U64 | IntTy::Usize => bits as i128,
         }
     }
 }
@@ -110,35 +117,72 @@ impl From<acvus_ast::IntWidth> for IntTy {
     }
 }
 
+/// The width of a float type: `f32` or `f64`, each IEEE's (operators §1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloatTy {
+    F32,
+    F64,
+}
+
+impl FloatTy {
+    pub const ALL: [FloatTy; 2] = [FloatTy::F32, FloatTy::F64];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FloatTy::F32 => "f32",
+            FloatTy::F64 => "f64",
+        }
+    }
+
+    /// `x`, an `f64`, as the nearest value of this type, held as an `f64`:
+    /// every `f32` is one.
+    pub fn round(self, x: f64) -> f64 {
+        match self {
+            FloatTy::F32 => f64::from(x as f32),
+            FloatTy::F64 => x,
+        }
+    }
+
+    /// `n` as the nearest value of this type, held as an `f64`, rounded once:
+    /// Rust's `n as f32` and `n as f64`.
+    pub fn of_int(self, n: i128) -> f64 {
+        match self {
+            FloatTy::F32 => f64::from(n as f32),
+            FloatTy::F64 => n as f64,
+        }
+    }
+}
+
 /// The type an `as` cast names, at either end of it (operators §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CastTy {
     Int(IntTy),
-    F64,
+    Float(FloatTy),
     Char,
     Bool,
 }
 
 impl CastTy {
-    pub const NAMES: &'static str = "i8, i16, i32, i64, u8, u16, u32, u64, f64, char or bool";
+    pub const NAMES: &'static str = "i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64, char or bool";
 
     pub fn of_name(name: &str) -> Option<CastTy> {
         match name {
-            "f64" => Some(CastTy::F64),
             "char" => Some(CastTy::Char),
             "bool" => Some(CastTy::Bool),
             _ => IntTy::ALL
                 .into_iter()
                 .find(|k| k.name() == name)
-                .map(CastTy::Int),
+                .map(CastTy::Int)
+                .or_else(|| FloatTy::ALL.into_iter().find(|k| k.name() == name).map(CastTy::Float)),
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             CastTy::Int(k) => k.name(),
-            CastTy::F64 => "f64",
+            CastTy::Float(k) => k.name(),
             CastTy::Char => "char",
             CastTy::Bool => "bool",
         }
@@ -147,7 +191,7 @@ impl CastTy {
     pub fn of_kind<V: Phase>(kind: &TyKind<V>) -> Option<CastTy> {
         match kind {
             TyKind::Int(k) => Some(CastTy::Int(*k)),
-            TyKind::Float => Some(CastTy::F64),
+            TyKind::Float(k) => Some(CastTy::Float(*k)),
             TyKind::Char => Some(CastTy::Char),
             TyKind::Bool => Some(CastTy::Bool),
             _ => None,
@@ -161,7 +205,7 @@ impl CastTy {
     pub fn word(self) -> WordTy {
         match self {
             CastTy::Int(k) => WordTy::Int(k),
-            CastTy::F64 => WordTy::F64,
+            CastTy::Float(k) => WordTy::Float(k),
             CastTy::Char => WordTy::Int(IntTy::U32),
             CastTy::Bool => WordTy::Int(IntTy::U8),
         }
@@ -174,8 +218,8 @@ impl CastTy {
         match (self, to) {
             (_, CastTy::Bool) => false,
             (_, CastTy::Char) => self == CastTy::Int(IntTy::U8),
-            (CastTy::Char | CastTy::Bool, CastTy::F64) => false,
-            (CastTy::Char | CastTy::Bool, CastTy::Int(_)) | (CastTy::Int(_) | CastTy::F64, _) => true,
+            (CastTy::Char | CastTy::Bool, CastTy::Float(_)) => false,
+            (CastTy::Char | CastTy::Bool, CastTy::Int(_)) | (CastTy::Int(_) | CastTy::Float(_), _) => true,
         }
     }
 }
@@ -184,17 +228,17 @@ impl<V: Phase> From<CastTy> for TyKind<V> {
     fn from(cast: CastTy) -> TyKind<V> {
         match cast {
             CastTy::Int(k) => TyKind::Int(k),
-            CastTy::F64 => TyKind::Float,
+            CastTy::Float(k) => TyKind::Float(k),
             CastTy::Char => TyKind::Char,
             CastTy::Bool => TyKind::Bool,
         }
     }
 }
 
-/// The type a word is read and written at: the eight integer widths and
-/// `f64`. A `char` has no word of its own (`CastTy::word`).
+/// The type a word is read and written at: the integer types and the float
+/// types. A `char` has no word of its own (`CastTy::word`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WordTy {
     Int(IntTy),
-    F64,
+    Float(FloatTy),
 }

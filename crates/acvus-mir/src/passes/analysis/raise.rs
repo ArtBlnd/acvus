@@ -315,7 +315,7 @@ fn holds_work(types: &Types<Concrete>, ty: Ty, works: &mut FxHashMap<Ty, bool>) 
     let holds = acvus_utils::grow(|| match types.kind(ty) {
         TyKind::Fn { .. } | TyKind::Closures(_) | TyKind::Handle(_) | TyKind::UserDefined { effect: Some(_), .. } => true,
         TyKind::Int(_)
-        | TyKind::Float
+        | TyKind::Float(_)
         | TyKind::Char
         | TyKind::String
         | TyKind::Bool
@@ -461,12 +461,12 @@ mod tests {
 
     use super::*;
     use crate::passes::analysis::AnalysisManager;
-    use crate::decl::{Core, DeclaredFacts, LoopMarkers, PairMember, RawDeclarations, Scheme, declared_fn_flows};
+    use crate::decl::{DeclaredFacts, PairMember, RawDeclarations};
     use crate::ir::cfg::Builder;
     use crate::ir::{BinOp, ForSource, IndexMode};
     use crate::passes::optimize::tests::{Fixture, add, int_const, ret};
     use crate::passes::optimize::{BodyTransform, Sccp};
-    use crate::ty::{Calls, Effect, EffectTerm, Flows, Holds, IntTy, Mutability, Poly, TyId};
+    use crate::ty::{Calls, Effect, EffectTerm, Holds, IntTy, Lifetimes, Mutability};
 
     /// `apply(f: fn(i64) -> i64) -> i64`, whose own code is declared
     /// `Total`: the one extern these tests call.
@@ -478,51 +478,15 @@ mod tests {
     }
 
     fn apply(f: &mut Fixture) -> Apply {
-        let mut types = Types::<Poly>::new();
-        let int = types.intern(TyKind::Int(IntTy::I64));
-        let poly_fn = |types: &mut Types<Poly>, params: &[TyId<Poly>]| {
-            types.intern(TyKind::Fn {
-                params: params.into(),
-                ret: int,
-                effect: EffectTerm::Known(Effect::pure()),
-                flows: declared_fn_flows(),
-                calls: Calls::Many,
-                holds: Holds::Nothing,
-            })
-        };
-        let callback = poly_fn(&mut types, &[int]);
-        let ty = poly_fn(&mut types, &[callback]);
         let id = QualifiedRef::root(f.name("apply"));
-        let scheme = Scheme {
-            ty,
-            param_names: Box::new([f.name("f")]),
-            bounds: Box::new([]),
-            impl_of: None,
-            requires: Box::new([]),
-            facts: DeclaredFacts { ends: Ends::Total, ..DeclaredFacts::default() },
-            runs: Box::new([]),
-            awaits: false,
-            specialized: Box::new([]),
-        };
-        let decls = Declarations::verify(RawDeclarations {
-            types,
-            functions: vec![(id, scheme)],
-            generic_functions: Vec::new(),
-            user_types: Vec::new(),
-            casts: Vec::new(),
-            conversions: Vec::new(),
-            contexts: Vec::new(),
-            entries: Vec::new(),
-            loop_markers: LoopMarkers::default(),
-            core: Core::of(&f.interner),
-        })
-        .expect("the declarations verify");
+        let facts = DeclaredFacts { ends: Ends::Total, ..DeclaredFacts::default() };
+        let decls = Declarations::new(RawDeclarations { functions: vec![(id, facts)], user_types: Vec::new() });
         let callback = f.pure_unary;
         let callee_ty = f.module.types_mut().intern(TyKind::Fn {
             params: Box::new([callback]),
             ret: f.int,
             effect: EffectTerm::Known(Effect::pure()),
-            flows: Flows::none(),
+            lifetimes: Lifetimes::none(),
             calls: Calls::Many,
             holds: Holds::Nothing,
         });

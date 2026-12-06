@@ -465,13 +465,13 @@ mod tests {
     use acvus_utils::{Interner, QualifiedRef};
 
     use super::*;
-    use crate::decl::{ContextDecl, Core, Declarations, LoopMarkers, RawDeclarations};
+    use crate::decl::Declarations;
     use crate::ir::cfg::edit::{Asked, CannotDischarge, CannotMove, Discharge, Editor, Motion, NoFacts, Remove, Value};
     use crate::ir::cfg::{Inst, Module, Terminator};
     use crate::ir::{BinOp, Callee, RefTarget};
     use crate::ty::Mark;
     use crate::ty::{
-        Calls, Contexts, Cost, Effect, EffectTerm, Flows, Holds, IntTy, Mutability, Reissue, SplitCost,
+        Calls, Contexts, Cost, Effect, EffectTerm, Lifetimes, Holds, IntTy, Mutability, Reissue, SplitCost,
         TyKind,
     };
 
@@ -499,7 +499,7 @@ mod tests {
                 params: Box::new([]),
                 ret: int,
                 effect: EffectTerm::Known(effect),
-                flows: Flows::none(),
+                lifetimes: Lifetimes::none(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
             })
@@ -523,25 +523,10 @@ mod tests {
         }
     }
 
-    /// Declarations of two contexts of `i64`: `page`, held in a slot, and
-    /// `clock`, volatile.
-    fn declarations(interner: &Interner) -> Declarations {
-        let mut types = Types::<crate::ty::Poly>::new();
-        let int = types.intern(TyKind::Int(IntTy::I64));
-        let context = |name: &str, volatile: bool| (QualifiedRef::root(interner.intern(name)), ContextDecl { ty: int, volatile });
-        Declarations::verify(RawDeclarations {
-            types,
-            functions: Vec::new(),
-            generic_functions: Vec::new(),
-            user_types: Vec::new(),
-            casts: Vec::new(),
-            conversions: Vec::new(),
-            contexts: vec![context("page", false), context("clock", true)],
-            entries: Vec::new(),
-            loop_markers: LoopMarkers::default(),
-            core: Core::of(interner),
-        })
-        .expect("two contexts under two names verify")
+    /// What the passes are told of what is outside: nothing. The contexts
+    /// a body names, `page` and `clock`, are the body's own.
+    fn declarations(_: &Interner) -> Declarations {
+        Declarations::default()
     }
 
     fn constant(n: i128) -> Op {
@@ -1115,80 +1100,26 @@ mod tests {
 
     fn access_declarations(interner: &Interner) -> AccessDecls {
         use crate::decl::declared::{Access, Element, Mode, Place, Stored, Touch};
-        use crate::decl::{DeclaredFacts, GenericFunction, ImplKind, ImplOf, Scheme, UserTypeDecl};
+        use crate::decl::{DeclaredFacts, RawDeclarations};
 
         let name = |name: &str| QualifiedRef::root(interner.intern(name));
         let map = name("Map");
-        let mut types = Types::<crate::ty::Poly>::new();
-        let int = types.intern(TyKind::Int(IntTy::I64));
-        let index = types.intern(TyKind::Int(IntTy::U64));
-        let unit = types.intern(TyKind::Unit);
-        let map_ty = types.intern(TyKind::UserDefined {
-            id: map,
-            type_args: Box::new([]),
-            effect: None,
-            identity: None,
-            marked: Mark::Unmarked,
-        });
-        let mut_map = types.intern(TyKind::Ref(Mutability::Mut, map_ty));
-        let slice = types.intern(TyKind::Slice(int));
-        let mut_slice = types.intern(TyKind::Ref(Mutability::Mut, slice));
-        let mut_int = types.intern(TyKind::Ref(Mutability::Mut, int));
-        let mut declare = |id: QualifiedRef, params: &[crate::ty::TyId<crate::ty::Poly>], ret, touches: Option<Vec<Touch>>| {
-            let ty = types.intern(TyKind::Fn {
-                params: params.into(),
-                ret,
-                effect: EffectTerm::Known(Effect::pure()),
-                flows: crate::decl::declared_fn_flows(),
-                calls: Calls::Many,
-                holds: Holds::Nothing,
-            });
+        // What each declares, at the impl a call reaches it by: the
+        // function types are the calls' own.
+        let declare = |id: QualifiedRef, touches: Option<Vec<Touch>>| {
             let access = touches.map(|touches| Access::Touches(touches.into())).into_iter().collect();
-            let facts = DeclaredFacts { access, ..DeclaredFacts::default() };
-            let param_names: Box<[acvus_utils::Astr]> = (0..params.len()).map(|at| interner.intern(&format!("p{at}"))).collect();
-            let generic = GenericFunction { ty, param_names: param_names.clone(), bounds: Box::new([]), specialized: Box::new([]) };
-            let scheme = Scheme {
-                ty,
-                param_names,
-                bounds: Box::new([]),
-                impl_of: Some(ImplOf { generic_function: id, kind: ImplKind::Generic }),
-                requires: Box::new([]),
-                facts,
-                runs: Box::new([]),
-                awaits: false,
-                specialized: Box::new([]),
-            };
-            ((id, generic), (impl_id(interner, id, 0), scheme))
+            (impl_id(interner, id, 0), DeclaredFacts { access, ..DeclaredFacts::default() })
         };
         let at = |element: Element| Place { param: 0, element: Some(element) };
         let (put, lookup, set, peek, opaque) = (name("put"), name("lookup"), name("set"), name("peek"), name("opaque"));
         let declared = [
-            declare(put, &[mut_map, int, int], unit, Some(vec![Touch { place: at(Element::Key(1)), mode: Mode::Store(Stored::Value(2)) }])),
-            declare(lookup, &[mut_map, int], int, Some(vec![Touch { place: at(Element::Key(1)), mode: Mode::Read }])),
-            declare(set, &[mut_slice, mut_int, index, int], unit, Some(vec![Touch { place: at(Element::Index(2)), mode: Mode::Store(Stored::Value(3)) }])),
-            declare(peek, &[mut_slice, index], int, Some(vec![Touch { place: at(Element::Index(1)), mode: Mode::Read }])),
-            declare(opaque, &[mut_slice, mut_int, index], unit, None),
+            declare(put, Some(vec![Touch { place: at(Element::Key(1)), mode: Mode::Store(Stored::Value(2)) }])),
+            declare(lookup, Some(vec![Touch { place: at(Element::Key(1)), mode: Mode::Read }])),
+            declare(set, Some(vec![Touch { place: at(Element::Index(2)), mode: Mode::Store(Stored::Value(3)) }])),
+            declare(peek, Some(vec![Touch { place: at(Element::Index(1)), mode: Mode::Read }])),
+            declare(opaque, None),
         ];
-        let (generic_functions, functions): (Vec<_>, Vec<_>) = declared.into_iter().unzip();
-        let decls = Declarations::verify(RawDeclarations {
-            types,
-            functions,
-            generic_functions,
-            user_types: vec![UserTypeDecl {
-                id: map,
-                type_params: Box::new([]),
-                carries_effect: false,
-                carries_identity: false,
-                lifetimes: 0,
-            }],
-            casts: Vec::new(),
-            conversions: Vec::new(),
-            contexts: Vec::new(),
-            entries: Vec::new(),
-            loop_markers: LoopMarkers::default(),
-            core: Core::of(interner),
-        })
-        .expect("the five externs verify");
+        let decls = Declarations::new(RawDeclarations { functions: declared.into(), user_types: vec![(map, 0)] });
         AccessDecls { decls, map, put, lookup, set, peek, opaque }
     }
 
@@ -1226,7 +1157,7 @@ mod tests {
                 params: params.into(),
                 ret,
                 effect: EffectTerm::Known(Effect::pure()),
-                flows: crate::decl::declared_fn_flows(),
+                lifetimes: crate::ty::Lifetimes::Every,
                 calls: Calls::Many,
                 holds: Holds::Nothing,
             })

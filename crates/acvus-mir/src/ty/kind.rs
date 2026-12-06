@@ -2,15 +2,15 @@ use acvus_utils::{Astr, QualifiedRef};
 
 use super::arg::{IdentityTerm, LenTerm, Mark};
 use super::effect::EffectTerm;
-use super::flow::Flows;
-use super::num::IntTy;
+use super::lifetimes::Lifetimes;
+use super::num::{FloatTy, IntTy};
 use super::{Phase, TyId};
 
 /// One shape of a type. Its parts are ids of the same table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TyKind<V: Phase> {
     Int(IntTy),
-    Float,
+    Float(FloatTy),
     Char,
     String,
     Bool,
@@ -43,7 +43,7 @@ pub enum TyKind<V: Phase> {
         params: Box<[TyId<V>]>,
         ret: TyId<V>,
         effect: EffectTerm<V>,
-        flows: Flows,
+        lifetimes: Lifetimes,
         calls: Calls,
         holds: Holds,
     },
@@ -165,11 +165,11 @@ impl<V: Phase> TyKind<V> {
                 name: *name,
                 variants: variants.iter().map(|(tag, payload)| (*tag, payload.map(|payload| map(payload)))).collect(),
             },
-            TyKind::Fn { params, ret, effect, flows, calls, holds } => TyKind::Fn {
+            TyKind::Fn { params, ret, effect, lifetimes, calls, holds } => TyKind::Fn {
                 params: params.iter().map(|param| map(*param)).collect(),
                 ret: map(*ret),
                 effect: effect.clone(),
-                flows: flows.clone(),
+                lifetimes: lifetimes.clone(),
                 calls: *calls,
                 holds: *holds,
             },
@@ -184,7 +184,7 @@ impl<V: Phase> TyKind<V> {
             TyKind::Ref(mutability, target) => TyKind::Ref(*mutability, map(*target)),
             TyKind::Closures(signatures) => TyKind::Closures(signatures.iter().map(|signature| map(*signature)).collect()),
             leaf @ (TyKind::Int(_)
-            | TyKind::Float
+            | TyKind::Float(_)
             | TyKind::Char
             | TyKind::String
             | TyKind::Bool
@@ -200,7 +200,7 @@ impl<V: Phase> TyKind<V> {
     pub fn for_each_child(&self, mut on_child: impl FnMut(TyId<V>)) {
         match self {
             TyKind::Int(_)
-            | TyKind::Float
+            | TyKind::Float(_)
             | TyKind::Char
             | TyKind::String
             | TyKind::Bool

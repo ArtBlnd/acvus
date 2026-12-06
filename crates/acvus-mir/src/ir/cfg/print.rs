@@ -33,7 +33,7 @@ use acvus_utils::{Interner, LocalIdOps, QualifiedRef};
 use rustc_hash::FxHashMap;
 
 use super::{Block, BlockId, Body, BodyId, Definition, InstId, Module, Op, OrderUse, Terminator};
-use crate::decl::{Core, PairMember};
+use crate::decl::PairMember;
 use crate::ir::{BinOp, Callee, ForSource, IndexBound, IndexMode, Intrinsic, PathSeg, RefTarget, SwitchKey, UnaryOp, ValOrigin, ValueId};
 use crate::ty::structural::VariantKey;
 use crate::ty::{self, Mutability, Ty};
@@ -101,9 +101,9 @@ pub(crate) fn path(names: &Interner, path: &[PathSeg]) -> String {
 }
 
 /// A variant as the program writes it: an `Option`'s and a `Result`'s by
-/// the names `core` gives them (`Tags::tag`), an enum's by its own.
+/// the names the program writes them with (`Tags::tag`), an enum's by its own.
 pub(crate) fn variant_name(names: &Interner, variant: VariantKey) -> String {
-    names.resolve(Core::of(names).tags.tag(variant)).to_string()
+    names.resolve(crate::ty::structural::Tags::of(names).tag(variant)).to_string()
 }
 
 /// `@start..end`.

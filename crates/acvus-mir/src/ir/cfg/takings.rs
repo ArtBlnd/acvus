@@ -11,7 +11,7 @@
 //!   such position a reborrow of its own, made just before it.
 //! - A callee called once is moved and one called many times is read, and a
 //!   closure kept at signatures is moved where one of them is called once
-//!   (functions §3).
+//!   (functions §3). A callee lent to the call is a reference, which is read.
 //! - A part that does not copy, taken from a whole that does not copy, or a
 //!   part replaced in one, cuts the whole (ownership §6).
 //! - Any other value at a by-value position is moved (ownership §2). A
@@ -109,6 +109,8 @@ pub fn inst_takings(body: &Body, types: &Types<Concrete>, inst: &Inst) -> SmallV
         Callee::Indirect(function) => match types.kind(ty(*function)) {
             TyKind::Fn { calls: Calls::Once, .. } => Some(taken(*function, Taken::Moved)),
             TyKind::Fn { calls: Calls::Many, .. } => Some(read(*function)),
+            // A closure lent to the call: its holder keeps it.
+            TyKind::Ref(..) => Some(read(*function)),
             other => panic!("an indirect callee {function:?} is a function value, not {other:?}"),
         },
         Callee::Direct(_) | Callee::Extern { .. } => None,

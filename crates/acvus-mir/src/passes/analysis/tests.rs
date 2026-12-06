@@ -9,14 +9,14 @@ use acvus_ast::{Literal, Span};
 use acvus_utils::{Interner, LocalIdOps, QualifiedRef};
 
 use super::*;
-use crate::decl::{Core, Declarations, LoopMarkers, RawDeclarations};
+use crate::decl::Declarations;
 use crate::ir::cfg::{Aspect, BlockId, Body, BodyId, Changes, Edge, Inst, Module, Op, Terminator};
 use crate::ir::cfg::Site;
 use crate::ir::{BinOp, Callee, ForSource, PathSeg, RefTarget, UnaryOp, ValueId};
 use crate::passes::domain::{JoinSemiLattice, ValueDomain, Widen};
 use crate::ty::structural::VariantKey;
 use crate::ty::{
-    Alignment, Calls, CastTy, Contexts, Effect, EffectTerm, Flow, FlowEnd, Flows, Holds, IntTy, LenTerm, Mutability,
+    Calls, CastTy, Contexts, Effect, EffectTerm, Lifetimes, Holds, IntTy, LenTerm, Mutability,
     Reissue, SplitCost, Ty, TyKind, Types,
 };
 
@@ -43,7 +43,7 @@ fn fixture() -> Fixture {
         params: Box::new([]),
         ret: int,
         effect: EffectTerm::Known(effect),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     });
@@ -89,20 +89,8 @@ fn while_loop(cond: ValueId, body: BlockId, exit: BlockId) -> Terminator {
     Terminator::While { cond, body: body, body_args: Vec::new(), exit, exit_args: Vec::new() }
 }
 
-fn empty_declarations(interner: &Interner) -> Declarations {
-    Declarations::verify(RawDeclarations {
-        generic_functions: Vec::new(),
-        types: Types::new(),
-        functions: Vec::new(),
-        user_types: Vec::new(),
-        casts: Vec::new(),
-        conversions: Vec::new(),
-        contexts: Vec::new(),
-        entries: Vec::new(),
-        loop_markers: LoopMarkers::default(),
-        core: Core::of(interner),
-    })
-    .expect("empty declarations verify")
+fn empty_declarations(_: &Interner) -> Declarations {
+    Declarations::default()
 }
 
 // -- Lattice laws ---------------------------------------------------------
@@ -1693,20 +1681,21 @@ fn loan_fixture() -> LoanFixture {
     let array_of_refs = types.intern(TyKind::Array(ref_int, LenTerm::Known(2)));
     let ref_pair = types.intern(TyKind::Ref(Mutability::Shared, pair_of_refs));
     let mut_pair = types.intern(TyKind::Ref(Mutability::Mut, pair_of_refs));
-    let mut function = |params: &[Ty], ret: Ty, flows: Flows| {
+    let mut function = |params: &[Ty], ret: Ty, lifetimes: Lifetimes| {
         types.intern(TyKind::Fn {
             params: params.into(),
             ret,
             effect: EffectTerm::Known(Effect::pure()),
-            flows,
+            lifetimes,
             calls: Calls::Many,
             holds: Holds::Nothing,
         })
     };
-    let through = Flows::of([Flow { to: FlowEnd::Result, from: FlowEnd::Param(0), alignment: Alignment::Aligned }]);
+    // The parameter's position and the result's are of one lifetime.
+    let through = Lifetimes::Labelled(Box::new([0, 0]));
     let passes_through = function(&[ref_int], ref_int, through);
-    let passes_nothing = function(&[ref_int], ref_int, Flows::none());
-    let takes_int = function(&[int], int, Flows::none());
+    let passes_nothing = function(&[ref_int], ref_int, Lifetimes::none());
+    let takes_int = function(&[int], int, Lifetimes::none());
     LoanFixture {
         module: Module::new(types),
         interner: Interner::new(),
@@ -2354,7 +2343,7 @@ fn pure_call(f: &mut Fixture) -> Op {
         params: Box::new([]),
         ret: int,
         effect: EffectTerm::Known(Effect::pure()),
-        flows: Flows::none(),
+        lifetimes: Lifetimes::none(),
         calls: Calls::Many,
         holds: Holds::Nothing,
     });

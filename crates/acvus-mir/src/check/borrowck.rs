@@ -29,13 +29,13 @@
 //! it is made through, and every other access that met the same.
 //!
 //! At every `Return`, a loan on the body's own storage, a slot or a
-//! by-value parameter's, or on a context, which no flow of the body's
-//! function type names, that the result or an outside storage's content
+//! by-value parameter's, or on a context, which no lifetime of the body's
+//! function type carries out, that the result or an outside storage's content
 //! holds refuses it `LoanOutlivesBody`, naming where the loan was made. In a
 //! lambda's body, or a unit instantiation's a call claimed, every loan an
-//! output end holds from another input end is covered by a flow its claimed
-//! function type states, its flows being what its body does; a breach is
-//! the compiler's, and panics.
+//! output end holds from another input end is of a lifetime its claimed
+//! function type gives both, its lifetimes being what its body does; a
+//! breach is the compiler's, and panics.
 
 use acvus_ast::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -46,7 +46,7 @@ use crate::ir::cfg::{BlockId, Body, BodyId, Inst, InstId, Module, Op, Site, Term
 use crate::passes::analysis::{
     Access, AnalysisManager, ContentLiveness, Dominators, Liveness, Loan, LoanSet, Loans, Made, Mode, Reach, Storage,
 };
-use crate::ty::{FlowEnd, Ty, TyKind};
+use crate::ty::{FlowEnd, Ty, TyKind, positions};
 
 /// The judgment over `body`, its refusals pushed to `out`.
 pub(super) fn check(module: &Module, body_id: BodyId, am: &mut AnalysisManager<'_>, out: &mut Vec<Refusal>) {
@@ -66,26 +66,45 @@ pub(super) fn check(module: &Module, body_id: BodyId, am: &mut AnalysisManager<'
             out.push(refusal);
         }
     }
-    hold_claimed_flows(module, body_id, am);
+    hold_claimed_lifetimes(module, body_id, am);
 }
 
-/// A lambda's or a unit's flows are what its body does (ownership §5): at
-/// every `Return`, each loan an output end holds that came from another
-/// input end is covered by a flow its claimed function type states from
-/// that input into that output.
+/// A lambda's or a unit's lifetimes are what its body does (ownership §5):
+/// at every `Return`, each loan an output end holds that came from another
+/// input end is of a lifetime its claimed function type gives a position
+/// of each.
 ///
 /// # Panics
 /// A loan no claimed flow covers: the user wrote no flows, so the claim
 /// typeck made is the compiler's, and a breach is its defect, not a
 /// refusal.
-fn hold_claimed_flows(module: &Module, body_id: BodyId, am: &mut AnalysisManager<'_>) {
+fn hold_claimed_lifetimes(module: &Module, body_id: BodyId, am: &mut AnalysisManager<'_>) {
     let Some(signature) = claimed_signature(module, body_id) else {
         return;
     };
-    let TyKind::Fn { params, flows, .. } = module.types().kind(signature) else {
+    let TyKind::Fn { params, ret, lifetimes, .. } = module.types().kind(signature) else {
         panic!("a claimed signature is a function type")
     };
     let arity = params.len();
+    // The positions of each end, numbered as the function type numbers its
+    // lifetimes: the parameters', the result's, then the captures'.
+    let mut starts = Vec::with_capacity(arity + 2);
+    let mut at = 0;
+    for ty in params.iter().chain([ret]) {
+        starts.push(at);
+        at += positions(module.types(), am.decls(), *ty);
+    }
+    starts.push(at);
+    let positions_of = |end: FlowEnd| match end {
+        FlowEnd::Param(index) => starts[index]..starts[index + 1],
+        FlowEnd::Result => starts[arity]..starts[arity + 1],
+        FlowEnd::Captures => at..at + 1,
+    };
+    // Whether a position of `to` is of a lifetime a position of `from` is:
+    // every position is, where they are all of one.
+    let shares_a_lifetime = |from: FlowEnd, to: FlowEnd| {
+        positions_of(from).any(|f| positions_of(to).any(|t| lifetimes.of(f) == lifetimes.of(t)))
+    };
     let loans = am.get::<Loans>(module, body_id);
     let reachable = am.get::<Dominators>(module, body_id);
     let body = module.body(body_id);
@@ -109,11 +128,11 @@ fn hold_claimed_flows(module: &Module, body_id: BodyId, am: &mut AnalysisManager
             for loan in held {
                 let Storage::Outside { of, .. } = loan.storage else { continue };
                 let from = end_of(of);
-                let covered = from == to || flows.into_end(to, arity).iter().any(|source| source.from == from);
+                let covered = from == to || shares_a_lifetime(from, to);
                 assert!(
                     covered,
-                    "body {body_id:?} breaks its claimed flows: at the return of {id:?}, {to:?} holds {loan:?} from \
-                     {from:?}, and {flows:?} of {signature:?} state no flow from {from:?} into {to:?}"
+                    "body {body_id:?} breaks its claimed lifetimes: at the return of {id:?}, {to:?} holds {loan:?} \
+                     from {from:?}, and {lifetimes:?} of {signature:?} give the two no lifetime in common"
                 );
             }
         }

@@ -8,14 +8,14 @@ use std::fmt::Write;
 use acvus_ast::{Literal, Span};
 use acvus_utils::{Astr, Interner, QualifiedRef};
 
-use crate::decl::{Core, Declarations, LoopMarkers, RawDeclarations};
+use crate::decl::Declarations;
 use crate::ir::cfg::edit::{DefDominatesUses, Invariants, OrderChainWhole, StructureKept, TypesAgree};
 use crate::ir::cfg::{BlockId, BodyId, Changes, Module, Op, Terminator};
 use crate::ir::{BinOp, Callee, RefTarget, ValueId};
 use crate::passes::analysis::AnalysisManager;
 use crate::passes::optimize::{BodyTransform, ModuleTransform};
 use crate::ty::{
-    Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Flows, Holds, IntTy, Mutability, Reissue, SplitCost, Ty,
+    Calls, Concrete, Contexts, Cost, Effect, EffectTerm, Lifetimes, Holds, IntTy, Mutability, Reissue, SplitCost, Ty,
     TyKind, Types,
 };
 
@@ -67,7 +67,7 @@ impl Fixture {
                 params: params.into(),
                 ret: int,
                 effect: EffectTerm::Known(effect),
-                flows: Flows::none(),
+                lifetimes: Lifetimes::none(),
                 calls: Calls::Many,
                 holds: Holds::Nothing,
             })
@@ -156,20 +156,8 @@ impl Fixture {
     }
 }
 
-pub(in crate::passes) fn declarations(interner: &Interner) -> Declarations {
-    Declarations::verify(RawDeclarations {
-        types: Types::new(),
-        functions: Vec::new(),
-        generic_functions: Vec::new(),
-        user_types: Vec::new(),
-        casts: Vec::new(),
-        conversions: Vec::new(),
-        contexts: Vec::new(),
-        entries: Vec::new(),
-        loop_markers: LoopMarkers::default(),
-        core: Core::of(interner),
-    })
-    .expect("empty declarations verify")
+pub(in crate::passes) fn declarations(_: &Interner) -> Declarations {
+    Declarations::default()
 }
 
 /// The invariants every scope keeps hold on the transform's output.
