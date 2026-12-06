@@ -304,7 +304,7 @@ where
     }
 
     /// The canonical representative of each id's class, by the index of the
-    /// id. It is what [`find`](Self::find) says of each, said once: while no
+    /// id. It is what `find` says of each, said once: while no
     /// class is merged after, as none is once solving is over, an id is read
     /// through it with no change to the graph ([`decided`](Self::decided)).
     pub fn names(&mut self) -> Vec<ClassId> {
@@ -917,7 +917,7 @@ where
     }
 
     /// Folds all buffered `below` quotients (via `join`) and `above` domains
-    /// (via `meet`) into `class`'s [`Joined`].
+    /// (via `meet`) into `class`'s [`Joined`](crate::model::Joined).
     fn fold_class(&mut self, class: ClassId, context: &M::Context) {
         while self.classes.of(class).has_pending_constraints() {
             let pending_below = self.classes.of_mut(class).take_pending_below();

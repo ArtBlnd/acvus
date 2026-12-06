@@ -1143,6 +1143,39 @@ fn settle_waits_for_what_is_below_the_references_and_binds_it_below_the_target()
     assert_eq!(asked, 3);
 }
 
+/// Drawn as an upper bound, what is found is above the target: the target
+/// is decided against it, and what is found is as it was.
+#[test]
+fn settle_upper_binds_what_is_found_above_the_target() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [byte, outer, target] = [(); 3].map(|()| solver.variable());
+    solver.below(byte, Ty::U8);
+    solver.below(outer, Ty::reference(byte));
+    solver.settle(Dem::BelowReferences, outer, target, Polarity::Upper);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(byte), Some(&Ty::U8));
+    assert!(solver.quotient(target).is_some());
+    assert_ne!(solver.find(target), solver.find(byte));
+}
+
+/// Drawn both ways, the target is what is found: what is found is below it,
+/// and it is decided against what is found above it.
+#[test]
+fn settle_unify_makes_the_target_what_is_found() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [byte, outer, target] = [(); 3].map(|()| solver.variable());
+    solver.below(byte, Ty::U8);
+    solver.below(outer, Ty::reference(byte));
+    solver.settle(Dem::BelowReferences, outer, target, Polarity::Unify);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(target), Some(&Ty::U8));
+    assert_eq!(solver.quotient(byte), Some(&Ty::U8));
+}
+
 /// What is not a reference is settled at itself, at once.
 #[test]
 fn settle_of_what_is_no_reference_is_ready_at_once() {

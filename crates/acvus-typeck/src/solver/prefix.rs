@@ -50,6 +50,13 @@ where
     pending: &'c [ClassId],
     /// Where each class of `pending` is in it.
     position: &'c HashMap<ClassId, usize>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by a model that skips until the last layer; the type model waits for what is above"
+        )
+    )]
     is_last: bool,
     /// Whether the step is of some classes of a component only (S9).
     is_partial: bool,
@@ -94,6 +101,13 @@ where
 
     /// Whether the component has no layer more: the variables not decided
     /// are to be decided here.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by a model that skips until the last layer; the type model waits for what is above"
+        )
+    )]
     pub fn is_last(&self) -> bool {
         self.is_last
     }

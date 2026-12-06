@@ -8,7 +8,7 @@ use acvus_utils::{Astr, Interner};
 
 use super::*;
 use crate::system::Constructor;
-use crate::typing::{Generic, Type, Types, Typing};
+use crate::typing::{Generic, Lower, Reason, Type, Types, Typing};
 
 // -- The laws of a constructor -----------------------------------------------------
 
@@ -118,7 +118,7 @@ impl Program {
     /// A value of `layer`.
     fn value(&mut self, layer: Layer) -> Variable {
         let variable = self.typing.variable();
-        self.typing.is(variable, layer);
+        self.typing.bound(layer, variable);
         variable
     }
 
@@ -130,28 +130,67 @@ impl Program {
     fn bind(&mut self, given: Variable, written: Option<Layer>) -> Variable {
         let place = self.typing.variable();
         if let Some(written) = written {
-            self.typing.is(place, written);
+            self.typing.bound(written, place);
         }
-        self.typing.flows(given, place);
+        self.typing.bound(given, place);
         place
     }
 
     /// `function(args..)`: what the call gives.
     fn call(&mut self, function: Variable, args: &[Variable]) -> Variable {
+        self.call_taken(function, args).0
+    }
+
+    /// `function(args..)`: what the call gives, and the parameter each
+    /// argument goes to.
+    fn call_taken(&mut self, function: Variable, args: &[Variable]) -> (Variable, Vec<Variable>) {
         // What is given goes where the parameter is.
         let taken: Vec<Variable> = args
             .iter()
             .map(|given| {
                 let parameter = self.typing.variable();
-                self.typing.flows(*given, parameter);
+                self.typing.bound(*given, parameter);
                 parameter
             })
             .collect();
         let result = self.typing.variable();
         let called = self.typing.variable();
-        self.typing.flows(function, called);
-        self.typing.is(called, super::function(taken, result));
-        result
+        self.typing.bound(function, called);
+        self.typing
+            .bound(super::function(taken.clone(), result), called);
+        (result, taken)
+    }
+
+    /// A function declared as `fn(takes..) -> gives`, each a layer of its own.
+    fn declared(&mut self, takes: Vec<Layer>, gives: Layer) -> Variable {
+        self.typing.enter();
+        let parameters: Vec<Variable> = takes.into_iter().map(|takes| self.value(takes)).collect();
+        let result = self.value(gives);
+        self.typing.function(super::function(parameters, result))
+    }
+
+    /// `if c { then } else { otherwise }`: what the branch gives.
+    fn branch(&mut self, then: Variable, otherwise: Variable) -> Variable {
+        let met = self.typing.variable();
+        self.typing.bound(then, met);
+        self.typing.bound(otherwise, met);
+        met
+    }
+
+    /// `of.name`: what is read. What is below the references of `of` is at
+    /// least a record of the field.
+    fn field(&mut self, of: Variable, name: &str) -> Variable {
+        let seen = self.typing.below_references(of);
+        let read = self.typing.variable();
+        let name = self.interner.intern(name);
+        self.typing.bound(record([(name, read)]), seen);
+        read
+    }
+
+    /// `&u8` or `&mut u8`, a value of its own.
+    fn reference_to_byte(&mut self, is_exclusive: bool) -> Variable {
+        let byte = self.of(Scalar::U8);
+        self.value(reference(is_exclusive, byte))
     }
 
     fn solve(self) -> Shown {
@@ -171,6 +210,14 @@ struct Shown {
 }
 
 impl Shown {
+    /// Why `variable` is the error, where it is.
+    fn reasons(&self, variable: Variable) -> Vec<Reason> {
+        match self.types.of(variable) {
+            Type::Error(error) => error.reasons,
+            _ => Vec::new(),
+        }
+    }
+
     fn show(&mut self, variable: Variable) -> String {
         match self.types.of(variable) {
             Type::Never => "!".to_string(),
@@ -228,12 +275,14 @@ fn a_literal_is_its_default_or_what_it_is_written_as() {
     let mut program = Program::new();
     let integer = |program: &mut Program| {
         let literal = program.typing.variable();
-        program.typing.is_one_of(literal, super::integer());
+        program
+            .typing
+            .bound(Lower::one_of(super::integer()), literal);
         literal
     };
     let float = |program: &mut Program| {
         let literal = program.typing.variable();
-        program.typing.is_one_of(literal, super::float());
+        program.typing.bound(Lower::one_of(super::float()), literal);
         literal
     };
     let one = integer(&mut program);
@@ -263,11 +312,11 @@ fn a_literal_is_its_default_or_what_it_is_written_as() {
 fn a_list_is_an_array_of_its_length() {
     let mut program = Program::new();
     let first = program.typing.variable();
-    program.typing.is_one_of(first, integer());
+    program.typing.bound(Lower::one_of(integer()), first);
     let second = program.of(Scalar::U8);
     let item = program.typing.variable();
-    program.typing.flows(first, item);
-    program.typing.flows(second, item);
+    program.typing.bound(first, item);
+    program.typing.bound(second, item);
     let list = program.value(array(2, item));
 
     let mut shown = program.solve();
@@ -287,8 +336,8 @@ fn two_records_that_meet_are_a_record_of_the_fields_of_either() {
     let to_text = program.value(reference(false, text));
     let right = program.value(record([(b, to_text)]));
     let met = program.typing.variable();
-    program.typing.flows(left, met);
-    program.typing.flows(right, met);
+    program.typing.bound(left, met);
+    program.typing.bound(right, met);
 
     let mut shown = program.solve();
     assert_eq!(shown.show(met), "{a: u8, b: &str}");
@@ -306,18 +355,18 @@ fn a_type_from_outside_is_at_the_type_its_uses_say() {
     program.typing.enter();
     let generic = program.typing.generic();
     let item = program.typing.variable();
-    program.typing.is_generic(item, generic);
+    program.typing.bound(generic, item);
     let made = program.value(nominal(VEC, [item]));
     let new = program.typing.function(function([], made));
     // push: fn(&mut Vec<T>, T) -> ()
     program.typing.enter();
     let generic = program.typing.generic();
     let of = program.typing.variable();
-    program.typing.is_generic(of, generic);
+    program.typing.bound(generic, of);
     let vec = program.value(nominal(VEC, [of]));
     let to_vec = program.value(reference(true, vec));
     let pushed = program.typing.variable();
-    program.typing.is_generic(pushed, generic);
+    program.typing.bound(generic, pushed);
     let unit = program.value(tuple([]));
     let push = program.typing.function(function([to_vec, pushed], unit));
 
@@ -357,9 +406,9 @@ fn a_field_of_a_nominal_type_is_a_function_chosen_by_what_it_reads_of() {
     let of_record = Case::of(record([(x, field)])).then(gives, field);
     program.typing.within(read_of, [of_p, of_q, of_record]);
     let parameter = program.typing.variable();
-    program.typing.is_generic(parameter, read_of);
+    program.typing.bound(read_of, parameter);
     let result = program.typing.variable();
-    program.typing.is_generic(result, gives);
+    program.typing.bound(gives, result);
     let read_x = program.typing.function(function([parameter], result));
 
     let flag = program.of(Scalar::Bool);
@@ -379,4 +428,135 @@ fn a_field_of_a_nominal_type_is_a_function_chosen_by_what_it_reads_of() {
     assert_eq!(shown.show(of_q), "u8");
     assert_eq!(shown.show(of_record), "char");
     assert_eq!(shown.show(of_none), "!");
+}
+
+// -- The side a variable is decided by --------------------------------------------
+
+/// `if c { &mut a } else { &b }` is a shared reference: what is below a
+/// variable is joined, and a shared reference is above an exclusive one.
+/// `if c { &mut a } else { y }`, nothing being said of `y`, has `y` what
+/// is above it says, an exclusive reference.
+#[test]
+fn a_branch_is_the_join_of_what_it_gives_and_what_nothing_says_is_what_is_above_it() {
+    let mut program = Program::new();
+    let (exclusive, shared) = (
+        program.reference_to_byte(true),
+        program.reference_to_byte(false),
+    );
+    let both = program.branch(exclusive, shared);
+    let x = program.bind(both, None);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(x), "&u8");
+
+    let mut program = Program::new();
+    let exclusive = program.reference_to_byte(true);
+    let y = program.typing.variable();
+    let both = program.branch(exclusive, y);
+    let x = program.bind(both, None);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(x), "&mut u8");
+    assert_eq!(shown.show(y), "&mut u8");
+}
+
+/// `f(&mut a)`, `f: fn(&u8)`: an exclusive reference goes where a shared one
+/// is taken. `take(&a)`, `take: fn(&mut u8)`: a shared one does not, and the
+/// parameter the call takes it to exceeds what `take` takes.
+#[test]
+fn an_argument_goes_where_what_it_is_below_is_taken() {
+    let mut program = Program::new();
+    let byte = program.of(Scalar::U8);
+    let f = program.declared(vec![reference(false, byte)], tuple([]));
+    let given = program.reference_to_byte(true);
+    let (result, taken) = program.call_taken(f, &[given]);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(result), "()");
+    assert_eq!(shown.show(taken[0]), "&u8");
+
+    let mut program = Program::new();
+    let byte = program.of(Scalar::U8);
+    let take = program.declared(vec![reference(true, byte)], tuple([]));
+    let given = program.reference_to_byte(false);
+    let (_, taken) = program.call_taken(take, &[given]);
+    let mut shown = program.solve();
+    assert_eq!(shown.show(given), "&u8");
+    assert_eq!(shown.show(taken[0]), "Error");
+    assert!(matches!(
+        shown.reasons(taken[0]).as_slice(),
+        [Reason::Exceeds { .. }]
+    ));
+}
+
+/// `|h| { g(h); k(h) }`, `g: fn(&mut u8)`, `k: fn(&u8)`: nothing is below
+/// `h`, so it is the meet of what it goes to, an exclusive reference. With
+/// `k: fn(str)` and `g: fn(u8)` no type is below both: no candidate.
+#[test]
+fn a_parameter_given_to_two_functions_is_the_meet_of_what_they_take() {
+    let mut program = Program::new();
+    let byte = program.of(Scalar::U8);
+    let g = program.declared(vec![reference(true, byte)], tuple([]));
+    let byte = program.of(Scalar::U8);
+    let k = program.declared(vec![reference(false, byte)], tuple([]));
+    program.typing.enter();
+    let h = program.typing.variable();
+    let (first, second) = (program.call(g, &[h]), program.call(k, &[h]));
+    let unit = program.value(tuple([]));
+    program.typing.function(function([h], unit));
+    let mut shown = program.solve();
+    assert_eq!(shown.show(h), "&mut u8");
+    assert_eq!(shown.show(first), "()");
+    assert_eq!(shown.show(second), "()");
+
+    let mut program = Program::new();
+    let g = program.declared(vec![scalar(Scalar::U8)], tuple([]));
+    let s = program.declared(vec![scalar(Scalar::Str)], tuple([]));
+    program.typing.enter();
+    let h = program.typing.variable();
+    program.call(g, &[h]);
+    program.call(s, &[h]);
+    let unit = program.value(tuple([]));
+    program.typing.function(function([h], unit));
+    let mut shown = program.solve();
+    assert_eq!(shown.show(h), "Error");
+    assert!(matches!(
+        shown.reasons(h).as_slice(),
+        [Reason::NoCandidate { .. }]
+    ));
+}
+
+/// `let p = &&mut {a: 1u8}; p.a`: what is read of is what is below its
+/// references. `|x| (x.a, x.b)`: a parameter is at least a record of each
+/// field read of it.
+#[test]
+fn a_field_is_read_of_what_is_below_the_references_and_says_what_that_is_at_least() {
+    let mut program = Program::new();
+    let a = program.interner.intern("a");
+    let one = program.of(Scalar::U8);
+    let r = program.value(record([(a, one)]));
+    let inner = program.value(reference(true, r));
+    let p = program.value(reference(false, inner));
+    let read = program.field(p, "a");
+    let mut shown = program.solve();
+    assert_eq!(shown.show(p), "&&mut {a: u8}");
+    assert_eq!(shown.show(read), "u8");
+
+    let mut program = Program::new();
+    program.typing.enter();
+    let x = program.typing.variable();
+    let (first, second) = (program.field(x, "a"), program.field(x, "b"));
+    let pair = program.value(tuple([first, second]));
+    program.typing.function(function([x], pair));
+    let mut shown = program.solve();
+    assert_eq!(shown.show(x), "{a: T0, b: T1}");
+}
+
+/// `|o| o.m(o)`: what `o` is would have itself as a part. It is not decided.
+#[test]
+fn what_would_have_itself_as_a_part_is_not_decided() {
+    let mut program = Program::new();
+    program.typing.enter();
+    let o = program.typing.variable();
+    let m = program.field(o, "m");
+    let called = program.call(m, &[o]);
+    program.typing.function(function([o], called));
+    assert!(program.typing.solve().is_err());
 }

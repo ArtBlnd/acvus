@@ -1,8 +1,8 @@
 //! A type system as a set of constructors.
 //!
-//! [`TypeModel`](crate::TypeModel) is what the solver asks, and says nothing
+//! [`TypeModel`](crate::model::TypeModel) is what the solver asks, and says nothing
 //! of what a type is. A [`TypeSystem`] says what a type is, and nothing of
-//! solving: it is a set of [`Constructor`]s. [`Lift`](crate::Lift) is the
+//! solving: it is a set of [`Constructor`]s. [`Lift`](crate::type_model::Lift) is the
 //! homomorphism from a `TypeSystem` to a `TypeModel`.
 //!
 //! A type is one layer at a time: a constructor, an index of the
@@ -10,7 +10,7 @@
 //! constructors there is no order but through `!` (the bottom, below every
 //! type) and the error (the top, above every type): that is the separated sum
 //! of the constructors (`INITIAL_DESIGN.md` T2), and it is the same for every
-//! type system, so it is in [`Lift`](crate::Lift) and not here. What a type
+//! type system, so it is in [`Lift`](crate::type_model::Lift) and not here. What a type
 //! system says is the order within each constructor, and its [`Rule`]s: what
 //! a call, or any other step from a type to a type, makes of one layer. What
 //! a variable with no type yet may be, as a literal is, is no part of it: it

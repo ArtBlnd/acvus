@@ -10,7 +10,7 @@
 //!
 //! A join is an `and`: what is joined is both, and where it cannot be both
 //! it is the error. A type may be one head `or` another too
-//! ([`Quotient::either`]): it is joined case by case, each case as any type
+//! ([`Quotient::either_marked`]): it is joined case by case, each case as any type
 //! is, and is the cases that are both. No join makes an `or`: one is what is
 //! declared, as a function that is several is.
 //!
@@ -243,7 +243,7 @@ where
     /// One of `each`, each with whether it is a default.
     ///
     /// # Panics
-    /// As [`either`](Self::either).
+    /// As `either`, each with whether it is a default.
     pub fn either_marked<I>(each: I) -> Self
     where
         I: IntoIterator<Item = (Self, bool)>,

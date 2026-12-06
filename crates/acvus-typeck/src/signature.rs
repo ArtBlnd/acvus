@@ -23,7 +23,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::system::{Constructor, TypeSystem};
-use crate::typing::{Alternative, Case, Declared, Generic, Layer, Type, Types, Typing, Variable};
+use crate::typing::{
+    Alternative, Case, Declared, Generic, Layer, Lower, Type, Types, Typing, Variable,
+};
 
 type ConstructorOf<S> = <S as TypeSystem>::Constructor;
 type IndexOf<S> = <ConstructorOf<S> as Constructor>::Index;
@@ -254,13 +256,13 @@ where
         match term {
             Term::Never => {
                 let variable = typing.variable();
-                typing.is_never(variable);
+                typing.bound(Lower::Never, variable);
                 variable
             }
             Term::Layer(structure) => {
                 let layer = self.layer(typing, structure);
                 let variable = typing.variable();
-                typing.is(variable, layer);
+                typing.bound(layer, variable);
                 variable
             }
             Term::Function { binds, layer } => {
@@ -285,7 +287,7 @@ where
             }
             Term::Generic(number) => {
                 let variable = typing.variable();
-                typing.is_generic(variable, self.generic(*number));
+                typing.bound(self.generic(*number), variable);
                 variable
             }
         }

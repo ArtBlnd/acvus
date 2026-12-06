@@ -690,7 +690,7 @@ fn c10_records_join_field_by_field() {
 }
 
 #[test]
-fn c11_a_variable_below_two_constructors_makes_them_one_partition_with_the_error() {
+fn c11_a_variable_below_two_constructors_is_of_no_candidate_and_they_are_as_they_are() {
     let mut solver = Solver::<Model>::default();
     let small = written(&mut solver, scalar(C::U8));
     let wide = written(&mut solver, scalar(C::U16));
@@ -698,9 +698,9 @@ fn c11_a_variable_below_two_constructors_makes_them_one_partition_with_the_error
     solver.bound(a, small);
     solver.bound(a, wide);
     solved(&mut solver);
-    // `a` has nothing below it, so it is of the partition of each variable
-    // it is below: the three are one partition, which is what is joined
-    // below it, two constructors.
+    // `a` has nothing below it, so it is what is above it says: the meet of
+    // two constructors, of which there is none. What is above it is as it
+    // is.
     assert_eq!(show(&mut solver, a, 4), "Error");
     assert_eq!(show(&mut solver, small, 4), "u8");
     assert_eq!(show(&mut solver, wide, 4), "u16");

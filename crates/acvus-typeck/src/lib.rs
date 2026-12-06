@@ -7,10 +7,10 @@
 //! [`type_system`] is the type system of the language: its constructors,
 //! each defined alone, and their sum.
 //!
-//! Under it, a [`Solver`] solves a graph of variables ([`ClassId`]), the
+//! Under it, a `Solver` solves a graph of variables ([`ClassId`]), the
 //! quotients and domains accumulated on them, and the four relations between
 //! them (`bound`, `gather`, `settle`, and `part`). It is polymorphic over
-//! every [`TypeModel`] and treats quotients and domains as opaque; [`Lift`]
+//! every `TypeModel` and treats quotients and domains as opaque; `Lift`
 //! is the model of a type system.
 
 mod graph;
@@ -26,6 +26,6 @@ pub use graph::ClassId;
 pub use signature::{Clause, Signature, Structure, Term, Unexported};
 pub use system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem};
 pub use typing::{
-    Alternative, Case, Declared, Error, Generic, Layer, Reason, Type, Types, Typing, Unsolved,
-    Variable,
+    Alternative, Case, Declared, Error, Generic, Layer, Lower, Reason, Type, Types, Typing,
+    Unsolved, Variable,
 };

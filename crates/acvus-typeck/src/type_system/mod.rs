@@ -9,13 +9,13 @@
 //!
 //! | module | types |
 //! |---|---|
-//! | [`scalar`] | `bool`, `char`, the integers, the floats, `str` |
-//! | [`reference`] | `&T`, `&mut T` |
-//! | [`tuple`] | `(A, B)`, `()` |
+//! | [`scalar`](mod@scalar) | `bool`, `char`, the integers, the floats, `str` |
+//! | [`reference`](mod@reference) | `&T`, `&mut T` |
+//! | [`tuple`](mod@tuple) | `(A, B)`, `()` |
 //! | [`sequence`] | `[T; n]`, `[T]` |
-//! | [`record`] | `{a: T, b: U}` |
-//! | [`function`] | `fn(A, B) -> R` |
-//! | [`nominal`] | a struct, an enum, a type from outside, at its types |
+//! | [`record`](mod@record) | `{a: T, b: U}` |
+//! | [`function`](mod@function) | `fn(A, B) -> R` |
+//! | [`nominal`](mod@nominal) | a struct, an enum, a type from outside, at its types |
 //!
 //! What is not here is no part of a type system: what a literal may be is a
 //! type that is one of several, said where it is drawn ([`integer`],

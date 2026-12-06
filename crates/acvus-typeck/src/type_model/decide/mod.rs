@@ -2,7 +2,7 @@
 //!
 //! The solver observes a component by layers, lower ones first, and the
 //! variables observed and not decided are a partition once they are decided
-//! ([`decide`]). The solver has made each cycle of bounds one class, so the
+//! ([`decide`](fn@decide)). The solver has made each cycle of bounds one class, so the
 //! variables of a partition and the bounds between them are acyclic.
 //!
 //! One rule decides each variable, by its side: a variable that what is
@@ -17,10 +17,10 @@
 //!
 //! | along | what there is | where |
 //! |---|---|---|
-//! | from below | what is below, joined, and checked against what is decided above | [`Partition::values`], [`against_decided`] |
-//! | from above | what is above, met; and of what is below, the case below it | [`above::from_above`] |
+//! | from below | what is below, joined, and below what is decided above | [`Partition::values`], [`order::below`] |
+//! | from above | what is above, met; and of what is below, the case below it | [`order::met`], [`order::below`] |
 //! | nothing | of what is above as a domain: a generic, the default, `!` | [`sides::fallen`] |
-//! | how deep | the head is decided here; a place of it is a variable, decided after | [`normal`] |
+//! | how deep | the head is decided here; a place of it is a variable, decided after | [`normal`](fn@normal) |
 //!
 //! A partition is decided in this order, nothing being drawn onto a variable
 //! before the last:
@@ -32,7 +32,7 @@
 //!    yet;
 //! 4. each variable said from below is that type, or the error where it
 //!    exceeds what is decided above it ([`Reasons`]), and is given one
-//!    variable at each place ([`normal`]);
+//!    variable at each place ([`normal`](fn@normal));
 //! 5. each tie said from above is what is above it says, now decided, and is
 //!    given one variable at each place.
 //!

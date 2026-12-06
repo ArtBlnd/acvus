@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::graph::ClassId;
 use crate::signature::{Signature, Term, Unexported};
 use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem};
-use crate::typing::{Case, Error, Generic, Layer, Reason, Type, Types, Typing, Variable};
+use crate::typing::{Case, Error, Generic, Layer, Lower, Reason, Type, Types, Typing, Variable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scalar {
@@ -189,7 +189,7 @@ impl Body {
     /// A value whose type is known: at least it.
     fn written(&mut self, layer: Layer<Script>) -> Variable {
         let id = self.variable();
-        self.drawing().is(id, layer);
+        self.drawing().bound(layer, id);
         id
     }
 
@@ -204,7 +204,7 @@ impl Body {
             Case::of(scalar(Scalar::U8)),
             Case::of(scalar(Scalar::I32)).by_default(),
         ];
-        self.drawing().is_one_of(id, cases);
+        self.drawing().bound(Lower::one_of(cases), id);
         id
     }
 
@@ -254,7 +254,7 @@ impl Body {
             I::Fields(BTreeSet::from([name])),
             [(P::Field(name), read)],
         );
-        self.drawing().is(below, layer);
+        self.drawing().bound(layer, below);
         (read, below)
     }
 
@@ -267,31 +267,31 @@ impl Body {
     /// `let x = given`: the variable `x` names.
     fn bind(&mut self, given: Variable) -> Variable {
         let place = self.variable();
-        self.drawing().flows(given, place);
+        self.drawing().bound(given, place);
         place
     }
 
     /// `x = given`.
     fn assign(&mut self, place: Variable, given: Variable) {
-        self.drawing().flows(given, place);
+        self.drawing().bound(given, place);
     }
 
     /// `if condition { then } else { otherwise }`.
     fn branch(&mut self, condition: Variable, then: Variable, otherwise: Variable) -> Variable {
         let truth = self.scalar(Scalar::Bool);
-        self.drawing().flows(condition, truth);
+        self.drawing().bound(condition, truth);
         let met = self.variable();
-        self.drawing().flows(then, met);
-        self.drawing().flows(otherwise, met);
+        self.drawing().bound(then, met);
+        self.drawing().bound(otherwise, met);
         met
     }
 
     /// `return given`: it is `!`.
     fn ret(&mut self, given: Variable) -> Variable {
         let result = self.result;
-        self.drawing().flows(given, result);
+        self.drawing().bound(given, result);
         let never = self.variable();
-        self.drawing().is_never(never);
+        self.drawing().bound(Lower::Never, never);
         never
     }
 
@@ -334,7 +334,7 @@ impl Body {
         let places: Vec<Variable> = (0..=parameters)
             .map(|_| {
                 let place = self.variable();
-                self.drawing().is_generic(place, generic);
+                self.drawing().bound(generic, place);
                 place
             })
             .collect();
@@ -361,9 +361,9 @@ impl Body {
             .collect();
         self.drawing().within(taken, cases);
         let parameter = self.variable();
-        self.drawing().is_generic(parameter, taken);
+        self.drawing().bound(taken, parameter);
         let result = self.variable();
-        self.drawing().is_generic(result, given);
+        self.drawing().bound(given, result);
         let places = [(P::Param(0), parameter), (P::Result, result)];
         self.drawing()
             .function(Layer::new(C::Fn(1), I::Unit, places))
@@ -374,7 +374,7 @@ impl Body {
     fn one_of(&mut self, cases: &[Scalar]) -> Variable {
         let id = self.variable();
         let cases = cases.iter().map(|case| Case::of(scalar(*case)));
-        self.drawing().is_one_of(id, cases);
+        self.drawing().bound(Lower::one_of(cases), id);
         id
     }
 
@@ -425,22 +425,22 @@ impl Body {
         let mut taken = Vec::with_capacity(args.len());
         for given in args {
             let used = self.variable();
-            self.drawing().flows(*given, used);
+            self.drawing().bound(*given, used);
             let parameter = self.variable();
-            self.drawing().flows(used, parameter);
+            self.drawing().bound(used, parameter);
             uses.push(used);
             taken.push(parameter);
         }
         let result = self.variable();
         let c = self.variable();
-        self.drawing().flows(function, c);
+        self.drawing().bound(function, c);
         let places = taken
             .iter()
             .enumerate()
             .map(|(at, parameter)| (P::Param(at), *parameter))
             .chain([(P::Result, result)]);
         let layer = Layer::new(C::Fn(args.len()), I::Unit, places);
-        self.drawing().is(c, layer);
+        self.drawing().bound(layer, c);
         (result, c, uses, taken)
     }
 
@@ -545,14 +545,14 @@ impl Body {
     fn add_at(&mut self, receiver: Variable, operand: Variable) -> (Variable, Variable, Variable) {
         // What `+` takes is said of the receiver itself: it is one of these.
         let cases = [Case::of(scalar(Scalar::U8)), Case::of(scalar(Scalar::I32))];
-        self.drawing().is_one_of(receiver, cases);
+        self.drawing().bound(Lower::one_of(cases), receiver);
         let used = self.variable();
-        self.drawing().flows(receiver, used);
+        self.drawing().bound(receiver, used);
         let place = self.variable();
-        self.drawing().flows(operand, place);
-        self.drawing().flows(used, place);
+        self.drawing().bound(operand, place);
+        self.drawing().bound(used, place);
         let result = self.variable();
-        self.drawing().flows(used, result);
+        self.drawing().bound(used, result);
         (used, place, result)
     }
 
@@ -573,7 +573,7 @@ impl Body {
     /// places are the variables of the body as they are.
     fn lambda(&mut self, parameters: &[Variable], given: Variable) -> Variable {
         let result = self.variable();
-        self.drawing().flows(given, result);
+        self.drawing().bound(given, result);
         let places = parameters
             .iter()
             .enumerate()
@@ -587,7 +587,7 @@ impl Body {
     /// where any are.
     fn finish_left(&mut self, tail: Variable) -> Vec<Variable> {
         let result = self.result;
-        self.drawing().flows(tail, result);
+        self.drawing().bound(tail, result);
         let typing = self.typing.take().expect("the script is not solved yet");
         match typing.solve() {
             Ok(types) => {
@@ -864,7 +864,7 @@ fn a_call_takes_a_mutable_reference_where_its_callee_writes_a_shared_one() {
 }
 
 #[test]
-fn a_call_of_a_function_that_takes_another_type_is_the_error_at_the_argument() {
+fn a_call_of_a_function_that_takes_another_type_is_the_error_at_the_parameter() {
     // let a = "s"; take_u8(a)
     //
     // Not in `tests/script.rs`: what a call refuses, and where.
@@ -872,12 +872,14 @@ fn a_call_of_a_function_that_takes_another_type_is_the_error_at_the_argument() {
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let text = body.string();
     let a = body.bind(text);
-    let (given, _, uses) = body.call_used(take_u8, &[a]);
+    let (given, _, uses, taken) = body.call_taken(take_u8, &[a]);
     body.finish(given);
 
-    // `a` is what it is; its use as the argument is the error.
+    // `a` is what it is, and so is its use as the argument: it goes to the
+    // parameter, which is the error, where it meets what the function takes.
     assert_eq!(body.show(a), "&str");
     assert_eq!(body.show(uses[0]), "&str");
+    assert_eq!(body.show(taken[0]), "Error");
     assert_eq!(body.show(given), "()");
 }
 
@@ -1462,18 +1464,19 @@ fn a_receiver_under_references_is_given_by_value_where_self_is() {
 }
 
 /// `x.f()` with `x: &mut u8` and `f(&self)` of `str`: what is below the
-/// references of the receiver is not what `self` is of. The error is at
-/// what the function is given; `x` is as it is.
+/// references of the receiver is not what `self` is of. The error is at the
+/// parameter, at what it is a reference to; `x` is as it is.
 #[test]
-fn a_receiver_of_another_type_is_the_error_at_what_the_function_is_given() {
+fn a_receiver_of_another_type_is_the_error_at_the_parameter_it_is_given_to() {
     let mut body = Body::new();
     let f = body.function_of_self(&[false], Scalar::Str, Scalar::Unit);
     let x = body.stack(Scalar::U8, &[true]);
-    let (given, _, adjusted) = body.method(f, &[false], x, &[]);
+    let (given, called, adjusted) = body.method(f, &[false], x, &[]);
     body.finish(given);
 
     assert_eq!(body.show(x), "&mut u8");
     assert_eq!(body.show(adjusted), "&u8");
+    assert_eq!(body.show(called), "fn(&Error) -> ()");
     assert_eq!(body.show(given), "()");
 }
 
@@ -1552,15 +1555,16 @@ fn a_field_is_read_below_the_references_of_what_it_is_read_of() {
     assert_eq!(body.show(a), "u8");
 }
 
-/// `r.z` where `r` has no `z`, and `n.a` where `n` is no record. A record
-/// is below one of more fields, so one that has no `z` is read as one whose
-/// `z` nothing is at: what is read is `!`, and no error. What is no record
-/// meets the record of the read, and the error is at the read. What is read
+/// `r.z` where `r` has no `z`, and `n.a` where `n` is no record. What is
+/// read of is what is below its references, below and above: a record of
+/// `z` below `r`, which is decided without it, is the error that the two
+/// differ, and what is read is what nothing is at, `!`. What is no record
+/// meets the record of the read, and the error is there too. What is read
 /// of is as it is.
 ///
 /// `tests/script.rs` has the field that is not there as the error.
 #[test]
-fn a_field_that_is_not_there_is_never_and_a_field_of_no_record_is_the_error() {
+fn a_field_that_is_not_there_differs_and_a_field_of_no_record_is_the_error() {
     let mut body = Body::new();
     let one = body.scalar(Scalar::U8);
     let r = body.record(&[("a", one)]);
@@ -1579,10 +1583,10 @@ fn a_field_that_is_not_there_is_never_and_a_field_of_no_record_is_the_error() {
 
 // -- Why the error is ---------------------------------------------------------------------
 
-/// `let a = "s"; take_u8(a);`: the use of the argument is the error by what
-/// is given and by the parameter as the call takes it; each is as it is.
+/// `let a = "s"; take_u8(a);`: the parameter as the call takes it is the
+/// error, by the use of the argument, which is what is given.
 #[test]
-fn an_argument_of_another_type_is_the_error_by_it_and_the_parameter_taken() {
+fn an_argument_of_another_type_makes_the_parameter_the_error_by_its_use() {
     let mut body = Body::new();
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let text = body.string();
@@ -1664,7 +1668,7 @@ fn the_error_is_made_at_one_variable_and_propagated_from_it() {
 /// are: what the two calls take, which no type is below both. The three are
 /// the error that there is no candidate, by the two parameters taken.
 #[test]
-fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
+fn what_nothing_below_says_is_of_no_candidate_where_what_is_above_it_is_of_two_constructors() {
     let mut body = Body::new();
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let take_str = body.function(&[Scalar::Str], Scalar::Unit);
@@ -2497,8 +2501,8 @@ impl Body {
         assert_eq!(parameters.len(), args.len(), "a call gives each parameter");
         for (given, parameter) in args.iter().zip(parameters) {
             let used = self.variable();
-            self.drawing().flows(*given, used);
-            self.drawing().flows(*parameter, used);
+            self.drawing().bound(*given, used);
+            self.drawing().bound(*parameter, used);
         }
         result
     }
@@ -2590,13 +2594,14 @@ fn what_a_call_gives_is_what_holds_of_the_case_it_leaves() {
     let int = body.scalar(Scalar::I32);
     let second = body.call(widen, &[int]);
     let flag = body.scalar(Scalar::Bool);
-    let (_, _, uses) = body.call_used(widen, &[flag]);
+    let (_, _, uses, taken) = body.call_taken(widen, &[flag]);
     body.finish(second);
 
     assert_eq!(body.show(widen), "forall<T0: u8 or i32, T1> fn(T0) -> T1");
     assert_eq!(body.show(first), "i32");
     assert_eq!(body.show(second), "str");
     assert_eq!(body.show(uses[0]), "bool");
+    assert_eq!(body.show(taken[0]), "Error");
 }
 
 /// `widen(1)`: a literal leaves both cases, and is the one that is its
@@ -2623,11 +2628,12 @@ fn what_holds_of_a_case_meets_what_the_result_is_used_as() {
     let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
     let byte = body.scalar(Scalar::U8);
     let given = body.call(widen, &[byte]);
-    let (done, _, uses) = body.call_used(take_u8, &[given]);
+    let (done, _, uses, taken) = body.call_taken(take_u8, &[given]);
     body.finish(done);
 
     assert_eq!(body.show(given), "i32");
     assert_eq!(body.show(uses[0]), "i32");
+    assert_eq!(body.show(taken[0]), "Error");
 }
 
 /// `let f = |x| widen(x); f(1u8); f(2i32);`: where a call leaves both
@@ -2726,7 +2732,7 @@ fn a_variable_of_another_program_is_not_drawn_with() {
     let theirs = other.scalar(Scalar::U8);
     let mut body = Body::new();
     let ours = body.variable();
-    body.drawing().flows(theirs, ours);
+    body.drawing().bound(theirs, ours);
 }
 
 /// Nor is it read in another: where the two have a variable of that number,
@@ -2791,7 +2797,7 @@ fn a_literal_of_no_lambda_that_a_lambda_reaches_is_its_default() {
 /// `let n = 1; let f = |x| x + n; f(2u8)`: the parameter is one type with
 /// `n`, which is of no lambda, so it is no generic: the lambda is decided
 /// where it is defined, `fn(i32) -> i32`, and a `u8` given to it is the
-/// error where it is given.
+/// error at the parameter.
 #[test]
 fn a_parameter_that_is_one_type_with_a_variable_of_no_lambda_is_no_generic() {
     let mut body = Body::new();
@@ -2803,12 +2809,13 @@ fn a_parameter_that_is_one_type_with_a_variable_of_no_lambda_is_no_generic() {
     let lambda = body.lambda(&[x], sum);
     let f = body.bind(lambda);
     let two = body.scalar(Scalar::U8);
-    let (_, _, uses) = body.call_used(f, &[two]);
+    let (_, _, uses, taken) = body.call_taken(f, &[two]);
     body.finish(f);
 
     assert_eq!(body.show(n), "i32");
     assert_eq!(body.show(f), "fn(i32) -> i32");
     assert_eq!(body.show(uses[0]), "u8");
+    assert_eq!(body.show(taken[0]), "Error");
 }
 
 /// `let mut acc = 0; let f = |x| { acc = acc + x; };`: what a lambda puts
@@ -3168,9 +3175,9 @@ fn a_function_that_meets_a_case_something_holds_of_is_an_instance() {
         ];
         body.drawing().within(taken, cases);
         let parameter = body.variable();
-        body.drawing().is_generic(parameter, taken);
+        body.drawing().bound(taken, parameter);
         let result = body.variable();
-        body.drawing().is_generic(result, given);
+        body.drawing().bound(given, result);
         let places = [(P::Param(0), parameter), (P::Result, result)];
         body.drawing()
             .function(Layer::new(C::Fn(1), I::Unit, places))

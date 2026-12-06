@@ -143,6 +143,13 @@ where
 /// What the variable a `settle` edge is settled at is to the variable the
 /// edge is onto, once it is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "of the solver's contract: the lowerer draws `Unify` alone so far"
+    )
+)]
 pub enum Polarity {
     /// A lower bound of it: what is found there is read.
     Lower,

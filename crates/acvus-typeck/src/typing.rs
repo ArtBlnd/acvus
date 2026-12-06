@@ -9,11 +9,10 @@
 //! A lowerer says what it knows from the syntax alone:
 //!
 //! - a node of the program is a [`variable`](Typing::variable);
-//! - what is written is said of it: a layer ([`is`](Typing::is)), one of
-//!   several ([`is_one_of`](Typing::is_one_of)), a declared generic
-//!   ([`is_generic`](Typing::is_generic)), `!`
-//!   ([`is_never`](Typing::is_never));
-//! - a value goes where it is used ([`flows`](Typing::flows));
+//! - what is below a variable, one relation ([`bound`](Typing::bound)):
+//!   another variable, as a value goes where it is used; or what is
+//!   written, a layer, one of several, a declared generic, `!` ([`Lower`]);
+//!   and two variables that are one type ([`unify`](Typing::unify));
 //! - a lambda begins ([`enter`](Typing::enter)) and ends as a function of
 //!   its parameters and result ([`function`](Typing::function));
 //! - what is read of a variable once it is decided:
@@ -180,6 +179,66 @@ where
     }
 }
 
+/// What is drawn below a variable ([`Typing::bound`]): another variable, or a
+/// type the variable is at least.
+pub enum Lower<S>
+where
+    S: TypeSystem,
+{
+    /// A variable: what it is flows to the one above.
+    Variable(Variable),
+    /// One layer.
+    Layer(Layer<S>),
+    /// One of several, what a literal may be, with the one it is by default:
+    /// what is above leaves the cases below it, the one left is what it is,
+    /// and none is the error.
+    OneOf(Vec<Case<S>>),
+    /// The declared generic.
+    Generic(Declared),
+    /// `!`: what never is.
+    Never,
+}
+
+impl<S> From<Variable> for Lower<S>
+where
+    S: TypeSystem,
+{
+    fn from(variable: Variable) -> Self {
+        Self::Variable(variable)
+    }
+}
+
+impl<S> From<Layer<S>> for Lower<S>
+where
+    S: TypeSystem,
+{
+    fn from(layer: Layer<S>) -> Self {
+        Self::Layer(layer)
+    }
+}
+
+impl<S> From<Declared> for Lower<S>
+where
+    S: TypeSystem,
+{
+    fn from(generic: Declared) -> Self {
+        Self::Generic(generic)
+    }
+}
+
+impl<S> Lower<S>
+where
+    S: TypeSystem,
+{
+    /// One of `cases`.
+    pub fn one_of<I>(cases: I) -> Self
+    where
+        I: IntoIterator<Item = Case<S>>,
+    {
+        Self::OneOf(cases.into_iter().collect())
+    }
+}
+
 /// A program being drawn.
 pub struct Typing<S>
 where
@@ -218,42 +277,45 @@ where
         self.named(id)
     }
 
-    /// `variable` is at least `layer`.
-    pub fn is(&mut self, variable: Variable, layer: Layer<S>) {
-        let (id, layer) = (self.id(variable), self.layer(layer));
-        self.solver.below(id, Quotient::of_layer(layer));
-    }
-
-    /// `variable` is one of `cases`: what a literal may be, with the one it
-    /// is by default. What it meets leaves the cases that are both; the one
-    /// left is what it is, and none is the error.
+    /// `lower` is below `upper`: what `upper` is, is at least that. A
+    /// variable below another flows to it; a type below a variable is what
+    /// the variable is at least.
+    ///
+    /// A type is below a variable alone: what is above a variable is a
+    /// variable, whose type is what is below it.
     ///
     /// # Panics
-    /// `cases` is empty.
-    pub fn is_one_of<I>(&mut self, variable: Variable, cases: I)
+    /// `lower` is one of no case.
+    pub fn bound<L>(&mut self, lower: L, upper: Variable)
     where
-        I: IntoIterator<Item = Case<S>>,
+        L: Into<Lower<S>>,
     {
-        let (id, cases) = (self.id(variable), self.cases(cases));
-        self.solver.below(id, cases);
+        let upper = self.id(upper);
+        match lower.into() {
+            Lower::Variable(lower) => {
+                let lower = self.id(lower);
+                self.solver.bound(lower, upper);
+            }
+            Lower::Layer(layer) => {
+                let layer = self.layer(layer);
+                self.solver.below(upper, Quotient::of_layer(layer));
+            }
+            Lower::OneOf(cases) => {
+                let cases = self.cases(cases);
+                self.solver.below(upper, cases);
+            }
+            Lower::Generic(generic) => {
+                let name = self.name(generic);
+                self.solver.below(upper, Quotient::of_name(name));
+            }
+            Lower::Never => self.solver.below(upper, Quotient::never()),
+        }
     }
 
-    /// `variable` is the declared generic `generic`.
-    pub fn is_generic(&mut self, variable: Variable, generic: Declared) {
-        let (id, name) = (self.id(variable), self.name(generic));
-        self.solver.below(id, Quotient::of_name(name));
-    }
-
-    /// `variable` is `!`: what never is.
-    pub fn is_never(&mut self, variable: Variable) {
-        let id = self.id(variable);
-        self.solver.below(id, Quotient::never());
-    }
-
-    /// What `from` is goes where `to` is: `from` is below `to`.
-    pub fn flows(&mut self, from: Variable, to: Variable) {
-        let (from, to) = (self.id(from), self.id(to));
-        self.solver.bound(from, to);
+    /// `a` and `b` are one type: each is below the other.
+    pub fn unify(&mut self, a: Variable, b: Variable) {
+        let (a, b) = (self.id(a), self.id(b));
+        self.solver.unify(a, b);
     }
 
     /// A lambda begins: what is drawn until [`function`](Self::function) is
