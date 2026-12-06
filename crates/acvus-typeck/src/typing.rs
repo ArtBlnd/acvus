@@ -259,14 +259,7 @@ where
         let level = self.depth;
         self.depth -= 1;
         let function = self.variable();
-        let places: Vec<ClassId> = layer.places.values().flat_map(|vars| vars.iter()).collect();
-        let read = Mapping::Function {
-            level,
-            layer,
-            bound: Vec::new(),
-            free: Vec::new(),
-        };
-        self.solver.gather(read, places, [function.id]);
+        type_model::define(level, layer, function.id, &mut self.solver);
         function
     }
 
@@ -612,27 +605,31 @@ where
             return Type::Layer(self.layer(layer));
         }
         if let Some(forall) = quotient.as_forall() {
+            // The generics in its type are what a part of it is.
+            let generics = self.read(forall.generics);
+            let (bound, free) = generics
+                .and_then(|generics| generics.as_generics())
+                .unwrap_or_default();
             return Type::Function {
                 layer: self.layer(&forall.layer),
-                bound: forall
-                    .bound
-                    .iter()
-                    .map(|name| self.generic(*name))
-                    .collect(),
-                free: forall.free.iter().map(|name| self.generic(*name)).collect(),
+                bound: bound.into_iter().map(|name| self.generic(name)).collect(),
+                free: free.into_iter().map(|name| self.generic(name)).collect(),
             };
         }
         if let Some(instance) = quotient.as_instance() {
-            let generic = |part: &ClassId| Generic {
-                part: *part,
-                of: self.program,
-            };
-            let mapping = instance.mapping.iter();
+            // What each generic is in it is what a part of it is.
+            let mappings = instance.mapping.iter().filter_map(|id| self.read(id));
+            let pairs = mappings.flat_map(|mapping| mapping.as_mapping().unwrap_or_default());
+            let mapping = pairs.map(|(part, is)| {
+                let generic = Generic {
+                    part,
+                    of: self.program,
+                };
+                (generic, self.named(is))
+            });
             return Type::Instance {
                 layer: self.layer(&instance.layer),
-                mapping: mapping
-                    .map(|(part, is)| (generic(part), self.named(*is)))
-                    .collect(),
+                mapping: mapping.collect(),
             };
         }
         // A generic: what its part is, the generic with no part, says the

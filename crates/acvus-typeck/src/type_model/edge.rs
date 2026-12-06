@@ -23,46 +23,48 @@ where
 {
     /// What is below crosses as it is.
     Identity,
-    /// The type of a function is read, and the function is placed below
-    /// what the edge is onto once nothing of it is left to read: `layer`,
-    /// with the generics in its type, those of `level` or deeper `bound` and
-    /// the shallower `free`. It reads the variables of the layer, and by an
-    /// edge more what their parts are; `bound` and `free` are those of what
-    /// is read so far.
-    ///
-    /// So a function is a type once its type is decided, and not before: it
-    /// says of itself what generics are in it.
-    Function {
+    /// The type of a function of the lambda `level` deep is read, and the
+    /// generics in it are placed below what the edge is onto, the variable
+    /// that is the function's generics, once nothing of the type is left to
+    /// read: those of `level` or deeper `bound`, and the shallower `free`.
+    /// It reads the variables at the places of the function, and by an edge
+    /// more what their parts are; `bound` and `free` are those of what is
+    /// read so far.
+    Generics {
         level: u32,
-        layer: Layer<S>,
         bound: Vec<Name>,
         free: Vec<Name>,
     },
-    /// What is below is the part of a generic: what the generic is within
-    /// is placed on what the edge is onto, the variable an instance has for
-    /// it. The cases it is one of are taken as a place is, with `level` and
-    /// `mapping`: their places are the instance's own.
-    Within {
-        level: u32,
-        mapping: Vec<(ClassId, ClassId)>,
-    },
+    /// What is below is the generics of a function: the mapping of an
+    /// instance of it is placed below what the edge is onto, a fresh
+    /// variable for each generic the function binds, which what the generic
+    /// is within is placed on ([`Within`](Self::Within)).
+    Names { level: u32 },
+    /// What is below is the part of a generic, and `mapping`, the variable
+    /// that is the mapping of an instance: what the generic is within is
+    /// placed on what the edge is onto, the variable the instance has for
+    /// it. The cases it is one of are taken as a place is: their places are
+    /// the instance's own.
+    Within { level: u32, mapping: ClassId },
     /// What is below is taken onto what the edge is onto, a place of an
     /// instance: a layer with parts of its own, each taken so; a generic of
     /// a lambda shallower than `level`, which the function does not bind, as
-    /// it is; and a generic of `level` or deeper by what its part is
-    /// ([`Substitute`](Self::Substitute)). `mapping` is the instance's: the
-    /// part of each generic it has anew, and the variable it has for it.
-    Take {
-        level: u32,
-        mapping: Vec<(ClassId, ClassId)>,
-    },
-    /// What is below is the part of a generic of the function: where it is
-    /// the generic itself, the variable `mapping` has for it is bound below
-    /// what the edge is onto; where it is a type, that is taken as any is.
-    Substitute {
-        level: u32,
-        mapping: Vec<(ClassId, ClassId)>,
-    },
+    /// it is; a generic of `level` or deeper by what its part is
+    /// ([`Substitute`](Self::Substitute)); and a function by what is in its
+    /// type ([`Inside`](Self::Inside)). `mapping` is the variable that is
+    /// the mapping of the instance.
+    Take { level: u32, mapping: ClassId },
+    /// What is below is the part of a generic of the function, and
+    /// `mapping`: where the part is the generic itself, the variable the
+    /// mapping has for it is bound below what the edge is onto; where it is
+    /// a type, that is taken as any is.
+    Substitute { level: u32, mapping: ClassId },
+    /// What is below is a function at a place of the function that is
+    /// opened, the generics of it, and `mapping`. It is taken whole or not
+    /// at all: where a generic of the opened one is free in it, it is opened
+    /// with it, its layer taken and each generic it binds anew too; where
+    /// none is, it is as it is.
+    Inside { level: u32, mapping: ClassId },
     /// A rule of the type system reads the layer.
     Rule {
         rule: RuleOf<S>,
@@ -77,28 +79,27 @@ where
     fn clone(&self) -> Self {
         match self {
             Self::Identity => Self::Identity,
-            Self::Function {
-                level,
-                layer,
-                bound,
-                free,
-            } => Self::Function {
+            Self::Generics { level, bound, free } => Self::Generics {
                 level: *level,
-                layer: layer.clone(),
                 bound: bound.clone(),
                 free: free.clone(),
             },
+            Self::Names { level } => Self::Names { level: *level },
             Self::Within { level, mapping } => Self::Within {
                 level: *level,
-                mapping: mapping.clone(),
+                mapping: *mapping,
             },
             Self::Take { level, mapping } => Self::Take {
                 level: *level,
-                mapping: mapping.clone(),
+                mapping: *mapping,
             },
             Self::Substitute { level, mapping } => Self::Substitute {
                 level: *level,
-                mapping: mapping.clone(),
+                mapping: *mapping,
+            },
+            Self::Inside { level, mapping } => Self::Inside {
+                level: *level,
+                mapping: *mapping,
             },
             Self::Rule { rule, operands } => Self::Rule {
                 rule: rule.clone(),
@@ -116,10 +117,12 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity => f.write_str("Identity"),
-            Self::Function { .. } => f.write_str("Function"),
+            Self::Generics { .. } => f.write_str("Generics"),
+            Self::Names { .. } => f.write_str("Names"),
             Self::Within { .. } => f.write_str("Within"),
             Self::Take { .. } => f.write_str("Take"),
             Self::Substitute { .. } => f.write_str("Substitute"),
+            Self::Inside { .. } => f.write_str("Inside"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),
         }
     }

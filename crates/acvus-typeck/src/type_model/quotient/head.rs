@@ -19,8 +19,7 @@ where
     Bottom,
     /// One layer of a constructor.
     Layer(Layer<S>),
-    /// A function as it is defined, with the generics in its type
-    /// ([`Forall`]).
+    /// A function as it is defined ([`Forall`]).
     Function(Forall<S>),
     /// Functions and what they met: each of `schemes` as it is, and `used`,
     /// the layer they met, where one did. The places of a function are
@@ -33,6 +32,14 @@ where
     },
     /// An instance of a function: a layer, with what it is an instance of.
     Instance(Instance<S>),
+    /// The generics in the type of a function: what the variable of
+    /// [`Forall::generics`] is, once the type is all read. `bound` are of
+    /// the function's own lambda, and `free` of a lambda it is in.
+    Generics { bound: Set<Name>, free: Set<Name> },
+    /// What each generic of a function is in an instance of it: what a
+    /// variable of [`Instance::mapping`] is. Each pair is the part of a
+    /// generic the function binds, and the variable the instance has for it.
+    Mapping(Set<(ClassId, ClassId)>),
     /// A generic with no part: what the part of a generic is where no one
     /// type is below it, the generic `name` and nothing more, one of the
     /// cases `either` is: `!` where nothing says which it may be. `name` may
@@ -119,6 +126,21 @@ where
                     (used, other) => used.or(other),
                 };
                 Self::of_met(schemes, used)
+            }
+            // The generics of two types are those of either, and so are the
+            // pairs of two mappings.
+            (
+                Self::Generics { bound, free },
+                Self::Generics {
+                    bound: other_bound,
+                    free: other_free,
+                },
+            ) => Some(Self::Generics {
+                bound: bound.union(&other_bound),
+                free: free.union(&other_free),
+            }),
+            (Self::Mapping(pairs), Self::Mapping(other)) => {
+                Some(Self::Mapping(pairs.union(&other)))
             }
             // One generic with no part, one of the cases both leave.
             (
@@ -312,21 +334,20 @@ where
     }
 
     /// The parts of this, onto `parts`: the variables at the places of a
-    /// layer; those of a function, and what each generic in its type is
-    /// within; the function an instance is of and each variable of the
-    /// instance; the parts of what a generic with no part is one of; and the
-    /// parts of each case.
+    /// layer; those of a function, and the variable that is its generics;
+    /// the function an instance is of, and the variables that are its
+    /// mapping; the variables a mapping has for the generics; the parts of
+    /// what a generic with no part is one of; and the parts of each case.
     pub(super) fn parts(&self, parts: &mut Vec<ClassId>) {
         let of_layer = |layer: &Layer<S>, parts: &mut Vec<ClassId>| {
             parts.extend(layer.places.values().flat_map(Vars::iter));
         };
         let of_function = |forall: &Forall<S>, parts: &mut Vec<ClassId>| {
             of_layer(&forall.layer, parts);
-            let names = forall.bound.iter().chain(forall.free.iter());
-            parts.extend(names.map(|name| name.part));
+            parts.push(forall.generics);
         };
         match self {
-            Self::Bottom => {}
+            Self::Bottom | Self::Generics { .. } => {}
             Self::Layer(layer) => of_layer(layer, parts),
             Self::Function(forall) => of_function(forall, parts),
             Self::Met { schemes, used } => {
@@ -340,8 +361,9 @@ where
             Self::Instance(instance) => {
                 of_layer(&instance.layer, parts);
                 parts.extend(instance.of.iter());
-                parts.extend(instance.mapping.iter().map(|(_, taken)| *taken));
+                parts.extend(instance.mapping.iter());
             }
+            Self::Mapping(pairs) => parts.extend(pairs.iter().map(|(_, is)| *is)),
             Self::Generic { either, .. } => either.parts(parts),
             Self::Then { head, then } => {
                 head.parts(parts);
@@ -372,6 +394,11 @@ where
                 used: used.clone(),
             },
             Self::Instance(instance) => Self::Instance(instance.clone()),
+            Self::Generics { bound, free } => Self::Generics {
+                bound: bound.clone(),
+                free: free.clone(),
+            },
+            Self::Mapping(pairs) => Self::Mapping(pairs.clone()),
             Self::Generic { name, either } => Self::Generic {
                 name: *name,
                 either: either.clone(),
@@ -405,6 +432,14 @@ where
                 },
             ) => schemes == other_schemes && used == other_used,
             (Self::Instance(instance), Self::Instance(other)) => instance == other,
+            (
+                Self::Generics { bound, free },
+                Self::Generics {
+                    bound: other_bound,
+                    free: other_free,
+                },
+            ) => bound == other_bound && free == other_free,
+            (Self::Mapping(pairs), Self::Mapping(other)) => pairs == other,
             (
                 Self::Generic { name, either },
                 Self::Generic {
@@ -444,9 +479,9 @@ where
             Self::Layer(layer) => layer.fmt(f),
             Self::Function(forall) => f
                 .debug_struct("Function")
-                .field("bound", &forall.bound)
-                .field("free", &forall.free)
+                .field("level", &forall.level)
                 .field("layer", &forall.layer)
+                .field("generics", &forall.generics)
                 .finish(),
             Self::Met { schemes, used } => f
                 .debug_struct("Met")
@@ -454,7 +489,7 @@ where
                     "schemes",
                     &schemes
                         .iter()
-                        .map(|forall| (&forall.bound, &forall.layer))
+                        .map(|forall| (&forall.generics, &forall.layer))
                         .collect::<Vec<_>>(),
                 )
                 .field("used", used)
@@ -465,6 +500,12 @@ where
                 .field("mapping", &instance.mapping)
                 .field("layer", &instance.layer)
                 .finish(),
+            Self::Generics { bound, free } => f
+                .debug_struct("Generics")
+                .field("bound", bound)
+                .field("free", free)
+                .finish(),
+            Self::Mapping(pairs) => f.debug_tuple("Mapping").field(pairs).finish(),
             Self::Generic { name, either } => f
                 .debug_struct("Generic")
                 .field("name", name)

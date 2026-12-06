@@ -140,8 +140,9 @@ struct Body {
     result: Variable,
     /// The generics shown, in the order they were first shown: `T0`, `T1`.
     shown: Vec<Generic>,
-    /// What the generics of the type being shown are within, each once.
-    wheres: Vec<String>,
+    /// What the generics of the type being shown are within, each once, by
+    /// the generic: the cases it is one of, as they are written.
+    wheres: Vec<(Generic, String)>,
 }
 
 /// The layer of `scalar`.
@@ -603,18 +604,23 @@ impl Body {
         );
     }
 
-    /// The type of `id`, as the language writes it: the type, and after it
-    /// what each generic in it is within, once for the whole of it: `fn(T0,
-    /// T0) -> T0 where T0: u8 or i32`.
+    /// The type of `id`, as the language writes it. A function says what it
+    /// binds, each generic with the cases it is one of: `forall<T0: u8 or
+    /// i32> fn(T0, T0) -> T0`; one that binds nothing is written as its
+    /// layer. What a generic that no function shown binds is within is
+    /// after the type: `T0 where T0: u8 or i32`.
     fn show(&mut self, id: Variable) -> String {
         let outer = std::mem::take(&mut self.wheres);
         let shown = self.shown_of(id);
         let wheres = std::mem::replace(&mut self.wheres, outer);
         if wheres.is_empty() {
-            shown
-        } else {
-            format!("{shown} where {}", wheres.join(", "))
+            return shown;
         }
+        let wheres: Vec<String> = wheres
+            .into_iter()
+            .map(|(generic, cases)| format!("{}: {cases}", self.named(generic)))
+            .collect();
+        format!("{shown} where {}", wheres.join(", "))
     }
 
     /// The type of `id` without what its generics are within, which is
@@ -640,21 +646,35 @@ impl Body {
         match of {
             Type::Error(_) => "Error".to_string(),
             Type::Never => "!".to_string(),
-            // A function and an instance as their layers: the generics a
-            // function binds are those shown in it.
-            Type::Layer(layer) | Type::Function { layer, .. } | Type::Instance { layer, .. } => {
-                self.show_layer(&layer)
+            Type::Layer(layer) | Type::Instance { layer, .. } => self.show_layer(&layer),
+            // A function says what it binds before its layer, each generic
+            // with the cases it is one of.
+            Type::Function { layer, bound, .. } => {
+                let shown = self.show_layer(&layer);
+                if bound.is_empty() {
+                    return shown;
+                }
+                let mut binds: Vec<String> = Vec::new();
+                for generic in bound {
+                    let name = self.named(generic);
+                    let at = self.wheres.iter().position(|(of, _)| *of == generic);
+                    binds.push(match at.map(|at| self.wheres.remove(at)) {
+                        Some((_, cases)) => format!("{name}: {cases}"),
+                        None => name,
+                    });
+                }
+                binds.sort();
+                format!("forall<{}> {shown}", binds.join(", "))
             }
             // What a generic is within, the cases it is one of, is said
-            // once, of the whole type.
+            // once: by the function that binds it, or of the whole type.
             Type::Generic { generic, cases } => {
                 let name = self.named(generic);
-                if !cases.is_empty() {
+                let is_said = self.wheres.iter().any(|(of, _)| *of == generic);
+                if !cases.is_empty() && !is_said {
                     let cases = cases.into_iter().map(|case| case.is).collect();
-                    let said = format!("{name}: {}", self.show_cases(cases));
-                    if !self.wheres.contains(&said) {
-                        self.wheres.push(said);
-                    }
+                    let cases = self.show_cases(cases);
+                    self.wheres.push((generic, cases));
                 }
                 name
             }
@@ -1061,7 +1081,7 @@ fn a_parameter_of_an_inner_lambda_that_reaches_one_of_the_outer_is_the_outer_s_g
     assert_eq!(body.show(x), "T0");
     assert_eq!(body.show(y), "T0");
     assert_eq!(body.show(g), "fn(T0) -> ()");
-    assert_eq!(body.show(outer), "fn(T0) -> T0");
+    assert_eq!(body.show(outer), "forall<T0> fn(T0) -> T0");
 }
 
 #[test]
@@ -1261,7 +1281,7 @@ fn a_literal_that_meets_a_generic_is_of_the_generic() {
     for id in [x, one, used, place, sum] {
         assert_eq!(body.show(id), "T0 where T0: u8 or i32");
     }
-    assert_eq!(body.show(lambda), "fn(T0) -> T0 where T0: u8 or i32");
+    assert_eq!(body.show(lambda), "forall<T0: u8 or i32> fn(T0) -> T0");
 }
 
 /// `|x| if true { x } else { 1 }`: the literal is of the generic of `x`,
@@ -1320,7 +1340,10 @@ fn a_literal_in_a_lambda_that_nothing_says_is_a_generic_of_the_lambda() {
     assert_eq!(left, Vec::<Variable>::new());
     assert_eq!(body.show(one), "T0 where T0: u8 or i32");
     assert_eq!(body.show(pair), "(T0, T1) where T0: u8 or i32");
-    assert_eq!(body.show(lambda), "fn(T1) -> (T0, T1) where T0: u8 or i32");
+    assert_eq!(
+        body.show(lambda),
+        "forall<T0: u8 or i32, T1> fn(T1) -> (T0, T1)"
+    );
 }
 
 /// `|x| { let y = 1; let z = y; x + y }`: `y` meets the generic of `x` and
@@ -1688,7 +1711,10 @@ fn a_parameter_called_with_two_types_is_the_error_where_they_meet() {
     body.finish(both);
 
     assert_eq!(body.show(f), "fn(Error) -> T0");
-    assert_eq!(body.show(both), "fn(fn(Error) -> T0) -> (T0, T0)");
+    assert_eq!(
+        body.show(both),
+        "forall<T0> fn(fn(Error) -> T0) -> (T0, T0)"
+    );
 }
 
 // -- A field read is bound above the field -------------------------------------------------
@@ -1731,7 +1757,7 @@ fn what_a_generic_is_within_by_a_field_read_is_in_the_function_s_type() {
     body.finish(f);
 
     assert_eq!(body.show(x), "T0 where T0: u8 or i32");
-    assert_eq!(body.show(f), "fn(T0) -> () where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> ()");
 }
 
 /// `let mut r = {a: 1u8}; r = {a: r.a};`: a record given what is read of
@@ -1776,7 +1802,7 @@ fn a_generic_is_within_the_range_it_meets_after_it_is_decided() {
     body.finish(f);
 
     assert_eq!(body.show(x), "T0 where T0: u8 or i32");
-    assert_eq!(body.show(f), "fn(T0) -> () where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> ()");
 }
 
 /// `|x| { take_u8(x); () }`: a type the generic meets is what it is within.
@@ -1813,7 +1839,7 @@ fn a_generic_a_field_is_read_of_is_within_a_record_of_the_field() {
     body.finish(f);
 
     assert_eq!(body.show(x), "{a: T0} where T0: u8 or i32");
-    assert_eq!(body.show(f), "fn({a: T0}) -> T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn({a: T0}) -> T0");
 }
 
 /// `|x| { x.a; x.b }`: two reads are one record the generic is within.
@@ -1829,7 +1855,7 @@ fn two_fields_read_of_a_generic_are_one_record_it_is_within() {
     body.finish(f);
 
     assert_eq!(body.show(x), "{a: T0, b: T1}");
-    assert_eq!(body.show(f), "fn({a: T0, b: T1}) -> T1");
+    assert_eq!(body.show(f), "forall<T0, T1> fn({a: T0, b: T1}) -> T1");
 }
 
 /// `|x| x(1u8)`: a generic that is called is within a function from what it
@@ -1847,7 +1873,7 @@ fn a_generic_that_is_called_is_within_a_function() {
     body.finish(f);
 
     assert_eq!(body.show(x), "fn(u8) -> T0");
-    assert_eq!(body.show(f), "fn(fn(u8) -> T0) -> T0");
+    assert_eq!(body.show(f), "forall<T0> fn(fn(u8) -> T0) -> T0");
 }
 
 /// `|x| { take_u8(x); take_str(x); () }`: two types the generic meets are
@@ -2027,7 +2053,7 @@ fn what_a_function_binds_is_placed_once_its_type_is_all_read() {
     body.finish(f);
 
     assert_eq!(body.show(x), "{a: T0}");
-    assert_eq!(body.show(f), "fn({a: T0}) -> (T0, u8)");
+    assert_eq!(body.show(f), "forall<T0> fn({a: T0}) -> (T0, u8)");
 }
 
 // -- A function that is several ---------------------------------------------------------------
@@ -2101,7 +2127,7 @@ fn what_is_one_of_several_in_a_lambda_is_a_generic_within_them() {
     body.finish(f);
 
     assert_eq!(body.show(x), "T0 where T0: u8 or i32");
-    assert_eq!(body.show(f), "fn(T0) -> T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> T0");
 }
 
 /// The same, with `x` seen below its references: it is a generic before it
@@ -2120,7 +2146,7 @@ fn a_generic_that_meets_what_is_one_of_several_is_within_them() {
     body.finish(f);
 
     assert_eq!(body.show(x), "T0 where T0: u8 or i32");
-    assert_eq!(body.show(f), "fn(T0) -> T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> T0");
 }
 
 /// `add`, at `u8` and at `i32`: one function of one generic, `fn(T, T) ->
@@ -2131,7 +2157,7 @@ fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_anoth
     let add = body.function_where(2, &[Scalar::U8, Scalar::I32]);
     body.finish(add);
 
-    assert_eq!(body.show(add), "fn(T0, T0) -> T0 where T0: u8 or i32");
+    assert_eq!(body.show(add), "forall<T0: u8 or i32> fn(T0, T0) -> T0");
     let Type::Function { bound, free, .. } = body.types().of(add) else {
         panic!("a function");
     };
@@ -2180,7 +2206,7 @@ fn each_call_of_a_function_of_generics_has_an_instance_of_its_own() {
     let (second, at_second) = body.call_at(id, &[text]);
     body.finish(second);
 
-    assert_eq!(body.show(id), "fn(T0) -> T0");
+    assert_eq!(body.show(id), "forall<T0> fn(T0) -> T0");
     assert_eq!(body.show(first), "u8");
     assert_eq!(body.show(second), "&str");
     assert_eq!(body.instance(at_first), ["u8"]);
@@ -2227,7 +2253,7 @@ fn a_lambda_that_calls_a_function_that_is_several_is_within_its_cases() {
     body.finish(f);
 
     assert_eq!(body.show(x), "T0 where T0: u8 or i32");
-    assert_eq!(body.show(f), "fn(T0) -> T0 where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> T0");
 }
 
 /// `|x| { let g = || x; g() + 1; () }`: a generic of the outer lambda in
@@ -2250,7 +2276,7 @@ fn a_generic_of_an_outer_lambda_is_in_an_instance_as_it_is() {
     body.finish(f);
 
     assert_eq!(body.show(x), "T0 where T0: u8 or i32");
-    assert_eq!(body.show(f), "fn(T0) -> () where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> ()");
 }
 
 /// `|x| { let r = &mut x; take(r); () }` with `take: fn(&mut u8)`: a call
@@ -2294,8 +2320,8 @@ fn a_function_of_generics_given_to_a_function_is_as_it_was() {
     let second = body.call(id, &[text]);
     body.finish(second);
 
-    assert_eq!(body.show(id), "fn(T0) -> T0");
-    assert_eq!(body.show(f2), "fn(fn(u8) -> T1) -> T1");
+    assert_eq!(body.show(id), "forall<T0> fn(T0) -> T0");
+    assert_eq!(body.show(f2), "forall<T1> fn(fn(u8) -> T1) -> T1");
     assert_eq!(body.show(first), "u8");
     assert_eq!(body.show(second), "&str");
 }
@@ -2353,7 +2379,10 @@ fn a_function_a_generic_of_the_opened_one_is_free_in_is_opened_with_it() {
     let second = body.call(g1, &[letter]);
     body.finish(second);
 
-    assert_eq!(body.show(mk), "fn(T0) -> fn(T1) -> (T0, T1)");
+    assert_eq!(
+        body.show(mk),
+        "forall<T0> fn(T0) -> forall<T1> fn(T1) -> (T0, T1)"
+    );
     assert_eq!(body.show(g1), "fn(Error) -> (u8, Error)");
     assert_eq!(body.show(first), "(u8, Error)");
 }
@@ -2382,7 +2411,7 @@ fn a_function_no_generic_of_the_opened_one_is_free_in_is_as_it_is() {
     let second = body.call(g, &[letter]);
     body.finish(second);
 
-    assert_eq!(body.show(g), "fn(T0) -> T0");
+    assert_eq!(body.show(g), "forall<T0> fn(T0) -> T0");
     assert_eq!(body.show(first), "&str");
     assert_eq!(body.show(second), "char");
 }
@@ -2429,7 +2458,7 @@ fn the_places_of_the_cases_of_a_generic_are_an_instance_s_own() {
     let third = body.call(f, &[two]);
     body.finish(third);
 
-    assert_eq!(body.show(f), "fn(T0) -> T0 where T0: {a: T1} or u8");
+    assert_eq!(body.show(f), "forall<T0: {a: T1} or u8, T1> fn(T0) -> T0");
     assert_eq!(body.show(first), "{a: u8}");
     assert_eq!(body.show(second), "{a: &str}");
     assert_eq!(body.show(third), "u8");
@@ -2487,7 +2516,7 @@ fn a_function_that_calls_itself_is_one_type_in_its_body_and_of_generics_outside(
     let second = body.call(fact, &[text]);
     body.finish(second);
 
-    assert_eq!(body.show(fact), "fn(T0) -> u8");
+    assert_eq!(body.show(fact), "forall<T0> fn(T0) -> u8");
     assert_eq!(body.show(first), "u8");
     assert_eq!(body.show(second), "u8");
 }
@@ -2505,7 +2534,7 @@ fn a_function_that_only_calls_itself_gives_a_generic() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(f), "fn(T0) -> T1");
+    assert_eq!(body.show(f), "forall<T0, T1> fn(T0) -> T1");
 }
 
 /// `let f = |x| f(&x);`: a function called at another type in its own body
@@ -2553,7 +2582,7 @@ fn what_a_call_gives_is_what_holds_of_the_case_it_leaves() {
     let (_, _, uses) = body.call_used(widen, &[flag]);
     body.finish(second);
 
-    assert_eq!(body.show(widen), "fn(T0) -> T1 where T0: u8 or i32");
+    assert_eq!(body.show(widen), "forall<T0: u8 or i32, T1> fn(T0) -> T1");
     assert_eq!(body.show(first), "i32");
     assert_eq!(body.show(second), "str");
     assert_eq!(body.show(uses[0]), "Error");
@@ -2608,7 +2637,7 @@ fn what_holds_of_each_case_is_the_lambda_s_where_and_is_said_at_each_call() {
     let second = body.call(f, &[int]);
     body.finish(second);
 
-    assert_eq!(body.show(f), "fn(T0) -> T1 where T0: u8 or i32");
+    assert_eq!(body.show(f), "forall<T0: u8 or i32, T1> fn(T0) -> T1");
     assert_eq!(body.show(first), "i32");
     assert_eq!(body.show(second), "str");
 }
@@ -2815,4 +2844,75 @@ fn what_has_no_default_and_what_nothing_says_are_the_error_where_a_lambda_reache
         body.reasons(v)[..],
         [Reason::GenericEscapes { .. }]
     ));
+}
+
+// -- A function of a lambda in a lambda, used in the outer one -----------------------------------
+//
+// A function is a type where its lambda ends, and its places are parts of
+// it. So a use of it in the lambda it is in takes its places as they are
+// decided, and a generic of the outer lambda at one of them goes to the use
+// before what the generic is within is decided.
+
+/// `let f = |x| { let g = |y| x; g(1u8) };`: what `g` gives is `x`, a
+/// generic of `f`, and so is what the call of it gives.
+#[test]
+fn a_function_that_gives_a_generic_of_the_lambda_it_is_in_gives_it_to_a_use_there() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let y = body.parameter();
+    let inner = body.lambda(&[y], x);
+    let g = body.bind(inner);
+    let one = body.scalar(Scalar::U8);
+    let called = body.call(g, &[one]);
+    let outer = body.lambda(&[x], called);
+    let f = body.bind(outer);
+    body.finish(f);
+
+    assert_eq!(body.show(f), "forall<T0> fn(T0) -> T0");
+    assert_eq!(body.show(g), "forall<T1> fn(T1) -> T0");
+}
+
+/// `let f = |x| { let g = |y| (x, y); g(1u8) };`: the generic of `f` is at
+/// a place of what `g` gives.
+#[test]
+fn a_generic_of_the_outer_lambda_at_a_place_of_what_the_inner_one_gives_goes_to_a_use() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let y = body.parameter();
+    let pair = body.tuple(&[x, y]);
+    let inner = body.lambda(&[y], pair);
+    let g = body.bind(inner);
+    let one = body.scalar(Scalar::U8);
+    let called = body.call(g, &[one]);
+    let outer = body.lambda(&[x], called);
+    let f = body.bind(outer);
+    body.finish(f);
+
+    assert_eq!(body.show(f), "forall<T0> fn(T0) -> (T0, u8)");
+}
+
+/// `let f = |x| { let g = |y| x; g(1u8) + 1 };`: what the generic of `f`
+/// meets where the call gives it is what it is within.
+#[test]
+fn a_generic_of_the_outer_lambda_is_within_what_it_meets_where_a_use_gives_it() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let y = body.parameter();
+    let inner = body.lambda(&[y], x);
+    let g = body.bind(inner);
+    let one = body.scalar(Scalar::U8);
+    let called = body.call(g, &[one]);
+    let literal = body.integer();
+    let sum = body.add((called, VALUE), (literal, LITERAL));
+    let outer = body.lambda(&[x], sum);
+    let f = body.bind(outer);
+    body.finish(f);
+
+    assert_eq!(body.show(f), "forall<T0: u8 or i32> fn(T0) -> T0");
 }

@@ -20,16 +20,19 @@ pub struct Name {
     pub level: u32,
 }
 
-/// A function as it is defined, `∀ bound . layer`: its layer, and the
-/// generics in its type.
+/// A function as it is defined: its layer, and the generics in its type.
 ///
-/// A function is a layer as any is: a constructor with places. What it is a
-/// function of is said beside the layer, once its type is all read: `bound`,
-/// the generics of its own lambda, which each use of it has anew; and
-/// `free`, those of a lambda it is in, which are the same in every use. What
-/// each of them is within is a part of the function: so the part of a free
-/// one is decided after every variable that has the function, and the
-/// generic may yet meet what a use of the function does.
+/// A function is a layer as any is: a constructor with places. It is a type
+/// where its lambda ends, with nothing of its type decided: what is at its
+/// places are parts of it, decided after every variable that has the
+/// function, as any part is. So what a use of the function draws to take its
+/// places is drawn before they are decided, and what they come to be goes to
+/// the use as it is decided.
+///
+/// `generics` is a part too: a variable that is the generics in the type of
+/// the function, once the type is all read (`Head::Generics`): those of its
+/// own lambda, which it binds and each use of it has anew, and those of a
+/// lambda it is in, which are free in it and the same in every use.
 ///
 /// The places of a function are its own, and are joined with nothing: what
 /// meets it meets an instance of it, its layer with variables of the
@@ -38,15 +41,12 @@ pub struct Forall<S>
 where
     S: TypeSystem,
 {
-    /// The generics it binds: of its own lambda.
-    pub bound: Set<Name>,
-    /// The generics in its type that it does not bind: of a lambda it is
-    /// in.
-    pub free: Set<Name>,
     /// How deep the lambda it is of is: the generics of this level or deeper
     /// in its type are its own, and a shallower one is of a lambda it is in.
     pub level: u32,
     pub layer: Layer<S>,
+    /// The variable that is the generics in its type.
+    pub generics: ClassId,
 }
 
 /// Two layers joined: of one constructor, the join of the indices and the
@@ -71,10 +71,9 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            bound: self.bound.clone(),
-            free: self.free.clone(),
             level: self.level,
             layer: self.layer.clone(),
+            generics: self.generics,
         }
     }
 }
@@ -84,10 +83,7 @@ where
     S: TypeSystem,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.bound == other.bound
-            && self.free == other.free
-            && self.level == other.level
-            && self.layer == other.layer
+        self.level == other.level && self.layer == other.layer && self.generics == other.generics
     }
 }
 
@@ -97,22 +93,22 @@ where
 /// It is a layer as any is, the function's with variables of its own, and it
 /// says beside that what it was made of. `of` is the variables at the places
 /// of the function, which the function is named by, as they are. `mapping`
-/// is a relation of pairs: the part of a generic of the function, and the
-/// variable the instance has for it. So an instance is read both ways: what
-/// a generic is in it, and which generic a variable of it is.
+/// is a part: a variable that is, once what the function binds is read,
+/// pairs of the part of a generic of the function and the variable the
+/// instance has for it (`Head::Mapping`). So an instance is read both ways:
+/// what a generic is in it, and which generic a variable of it is.
 ///
 /// It is joined as a layer is. With another instance it is of the functions
-/// of both, with the pairs of both; with a layer it is the instance still,
-/// the layers joined.
+/// of both, with the mappings of both; with a layer it is the instance
+/// still, the layers joined.
 pub struct Instance<S>
 where
     S: TypeSystem,
 {
     /// The variables at the places of the function it is an instance of.
     pub of: Vars,
-    /// Each pair is the part of a generic of the function, and the variable
-    /// of the instance that it is.
-    pub mapping: Set<(ClassId, ClassId)>,
+    /// The variables that are what each generic of the function is in it.
+    pub mapping: Vars,
     /// The layer it is: the function's, with variables of its own.
     pub layer: Layer<S>,
 }
@@ -124,7 +120,7 @@ where
     /// Both, or nothing where their layers are of two constructors.
     pub(super) fn join(mut self, other: &Self) -> Option<Self> {
         self.of.extend(&other.of);
-        self.mapping = self.mapping.union(&other.mapping);
+        self.mapping.extend(&other.mapping);
         self.with(&other.layer)
     }
 

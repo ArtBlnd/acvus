@@ -4,7 +4,8 @@
 //!
 //! A type is two things: the generics joined, and its head (`!`, one layer,
 //! a function as it is defined, an instance of a function, a generic with no
-//! part, or one of several of these). The join of two is the union of the
+//! part, or one of several of these; and, of the parts of a function and of
+//! an instance, the generics in a type and what each is in an instance). The join of two is the union of the
 //! generics and the join of the heads.
 //!
 //! A join is an `and`: what is joined is both, and where it cannot be both
@@ -110,6 +111,49 @@ where
     /// An instance of a function.
     pub fn of_instance(instance: Instance<S>) -> Self {
         Self::of(Set::new(), Head::Instance(instance))
+    }
+
+    /// The generics in the type of a function: `bound`, those of its own
+    /// lambda, and `free`, those of a lambda it is in.
+    pub fn of_generics<B, F>(bound: B, free: F) -> Self
+    where
+        B: IntoIterator<Item = Name>,
+        F: IntoIterator<Item = Name>,
+    {
+        let head = Head::Generics {
+            bound: bound.into_iter().collect(),
+            free: free.into_iter().collect(),
+        };
+        Self::of(Set::new(), head)
+    }
+
+    /// The generics bound and free in the type of a function, where this is
+    /// that.
+    pub fn as_generics(&self) -> Option<(Vec<Name>, Vec<Name>)> {
+        match self.alone() {
+            Some(Head::Generics { bound, free }) => Some((
+                bound.iter().copied().collect(),
+                free.iter().copied().collect(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// What each generic of a function is in an instance of it: each pair
+    /// the part of a generic, and the variable the instance has for it.
+    pub fn of_mapping<I>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (ClassId, ClassId)>,
+    {
+        Self::of(Set::new(), Head::Mapping(pairs.into_iter().collect()))
+    }
+
+    /// The pairs of a mapping, where this is one.
+    pub fn as_mapping(&self) -> Option<Vec<(ClassId, ClassId)>> {
+        match self.alone() {
+            Some(Head::Mapping(pairs)) => Some(pairs.iter().copied().collect()),
+            _ => None,
+        }
     }
 
     /// The generic `name` with no part, that is one of the cases `either`
