@@ -2724,3 +2724,95 @@ fn a_program_with_a_lambda_that_is_not_ended_is_not_solved() {
     let x = body.parameter();
     body.finish(x);
 }
+
+// -- What a lambda reaches outside it ----------------------------------------------------------
+//
+// A variable of no lambda is no generic, whatever lambda reaches it. So what
+// is one type with it is what it is outside every lambda.
+
+/// `let n = 1; let f = || n; f()`: a literal of no lambda that a lambda
+/// gives is its default, as it is where no lambda reaches it.
+#[test]
+fn a_literal_of_no_lambda_that_a_lambda_reaches_is_its_default() {
+    let mut body = Body::new();
+    let literal = body.integer();
+    let n = body.bind(literal);
+    body.open();
+    let lambda = body.lambda(&[], n);
+    let f = body.bind(lambda);
+    let given = body.call(f, &[]);
+    body.finish(given);
+
+    assert_eq!(body.show(n), "i32");
+    assert_eq!(body.show(f), "fn() -> i32");
+    assert_eq!(body.show(given), "i32");
+}
+
+/// `let n = 1; let f = |x| x + n; f(2u8)`: the parameter is one type with
+/// `n`, which is of no lambda, so it is no generic: the lambda is decided
+/// where it is defined, `fn(i32) -> i32`, and a `u8` given to it is the
+/// error where it is given.
+#[test]
+fn a_parameter_that_is_one_type_with_a_variable_of_no_lambda_is_no_generic() {
+    let mut body = Body::new();
+    let literal = body.integer();
+    let n = body.bind(literal);
+    body.open();
+    let x = body.parameter();
+    let sum = body.add((x, VALUE), (n, VALUE));
+    let lambda = body.lambda(&[x], sum);
+    let f = body.bind(lambda);
+    let two = body.scalar(Scalar::U8);
+    let (_, _, uses) = body.call_used(f, &[two]);
+    body.finish(f);
+
+    assert_eq!(body.show(n), "i32");
+    assert_eq!(body.show(f), "fn(i32) -> i32");
+    assert_eq!(body.show(uses[0]), "Error");
+}
+
+/// `let mut acc = 0; let f = |x| { acc = acc + x; };`: what a lambda puts
+/// into a variable of no lambda is of that variable's type.
+#[test]
+fn what_a_lambda_assigns_to_a_variable_of_no_lambda_is_of_its_type() {
+    let mut body = Body::new();
+    let zero = body.integer();
+    let acc = body.bind(zero);
+    body.open();
+    let x = body.parameter();
+    let sum = body.add((acc, VALUE), (x, VALUE));
+    body.assign(acc, sum);
+    let unit = body.scalar(Scalar::Unit);
+    let lambda = body.lambda(&[x], unit);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(acc), "i32");
+    assert_eq!(body.show(f), "fn(i32) -> ()");
+}
+
+/// `let s: u8 or i32; let f = || s;` and `let v; let f = || v;`: what is
+/// one of several with no default is the error for that, as it is outside
+/// every lambda; and what nothing says anything of would be a generic of
+/// the lambda, which a variable of no lambda cannot be.
+#[test]
+fn what_has_no_default_and_what_nothing_says_are_the_error_where_a_lambda_reaches_them() {
+    let mut body = Body::new();
+    let s = body.one_of(&[Scalar::U8, Scalar::I32]);
+    body.open();
+    let lambda = body.lambda(&[], s);
+    let f = body.bind(lambda);
+    body.finish(f);
+    assert_eq!(body.reasons(s), [Reason::NoDefault { by: Vec::new() }]);
+
+    let mut body = Body::new();
+    let v = body.variable();
+    body.open();
+    let lambda = body.lambda(&[], v);
+    let f = body.bind(lambda);
+    body.finish(f);
+    assert!(matches!(
+        body.reasons(v)[..],
+        [Reason::GenericEscapes { .. }]
+    ));
+}

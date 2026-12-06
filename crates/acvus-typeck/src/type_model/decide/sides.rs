@@ -192,16 +192,19 @@ where
 /// Where a variable of it is the part of a generic, it is that generic with
 /// no part, one of `either`: nothing more is said of the generic than that.
 ///
-/// Where a variable of it is drawn in a lambda, it is a generic of the
-/// lambda, of the shallowest that one of them is of. A generic is a type of
-/// one part: a variable is made for it, and the generic is named by it;
-/// `either` is below that part, as what a generic meets is. It is what each
-/// use of the lambda says. Where one of the variables is in no lambda, no
-/// lambda has that generic, and it is the error.
+/// Where each variable of it is of a lambda, and one is drawn in one, it is
+/// a generic of the lambda, of the shallowest that one of them is of. A
+/// generic is a type of one part: a variable is made for it, and the generic
+/// is named by it; `either` is below that part, as what a generic meets is.
+/// It is what each use of the lambda says.
 ///
-/// Where none of them is drawn in a lambda, it is the case of `either` that
-/// is the default, the error where no one case is, and `!` where nothing is
-/// below it.
+/// Where a variable of it is of no lambda, no lambda has it as a generic:
+/// it is what it is outside every lambda, though a lambda reaches it. So it
+/// is the case of `either` that is the default, and the error where no one
+/// case is; and where nothing is below it, `!` where no variable of it is
+/// drawn in a lambda, and otherwise the error: a variable of a lambda that
+/// nothing says anything of is a generic of the lambda, which a variable of
+/// no lambda cannot be.
 pub(super) fn fallen<S, D>(
     above: Option<&Domain>,
     either: Option<&Quotient<S>>,
@@ -212,39 +215,36 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let Some(depth) = above
+    let drawn = above
         .and_then(|above| above.depth())
-        .filter(|depth| depth.drawn > 0)
-    else {
-        let Some(either) = either else {
-            return Quotient::never();
-        };
-        return either.default_case().unwrap_or_else(|| {
-            Quotient::error(Reason::NoDefault {
-                by: Vars::default(),
-            })
-        });
-    };
-    if let Some(name) = depth.part_of {
+        .filter(|depth| depth.drawn > 0);
+    if let Some(name) = drawn.and_then(|depth| depth.part_of) {
         let either = either.cloned().unwrap_or_else(Quotient::never);
         return Quotient::of_generic(name, either);
     }
-    if depth.limit == 0 {
+    if let Some(depth) = drawn.filter(|depth| depth.limit > 0) {
         let name = Name {
-            part: named_by,
-            level: depth.drawn,
+            part: draw.variable(),
+            level: depth.limit,
         };
-        return Quotient::error(Reason::GenericEscapesLevel {
-            name,
+        if let Some(either) = either {
+            draw.below(name.part, either.clone());
+        }
+        return Quotient::of_name(name);
+    }
+    match (either, drawn) {
+        (Some(either), _) => either.default_case().unwrap_or_else(|| {
+            Quotient::error(Reason::NoDefault {
+                by: Vars::default(),
+            })
+        }),
+        (None, Some(depth)) => Quotient::error(Reason::GenericEscapesLevel {
+            name: Name {
+                part: named_by,
+                level: depth.drawn,
+            },
             by: Vars::default(),
-        });
+        }),
+        (None, None) => Quotient::never(),
     }
-    let name = Name {
-        part: draw.variable(),
-        level: depth.limit,
-    };
-    if let Some(either) = either {
-        draw.below(name.part, either.clone());
-    }
-    Quotient::of_name(name)
 }
