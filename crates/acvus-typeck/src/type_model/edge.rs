@@ -40,8 +40,12 @@ where
     },
     /// What is below is the part of a generic: what the generic is within
     /// is placed on what the edge is onto, the variable an instance has for
-    /// it.
-    Within,
+    /// it. The cases it is one of are taken as a place is, with `level` and
+    /// `mapping`: their places are the instance's own.
+    Within {
+        level: u32,
+        mapping: Vec<(ClassId, ClassId)>,
+    },
     /// What is below is taken onto what the edge is onto, a place of an
     /// instance: a layer with parts of its own, each taken so; a generic of
     /// a lambda shallower than `level`, which the function does not bind, as
@@ -84,7 +88,10 @@ where
                 bound: bound.clone(),
                 free: free.clone(),
             },
-            Self::Within => Self::Within,
+            Self::Within { level, mapping } => Self::Within {
+                level: *level,
+                mapping: mapping.clone(),
+            },
             Self::Take { level, mapping } => Self::Take {
                 level: *level,
                 mapping: mapping.clone(),
@@ -110,7 +117,7 @@ where
         match self {
             Self::Identity => f.write_str("Identity"),
             Self::Function { .. } => f.write_str("Function"),
-            Self::Within => f.write_str("Within"),
+            Self::Within { .. } => f.write_str("Within"),
             Self::Take { .. } => f.write_str("Take"),
             Self::Substitute { .. } => f.write_str("Substitute"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),

@@ -91,32 +91,69 @@ where
     }
 }
 
-/// An instance of a function: the function, and which variable each
-/// variable of the function is in this instance.
+/// An instance of a function: the layer it is, the function it is of, and
+/// which variable each generic of the function is in it.
 ///
-/// The function is a part of it: `of` is the variables at the places of the
-/// function, which the function is named by, as they are. The mapping is its
-/// value, a
-/// relation of pairs: a variable of the function, and the variable of the
-/// instance it is. So an instance says of itself all that it is: of which
-/// function, with what for what; and nothing of it is in another instance.
+/// It is a layer as any is, the function's with variables of its own, and it
+/// says beside that what it was made of. `of` is the variables at the places
+/// of the function, which the function is named by, as they are. `mapping`
+/// is a relation of pairs: the part of a generic of the function, and the
+/// variable the instance has for it. So an instance is read both ways: what
+/// a generic is in it, and which generic a variable of it is.
 ///
-/// Two instances are joined as layers are: of the functions of both, with
-/// the pairs of both. An instance is joined with nothing else.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Instance {
+/// It is joined as a layer is. With another instance it is of the functions
+/// of both, with the pairs of both; with a layer it is the instance still,
+/// the layers joined.
+pub struct Instance<S>
+where
+    S: TypeSystem,
+{
     /// The variables at the places of the function it is an instance of.
     pub of: Vars,
-    /// Each pair is a variable of the function, and the variable of the
-    /// instance that it is.
+    /// Each pair is the part of a generic of the function, and the variable
+    /// of the instance that it is.
     pub mapping: Set<(ClassId, ClassId)>,
+    /// The layer it is: the function's, with variables of its own.
+    pub layer: Layer<S>,
 }
 
-impl Instance {
-    /// Both: of the functions of both, with the pairs of both.
-    pub(super) fn join(mut self, other: &Self) -> Self {
+impl<S> Instance<S>
+where
+    S: TypeSystem,
+{
+    /// Both, or nothing where their layers are of two constructors.
+    pub(super) fn join(mut self, other: &Self) -> Option<Self> {
         self.of.extend(&other.of);
         self.mapping = self.mapping.union(&other.mapping);
-        self
+        self.with(&other.layer)
+    }
+
+    /// This with `layer` joined with its own, or nothing where the two are
+    /// of two constructors.
+    pub(super) fn with(mut self, layer: &Layer<S>) -> Option<Self> {
+        self.layer = join_layers(self.layer, layer)?;
+        Some(self)
+    }
+}
+
+impl<S> Clone for Instance<S>
+where
+    S: TypeSystem,
+{
+    fn clone(&self) -> Self {
+        Self {
+            of: self.of.clone(),
+            mapping: self.mapping.clone(),
+            layer: self.layer.clone(),
+        }
+    }
+}
+
+impl<S> PartialEq for Instance<S>
+where
+    S: TypeSystem,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.of == other.of && self.mapping == other.mapping && self.layer == other.layer
     }
 }

@@ -139,8 +139,8 @@ where
                 substitute(*level, mapping, *read, lower, *to, draw);
                 None
             }
-            Mapping::Within => {
-                within(*read, lower, *to, draw);
+            Mapping::Within { level, mapping } => {
+                within(*level, mapping, *read, lower, *to, draw);
                 None
             }
             Mapping::Take { level, mapping } => {
@@ -293,7 +293,7 @@ where
     );
     // Nor is a function as it is defined, which what it is used as meets an
     // instance of, and no rule reads: the rule does not hold of it.
-    let Some(layer) = lower.as_layer() else {
+    let Some(layer) = lower.as_shape() else {
         return Quotient::error(Reason::RuleDoesNotHold {
             by: Vars::one(read),
         });
@@ -353,7 +353,7 @@ fn function<S, D>(
         }
         // What is one of several is read case by case.
         for case in quotient.cases() {
-            if let Some(layer) = case.as_layer() {
+            if let Some(layer) = case.as_shape() {
                 parts.extend(layer.places.values().flat_map(Vars::iter));
             }
         }
@@ -378,53 +378,71 @@ fn function<S, D>(
 }
 
 /// An instance of the function `forall`: its layer with a fresh variable at
-/// each place, which the place of the function is taken onto. A variable is
-/// made that is the instance: the function, by its places, with a fresh
+/// each place, which the place of the function is taken onto, and a fresh
 /// variable for each generic it binds, which what the generic is within is
 /// placed on. The function is as it was.
-pub(super) fn instance_of<S, D>(forall: &Forall<S>, draw: &mut D) -> Layer<S>
+pub(super) fn instance_of<S, D>(forall: &Forall<S>, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let mapping = anew(forall, draw);
-    let of = forall.layer.places.values().flat_map(Vars::iter);
-    let is = quotient::Instance {
-        of: of.collect(),
-        mapping: mapping.iter().copied().collect(),
-    };
-    let instance = draw.variable();
-    draw.below(instance, Quotient::of_instance(is));
+    let mapping = anew(forall, forall.level, &[], draw);
     let take = Mapping::Take {
         level: forall.level,
-        mapping,
+        mapping: mapping.clone(),
     };
-    across(&forall.layer, draw, |draw, part, copy| {
+    let layer = across(&forall.layer, draw, |draw, part, copy| {
         draw.gather(take.clone(), [part], [copy]);
+    });
+    let of = forall.layer.places.values().flat_map(Vars::iter);
+    Quotient::of_instance(quotient::Instance {
+        of: of.collect(),
+        mapping: mapping.into_iter().collect(),
+        layer,
     })
 }
 
-/// A fresh variable for each generic `forall` binds, by the part of the
-/// generic: what the generic is within is placed on it once that is read.
-fn anew<S, D>(forall: &Forall<S>, draw: &mut D) -> Vec<(ClassId, ClassId)>
+/// `mapping` with a fresh variable for each generic `forall` binds, by the
+/// part of the generic: what the generic is within is placed on it once
+/// that is read, taken with all of them and `level`.
+fn anew<S, D>(
+    forall: &Forall<S>,
+    level: u32,
+    mapping: &[(ClassId, ClassId)],
+    draw: &mut D,
+) -> Vec<(ClassId, ClassId)>
 where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let mut mapping: Vec<(ClassId, ClassId)> = Vec::new();
-    for name in forall.bound.iter() {
-        let variable = draw.variable();
-        draw.gather(Mapping::Within, [name.part], [variable]);
-        mapping.push((name.part, variable));
+    let fresh: Vec<(ClassId, ClassId)> = forall
+        .bound
+        .iter()
+        .map(|name| (name.part, draw.variable()))
+        .collect();
+    let mapping: Vec<(ClassId, ClassId)> = mapping.iter().copied().chain(fresh.clone()).collect();
+    for (part, variable) in fresh {
+        let within = Mapping::Within {
+            level,
+            mapping: mapping.clone(),
+        };
+        draw.gather(within, [part], [variable]);
     }
     mapping
 }
 
 /// What a generic is within, `lower`, which its part `read` is, placed on
 /// `to`, the variable an instance has for the generic: its domain above, and
-/// what it is one of below.
-fn within<S, D>(read: ClassId, lower: &Quotient<S>, to: ClassId, draw: &mut D)
-where
+/// what it is one of below, each case taken as a place of the function is,
+/// with places of the instance's own.
+fn within<S, D>(
+    level: u32,
+    mapping: &[(ClassId, ClassId)],
+    read: ClassId,
+    lower: &Quotient<S>,
+    to: ClassId,
+    draw: &mut D,
+) where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
@@ -436,9 +454,24 @@ where
         panic!("a generic a function binds is one with no part");
     };
     draw.above(to, domain.inner().clone());
-    if !either.is_never() {
-        draw.below(to, either);
+    if either.is_never() {
+        return;
     }
+    let take = Mapping::Take {
+        level,
+        mapping: mapping.to_vec(),
+    };
+    let cases = either
+        .cases()
+        .into_iter()
+        .map(|case| match case.as_layer() {
+            Some(layer) => Quotient::of_layer(across(layer, draw, |draw, part, copy| {
+                draw.gather(take.clone(), [part], [copy]);
+            })),
+            None => case,
+        });
+    let cases: Vec<Quotient<S>> = cases.collect();
+    draw.below(to, Quotient::either(cases));
 }
 
 /// `lower`, what `read` is, taken onto `to`, a place of an instance of a
@@ -470,7 +503,7 @@ where
         return propagated(read);
     }
     let met = lower.concrete();
-    let mut made = if let Some(layer) = met.as_layer() {
+    let mut made = if let Some(layer) = met.as_shape() {
         let take = Mapping::Take {
             level,
             mapping: mapping.to_vec(),
@@ -482,11 +515,9 @@ where
         .as_forall()
         .filter(|inside| inside.free.iter().any(|name| name.level >= level))
     {
-        let mut with: Vec<(ClassId, ClassId)> = mapping.to_vec();
-        with.extend(anew(inside, draw));
         let take = Mapping::Take {
             level,
-            mapping: with,
+            mapping: anew(inside, level, mapping, draw),
         };
         Quotient::of_layer(across(&inside.layer, draw, |draw, part, copy| {
             draw.gather(take.clone(), [part], [copy]);

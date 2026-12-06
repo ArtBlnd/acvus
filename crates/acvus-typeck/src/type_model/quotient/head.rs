@@ -31,8 +31,8 @@ where
         schemes: Set<Forall<S>>,
         used: Option<Layer<S>>,
     },
-    /// An instance of a function.
-    Instance(Instance),
+    /// An instance of a function: a layer, with what it is an instance of.
+    Instance(Instance<S>),
     /// A generic with no part: what the part of a generic is where no one
     /// type is below it, the generic `name` and nothing more, of the heads
     /// of `domain`, and one of the cases `either` is: `!` where nothing says
@@ -80,8 +80,18 @@ where
                 };
                 Self::of_met(schemes, used)
             }
+            // An instance is a layer: with another or with a layer it is an
+            // instance still, and with a function it meets as its layer does.
             (Self::Instance(instance), Self::Instance(other)) => {
-                Some(Self::Instance(instance.join(&other)))
+                instance.join(&other).map(Self::Instance)
+            }
+            (Self::Instance(instance), Self::Layer(layer))
+            | (Self::Layer(layer), Self::Instance(instance)) => {
+                instance.with(&layer).map(Self::Instance)
+            }
+            (Self::Instance(instance), other @ (Self::Function(_) | Self::Met { .. }))
+            | (other @ (Self::Function(_) | Self::Met { .. }), Self::Instance(instance)) => {
+                Self::Layer(instance.layer).join(&other)
             }
             // One generic with no part, of the domains of both, met, and
             // one of the cases both leave.
@@ -180,11 +190,12 @@ where
         }
     }
 
-    /// The layer, where this is one or a function.
+    /// The layer, where this is one, a function, or an instance of one.
     pub(super) fn layer(&self) -> Option<&Layer<S>> {
         match self {
             Self::Layer(layer) => Some(layer),
             Self::Function(forall) => Some(&forall.layer),
+            Self::Instance(instance) => Some(&instance.layer),
             _ => None,
         }
     }
@@ -216,6 +227,7 @@ where
                 }
             }
             Self::Instance(instance) => {
+                of_layer(&instance.layer, parts);
                 parts.extend(instance.of.iter());
                 parts.extend(instance.mapping.iter().map(|(_, taken)| *taken));
             }
@@ -321,7 +333,12 @@ where
                 )
                 .field("used", used)
                 .finish(),
-            Self::Instance(instance) => instance.fmt(f),
+            Self::Instance(instance) => f
+                .debug_struct("Instance")
+                .field("of", &instance.of)
+                .field("mapping", &instance.mapping)
+                .field("layer", &instance.layer)
+                .finish(),
             Self::Generic {
                 name,
                 domain,

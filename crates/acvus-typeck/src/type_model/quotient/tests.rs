@@ -54,12 +54,14 @@ fn function(part: ClassId, parameter: ClassId, result: ClassId) -> Forall<Small>
     }
 }
 
-/// An instance of the function `of`, with `pairs`: a variable of the function
-/// and the variable of the instance it is.
+/// An instance of the function named by `of`, a byte, with `pairs`: the
+/// part of a generic of the function and the variable of the instance it
+/// is.
 fn instance(of: ClassId, pairs: &[(ClassId, ClassId)]) -> N {
     N::of_instance(Instance {
         of: Vars::one(of),
         mapping: pairs.iter().copied().collect(),
+        layer: scalar(C::U8),
     })
 }
 
@@ -341,7 +343,8 @@ fn a_function_of_generics_is_kept_as_it_is_beside_what_it_met() {
 
 /// Two instances are one: of the functions of both, with the pairs of both.
 /// Its parts are the functions and the variables of the instance. An
-/// instance and anything else are the error with both in it.
+/// instance is a layer: with a layer of its constructor it is the instance
+/// still, and with what is of another it is the error with both in it.
 #[test]
 fn two_instances_join_into_one_of_both_functions_with_the_pairs_of_both() {
     let mut graph = Graph::default();
@@ -358,7 +361,12 @@ fn two_instances_join_into_one_of_both_functions_with_the_pairs_of_both() {
     };
     assert_eq!(both.of, [g, h].into_iter().collect());
     assert_eq!(both.mapping, [(y, z), (x, y)].into_iter().collect());
-    // With a function, or a layer of a function's constructor: the error.
+    // With a layer of its constructor: the instance, as it is.
+    assert_eq!(
+        instance(g, &[(x, y)]).join(&N::of_layer(scalar(C::U8))),
+        instance(g, &[(x, y)])
+    );
+    // With a function, or a layer, of another constructor: the error.
     let of_two = |joined: N| heads(&joined) == 2;
     assert!(of_two(
         instance(g, &[(x, y)]).join(&N::of_forall(function(g, x, y)))

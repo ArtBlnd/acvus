@@ -60,7 +60,7 @@ fn of_parts<S, D>(
     // function is: its level is not theirs. What is one of several has the
     // places of each case.
     for case in value.cases() {
-        let Some(layer) = case.as_layer() else {
+        let Some(layer) = case.as_shape() else {
             continue;
         };
         for part in layer.places.values().flat_map(Vars::iter) {

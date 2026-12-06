@@ -108,7 +108,7 @@ where
     }
 
     /// An instance of a function.
-    pub fn of_instance(instance: Instance) -> Self {
+    pub fn of_instance(instance: Instance<S>) -> Self {
         Self::of(Set::new(), Head::Instance(instance))
     }
 
@@ -260,6 +260,17 @@ where
         }
     }
 
+    /// The layer this is as a shape, where it is a layer or an instance of a
+    /// function, which is one, and no generic: what is read of it place by
+    /// place.
+    pub fn as_shape(&self) -> Option<&Layer<S>> {
+        match self.alone() {
+            Some(Head::Layer(layer)) => Some(layer),
+            Some(Head::Instance(instance)) => Some(&instance.layer),
+            _ => None,
+        }
+    }
+
     /// The function this is, where it is one as it is defined, and no
     /// generic.
     pub fn as_forall(&self) -> Option<&Forall<S>> {
@@ -281,7 +292,7 @@ where
     }
 
     /// The instance this is, where it is one and no generic.
-    pub fn as_instance(&self) -> Option<&Instance> {
+    pub fn as_instance(&self) -> Option<&Instance<S>> {
         match self.alone() {
             Some(Head::Instance(instance)) => Some(instance),
             _ => None,
@@ -311,6 +322,10 @@ where
             Head::Function(forall) => Head::Function(Forall {
                 layer,
                 ..forall.clone()
+            }),
+            Head::Instance(instance) => Head::Instance(Instance {
+                layer,
+                ..instance.clone()
             }),
             _ => panic!("the head is no layer"),
         };
