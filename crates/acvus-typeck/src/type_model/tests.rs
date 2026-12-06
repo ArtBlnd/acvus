@@ -1132,3 +1132,70 @@ fn random_graphs_decide_every_variable_and_do_not_depend_on_the_order_drawn() {
 }
 
 // -- Choosing a where clause, apart from the graph -------------------------------
+
+// -- A rule on what is a generic -----------------------------------------------------------------
+//
+// A rule reads a layer, and a generic is read through what it is within: the
+// rule is put on the part of the generic, and reads what that is decided as.
+
+/// `f(1u8)`, `f` a variable of a lambda that is in the type of no function:
+/// it is no generic and nothing says what it is, so it is `!`, and the call
+/// never happens, as where `f` is of no lambda.
+#[test]
+fn a_rule_on_a_variable_of_a_lambda_that_nothing_says_never_happens() {
+    let mut solver = Solver::<Model>::default();
+    let f = solver.variable();
+    solver.above(f, Domain::in_lambda(1));
+    let one = value(&mut solver, scalar(C::U8));
+    let (result, c) = call(&mut solver, f, &[one]);
+    solved(&mut solver);
+    assert_eq!(show(&mut solver, result, 2), "!");
+    assert!(!solver.quotient(c).expect("decided").is_error());
+}
+
+/// `|f| f(1u8)`, `f` the parameter of a function: it is a generic of the
+/// function, and the rule of a call does not hold of a generic. The call is
+/// the error, by the rule.
+#[test]
+fn a_rule_does_not_hold_of_a_generic() {
+    let mut solver = Solver::<Model>::default();
+    let f = solver.variable();
+    solver.above(f, Domain::in_lambda(1));
+    let one = value(&mut solver, scalar(C::U8));
+    let (result, c) = call(&mut solver, f, &[one]);
+    let given = solver.variable();
+    solver.above(given, Domain::in_lambda(1));
+    solver.bound(result, given);
+    let function = solver.variable();
+    let layer = Layer::new(C::Fn(1), I::Unit, [(P::Param(0), f), (P::Result, given)]);
+    crate::type_model::define(1, layer, function, &mut solver);
+    solved(&mut solver);
+    let called = solver.quotient(c).expect("decided").clone();
+    let reasons: Vec<&Reason> = called.broken().expect("the error").reasons().collect();
+    assert!(matches!(reasons[..], [Reason::RuleDoesNotHold { .. }]));
+}
+
+/// A generic that is one type with a function, by what it meets after it is
+/// decided, is read as that function: the rule is put on what the generic is
+/// within, and the call is of it.
+#[test]
+fn a_rule_reads_a_generic_through_what_it_is_within() {
+    let mut solver = Solver::<Model>::default();
+    let f = solver.variable();
+    solver.above(f, Domain::in_lambda(1));
+    let one = value(&mut solver, scalar(C::U8));
+    let (result, _) = call(&mut solver, f, &[one]);
+    // `f` is taken across a phase, and what it is taken to meets a function.
+    let taken = solver.variable();
+    solver.above(taken, Domain::in_lambda(1));
+    solver.gather(Mapping::Identity, [f], [taken]);
+    let parameter = written(&mut solver, scalar(C::U8));
+    let gives = written(&mut solver, scalar(C::Str));
+    let function = written(&mut solver, function(&[parameter], gives));
+    let met = solver.variable();
+    solver.above(met, Domain::in_lambda(1));
+    solver.bound(taken, met);
+    solver.bound(function, met);
+    solved(&mut solver);
+    assert_eq!(show(&mut solver, result, 2), "str");
+}

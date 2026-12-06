@@ -374,11 +374,6 @@ where
         matches!(self.alone(), Some(Head::Bottom))
     }
 
-    /// Whether a generic is joined in this.
-    pub fn is_generic(&self) -> bool {
-        matches!(self, Self::Is(form) if !form.names.is_empty())
-    }
-
     /// The head, where no generic is joined with it.
     fn alone(&self) -> Option<&Head<S>> {
         match self {

@@ -149,8 +149,7 @@ where
                 draw.below(*to, made);
             }
             (Mapping::Rule { rule, operands }, [(read, lower)]) => {
-                let made = stepped(rule, operands, *read, lower, draw);
-                draw.below(*to, made);
+                stepped(rule, operands, *read, lower, *to, draw);
             }
             _ => panic!(
                 "{} variables are read by a mapping that reads another number",
@@ -272,38 +271,49 @@ where
     lower.with_head_layer(crossed)
 }
 
-/// What `rule`, given `operands`, makes of `lower`, what `read` is.
+/// What `rule`, given `operands`, makes of `lower`, what `read` is, placed
+/// below `to`.
+///
+/// A rule reads a layer. A generic is read through what it is within, as it
+/// is wherever a type is read variable by variable: the rule is put on its
+/// part, which is decided after every variable the generic is below. Where
+/// that is a type, the generic is that type, and the rule reads it; where it
+/// is the generic itself, the rule does not hold of it. Nor does it of a
+/// function as it is defined, which what it is used as meets an instance of.
 fn stepped<S, D>(
     rule: &RuleOf<S>,
     operands: &BTreeMap<OperandOf<S>, ClassId>,
     read: ClassId,
     lower: &Quotient<S>,
+    to: ClassId,
     draw: &mut D,
-) -> Quotient<S>
-where
+) where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    if lower.is_error() {
-        return propagated(read);
-    }
-    // What is never there is read as nothing: the step never happens.
-    if lower.is_never() {
-        return Quotient::never();
-    }
-    // A rule is put on what is read as a layer. A generic is never one.
-    assert!(
-        !lower.is_generic(),
-        "a rule is put on what is not read as a layer"
-    );
-    // Nor is a function as it is defined, which what it is used as meets an
-    // instance of, and no rule reads: the rule does not hold of it.
-    let Some(layer) = lower.as_shape() else {
-        return Quotient::error(Reason::RuleDoesNotHold {
+    let made = match lower.normal_form() {
+        Normal::Error => propagated(read),
+        // What is never there is read as nothing: the step never happens.
+        Normal::Never => return,
+        Normal::Name(name) => {
+            let on_part = Mapping::Rule {
+                rule: rule.clone(),
+                operands: operands.clone(),
+            };
+            draw.gather(on_part, [name.part], [to]);
+            return;
+        }
+        Normal::Layer(layer) | Normal::Instance(quotient::Instance { layer, .. }) => {
+            step_one(rule, operands, read, layer, draw)
+        }
+        Normal::Function(_)
+        | Normal::Itself { .. }
+        | Normal::Generics { .. }
+        | Normal::Mapping(_) => Quotient::error(Reason::RuleDoesNotHold {
             by: Vars::one(read),
-        });
+        }),
     };
-    step_one(rule, operands, read, layer, draw)
+    draw.below(to, made);
 }
 
 /// The function `layer` of the lambda `level` deep, as it is defined, below
