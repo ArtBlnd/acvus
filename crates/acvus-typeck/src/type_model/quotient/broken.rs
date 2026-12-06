@@ -10,7 +10,10 @@ use super::*;
 /// types of two constructors.
 ///
 /// Each of these is joined as it is in a type, and no join of two of them
-/// fails, so what is no type is one value in whatever order it was joined.
+/// fails, so what is no type is one value in whatever order it was joined,
+/// but for what is one of several: that leaves the cases a type it met left,
+/// so which heads met in the error is by which type it met first. That it is
+/// the error is by no order.
 pub struct Broken<S>
 where
     S: TypeSystem,
@@ -91,23 +94,38 @@ where
     }
 }
 
-/// `heads` with `head` joined: with the one of its constructor, where there
-/// is one, and beside them otherwise. `!` is none.
-fn with_head<S>(mut heads: Vec<Head<S>>, head: &Head<S>) -> Vec<Head<S>>
+/// `heads` with `head` joined: with each of them it is joined with, and
+/// beside them where it is joined with none. `!` is none.
+///
+/// A layer is joined with the one of its constructor. What is one of
+/// several is joined with each head one of its cases is joined with, and
+/// leaves the cases that are: so what met is the same whichever of them met
+/// first.
+fn with_head<S>(heads: Vec<Head<S>>, head: &Head<S>) -> Vec<Head<S>>
 where
     S: TypeSystem,
 {
     if matches!(head, Head::Bottom) {
         return heads;
     }
-    for at in &mut heads {
-        if let Some(joined) = at.clone().join(head) {
-            *at = joined;
-            return heads;
+    let mut joined: Vec<Head<S>> = Vec::with_capacity(heads.len() + 1);
+    let mut is_joined = false;
+    for at in heads {
+        let with = match at.clone().join(head) {
+            Some(with) => {
+                is_joined = true;
+                with
+            }
+            None => at,
+        };
+        if !joined.contains(&with) {
+            joined.push(with);
         }
     }
-    heads.push(head.clone());
-    heads
+    if !is_joined {
+        joined.push(head.clone());
+    }
+    joined
 }
 
 impl<S> Clone for Broken<S>

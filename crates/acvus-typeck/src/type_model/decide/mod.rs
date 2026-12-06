@@ -57,16 +57,18 @@ where
     D: Draw<Lift<S>>,
 {
     let partition = Partition::read(prefix);
-    // Each variable alone: one that nothing is said of is tied.
+    // Each variable alone: one that is not said to be one type is tied,
+    // nothing being said of it or what is said being one of several.
     let alone = partition.values(&Ties::apart(partition.len()));
     let unsaid: Vec<bool> = alone
         .iter()
-        .map(|alone| matches!(alone, Below::Unknown))
+        .map(|alone| !matches!(alone, Below::Is(known) if !known.is_several()))
         .collect();
     let ties = Ties::of_unsaid(&partition.lowers, &unsaid);
-    // Each tie is said what it is, or a layer more is observed.
+    // Each tie is said what it is, one type, or a layer more is observed.
     let is = partition.values(&ties);
-    if !prefix.is_last() && is.iter().any(|is| matches!(is, Below::Unknown)) {
+    let is_one_type = |is: &Below<S>| matches!(is, Below::Is(known) if !known.is_several());
+    if !prefix.is_last() && !is.iter().all(is_one_type) {
         return Step::Skip;
     }
     let values = partition.fallen(&ties, is, draw);

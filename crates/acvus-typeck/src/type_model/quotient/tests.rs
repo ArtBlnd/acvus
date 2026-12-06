@@ -116,12 +116,41 @@ fn samples() -> Vec<N> {
         alone(0, Domain::Range(R::Int)),
         alone(1, Domain::Range(R::Byte)),
         alone(1, Domain::Any),
+        N::either([N::of_layer(scalar(C::U8)), N::of_layer(scalar(C::U16))]),
+        N::either([N::of_layer(scalar(C::U16)), N::of_layer(scalar(C::Str))]),
+        N::either([
+            N::of_layer(scalar(C::U8)),
+            N::of_layer(scalar(C::U16)),
+            N::of_layer(scalar(C::Str)),
+        ]),
+        N::either([
+            N::of_layer(reference(false, x)),
+            N::of_layer(record(&[("a", y)])),
+        ]),
+        N::either([N::of_layer(record(&[("a", x)])), N::of_layer(scalar(C::U8))]),
+        N::of_generic_either(
+            names()[0],
+            Domain::Any,
+            N::either([N::of_layer(scalar(C::U8)), N::of_layer(scalar(C::U16))]),
+        ),
     ];
     samples.push(generic(0).join(&byte));
     samples.push(generic(0).join(&generic(1)));
     samples
 }
 
+/// Whether `quotient` is one of several, or a generic that is.
+fn is_of_several(quotient: &N) -> bool {
+    quotient.is_several()
+        || quotient
+            .as_generic()
+            .is_some_and(|(.., either)| either.is_several())
+}
+
+/// The join is a semilattice. Where what is one of several is joined, it is
+/// one as to what is a type and what is the error; what met in the error is
+/// then by the order joined, the case another type left being by which type
+/// met first.
 #[test]
 fn the_join_of_the_normal_form_is_a_semilattice() {
     let samples = samples();
@@ -133,11 +162,12 @@ fn the_join_of_the_normal_form_is_a_semilattice() {
         for b in &samples {
             assert_eq!(join(a, b), join(b, a), "commutativity of {a:?} and {b:?}");
             for c in &samples {
-                assert_eq!(
-                    join(&join(a, b), c),
-                    join(a, &join(b, c)),
-                    "associativity of {a:?}, {b:?}, {c:?}"
-                );
+                let (left, right) = (join(&join(a, b), c), join(a, &join(b, c)));
+                if [a, b, c].into_iter().any(is_of_several) && left.is_error() {
+                    assert!(right.is_error(), "associativity of {a:?}, {b:?}, {c:?}");
+                } else {
+                    assert_eq!(left, right, "associativity of {a:?}, {b:?}, {c:?}");
+                }
             }
         }
     }
@@ -178,6 +208,76 @@ fn a_generic_with_no_part_is_of_the_domains_said_of_it_met() {
     );
     assert_eq!(heads(&byte().join(&alone(1, Domain::Range(R::Byte)))), 2);
     assert_eq!(heads(&byte().join(&N::of_layer(scalar(C::U8)))), 2);
+}
+
+/// A type that is one case `or` another is joined case by case: the cases
+/// that are both, the one where one is left, and the error where none is.
+#[test]
+fn what_is_one_of_several_is_joined_case_by_case() {
+    let mut graph = Graph::default();
+    let [x, y, z] = [(); 3].map(|()| graph.add());
+    let byte = || N::of_layer(scalar(C::U8));
+    let wide = || N::of_layer(scalar(C::U16));
+    let text = || N::of_layer(scalar(C::Str));
+    let either = || N::either([byte(), wide()]);
+    assert!(either().is_several());
+    assert_eq!(either(), N::either([wide(), byte()]));
+    // With one of them: that one. With neither: the error, with what met.
+    assert_eq!(either().join(&byte()), byte());
+    assert_eq!(heads(&either().join(&text())), 2);
+    // With another that is one of several: the cases both have.
+    assert_eq!(either().join(&N::either([wide(), text()])), wide());
+    assert_eq!(
+        N::either([byte(), wide(), text()]).join(&N::either([wide(), text()])),
+        N::either([wide(), text()])
+    );
+    // A case is a type as any is: its index and places are joined as they
+    // are. A reference or a record, with a record of another field: the
+    // record of both fields.
+    let joined = N::either([
+        N::of_layer(reference(false, x)),
+        N::of_layer(record(&[("a", y)])),
+    ])
+    .join(&N::of_layer(record(&[("b", z)])));
+    assert_eq!(joined, N::of_layer(record(&[("a", y), ("b", z)])));
+    // One case that says all that another does adds no case; `!` says
+    // nothing, and what is one of it and anything is `!`.
+    assert_eq!(
+        N::either([
+            N::of_layer(record(&[("a", y)])),
+            N::of_layer(record(&[("a", y), ("b", z)])),
+        ]),
+        N::of_layer(record(&[("a", y)]))
+    );
+    assert!(N::either([byte(), N::never()]).is_never());
+    // Its parts are those of each case.
+    let parts = N::either([
+        N::of_layer(reference(false, x)),
+        N::of_layer(record(&[("a", y)])),
+    ])
+    .parts();
+    assert_eq!(parts.len(), 2);
+    assert!(parts.contains(&x) && parts.contains(&y));
+}
+
+/// A generic with no part that is one of several, joined with what is said
+/// of it again: one of the cases both leave, and the error where none is.
+#[test]
+fn a_generic_that_is_one_of_several_is_one_of_the_cases_both_leave() {
+    let name = names()[0];
+    let layer = |constructor: C| N::of_layer(scalar(constructor));
+    let of = |either: N| N::of_generic_either(name, Domain::Any, either);
+    let either = of(N::either([layer(C::U8), layer(C::U16)]));
+    assert_eq!(
+        either
+            .clone()
+            .join(&of(N::either([layer(C::U16), layer(C::Str)]))),
+        of(layer(C::U16))
+    );
+    // With what says nothing of which: as it is.
+    assert_eq!(either.clone().join(&alone(0, Domain::Any)), either);
+    // With what is neither: no case, the error.
+    assert!(either.join(&of(layer(C::Str))).is_error());
 }
 
 /// Two functions are one: it binds what both do, and its layer is their

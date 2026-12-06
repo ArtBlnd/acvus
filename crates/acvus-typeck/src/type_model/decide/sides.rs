@@ -127,26 +127,23 @@ where
         }
     }
 
-    /// What each variable is decided as, no layer being left: `is`, and a
-    /// tie nothing is said of is of what is above it ([`fallen`]), which
-    /// makes a variable where the tie is a generic.
+    /// What each variable is decided as, no layer being left: `is`, where
+    /// that is one type; and a tie nothing is said of, or that is said to
+    /// be one of several, is of what is above it ([`fallen`]), which makes a
+    /// variable where the tie is a generic.
     pub(super) fn fallen<D>(&self, ties: &Ties, is: Vec<Below<S>>, draw: &mut D) -> Vec<Quotient<S>>
     where
         D: Draw<Lift<S>>,
     {
-        let mut values: Vec<Option<Quotient<S>>> = is
-            .into_iter()
-            .map(|is| match is {
-                Below::Is(known) => Some(known),
-                Below::Unknown => None,
-            })
-            .collect();
+        let mut values: Vec<Option<Quotient<S>>> = vec![None; is.len()];
         for members in ties.each() {
-            if values[members[0]].is_some() {
-                continue;
-            }
             let named_by = self.pending[members[0]].id();
-            let value = fallen(self.above(members).as_ref(), named_by, draw);
+            let above = self.above(members);
+            let value = match &is[members[0]] {
+                Below::Is(known) if !known.is_several() => known.clone(),
+                Below::Is(several) => fallen(above.as_ref(), Some(several), named_by, draw),
+                Below::Unknown => fallen(above.as_ref(), None, named_by, draw),
+            };
             for &member in members {
                 values[member] = Some(value.clone());
             }
@@ -196,33 +193,48 @@ where
     if let Some(escaped) = escaped {
         return Below::Is(escaped);
     }
-    // What is joined with the generics is within what is above.
-    if !is_within(&below.concrete(), inner) {
+    // What is joined with the generics is within what is above: of what is
+    // one of several, the cases that are.
+    let met = below.concrete();
+    let cases: Vec<Quotient<S>> = met
+        .cases()
+        .into_iter()
+        .filter(|case| is_within(case, inner))
+        .collect();
+    if cases.is_empty() {
         return Below::Is(Quotient::error(Reason::OutOfDomain {
             by: Vars::default(),
         }));
     }
-    Below::Is(below.clone())
+    if cases.len() == met.cases().len() {
+        return Below::Is(below.clone());
+    }
+    let names = below.names().map(Quotient::of_name);
+    Below::Is(names.fold(Quotient::either(cases), |within, name| within.join(&name)))
 }
 
-/// What a tie that nothing is below is, by what is above it, once no layer
-/// is left; `named_by` is a variable of it.
+/// What a tie that is no one type is, by what is above it, once no layer is
+/// left: nothing is below it, or what is below it is `either`, one of
+/// several. `named_by` is a variable of it.
 ///
 /// Where a variable of it is the part of a generic, it is that generic with
-/// no part, of what is above: nothing more is said of the generic than
-/// that.
+/// no part, of what is above, and one of `either`: nothing more is said of
+/// the generic than that.
 ///
 /// Where a variable of it is drawn in a lambda, it is a generic of the
 /// lambda, of the shallowest that one of them is of. A generic is a type of
-/// one part: a variable is made for it, and the generic is named by it. It is what each use of the lambda says. Where one of the
-/// variables is in no lambda, no lambda has that generic, and it is the
-/// error.
+/// one part: a variable is made for it, and the generic is named by it;
+/// `either` is below that part, as what a generic meets is. It is what each
+/// use of the lambda says. Where one of the variables is in no lambda, no
+/// lambda has that generic, and it is the error.
 ///
 /// Where none of them is drawn in a lambda, it is the default of what is
-/// above: of its range, the error where the range has none or nothing is
-/// within what is above, and `!` where nothing bounds it.
+/// above: of its range, where that is one of `either`; the error where the
+/// range has none, it is none of `either`, or nothing is within what is
+/// above; and `!` where nothing bounds it and nothing is below.
 pub(super) fn fallen<S, D>(
     above: Option<&Domain<S>>,
+    either: Option<&Quotient<S>>,
     named_by: ClassId,
     draw: &mut D,
 ) -> Quotient<S>
@@ -235,23 +247,42 @@ where
         .and_then(Domain::depth)
         .filter(|depth| depth.drawn > 0)
     else {
-        return match inner {
+        let no_default = || {
+            Quotient::error(Reason::NoDefault {
+                by: Vars::default(),
+            })
+        };
+        let default = match inner {
             Domain::Range(range) => match range.default() {
                 Some((constructor, index)) => {
                     Quotient::of_layer(Layer::new(constructor, index, []))
                 }
-                None => Quotient::error(Reason::NoDefault {
-                    by: Vars::default(),
-                }),
+                None => return no_default(),
             },
-            Domain::Empty => Quotient::error(Reason::EmptyDomain {
-                by: Vars::default(),
-            }),
-            _ => Quotient::never(),
+            Domain::Empty => {
+                return Quotient::error(Reason::EmptyDomain {
+                    by: Vars::default(),
+                });
+            }
+            _ if either.is_some() => return no_default(),
+            _ => return Quotient::never(),
+        };
+        // The default, where it is one of the cases: as that case is.
+        return match either {
+            Some(either) => {
+                let chosen = either.clone().join(&default);
+                if chosen.is_error() {
+                    no_default()
+                } else {
+                    chosen
+                }
+            }
+            None => default,
         };
     };
     if let Some(name) = depth.part_of {
-        return Quotient::of_generic(name, inner.clone());
+        let either = either.cloned().unwrap_or_else(Quotient::never);
+        return Quotient::of_generic_either(name, inner.clone(), either);
     }
     if depth.limit == 0 {
         let name = Name {
@@ -267,5 +298,8 @@ where
         part: draw.variable(),
         level: depth.limit,
     };
+    if let Some(either) = either {
+        draw.below(name.part, either.clone());
+    }
     Quotient::of_name(name)
 }

@@ -326,14 +326,21 @@ fn generics<S, D>(
                 .filter(|name| name.level == level)
                 .map(|name| name.part),
         );
-        if let Some((name, _)) = quotient.as_generic()
+        if let Some((name, ..)) = quotient.as_generic()
             && name.level == level
             && !found.contains(&name)
         {
             found.push(name);
         }
-        if let Some(layer) = quotient.head_layer() {
-            parts.extend(layer.places.values().flat_map(Vars::iter));
+        // What is one of several is read case by case, and a generic with
+        // no part in what it is one of.
+        for case in quotient.cases() {
+            if let Some(layer) = case.head_layer() {
+                parts.extend(layer.places.values().flat_map(Vars::iter));
+            }
+        }
+        if let Some((.., either)) = quotient.as_generic() {
+            parts.extend(either.parts());
         }
     }
     if parts.is_empty() {

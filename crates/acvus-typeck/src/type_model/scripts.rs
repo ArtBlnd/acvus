@@ -334,6 +334,46 @@ impl Body {
         self.known(layer)
     }
 
+    /// A function from outside that is several: `(T, ..) -> T` of
+    /// `parameters` parameters, where `T` is one of `cases`. It is one
+    /// function, of one generic, and that it is several is what the generic
+    /// is within: the first of them `or` the second, below its part.
+    fn function_where(&mut self, parameters: usize, cases: &[Scalar]) -> ClassId {
+        self.open();
+        let part = self.solver.variable();
+        let name = Name {
+            part,
+            level: self.depth,
+        };
+        let either = cases
+            .iter()
+            .map(|case| Quotient::of_layer(Layer::new(C::Scalar(*case), I::Unit, [])));
+        self.solver.below(part, Quotient::either(either));
+        let places: Vec<ClassId> = (0..=parameters)
+            .map(|_| {
+                let place = self.variable();
+                self.solver.below(place, Quotient::of_name(name));
+                place
+            })
+            .collect();
+        let places = (0..parameters).map(P::Param).chain([P::Result]).zip(places);
+        let layer = Layer::new(C::Fn(parameters), I::Unit, places);
+        let level = self.depth;
+        self.depth -= 1;
+        self.function_of(level, layer)
+    }
+
+    /// What is one of `cases`, the first `or` the next: declared so, as
+    /// what a function that is several takes is.
+    fn one_of(&mut self, cases: &[Scalar]) -> ClassId {
+        let id = self.variable();
+        let either = cases
+            .iter()
+            .map(|case| Quotient::of_layer(Layer::new(C::Scalar(*case), I::Unit, [])));
+        self.solver.below(id, Quotient::either(either));
+        id
+    }
+
     /// `function(args..)`: what the call gives.
     fn call(&mut self, function: ClassId, args: &[ClassId]) -> ClassId {
         self.call_at(function, args).0
@@ -436,7 +476,11 @@ impl Body {
             .map(|head| match head {
                 Head::Layer(layer) => self.show_layer(layer),
                 Head::Function(forall) => self.show_layer(&forall.layer),
-                Head::Bottom | Head::Instance(_) | Head::Generic { .. } | Head::Binds(_) => {
+                Head::Bottom
+                | Head::Instance(_)
+                | Head::Generic { .. }
+                | Head::Binds(_)
+                | Head::Either(_) => {
                     unreachable!("layers met")
                 }
             })
@@ -598,6 +642,15 @@ impl Body {
         if let Some(layer) = quotient.as_layer() {
             return self.show_layer(layer);
         }
+        // One of several: each case, `or` the next.
+        if quotient.is_several() {
+            let cases: Vec<String> = quotient
+                .cases()
+                .into_iter()
+                .map(|case| self.show_quotient(case))
+                .collect();
+            return cases.join(" or ");
+        }
         // A function, as its layer: the generics it binds are those shown
         // in it.
         if let Some(forall) = quotient.as_function() {
@@ -613,12 +666,24 @@ impl Body {
         }
         let mut said: Vec<String> = Vec::new();
         for name in names {
+            // What it is within: the range its part is of, and the cases
+            // its part is one of.
             let part = self.solver.quotient(name.part).cloned();
-            let domain = part.and_then(|part| part.as_generic().map(|(_, domain)| domain.clone()));
-            if let Some(shown) = domain.and_then(|domain| self.show_domain(domain))
-                && !said.contains(&shown)
-            {
-                said.push(shown);
+            let Some((domain, either)) = part
+                .as_ref()
+                .and_then(|part| part.as_generic())
+                .map(|(_, domain, either)| (domain.clone(), either.clone()))
+            else {
+                continue;
+            };
+            let within = [
+                self.show_domain(domain),
+                (!either.is_never()).then(|| self.show_quotient(either)),
+            ];
+            for shown in within.into_iter().flatten() {
+                if !said.contains(&shown) {
+                    said.push(shown);
+                }
             }
         }
         let joined = joined.join(" | ");
@@ -2009,4 +2074,109 @@ fn what_a_function_binds_is_placed_once_its_type_is_all_read() {
 
     assert_eq!(body.show(x), "{a: T0}");
     assert_eq!(body.show(f), "fn({a: T0}) -> (T0, u8)");
+}
+
+// -- A function that is several ---------------------------------------------------------------
+//
+// A function is one layer. That it is several is said of its generics: what
+// each is within is one of several cases.
+
+/// `let v: u8 or i32; if c { v } else { 1u8 }`, and with `"s"`: what is one
+/// of several is the case another type leaves, and the error where it
+/// leaves none. It is one type with what it meets, as what nothing is said
+/// of is.
+#[test]
+fn what_is_one_of_several_is_the_case_what_it_meets_leaves() {
+    let mut body = Body::new();
+    let v = body.one_of(&[Scalar::U8, Scalar::I32]);
+    let one = body.scalar(Scalar::U8);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, v, one);
+    body.finish(met);
+    assert_eq!(body.show(v), "u8");
+    assert_eq!(body.show(met), "u8");
+
+    let mut body = Body::new();
+    let v = body.one_of(&[Scalar::U8, Scalar::I32]);
+    let text = body.scalar(Scalar::Str);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, v, text);
+    body.finish(met);
+    assert_eq!(body.show(met), "Error");
+}
+
+/// Outside every lambda, what is still one of several is the default of
+/// what is above it, where that is one of them: with a literal, `i32` of
+/// `u8 or i32`, and `u8` of `u8 or str`, a literal being no `str`. Where
+/// nothing above it has a default, nothing says which it is: the error.
+#[test]
+fn what_is_one_of_several_outside_a_lambda_is_the_default_among_them() {
+    for (cases, is) in [
+        ([Scalar::U8, Scalar::I32], "i32"),
+        ([Scalar::U8, Scalar::Str], "u8"),
+    ] {
+        let mut body = Body::new();
+        let v = body.one_of(&cases);
+        let literal = body.integer();
+        let condition = body.scalar(Scalar::Bool);
+        let met = body.branch(condition, v, literal);
+        body.finish(met);
+        assert_eq!(body.show(v), is);
+        assert_eq!(body.show(literal), is);
+    }
+
+    let mut body = Body::new();
+    let v = body.one_of(&[Scalar::U8, Scalar::I32]);
+    body.finish(v);
+    assert_eq!(
+        body.reasons(v),
+        [Reason::NoDefault {
+            by: Vars::default()
+        }]
+    );
+}
+
+/// `|x| if c { x } else { v }` with `v: u8 or i32`: in a lambda, what is
+/// still one of several is a generic of the lambda, and the cases are what
+/// the generic is within.
+#[test]
+fn what_is_one_of_several_in_a_lambda_is_a_generic_within_them() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let v = body.one_of(&[Scalar::U8, Scalar::I32]);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, x, v);
+    let lambda = body.lambda(&[x], met);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where u8 or i32");
+    assert_eq!(body.show(f), "fn(T0 where u8 or i32) -> T0 where u8 or i32");
+}
+
+/// `add`, at `u8` and at `i32`: one function of one generic, `fn(T, T) ->
+/// T`, where `T` is `u8` or `i32`. It binds `T`.
+#[test]
+fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_another() {
+    let mut body = Body::new();
+    let add = body.function_where(2, &[Scalar::U8, Scalar::I32]);
+    body.finish(add);
+
+    assert_eq!(
+        body.show(add),
+        "fn(T0 where u8 or i32, T0 where u8 or i32) -> T0 where u8 or i32"
+    );
+    let function = body.solver.quotient(add).expect("decided");
+    let binds: Vec<ClassId> = function
+        .as_function()
+        .expect("a function")
+        .binds
+        .iter()
+        .collect();
+    let bound: Vec<Name> = binds
+        .into_iter()
+        .flat_map(|binds| body.solver.quotient(binds).expect("decided").binds())
+        .collect();
+    assert_eq!(bound.len(), 1);
 }

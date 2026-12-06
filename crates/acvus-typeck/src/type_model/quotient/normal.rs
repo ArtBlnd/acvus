@@ -76,8 +76,8 @@ where
         return Quotient::of_name(name);
     };
     match part.as_generic() {
-        Some((itself, _)) if itself == name => Quotient::of_name(name),
-        Some((other, _)) => of_name(other, read),
+        Some((itself, ..)) if itself == name => Quotient::of_name(name),
+        Some((other, ..)) => of_name(other, read),
         None => merged(part, read),
     }
 }
@@ -130,6 +130,11 @@ where
     R: FnMut(ClassId) -> Option<Quotient<S>>,
     D: Draw<Lift<S>>,
 {
+    // What is one of several has one variable at each place of each case.
+    if value.is_several() {
+        let cases = value.cases();
+        return Quotient::either(cases.into_iter().map(|case| placed(case, read, draw)));
+    }
     let Some(layer) = value.head_layer() else {
         return value;
     };

@@ -57,13 +57,16 @@ fn of_parts<S, D>(
         return;
     };
     // The places of a function are of its own lambda, deeper than the
-    // function is: its level is not theirs.
-    let Some(layer) = value.as_layer() else {
-        return;
-    };
-    for part in layer.places.values().flat_map(Vars::iter) {
-        if prefix.quotient(part).is_none() {
-            draw.above(part, Domain::at_level(level));
+    // function is: its level is not theirs. What is one of several has the
+    // places of each case.
+    for case in value.cases() {
+        let Some(layer) = case.as_layer() else {
+            continue;
+        };
+        for part in layer.places.values().flat_map(Vars::iter) {
+            if prefix.quotient(part).is_none() {
+                draw.above(part, Domain::at_level(level));
+            }
         }
     }
 }
