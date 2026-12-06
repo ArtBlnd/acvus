@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::*;
-use crate::model::{Draw, Polarity, Settled, Step, TypeModel};
+use crate::model::{Draw, Settled, Step, TypeModel};
 
 // -- Test model: rich enough to exercise every TypeModel callback ------------
 
@@ -84,12 +84,26 @@ enum Map {
     WrapRef,
     /// The join of every variable it is from.
     Join,
+    /// The variable it is from is bound to what it is onto, on this side.
+    Bound(Side),
 }
 
-/// The one demand of a `settle`: what is below the references of a variable.
+/// What a variable read is to what an edge is onto.
+#[derive(Debug, Clone, Copy)]
+enum Side {
+    /// Below it.
+    Lower,
+    /// Above it.
+    Upper,
+    /// Both: one type with it.
+    Unify,
+}
+
+/// The one demand of a `settle`: what is below the references of a variable,
+/// bound to what the edge is onto on the side it says.
 #[derive(Debug, Clone, Copy)]
 enum Dem {
-    BelowReferences,
+    BelowReferences(Side),
 }
 
 #[derive(Default)]
@@ -224,7 +238,15 @@ impl TypeModel for Proto {
         D: Draw<Self>,
     {
         context.record(format!("gather:{mapping:?}:{}", from.len()));
-        let (_, lower) = from[0];
+        let (read, lower) = from[0];
+        if let Map::Bound(side) = mapping {
+            match side {
+                Side::Lower => draw.bound(read, onto[0]),
+                Side::Upper => draw.bound(onto[0], read),
+                Side::Unify => draw.unify(read, onto[0]),
+            }
+            return;
+        }
         let made = match mapping {
             Map::Identity => lower.clone(),
             Map::ToU8 => Ty::U8,
@@ -236,19 +258,36 @@ impl TypeModel for Proto {
             Map::Join => from[1..]
                 .iter()
                 .fold(lower.clone(), |joined, (_, other)| join_ty(joined, other)),
+            Map::Bound(_) => unreachable!("a bound is drawn above"),
         };
         draw.below(onto[0], made);
     }
 
-    /// Settled at what is below the references of `of`: pending on a
-    /// reference's pointee while that is not decided.
-    fn settle(_demand: &Dem, of: ClassId, decided: &Decided<'_, Self>, context: &Trace) -> Settled {
+    /// Settled at what is below the references of `of`, bound on the side
+    /// the demand says: pending on a reference's pointee while that is not
+    /// decided.
+    fn settle(
+        demand: &Dem,
+        from: &[ClassId],
+        decided: &Decided<'_, Self>,
+        context: &Trace,
+    ) -> Settled<Self> {
+        let of = from[0];
         context.record("settle");
+        let unread = from
+            .iter()
+            .filter(|source| decided.quotient(**source).is_none());
+        context.record(format!("settle-unread:{}", unread.count()));
         if context.settle_always_pending {
             return Settled::Pending;
         }
+        let Dem::BelowReferences(side) = *demand;
+        let ready = |at: ClassId| Settled::Ready {
+            mapping: Map::Bound(side),
+            from: vec![at],
+        };
         if let Some(at) = context.settle_at.get() {
-            return Settled::Ready(at);
+            return ready(at);
         }
         let mut at = of;
         loop {
@@ -257,7 +296,7 @@ impl TypeModel for Proto {
             };
             match ty.pointee() {
                 Some(pointee) => at = pointee,
-                None => return Settled::Ready(at),
+                None => return ready(at),
             }
         }
     }
@@ -905,7 +944,7 @@ fn incremental_solve_evaluates_edges_from_already_decided_variables() {
     let [b, c, d] = [(); 3].map(|()| solver.variable());
     solver.bound(a, b);
     solver.gather(Map::ToU8, [a], [c]);
-    solver.settle(Dem::BelowReferences, a, d, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [a], d);
     assert_eq!(solver.solve(&trace), Ok(()));
 
     assert_eq!(solver.quotient(b), Some(&Ty::I32));
@@ -921,7 +960,7 @@ fn s8_detects_gather_and_settle_self_loops() {
     let trace = Trace::default();
     let [a, b, ok] = [(); 3].map(|()| solver.variable());
     solver.gather(Map::Identity, [a], [a]);
-    solver.settle(Dem::BelowReferences, b, b, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [b], b);
     solver.below(ok, Ty::Str);
 
     let stuck: HashSet<ClassId> = solver
@@ -940,7 +979,7 @@ fn s8_detects_mutual_gather_settle_cycle() {
     let [a, b] = [(); 2].map(|()| solver.variable());
     // `b` waits for `a` via gather, and `a` waits for `b` via settle.
     solver.gather(Map::Identity, [a], [b]);
-    solver.settle(Dem::BelowReferences, b, a, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [b], a);
 
     let stuck: HashSet<ClassId> = solver
         .solve(&trace)
@@ -1113,7 +1152,7 @@ fn gather_onto_a_decided_variable_panics() {
 #[should_panic(expected = "a settle is drawn onto")]
 fn settle_onto_a_decided_variable_panics() {
     let (mut solver, a, b) = two_decided();
-    solver.settle(Dem::BelowReferences, a, b, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [a], b);
 }
 
 // -- `settle` ------------------------------------------------------------------------
@@ -1128,7 +1167,7 @@ fn settle_waits_for_what_is_below_the_references_and_binds_it_below_the_target()
     solver.below(byte, Ty::U8);
     solver.below(inner, Ty::reference(byte));
     solver.below(outer, Ty::reference(inner));
-    solver.settle(Dem::BelowReferences, outer, target, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [outer], target);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(target), Some(&Ty::U8));
@@ -1152,7 +1191,7 @@ fn settle_upper_binds_what_is_found_above_the_target() {
     let [byte, outer, target] = [(); 3].map(|()| solver.variable());
     solver.below(byte, Ty::U8);
     solver.below(outer, Ty::reference(byte));
-    solver.settle(Dem::BelowReferences, outer, target, Polarity::Upper);
+    solver.settle(Dem::BelowReferences(Side::Upper), [outer], target);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(byte), Some(&Ty::U8));
@@ -1169,7 +1208,7 @@ fn settle_unify_makes_the_target_what_is_found() {
     let [byte, outer, target] = [(); 3].map(|()| solver.variable());
     solver.below(byte, Ty::U8);
     solver.below(outer, Ty::reference(byte));
-    solver.settle(Dem::BelowReferences, outer, target, Polarity::Unify);
+    solver.settle(Dem::BelowReferences(Side::Unify), [outer], target);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(target), Some(&Ty::U8));
@@ -1183,7 +1222,7 @@ fn settle_of_what_is_no_reference_is_ready_at_once() {
     let trace = Trace::default();
     let [byte, target] = [(); 2].map(|()| solver.variable());
     solver.below(byte, Ty::U8);
-    solver.settle(Dem::BelowReferences, byte, target, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [byte], target);
 
     assert_eq!(solver.solve(&trace), Ok(()));
     assert_eq!(solver.quotient(target), Some(&Ty::U8));
@@ -1201,7 +1240,7 @@ fn settle_pending_on_what_is_all_decided_panics() {
     };
     let [byte, target] = [(); 2].map(|()| solver.variable());
     solver.below(byte, Ty::U8);
-    solver.settle(Dem::BelowReferences, byte, target, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [byte], target);
     let _ = solver.solve(&trace);
 }
 
@@ -1216,8 +1255,25 @@ fn settle_ready_at_what_is_no_part_of_the_variable_panics() {
     solver.below(byte, Ty::U8);
     solver.below(other, Ty::Str);
     trace.settle_at.set(Some(other));
-    solver.settle(Dem::BelowReferences, byte, target, Polarity::Lower);
+    solver.settle(Dem::BelowReferences(Side::Lower), [byte], target);
     let _ = solver.solve(&trace);
+}
+
+/// A settle from several variables is first asked once each is decided, as
+/// a gather is: `later` is decided by a gather from `byte`, after it, and
+/// the settle is asked once, with no variable it is from undecided.
+#[test]
+fn settle_from_several_is_asked_once_each_is_decided() {
+    let mut solver = Solver::<Proto>::default();
+    let trace = Trace::default();
+    let [byte, later, target] = [(); 3].map(|()| solver.variable());
+    solver.below(byte, Ty::U8);
+    solver.gather(Map::WrapRef, [byte], [later]);
+    solver.settle(Dem::BelowReferences(Side::Lower), [byte, later], target);
+
+    assert_eq!(solver.solve(&trace), Ok(()));
+    assert_eq!(solver.quotient(target), Some(&Ty::U8));
+    assert_eq!(trace.events_starting("settle-unread"), ["settle-unread:0"]);
 }
 
 // -- `gather` of several ----------------------------------------------------------------

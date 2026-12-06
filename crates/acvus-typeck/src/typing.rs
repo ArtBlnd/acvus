@@ -37,7 +37,7 @@ use std::fmt;
 use std::sync::atomic::{self, AtomicU32};
 
 use crate::graph::ClassId;
-use crate::model::{Draw, Polarity};
+use crate::model::Draw;
 use crate::solver::Solver;
 use crate::system::{Constructor, Rule, TypeSystem};
 use crate::type_model::{self, Demand, Domain, Lift, Mapping, Name, Quotient, merged};
@@ -377,8 +377,7 @@ where
     pub fn below_references(&mut self, of: Variable) -> Variable {
         let of = self.id(of);
         let below = self.variable();
-        self.solver
-            .settle(Demand::BelowStack, of, below.id, Polarity::Unify);
+        self.solver.settle(Demand::BelowStack, [of], below.id);
         below
     }
 

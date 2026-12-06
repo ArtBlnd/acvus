@@ -432,8 +432,16 @@ mod tests {
         {
         }
 
-        fn settle(_d: &(), of: ClassId, _decided: &Decided<'_, Self>, _c: &()) -> Settled {
-            Settled::Ready(of)
+        fn settle(
+            _d: &(),
+            from: &[ClassId],
+            _decided: &Decided<'_, Self>,
+            _c: &(),
+        ) -> Settled<Self> {
+            Settled::Ready {
+                mapping: (),
+                from: from.to_vec(),
+            }
         }
 
         fn decide<'c, D>(prefix: &Prefix<'c, Self>, _d: &mut D, _c: &()) -> Step<'c, Self>

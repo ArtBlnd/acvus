@@ -56,6 +56,7 @@
 //! What a lowerer draws with and reads from is above this, in `typing.rs`.
 
 mod across;
+mod change;
 mod decide;
 mod domain;
 mod edge;
@@ -108,7 +109,7 @@ where
     type Quotient = Quotient<S>;
     type Domain = Domain;
     type Mapping = Mapping<S>;
-    type Demand = Demand;
+    type Demand = Demand<S>;
     type Context = ();
 
     fn gather<D>(
@@ -156,6 +157,15 @@ where
                 draw.below(*to, made);
                 draw.bound(*to, *read);
             }
+            (Mapping::Unify, [(read, _)]) => draw.unify(*read, *to),
+            (Mapping::Below, [(read, _)]) => draw.bound(*read, *to),
+            (Mapping::Change { parameter, result }, [(of, _), (candidate, function)]) => {
+                change::drawn((parameter, result), *of, (*candidate, function), *to, draw);
+            }
+            (Mapping::NoCandidate, _) => {
+                let by: Vars = from.iter().map(|(id, _)| *id).collect();
+                draw.below(*to, Quotient::error(Reason::NoCandidate { by }));
+            }
             (Mapping::Rule { rule, operands }, [(read, lower)]) => {
                 stepped(rule, operands, *read, lower, *to, draw);
             }
@@ -166,9 +176,21 @@ where
         }
     }
 
-    fn settle(demand: &Demand, of: ClassId, decided: &Decided<'_, Self>, (): &()) -> Settled {
+    fn settle(
+        demand: &Demand<S>,
+        from: &[ClassId],
+        decided: &Decided<'_, Self>,
+        (): &(),
+    ) -> Settled<Self> {
+        let (&of, candidates) = from
+            .split_first()
+            .expect("a settle is from the variable it settles");
         match demand {
             Demand::BelowStack => {
+                assert!(
+                    candidates.is_empty(),
+                    "a settle of what is below a stack is of one variable"
+                );
                 let mut at = of;
                 loop {
                     let Some(quotient) = decided.quotient(at) else {
@@ -180,9 +202,20 @@ where
                     });
                     match below {
                         Some(part) => at = part,
-                        None => return Settled::Ready(at),
+                        None => {
+                            return Settled::Ready {
+                                mapping: Mapping::Unify,
+                                from: vec![at],
+                            };
+                        }
                     }
                 }
+            }
+            Demand::Change { parameter, result } => {
+                let (&written, candidates) = candidates
+                    .split_first()
+                    .expect("a change is from what the value passes into");
+                change::settled(candidates, parameter, result, (of, written), decided)
             }
         }
     }

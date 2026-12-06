@@ -1183,6 +1183,157 @@ fn a_rule_on_a_variable_of_a_lambda_that_nothing_says_never_happens() {
     assert!(!solver.quotient(c).expect("decided").is_error());
 }
 
+/// What a value is changed by where it passes into a type that is written:
+/// of candidates whose types are decided, the one that goes from the value's
+/// outermost layer to the written one is used, and what it gives is the
+/// changed value. Two that take `u8` are told apart by what they give.
+#[test]
+fn a_change_uses_the_candidate_that_goes_to_what_is_written() {
+    for (written, expected) in [(C::Str, "str"), (C::U16, "u16")] {
+        let mut solver = Solver::<Model>::default();
+        let candidates = vec![
+            concrete(&mut solver, C::Str, C::U16),
+            concrete(&mut solver, C::U8, C::Str),
+            concrete(&mut solver, C::U8, C::U16),
+        ];
+        let given = value(&mut solver, scalar(C::U8));
+        let (changed, _) = changed_by(&mut solver, candidates, given, scalar(written));
+        solved(&mut solver);
+        assert_eq!(show(&mut solver, changed, 4), expected);
+    }
+}
+
+/// A scheme is chosen by its outermost layers too, a generic of its own
+/// going with any, and is used as a function is at a call: an instance of
+/// it is made where it meets the use, and what is within is tied there.
+/// `u8` passing into `&u8` goes by `fn(T) -> &T` and not by
+/// `fn(u8) -> u16`.
+#[test]
+fn a_scheme_goes_by_its_outermost_layers_and_is_instantiated_where_it_is_used() {
+    let mut solver = Solver::<Model>::default();
+    let candidates = vec![concrete(&mut solver, C::U8, C::U16), referring(&mut solver)];
+    let given = value(&mut solver, scalar(C::U8));
+    let byte = written(&mut solver, scalar(C::U8));
+    let (changed, _) = changed_by(&mut solver, candidates, given, reference(false, byte));
+    solved(&mut solver);
+    assert_eq!(show(&mut solver, changed, 4), "&u8");
+}
+
+/// What is within is not read in choosing: where the outermost layers go and
+/// what is within does not, what is within is the error where it passes
+/// into what is written, as anywhere a value passes into a type. `u8`
+/// passing into `&u16` goes by `fn(T) -> &T`, and what it gives, `&u8`, is
+/// below `&u16`: the `u16` the position refers to is exceeded.
+#[test]
+fn what_is_within_a_change_that_does_not_fit_is_the_error_of_the_use() {
+    let mut solver = Solver::<Model>::default();
+    let candidates = vec![referring(&mut solver)];
+    let given = value(&mut solver, scalar(C::U8));
+    let wide = written(&mut solver, scalar(C::U16));
+    let (changed, position) = changed_by(&mut solver, candidates, given, reference(false, wide));
+    solved(&mut solver);
+    assert_eq!(show(&mut solver, changed, 4), "&u8");
+    assert_eq!(show(&mut solver, position, 4), "&Error");
+}
+
+/// Where several candidates go, or none does, no one is used: the changed
+/// value is the error that there is no candidate, by those that go where
+/// several do, and by every candidate where none does.
+#[test]
+fn a_change_of_several_candidates_or_of_none_is_the_error() {
+    for (takes, by) in [([C::U8, C::U8], 2), ([C::Str, C::Str], 2)] {
+        let mut solver = Solver::<Model>::default();
+        let candidates = vec![
+            concrete(&mut solver, takes[0], C::U16),
+            concrete(&mut solver, takes[1], C::U16),
+            concrete(&mut solver, C::U8, C::Str),
+        ];
+        let given = value(&mut solver, scalar(C::U8));
+        let (changed, _) = changed_by(&mut solver, candidates.clone(), given, scalar(C::U16));
+        solved(&mut solver);
+        let is = solver.quotient(changed).expect("decided").clone();
+        let reasons: Vec<&Reason> = is.broken().into_iter().flat_map(|b| b.reasons()).collect();
+        let [Reason::NoCandidate { by: named }] = reasons.as_slice() else {
+            panic!("of {takes:?}: {is:?}");
+        };
+        let expected: Vec<ClassId> = match takes[0] {
+            C::U8 => candidates[..by].to_vec(),
+            _ => candidates.clone(),
+        };
+        let named: Vec<ClassId> = named.iter().map(|id| solver.find(id)).collect();
+        let expected: Vec<ClassId> = expected.into_iter().map(|id| solver.find(id)).collect();
+        assert_eq!(named, expected, "of {takes:?}");
+    }
+}
+
+/// A value whose outermost layer is below what is written passes as it is,
+/// whatever conversion would go too: as it is is the closest change. `u8`
+/// passing into `u8` is `u8`, where no candidate goes and where
+/// `fn(u8) -> !` does, which would give `!`.
+#[test]
+fn a_value_that_passes_as_it_is_is_not_changed() {
+    for goes in [false, true] {
+        let mut solver = Solver::<Model>::default();
+        let takes = written(&mut solver, scalar(if goes { C::U8 } else { C::Str }));
+        let gives = never(&mut solver);
+        let candidates = vec![written(&mut solver, function(&[takes], gives))];
+        let given = value(&mut solver, scalar(C::U8));
+        let (changed, _) = changed_by(&mut solver, candidates, given, scalar(C::U8));
+        solved(&mut solver);
+        assert_eq!(
+            show(&mut solver, changed, 4),
+            "u8",
+            "where one goes: {goes}"
+        );
+    }
+}
+
+/// A candidate whose type is decided whole: `fn(takes) -> gives`.
+fn concrete(solver: &mut Solver<Model>, takes: C, gives: C) -> ClassId {
+    let (takes, gives) = (
+        written(solver, scalar(takes)),
+        written(solver, scalar(gives)),
+    );
+    written(solver, function(&[takes], gives))
+}
+
+/// The scheme `fn(T) -> &T`, defined at lambda level 1.
+fn referring(solver: &mut Solver<Model>) -> ClassId {
+    let t = solver.variable();
+    solver.above(t, Domain::in_lambda(1));
+    let gives = solver.variable();
+    solver.above(gives, Domain::in_lambda(1));
+    solver.below(gives, Quotient::of_layer(reference(false, t)));
+    let scheme = solver.variable();
+    let layer = Layer::new(C::Fn(1), I::Unit, [(P::Param(0), t), (P::Result, gives)]);
+    crate::type_model::define(1, layer, scheme, solver);
+    scheme
+}
+
+/// What `given` is changed to by `candidates` where it passes into a type
+/// written as `layer`, and the position it is written at: what is changed is
+/// a variable a `settle` of [`Demand::Change`] is onto, below the position. The settle reads
+/// what is written from a variable of its own, the layer below it with the
+/// same parts, which is bound to nothing: the position is above what the
+/// settle is onto, so it is of its component, which waits for the settle.
+fn changed_by(
+    solver: &mut Solver<Model>,
+    candidates: Vec<ClassId>,
+    given: ClassId,
+    layer: Layer<Small>,
+) -> (ClassId, ClassId) {
+    let (read, position) = (written(solver, layer.clone()), written(solver, layer));
+    let changed = solver.variable();
+    let demand = Demand::Change {
+        parameter: P::Param(0),
+        result: P::Result,
+    };
+    let from = [given, read].into_iter().chain(candidates);
+    solver.settle(demand, from, changed);
+    solver.bound(changed, position);
+    (changed, position)
+}
+
 /// `|f| f(1u8)`, `f` the parameter of a function: it is a generic of the
 /// function, and the rule of a call does not hold of a generic. The call is
 /// the error, by the rule.

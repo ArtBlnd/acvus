@@ -5,15 +5,59 @@ use std::fmt;
 
 use super::*;
 
-/// How far in a `settle` edge waits for a variable to be decided, and where
-/// it is settled.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Demand {
+/// How far in a `settle` edge waits for a variable to be decided, and what
+/// it is settled at.
+pub enum Demand<S>
+where
+    S: TypeSystem,
+{
     /// What is below the stack of the variable: each layer of a stack (a
     /// reference, shared or exclusive) is gone through to the variable at the
     /// place below it (`Constructor::stacked`), and what is no such layer is
-    /// where it is settled.
+    /// one type with what the edge is onto ([`Mapping::Unify`]).
     BelowStack,
+    /// What the first variable a `settle` edge is from is changed by where
+    /// it passes into the second, a type that is written: itself where it
+    /// passes as it is, and otherwise the one of the rest, candidates,
+    /// functions, that goes from it, at `parameter`, to what is written, at
+    /// `result`, used, its result what the edge is onto
+    /// ([`change`](super::change)).
+    ///
+    /// The second is a variable of its own, what is written below it and
+    /// bound to nothing: the position the type is written at is above what
+    /// the edge is onto, so it is of the component that waits for the edge,
+    /// and a settle from it would wait for itself.
+    Change {
+        parameter: PlaceOf<S>,
+        result: PlaceOf<S>,
+    },
+}
+
+impl<S> Clone for Demand<S>
+where
+    S: TypeSystem,
+{
+    fn clone(&self) -> Self {
+        match self {
+            Self::BelowStack => Self::BelowStack,
+            Self::Change { parameter, result } => Self::Change {
+                parameter: parameter.clone(),
+                result: result.clone(),
+            },
+        }
+    }
+}
+
+impl<S> fmt::Debug for Demand<S>
+where
+    S: TypeSystem,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BelowStack => f.write_str("BelowStack"),
+            Self::Change { .. } => f.write_str("Change"),
+        }
+    }
 }
 
 /// What a `gather` edge makes of the variable it reads.
@@ -71,6 +115,23 @@ where
         mapping: ClassId,
         drawn: Option<u32>,
     },
+    /// What is read is one type with what the edge is onto: what a `settle`
+    /// of [`Demand::BelowStack`] is settled at.
+    Unify,
+    /// What is read is below what the edge is onto: a value that passes as
+    /// it is where a [`Demand::Change`] asks what changes it.
+    Below,
+    /// What a value is changed by, read with the candidate that it fits: the
+    /// candidate is used, the value below its parameter at `parameter`, and
+    /// its result at `result` below what the edge is onto
+    /// ([`change::drawn`](super::change::drawn)).
+    Change {
+        parameter: PlaceOf<S>,
+        result: PlaceOf<S>,
+    },
+    /// No one of the candidates read fits the value: what the edge is onto
+    /// is the error that there is no candidate, by them.
+    NoCandidate,
     /// A rule of the type system reads the layer.
     Rule {
         rule: RuleOf<S>,
@@ -86,6 +147,13 @@ where
         match self {
             Self::Identity => Self::Identity,
             Self::Copy => Self::Copy,
+            Self::Unify => Self::Unify,
+            Self::Below => Self::Below,
+            Self::Change { parameter, result } => Self::Change {
+                parameter: parameter.clone(),
+                result: result.clone(),
+            },
+            Self::NoCandidate => Self::NoCandidate,
             Self::Generalize { level, bound, free } => Self::Generalize {
                 level: *level,
                 bound: bound.clone(),
@@ -117,6 +185,10 @@ where
         match self {
             Self::Identity => f.write_str("Identity"),
             Self::Copy => f.write_str("Copy"),
+            Self::Unify => f.write_str("Unify"),
+            Self::Below => f.write_str("Below"),
+            Self::Change { .. } => f.write_str("Change"),
+            Self::NoCandidate => f.write_str("NoCandidate"),
             Self::Generalize { .. } => f.write_str("Generalize"),
             Self::Instantiate { .. } => f.write_str("Instantiate"),
             Self::Rule { rule, .. } => f.debug_tuple("Rule").field(rule).finish(),

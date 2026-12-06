@@ -18,7 +18,7 @@ use std::marker::PhantomData;
 
 use super::class::ClassTable;
 use crate::graph::{ClassId, Graph};
-use crate::model::{Draw, Joined, Polarity, TypeModel};
+use crate::model::{Draw, Joined, TypeModel};
 
 /// A variable observed and not decided yet, in one step of deciding a
 /// component. It lives as long as the step: it is not to be kept.
@@ -272,7 +272,7 @@ where
     Above(ClassId, M::Domain),
     Bound(ClassId, ClassId),
     Gather(M::Mapping, Vec<ClassId>, Vec<ClassId>),
-    Settle(M::Demand, ClassId, ClassId, Polarity),
+    Settle(M::Demand, Vec<ClassId>, ClassId),
 }
 
 impl<'p, 'c, M> Drawn<'p, 'c, M>
@@ -323,8 +323,11 @@ where
         self.drawn.push(DrawnOne::Gather(mapping, from, onto));
     }
 
-    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId, polarity: Polarity) {
-        self.drawn
-            .push(DrawnOne::Settle(demand, of, onto, polarity));
+    fn settle<F>(&mut self, demand: M::Demand, from: F, onto: ClassId)
+    where
+        F: IntoIterator<Item = ClassId>,
+    {
+        let from = from.into_iter().collect();
+        self.drawn.push(DrawnOne::Settle(demand, from, onto));
     }
 }

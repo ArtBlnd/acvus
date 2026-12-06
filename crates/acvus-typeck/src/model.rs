@@ -9,8 +9,8 @@
 //!   side of a variable;
 //! - [`TypeModel::gather`], which draws what is made of several decided
 //!   variables at once, across a `gather` edge;
-//! - [`TypeModel::settle`], which says where a variable is decided as far in
-//!   as a `settle` edge asks;
+//! - [`TypeModel::settle`], which says, once a variable is decided as far in
+//!   as a `settle` edge asks, the `gather` it is settled at;
 //! - the deciding of a `bound`-connected component ([`TypeModel::decide`]),
 //!   which the solver walks in order and the model cuts into partitions;
 //! - [`TypeModel::parts`], which yields the part variables contained in a
@@ -71,24 +71,30 @@ where
     ) where
         D: Draw<Self>;
 
-    /// Whether `of` is decided as far in as `demand` asks, reading what is
-    /// decided of it and of its parts: the variable that is to be below the
-    /// variable the `settle` edge is onto, or that more of `of` is to be
-    /// decided before it can be said. Nothing is drawn.
+    /// What a `settle` edge with `demand` is settled at, reading what is
+    /// decided: a `gather` to draw onto the variable the edge is onto, of a
+    /// mapping and of variables it reads; or that more is to be decided first.
+    /// What it reads is `from`, the variables the edge is from, and the parts
+    /// of each.
     ///
-    /// It is asked once `of` is decided, and again, of the same `of`, each
-    /// time a part of it that was not decided is.
+    /// What a settle finds is what the gather it is settled at reads; what it
+    /// draws is that gather's alone. So what is ready is a function of what
+    /// it read, as it is decided, and it is pending while what is ready could
+    /// still turn on what is not decided.
+    ///
+    /// It is asked once each of `from` is decided, as a gather is, and again
+    /// each time one of what it may read that was not decided is.
     ///
     /// # Panics
-    /// The solver panics where it is pending and `of` and every part of it
-    /// are decided: what is all decided is to be settled. It panics where it
-    /// is ready at a variable that is neither `of` nor a part of it.
+    /// The solver panics where it is pending and all it may read is decided:
+    /// what is all decided is to be settled. It panics where the gather is
+    /// from a variable it may not read, or one not decided.
     fn settle(
         demand: &Self::Demand,
-        of: ClassId,
+        from: &[ClassId],
         decided: &Decided<'_, Self>,
         context: &Self::Context,
-    ) -> Settled;
+    ) -> Settled<Self>;
 
     /// One step of deciding a `bound`-connected component: what is observed
     /// of it so far, in order, is given; the model decides every variable of
@@ -140,36 +146,20 @@ where
     }
 }
 
-/// What the variable a `settle` edge is settled at is to the variable the
-/// edge is onto, once it is found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "of the solver's contract: the lowerer draws `Unify` alone so far"
-    )
-)]
-pub enum Polarity {
-    /// A lower bound of it: what is found there is read.
-    Lower,
-    /// An upper bound of it: what is below it is said of what is found
-    /// there, which is decided, and it is decided against that.
-    Upper,
-    /// Both: the two are one type. What is found there is read, and what is
-    /// below it is said of it.
-    Unify,
-}
-
 /// Answer of [`TypeModel::settle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Settled {
-    /// More of the variable is to be decided: asked again once more of it
-    /// is.
+pub enum Settled<M>
+where
+    M: TypeModel,
+{
+    /// More is to be decided: asked again once more of what it may read is.
     Pending,
-    /// It is settled: this variable, the one asked of or a part of it, is
-    /// below the variable the edge is onto.
-    Ready(ClassId),
+    /// It is settled: a `gather` of `mapping`, from these variables, which
+    /// it may read and are decided, is drawn onto the variable the edge is
+    /// onto, and is asked at once. What a settle draws is that gather's.
+    Ready {
+        mapping: M::Mapping,
+        from: Vec<ClassId>,
+    },
 }
 
 /// Answer of [`TypeModel::decide`] for what is observed of a component.
@@ -222,10 +212,13 @@ where
         F: IntoIterator<Item = ClassId>,
         O: IntoIterator<Item = ClassId>;
 
-    /// Draws `settle(demand, of, onto)`: `onto` is not decided until `of` is
-    /// decided as far in as `demand` asks ([`TypeModel::settle`]); then the
-    /// variable it is settled at is `bound` to `onto` as `polarity` says.
-    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId, polarity: Polarity);
+    /// Draws `settle(demand, from, onto)`: `onto` is not decided until what
+    /// `demand` reads of `from` is decided as far as it asks
+    /// ([`TypeModel::settle`]); then the `gather` it is settled at is drawn
+    /// onto `onto`.
+    fn settle<F>(&mut self, demand: M::Demand, from: F, onto: ClassId)
+    where
+        F: IntoIterator<Item = ClassId>;
 
     /// Draws `bound(a, b)` and `bound(b, a)`: the two are one type.
     fn unify(&mut self, a: ClassId, b: ClassId) {

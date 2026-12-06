@@ -11,7 +11,7 @@
 //! until it is ready: its `Demand` is taken once it is.
 
 use crate::graph::ClassId;
-use crate::model::{Polarity, TypeModel};
+use crate::model::TypeModel;
 
 /// Index of a `gather` edge in [`Edges`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,18 +21,17 @@ pub(super) struct GatherId(usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct SettleId(usize);
 
-/// A `settle(demand, of, onto)` edge.
+/// A `settle(demand, from, onto)` edge.
 pub(super) struct SettleEdge<M>
 where
     M: TypeModel,
 {
     demand: Option<M::Demand>,
-    of: ClassId,
+    from: Vec<ClassId>,
     onto: ClassId,
-    /// What the variable it is settled at is to `onto`.
-    polarity: Polarity,
-    /// The classes at whose deciding it is asked again: `of` at first, then
-    /// what of `of` and its parts was not decided when it was pending.
+    /// The classes at whose deciding it is asked again: what of `from` is
+    /// not decided at first, then what of `from` and its parts was not
+    /// decided when it was pending.
     waits_on: Vec<ClassId>,
 }
 
@@ -40,13 +39,8 @@ impl<M> SettleEdge<M>
 where
     M: TypeModel,
 {
-    pub(super) fn of(&self) -> ClassId {
-        self.of
-    }
-
-    /// What the variable it is settled at is to what it is onto.
-    pub(super) fn polarity(&self) -> Polarity {
-        self.polarity
+    pub(super) fn from(&self) -> &[ClassId] {
+        &self.from
     }
 
     pub(super) fn onto(&self) -> ClassId {
@@ -173,16 +167,14 @@ where
     pub(super) fn add_settle(
         &mut self,
         demand: M::Demand,
-        of: ClassId,
+        from: Vec<ClassId>,
         onto: ClassId,
-        polarity: Polarity,
     ) -> SettleId {
         let id = SettleId(self.settles.len());
         self.settles.push(SettleEdge {
             demand: Some(demand),
-            of,
+            from,
             onto,
-            polarity,
             waits_on: Vec::new(),
         });
         id

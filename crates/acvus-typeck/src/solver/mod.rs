@@ -15,11 +15,12 @@
 //! - `gather(mapping, from, onto)`: across phases. Once every variable of
 //!   `from` is decided, [`TypeModel::gather`] is given what each is, at
 //!   once, and draws; no variable of `onto` is decided before (S6).
-//! - `settle(demand, of, onto)`: across phases. `onto` waits until `of` is
-//!   decided as far in as `demand` asks ([`TypeModel::settle`], asked each
-//!   time more of `of` is decided); then the variable it is settled at is
-//!   `bound` to `onto` as the edge's [`Polarity`] says: below it, above it,
-//!   or both.
+//! - `settle(demand, from, onto)`: across phases. `onto` waits until each
+//!   of `from` is decided, and as far in as `demand` asks
+//!   ([`TypeModel::settle`], asked each time more of what it reads is
+//!   decided); then the `gather` it is
+//!   settled at, of a mapping and of variables it read, is drawn onto
+//!   `onto`.
 //! - `part(v, p)`: across phases. `p` waits until every variable in `v`'s
 //!   `bound`-connected component (phase) is decided (S2, S7).
 //!
@@ -84,7 +85,7 @@ use prefix::{Drawn, DrawnOne};
 use worklist::Worklist;
 
 use crate::graph::{ClassId, Graph, Merged};
-use crate::model::{Draw, Polarity, Settled, Step, TypeModel};
+use crate::model::{Draw, Settled, Step, TypeModel};
 
 /// What a step decides: each class with its quotient, and whether the
 /// partition is committed.
@@ -263,23 +264,36 @@ where
         }
     }
 
-    fn settle(&mut self, demand: M::Demand, of: ClassId, onto: ClassId, polarity: Polarity) {
+    fn settle<F>(&mut self, demand: M::Demand, from: F, onto: ClassId)
+    where
+        F: IntoIterator<Item = ClassId>,
+    {
         self.guard(onto, "a settle");
-        let (of_class, onto_class) = (self.graph.find(of), self.graph.find(onto));
+        let from: Vec<ClassId> = from.into_iter().collect();
+        let onto_class = self.graph.find(onto);
         assert!(
             self.classes.of(onto_class).is_undecided(),
             "a settle is drawn onto {onto:?}, which is decided"
         );
-        let id = self.edges.add_settle(demand, of, onto, polarity);
+        // The sources not decided, each once: it is asked once none is left.
+        let mut undecided: Vec<ClassId> = Vec::new();
+        for source in &from {
+            let class = self.graph.find(*source);
+            if self.classes.of(class).is_undecided() && !undecided.contains(&class) {
+                undecided.push(class);
+            }
+        }
+        let id = self.edges.add_settle(demand, from, onto);
         self.classes
             .of_mut(onto_class)
             .inc_pending_incoming_settle();
         self.sync_blocked(onto_class);
-        if self.classes.of(of_class).is_decided() {
+        if undecided.is_empty() {
             self.worklist.push_settle(id);
-        } else {
-            self.edges.settle_mut(id).wait_on(of_class);
-            self.classes.of_mut(of_class).add_outgoing_settle(id);
+        }
+        for class in undecided {
+            self.edges.settle_mut(id).wait_on(class);
+            self.classes.of_mut(class).add_outgoing_settle(id);
         }
     }
 }
@@ -432,8 +446,8 @@ where
     }
 
     /// Asks a `settle` edge, a variable it waits on being decided. Where it
-    /// is ready, the variable it is settled at is bound to the one it is
-    /// onto as the edge's polarity says, and that one waits for it no more. Where it is pending, it is asked
+    /// is ready, the `gather` it is settled at is drawn onto the variable it
+    /// is onto, which waits for that, and for the settle no more. Where it is pending, it is asked
     /// again once any of what is not decided of the variable and its parts
     /// is.
     fn eval_settle(&mut self, id: SettleId, context: &M::Context) {
@@ -441,7 +455,7 @@ where
         let Some(demand) = edge.take_demand() else {
             return;
         };
-        let (of, onto, polarity) = (edge.of(), edge.onto(), edge.polarity());
+        let (from, onto) = (edge.from().to_vec(), edge.onto());
         // What it waited on that is decided now is waited on no more.
         let waited = edge.take_waits_on();
         let mut waits_on: Vec<ClassId> = Vec::new();
@@ -451,16 +465,26 @@ where
                 waits_on.push(class);
             }
         }
+        // It is first asked once every source is decided, as a gather is.
+        let unread = from
+            .iter()
+            .any(|source| self.classes.of(self.graph.find(*source)).is_undecided());
+        if unread {
+            let edge = self.edges.settle_mut(id);
+            edge.put_demand(demand);
+            edge.set_waits_on(waits_on);
+            return;
+        }
         let settled = {
             let decided = Decided::new(&mut self.graph, &self.classes);
-            M::settle(&demand, of, &decided, context)
+            M::settle(&demand, &from, &decided, context)
         };
-        let (within, undecided) = self.read_of(of);
+        let (within, undecided) = self.read_of(&from);
         match settled {
             Settled::Pending => {
                 assert!(
                     !undecided.is_empty(),
-                    "the settle of {of:?} is pending, and all of it is decided"
+                    "the settle of {from:?} is pending, and all of it is decided"
                 );
                 for class in undecided {
                     if !waits_on.contains(&class) {
@@ -472,22 +496,25 @@ where
                 edge.put_demand(demand);
                 edge.set_waits_on(waits_on);
             }
-            Settled::Ready(at) => {
-                let at_class = self.graph.find(at);
-                assert!(
-                    within.contains(&at_class),
-                    "the settle of {of:?} is ready at {at:?}, which is neither it nor a part of it"
-                );
+            Settled::Ready { mapping, from } => {
+                for read in &from {
+                    let class = self.graph.find(*read);
+                    assert!(
+                        within.contains(&class),
+                        "the settle of {from:?} is ready at {read:?}, which is neither it nor a part of it, of any of them"
+                    );
+                    assert!(
+                        self.classes.of(class).is_decided(),
+                        "the settle of {from:?} is ready at {read:?}, which is not decided"
+                    );
+                }
                 for class in waits_on {
                     self.classes.of_mut(class).remove_outgoing_settle(id);
                 }
-                // The target waited for this edge, so it is undecided.
+                // The target waited for this edge, so it is undecided; it
+                // waits for the gather before it waits no more for this.
                 debug_assert!(self.classes.of(self.graph.find(onto)).is_undecided());
-                match polarity {
-                    Polarity::Lower => self.bound(at, onto),
-                    Polarity::Upper => self.bound(onto, at),
-                    Polarity::Unify => self.unify(at, onto),
-                }
+                self.gather(mapping, from, [onto]);
                 let onto_class = self.graph.find(onto);
                 self.classes
                     .of_mut(onto_class)
@@ -497,13 +524,13 @@ where
         }
     }
 
-    /// What a `settle` of `of` may read: the class of `of` and of every part
-    /// reached through what is decided, and those of them that are not
-    /// decided.
-    fn read_of(&mut self, of: ClassId) -> (HashSet<ClassId>, Vec<ClassId>) {
+    /// What a `settle` may read: the class of each of `roots`, what it is
+    /// from, and of every part reached through what is decided; and those of
+    /// them that are not decided.
+    fn read_of(&mut self, roots: &[ClassId]) -> (HashSet<ClassId>, Vec<ClassId>) {
         let mut within: HashSet<ClassId> = HashSet::new();
         let mut undecided: Vec<ClassId> = Vec::new();
-        let mut next = vec![of];
+        let mut next = roots.to_vec();
         while let Some(id) = next.pop() {
             let class = self.graph.find(id);
             if !within.insert(class) {
@@ -854,9 +881,7 @@ where
                 DrawnOne::Above(variable, domain) => self.above(variable, domain),
                 DrawnOne::Bound(lower, upper) => self.bound(lower, upper),
                 DrawnOne::Gather(mapping, from, onto) => self.gather(mapping, from, onto),
-                DrawnOne::Settle(demand, of, onto, polarity) => {
-                    self.settle(demand, of, onto, polarity);
-                }
+                DrawnOne::Settle(demand, from, onto) => self.settle(demand, from, onto),
             }
         }
         self.deciding = None;
