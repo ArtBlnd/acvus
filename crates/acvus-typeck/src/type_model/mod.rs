@@ -5,9 +5,10 @@
 //! what the solver asks:
 //!
 //! - **Quotient** ([`Quotient`]): a type in its normal form: the generics
-//!   joined and a head (`!`, one layer of a constructor, a function, an
-//!   instance of a function); or the error. Joined, the generics are united
-//!   and the heads joined; two constructors have the error above them.
+//!   joined and a head (`!`, one layer of a constructor with the generics
+//!   it binds, an instance of a function, or one of several of these); or
+//!   the error. Joined, the generics are united and the heads joined; two
+//!   constructors have the error above them.
 //! - **Domain** ([`Domain`]): the heads a variable may be. No bound, a range
 //!   of the type system, or none.
 //! - **Deciding**: a component is decided at its last layer, each variable
@@ -154,7 +155,7 @@ where
                 let Some(quotient) = decided.quotient(of) else {
                     return Settled::Pending;
                 };
-                let binds = quotient.as_function().map(|forall| &forall.binds);
+                let binds = quotient.as_forall().map(|forall| &forall.binds);
                 let is_bound = binds
                     .into_iter()
                     .flat_map(Vars::iter)
@@ -247,8 +248,11 @@ where
     if lower.is_error() {
         return propagated(read);
     }
-    // A function is as it is: what it binds is of its own parts.
-    if lower.as_function().is_some() {
+    // What binds generics is as it is: they are of its own parts.
+    if lower
+        .as_forall()
+        .is_some_and(|forall| !forall.binds.is_empty())
+    {
         return lower.clone();
     }
     let Some(layer) = lower.head_layer() else {
@@ -284,7 +288,7 @@ where
         !lower.is_generic(),
         "a rule is put on what is not read as a layer"
     );
-    // Nor is a function, which is joined with the function it is used as
+    // Nor is what binds generics, which is joined with what it is used as
     // and not read by a rule: the rule does not hold of it.
     let Some(layer) = lower.as_layer() else {
         return Quotient::error(Reason::RuleDoesNotHold {

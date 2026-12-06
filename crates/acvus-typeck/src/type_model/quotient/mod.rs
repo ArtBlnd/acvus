@@ -2,10 +2,10 @@
 //! in its normal form, so that a join of any types and generics is one value
 //! however it was joined, and no join is a case of its own.
 //!
-//! A type is two things: the generics joined, and its head (`!`, one layer,
-//! a function, an instance of a function, a generic with no part, the
-//! generics a function binds, or one of several of these). The join of two
-//! is the union of the generics and the join of the heads.
+//! A type is two things: the generics joined, and its head (`!`, one layer
+//! with the generics it binds, an instance of a function, a generic with no
+//! part, the generics a function binds, or one of several of these). The
+//! join of two is the union of the generics and the join of the heads.
 //!
 //! A join is an `and`: what is joined is both, and where it cannot be both
 //! it is the error. A type may be one head `or` another too
@@ -93,39 +93,22 @@ where
         Self::of(Set::one(name), Head::Bottom)
     }
 
-    /// One layer.
+    /// One layer, that binds nothing.
     pub fn of_layer(layer: Layer<S>) -> Self {
-        Self::of(Set::new(), Head::Layer(layer))
+        Self::of_forall(Forall {
+            binds: Vars::default(),
+            layer,
+        })
     }
 
-    /// The functions `each`, joined into one. The error where two are of
-    /// two constructors.
-    pub fn of_functions<I>(each: I) -> Self
-    where
-        I: IntoIterator<Item = Forall<S>>,
-    {
-        let mut made = Self::never();
-        for forall in each {
-            let one = Self::of(Set::new(), Head::Function(forall));
-            made = made.join(&one);
-        }
-        made
+    /// One layer with the generics it binds.
+    pub fn of_forall(forall: Forall<S>) -> Self {
+        Self::of(Set::new(), Head::Layer(forall))
     }
 
     /// An instance of a function.
     pub fn of_instance(instance: Instance) -> Self {
         Self::of(Set::new(), Head::Instance(instance))
-    }
-
-    /// The instance this is, where it is one and no generic.
-    pub fn as_instance(&self) -> Option<&Instance> {
-        match self {
-            Self::Is(form) if form.names.is_empty() => match &form.head {
-                Head::Instance(instance) => Some(instance),
-                _ => None,
-            },
-            Self::Error(_) | Self::Is(_) => None,
-        }
     }
 
     /// The generics `names`, as what a function binds.
@@ -157,11 +140,18 @@ where
     /// The generic `name` with no part, of the heads of `domain`, that is
     /// one of the cases `either` is: what the part of a generic is where
     /// what is below it is several.
+    ///
+    /// # Panics
+    /// `either` is the error, or of a generic: neither is a case.
     pub fn of_generic_either(name: Name, domain: Domain<S>, either: Self) -> Self {
+        let Self::Is(Form { names, head }) = either else {
+            panic!("the error is no case");
+        };
+        assert!(names.is_empty(), "a generic is no case");
         let head = Head::Generic {
             name,
             domain,
-            either: Box::new(either),
+            either: Box::new(head),
         };
         Self::of(Set::new(), head)
     }
@@ -196,28 +186,22 @@ where
     }
 
     /// The cases this is one of, each a type: itself, where it is not one
-    /// of several.
+    /// of several, or a generic is joined with it.
     pub fn cases(&self) -> Vec<Self> {
-        match self {
-            Self::Is(form) if form.names.is_empty() => form
-                .head
+        match self.alone() {
+            Some(head) => head
                 .cases()
                 .iter()
                 .map(|case| Self::of(Set::new(), case.clone()))
                 .collect(),
-            _ => vec![self.clone()],
+            None => vec![self.clone()],
         }
     }
 
-    /// Whether this is one of several cases.
+    /// Whether this is one of several cases, and no generic: what a generic
+    /// is joined with is what the generic is within, one of several or not.
     pub fn is_several(&self) -> bool {
-        matches!(
-            self,
-            Self::Is(Form {
-                head: Head::Either(_),
-                ..
-            })
-        )
+        matches!(self.alone(), Some(Head::Either(_)))
     }
 
     /// The error, for one reason.
@@ -271,7 +255,7 @@ where
 
     /// Whether this is `!`: no generic, and nothing known.
     pub fn is_never(&self) -> bool {
-        matches!(self, Self::Is(form) if form.names.is_empty() && matches!(form.head, Head::Bottom))
+        matches!(self.alone(), Some(Head::Bottom))
     }
 
     /// Whether a generic is joined in this.
@@ -279,80 +263,63 @@ where
         matches!(self, Self::Is(form) if !form.names.is_empty())
     }
 
-    /// The layer this is, where it is one layer and no generic.
+    /// The head, where no generic is joined with it.
+    fn alone(&self) -> Option<&Head<S>> {
+        match self {
+            Self::Is(form) if form.names.is_empty() => Some(&form.head),
+            Self::Error(_) | Self::Is(_) => None,
+        }
+    }
+
+    /// The layer this is, where it is one layer that binds nothing, and no
+    /// generic.
     pub fn as_layer(&self) -> Option<&Layer<S>> {
-        match self {
-            Self::Is(form) if form.names.is_empty() => match &form.head {
-                Head::Layer(layer) => Some(layer),
-                Head::Bottom
-                | Head::Function(_)
-                | Head::Instance(_)
-                | Head::Generic { .. }
-                | Head::Binds(_)
-                | Head::Either(_) => None,
-            },
-            Self::Error(_) | Self::Is(_) => None,
+        self.as_forall()
+            .filter(|forall| forall.binds.is_empty())
+            .map(|forall| &forall.layer)
+    }
+
+    /// The layer this is with the generics it binds, where it is one layer
+    /// and no generic.
+    pub fn as_forall(&self) -> Option<&Forall<S>> {
+        self.alone().and_then(Head::layer)
+    }
+
+    /// The instance this is, where it is one and no generic.
+    pub fn as_instance(&self) -> Option<&Instance> {
+        match self.alone() {
+            Some(Head::Instance(instance)) => Some(instance),
+            _ => None,
         }
     }
 
-    /// The function this is, where it is one and no generic.
-    pub fn as_function(&self) -> Option<&Forall<S>> {
-        match self {
-            Self::Is(form) if form.names.is_empty() => match &form.head {
-                Head::Function(forall) => Some(forall),
-                Head::Bottom
-                | Head::Layer(_)
-                | Head::Instance(_)
-                | Head::Generic { .. }
-                | Head::Binds(_)
-                | Head::Either(_) => None,
-            },
-            Self::Error(_) | Self::Is(_) => None,
-        }
-    }
-
-    /// The layer of the head, whatever generics are joined with it: the one
-    /// layer, or the layer of the function. None where it is one of several.
+    /// The layer of the head, whatever generics are joined with it and
+    /// whatever it binds. None where it is one of several.
     pub fn head_layer(&self) -> Option<&Layer<S>> {
         match self {
-            Self::Is(form) => match &form.head {
-                Head::Layer(layer) => Some(layer),
-                Head::Function(forall) => Some(&forall.layer),
-                Head::Bottom
-                | Head::Instance(_)
-                | Head::Generic { .. }
-                | Head::Binds(_)
-                | Head::Either(_) => None,
-            },
+            Self::Is(form) => form.head.layer().map(|forall| &forall.layer),
             Self::Error(_) => None,
         }
     }
 
-    /// This with `layer` as the layer of its head, the generics and what a
-    /// function binds as they are.
+    /// This with `layer` as the layer of its head, the generics and what it
+    /// binds as they are.
     ///
     /// # Panics
-    /// This has no layer in its head.
+    /// The head of this is no layer.
     pub fn with_head_layer(&self, layer: Layer<S>) -> Self {
-        let Self::Is(form) = self else {
-            panic!("the error has no head");
+        let Self::Is(Form {
+            names,
+            head: Head::Layer(forall),
+        }) = self
+        else {
+            panic!("the head is no layer");
         };
-        let head = match &form.head {
-            Head::Layer(_) => Head::Layer(layer),
-            Head::Function(forall) => Head::Function(Forall {
-                binds: forall.binds.clone(),
-                layer,
-            }),
-            Head::Bottom => panic!("`!` has no layer"),
-            Head::Generic { .. } => panic!("a generic has no layer"),
-            Head::Either(_) => panic!("what is one of several has no one layer"),
-            Head::Binds(_) => panic!("what a function binds has no layer"),
-            Head::Instance(_) => panic!("an instance has no layer of its own"),
+        let forall = Forall {
+            binds: forall.binds.clone(),
+            layer,
         };
-        Self::Is(Form {
-            names: form.names.clone(),
-            head,
-        })
+        Self::of(names.clone(), Head::Layer(forall))
     }
 
     /// The generics joined in this.
@@ -374,7 +341,7 @@ where
 
     /// The generic this is, its domain, and what it is one of, where it is
     /// a generic with no part.
-    pub fn as_generic(&self) -> Option<(Name, &Domain<S>, &Self)> {
+    pub fn as_generic(&self) -> Option<(Name, &Domain<S>, Self)> {
         match self {
             Self::Is(Form {
                 head:
@@ -384,50 +351,20 @@ where
                         either,
                     },
                 ..
-            }) => Some((*name, domain, either)),
+            }) => Some((*name, domain, Self::of(Set::new(), (**either).clone()))),
             _ => None,
         }
     }
 
-    /// The parts of what this is: the variables at the places of its layer,
-    /// what its function binds, what each generic joined in it is within,
-    /// of the generics a function binds, what each is within, of an
-    /// instance, the function and each variable of the instance, of a
-    /// generic with no part, the parts of what it is one of, and, of what is
-    /// one of several, the parts of each.
+    /// The parts of what this is: what each generic joined in it is within,
+    /// and the parts of its head.
     pub fn parts(&self) -> Vec<ClassId> {
         let Self::Is(form) = self else {
             return Vec::new();
         };
         let mut parts: Vec<ClassId> = form.names.iter().map(|name| name.part).collect();
-        of_head(&form.head, &mut parts);
+        form.head.parts(&mut parts);
         parts
-    }
-}
-
-/// The parts of `head`, onto `parts`.
-fn of_head<S>(head: &Head<S>, parts: &mut Vec<ClassId>)
-where
-    S: TypeSystem,
-{
-    match head {
-        Head::Bottom => {}
-        Head::Layer(layer) => parts.extend(layer.places.values().flat_map(Vars::iter)),
-        Head::Function(forall) => {
-            parts.extend(forall.layer.places.values().flat_map(Vars::iter));
-            parts.extend(forall.binds.iter());
-        }
-        Head::Instance(instance) => {
-            parts.extend(instance.of.iter());
-            parts.extend(instance.mapping.iter().map(|(_, taken)| *taken));
-        }
-        Head::Binds(names) => parts.extend(names.iter().map(|name| name.part)),
-        Head::Generic { either, .. } => parts.extend(either.parts()),
-        Head::Either(cases) => {
-            for case in cases {
-                of_head(case, parts);
-            }
-        }
     }
 }
 

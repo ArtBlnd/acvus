@@ -195,8 +195,7 @@ impl Body {
             binds: Vars::one(binds),
             layer,
         };
-        self.solver
-            .below(function, Quotient::of_functions([forall]));
+        self.solver.below(function, Quotient::of_forall(forall));
         function
     }
 
@@ -442,7 +441,7 @@ impl Body {
             binds: Vars::default(),
             layer,
         };
-        self.solver.below(c, Quotient::of_functions([used_as]));
+        self.solver.below(c, Quotient::of_forall(used_as));
         (result, c, uses, taken)
     }
 
@@ -474,8 +473,7 @@ impl Body {
         let mut shown: Vec<String> = heads
             .iter()
             .map(|head| match head {
-                Head::Layer(layer) => self.show_layer(layer),
-                Head::Function(forall) => self.show_layer(&forall.layer),
+                Head::Layer(forall) => self.show_layer(&forall.layer),
                 Head::Bottom
                 | Head::Instance(_)
                 | Head::Generic { .. }
@@ -639,8 +637,10 @@ impl Body {
         if quotient.is_never() {
             return "!".to_string();
         }
-        if let Some(layer) = quotient.as_layer() {
-            return self.show_layer(layer);
+        // A layer; a function as its layer, the generics it binds being
+        // those shown in it.
+        if let Some(forall) = quotient.as_forall() {
+            return self.show_layer(&forall.layer);
         }
         // One of several: each case, `or` the next.
         if quotient.is_several() {
@@ -650,11 +650,6 @@ impl Body {
                 .map(|case| self.show_quotient(case))
                 .collect();
             return cases.join(" or ");
-        }
-        // A function, as its layer: the generics it binds are those shown
-        // in it.
-        if let Some(forall) = quotient.as_function() {
-            return self.show_layer(&forall.layer);
         }
         // Generics, each with what it is within: the domain its part, the
         // generic itself, is of.
@@ -672,7 +667,7 @@ impl Body {
             let Some((domain, either)) = part
                 .as_ref()
                 .and_then(|part| part.as_generic())
-                .map(|(_, domain, either)| (domain.clone(), either.clone()))
+                .map(|(_, domain, either)| (domain.clone(), either))
             else {
                 continue;
             };
@@ -2155,6 +2150,25 @@ fn what_is_one_of_several_in_a_lambda_is_a_generic_within_them() {
     assert_eq!(body.show(f), "fn(T0 where u8 or i32) -> T0 where u8 or i32");
 }
 
+/// The same, with `x` seen below its references: it is a generic before it
+/// meets `v`, and what it meets, one of several, is what it is within.
+#[test]
+fn a_generic_that_meets_what_is_one_of_several_is_within_them() {
+    let mut body = Body::new();
+    body.open();
+    let x = body.parameter();
+    let seen = body.below_stack(x);
+    let v = body.one_of(&[Scalar::U8, Scalar::I32]);
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, seen, v);
+    let lambda = body.lambda(&[x], met);
+    let f = body.bind(lambda);
+    body.finish(f);
+
+    assert_eq!(body.show(x), "T0 where u8 or i32");
+    assert_eq!(body.show(f), "fn(T0 where u8 or i32) -> T0 where u8 or i32");
+}
+
 /// `add`, at `u8` and at `i32`: one function of one generic, `fn(T, T) ->
 /// T`, where `T` is `u8` or `i32`. It binds `T`.
 #[test]
@@ -2169,7 +2183,7 @@ fn a_function_that_is_several_is_one_function_whose_generic_is_one_case_or_anoth
     );
     let function = body.solver.quotient(add).expect("decided");
     let binds: Vec<ClassId> = function
-        .as_function()
+        .as_forall()
         .expect("a function")
         .binds
         .iter()

@@ -31,6 +31,11 @@ where
     pub(in crate::type_model) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The elements, in the order they were put in.
+    pub(in crate::type_model) fn as_slice(&self) -> &[T] {
+        &self.0
+    }
 }
 
 impl<T> Set<T>

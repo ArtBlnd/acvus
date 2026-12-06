@@ -20,16 +20,19 @@ pub struct Name {
     pub level: u32,
 }
 
-/// One function, `∀ T… . layer`: the generics it binds, and its layer.
+/// One layer with the generics it binds, `∀ T… . layer`.
 ///
-/// What it binds is a part of it: each of `binds` is a variable that is the
-/// generics one lambda binds (`Head::Binds`), decided after the function, as
-/// any part is, once the type of the lambda is. So a function is a value of
-/// one layer, as every type is, and what it binds is said of its parts.
+/// A function is a layer as any is: a constructor with places. That it is of
+/// generics is said beside the layer: each of `binds` is a variable that is
+/// the generics one lambda binds (`Head::Binds`), a part of it, decided
+/// after it as any part is, once the type of the lambda is. What binds
+/// nothing is the layer alone, which every type that is no function of
+/// generics is.
 ///
-/// Two functions are joined as layers are: what both bind, and their layers
-/// joined place by place. A use of a function is a function that binds
-/// nothing, and is joined with it so: no instance of a function is made.
+/// Two are joined as layers are: of one constructor, the join of the
+/// indices and the places of both, and what both bind. So a use of a
+/// function, which binds nothing, is joined with the function it is a use
+/// of into one.
 pub struct Forall<S>
 where
     S: TypeSystem,
@@ -37,6 +40,31 @@ where
     /// The variables that are the generics it binds.
     pub binds: Vars,
     pub layer: Layer<S>,
+}
+
+impl<S> Forall<S>
+where
+    S: TypeSystem,
+{
+    /// Both, or nothing where they are of two constructors.
+    pub(super) fn join(mut self, other: &Self) -> Option<Self> {
+        if self.layer.constructor != other.layer.constructor {
+            return None;
+        }
+        self.binds.extend(&other.binds);
+        self.layer.index = self
+            .layer
+            .constructor
+            .join(&self.layer.index, &other.layer.index);
+        for (place, vars) in &other.layer.places {
+            self.layer
+                .places
+                .entry(place.clone())
+                .or_default()
+                .extend(vars);
+        }
+        Some(self)
+    }
 }
 
 impl<S> Clone for Forall<S>
@@ -78,4 +106,13 @@ pub struct Instance {
     /// Each pair is a variable of the function, and the variable of the
     /// instance that it is.
     pub mapping: Set<(ClassId, ClassId)>,
+}
+
+impl Instance {
+    /// Both: of the functions of both, with the pairs of both.
+    pub(super) fn join(mut self, other: &Self) -> Self {
+        self.of.extend(&other.of);
+        self.mapping = self.mapping.union(&other.mapping);
+        self
+    }
 }
