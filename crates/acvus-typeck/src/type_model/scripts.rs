@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::ClassId;
+use crate::signature::{Signature, Term, Unexported};
 use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
 use crate::typing::{Case, Error, Generic, Layer, Reason, Type, Types, Typing, Variable};
 
@@ -3303,4 +3304,312 @@ fn what_would_take_itself_is_not_decided() {
     let reference = body.borrow(false, x);
     body.assign(x, reference);
     assert!(!body.finish_left(x).is_empty());
+}
+
+// -- What a program exports, and another imports ---------------------------------------------------
+//
+// A program is solved alone. What another has of it is the signature of a
+// variable: its type, whole, with no variable in it. It is read of the one
+// program with what a lowerer reads, and drawn in the other with what a
+// lowerer draws.
+
+impl Body {
+    /// The signature of `id`, which has one.
+    fn export(&self, id: Variable) -> Signature<Script> {
+        self.types().signature(id).expect("a signature")
+    }
+
+    /// `signature`, drawn here.
+    fn import(&mut self, signature: &Signature<Script>) -> Variable {
+        self.drawing().import(signature)
+    }
+
+    /// `|x| x.a + 1`, bound to a name.
+    fn field_plus(&mut self) -> Variable {
+        self.open();
+        let x = self.parameter();
+        let (read, _) = self.field(x, "a");
+        let one = self.integer();
+        let sum = self.add((read, VALUE), (one, LITERAL));
+        let lambda = self.lambda(&[x], sum);
+        self.bind(lambda)
+    }
+
+    /// `|u| |v| (u, v)`, bound to a name.
+    fn pair_of(&mut self) -> Variable {
+        self.open();
+        let u = self.parameter();
+        self.open();
+        let v = self.parameter();
+        let both = self.tuple(&[u, v]);
+        let inner = self.lambda(&[v], both);
+        let outer = self.lambda(&[u], inner);
+        self.bind(outer)
+    }
+
+    /// `|f, v| f(f(v))`, bound to a name.
+    fn twice(&mut self) -> Variable {
+        self.open();
+        let f = self.parameter();
+        let v = self.parameter();
+        let once = self.call(f, &[v]);
+        let again = self.call(f, &[once]);
+        let lambda = self.lambda(&[f, v], again);
+        self.bind(lambda)
+    }
+
+    /// `|x| { let r = widen(x); take_i32(r); r }`, bound to a name: a case
+    /// of its `where` says something of what is no generic of it.
+    fn widened_to_i32(&mut self) -> Variable {
+        let widen = self.widen();
+        let take_i32 = self.function(&[Scalar::I32], Scalar::Unit);
+        self.open();
+        let x = self.parameter();
+        let got = self.call(widen, &[x]);
+        self.call(take_i32, &[got]);
+        let lambda = self.lambda(&[x], got);
+        self.bind(lambda)
+    }
+}
+
+/// What draws a value a program exports.
+type Drawn = fn(&mut Body) -> Variable;
+
+/// What uses a value, and gives the variables whose types the use shows.
+type Used = fn(&mut Body, Variable) -> Vec<Variable>;
+
+/// Each of what a program may export: a function of a generic, of a generic
+/// within a record, that gives a function, that is several, whose result is
+/// by what it takes, that takes a function, whose `where` says something of
+/// what is no generic, that gives a literal, a record of functions, and a
+/// value.
+fn exported() -> Vec<(&'static str, Drawn)> {
+    vec![
+        ("id", |body| body.identity()),
+        ("field_plus", |body| body.field_plus()),
+        ("pair_of", |body| body.pair_of()),
+        ("add", |body| {
+            body.function_where(2, &[Scalar::U8, Scalar::I32])
+        }),
+        ("widen", |body| body.widen()),
+        ("twice", |body| body.twice()),
+        ("widened_to_i32", |body| body.widened_to_i32()),
+        ("literal", |body| {
+            body.open();
+            let one = body.integer();
+            let lambda = body.lambda(&[], one);
+            body.bind(lambda)
+        }),
+        ("record", |body| {
+            let id = body.identity();
+            let byte = body.scalar(Scalar::U8);
+            let text = body.string();
+            let record = body.record(&[("f", id), ("n", byte), ("s", text)]);
+            body.bind(record)
+        }),
+    ]
+}
+
+/// Law 2: the signature of what is imported is the signature that was
+/// imported, and the type is written the same in both programs.
+#[test]
+fn the_signature_of_what_is_imported_is_the_signature_imported() {
+    for (name, draw) in exported() {
+        let mut from = Body::new();
+        let exported = draw(&mut from);
+        from.finish(exported);
+        let signature = from.export(exported);
+
+        let mut to = Body::new();
+        let imported = to.import(&signature);
+        to.finish(imported);
+        assert_eq!(to.export(imported), signature, "{name}");
+        assert_eq!(to.show(imported), from.show(exported), "{name}");
+    }
+}
+
+/// Law 3: what an imported function is used as is what the function it was
+/// read of is used as. Each of the uses below is drawn of the function
+/// itself, and of what is imported of it into another program.
+#[test]
+fn what_is_imported_is_used_as_what_it_was_read_of_is() {
+    let uses: Vec<(&str, Drawn, Used)> = vec![
+        (
+            "id",
+            |body| body.identity(),
+            |body, id| {
+                let byte = body.scalar(Scalar::U8);
+                let text = body.string();
+                vec![body.call(id, &[byte]), body.call(id, &[text])]
+            },
+        ),
+        (
+            "field_plus",
+            |body| body.field_plus(),
+            |body, f| {
+                let byte = body.scalar(Scalar::U8);
+                let of_byte = body.record(&[("a", byte)]);
+                let text = body.string();
+                let of_text = body.record(&[("a", text)]);
+                let wrong = body.call_used(f, &[of_text]).2;
+                vec![body.call(f, &[of_byte]), wrong[0]]
+            },
+        ),
+        (
+            "pair_of",
+            |body| body.pair_of(),
+            |body, pair| {
+                let byte = body.scalar(Scalar::U8);
+                let given = body.call(pair, &[byte]);
+                let text = body.string();
+                vec![body.call(given, &[text])]
+            },
+        ),
+        (
+            "add",
+            |body| body.function_where(2, &[Scalar::U8, Scalar::I32]),
+            |body, add| {
+                let (one, two) = (body.scalar(Scalar::U8), body.scalar(Scalar::U8));
+                let text = body.string();
+                let byte = body.scalar(Scalar::U8);
+                let wrong = body.call_used(add, &[byte, text]).2;
+                body.open();
+                let x = body.parameter();
+                let literal = body.integer();
+                let sum = body.call(add, &[x, literal]);
+                let lambda = body.lambda(&[x], sum);
+                vec![body.call(add, &[one, two]), wrong[1], lambda]
+            },
+        ),
+        (
+            "widen",
+            |body| body.widen(),
+            |body, widen| {
+                let byte = body.scalar(Scalar::U8);
+                let int = body.scalar(Scalar::I32);
+                let literal = body.integer();
+                vec![
+                    body.call(widen, &[byte]),
+                    body.call(widen, &[int]),
+                    body.call(widen, &[literal]),
+                ]
+            },
+        ),
+        (
+            "twice",
+            |body| body.twice(),
+            |body, twice| {
+                let id = body.identity();
+                let byte = body.scalar(Scalar::U8);
+                vec![body.call(twice, &[id, byte])]
+            },
+        ),
+        (
+            "literal",
+            |body| {
+                body.open();
+                let one = body.integer();
+                let lambda = body.lambda(&[], one);
+                body.bind(lambda)
+            },
+            |body, f| {
+                let take_u8 = body.function(&[Scalar::U8], Scalar::Unit);
+                let given = body.call(f, &[]);
+                let again = body.call(f, &[]);
+                let taken = body.call_used(take_u8, &[again]).2;
+                vec![given, taken[0]]
+            },
+        ),
+    ];
+    for (name, draw, used) in uses {
+        let mut from = Body::new();
+        let exported = draw(&mut from);
+        let of_itself = used(&mut from, exported);
+        from.finish(exported);
+        let signature = from.export(exported);
+
+        let mut to = Body::new();
+        let imported = to.import(&signature);
+        let of_imported = used(&mut to, imported);
+        to.finish(imported);
+
+        let shown = |body: &mut Body, ids: &[Variable]| -> Vec<String> {
+            ids.iter().map(|id| body.show(*id)).collect()
+        };
+        assert_eq!(
+            shown(&mut to, &of_imported),
+            shown(&mut from, &of_itself),
+            "{name}"
+        );
+    }
+}
+
+/// What a case says of what is no generic is said in a program that imports
+/// the function too: `f(2i32)` has the error in its mapping, and `f(1u8)`
+/// has none.
+#[test]
+fn what_a_case_says_of_what_is_no_generic_is_imported_with_it() {
+    let mut from = Body::new();
+    let exported = from.widened_to_i32();
+    from.finish(exported);
+    let signature = from.export(exported);
+
+    let mut to = Body::new();
+    let f = to.import(&signature);
+    let byte = to.scalar(Scalar::U8);
+    let (first, at_first) = to.call_at(f, &[byte]);
+    let int = to.scalar(Scalar::I32);
+    let (_, at_second) = to.call_at(f, &[int]);
+    to.finish(first);
+
+    assert_eq!(to.show(first), "i32");
+    assert!(!to.instance(at_first).contains(&"Error".to_string()));
+    assert!(to.instance(at_second).contains(&"Error".to_string()));
+}
+
+/// The signature of `|x| x`: one function that binds one generic, which is
+/// at both its places, and may be any type.
+#[test]
+fn a_signature_is_a_type_with_its_generics_numbered() {
+    let mut body = Body::new();
+    let id = body.identity();
+    body.finish(id);
+    let signature = body.export(id);
+
+    assert_eq!(signature.generics.len(), 1);
+    assert!(signature.generics[0].is_empty());
+    let Term::Function { binds, layer } = &signature.is else {
+        panic!("a function");
+    };
+    assert_eq!(binds, &[0]);
+    assert_eq!(layer.places[&P::Param(0)], Term::Generic(0));
+    assert_eq!(layer.places[&P::Result], Term::Generic(0));
+}
+
+/// What has the error in its type, and a function a generic of a lambda it
+/// is in is free in, have no signature.
+#[test]
+fn what_is_the_error_or_of_a_generic_of_a_lambda_it_is_in_has_no_signature() {
+    let mut body = Body::new();
+    let byte = body.scalar(Scalar::U8);
+    let text = body.string();
+    let condition = body.scalar(Scalar::Bool);
+    let met = body.branch(condition, byte, text);
+    let record = body.record(&[("a", met)]);
+    body.open();
+    let x = body.parameter();
+    body.open();
+    let y = body.parameter();
+    let inner = body.lambda(&[y], x);
+    let g = body.bind(inner);
+    let outer = body.lambda(&[x], g);
+    let f = body.bind(outer);
+    body.finish(f);
+
+    assert_eq!(body.types().signature(record), Err(Unexported::Error(met)));
+    assert!(matches!(
+        body.types().signature(g),
+        Err(Unexported::Free(_))
+    ));
+    assert!(body.types().signature(f).is_ok());
 }

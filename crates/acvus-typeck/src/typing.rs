@@ -128,7 +128,14 @@ where
 {
     layer: Layer<S>,
     is_default: bool,
-    then: Vec<(Variable, Declared)>,
+    then: Vec<(Variable, Said)>,
+}
+
+/// What a case says something of: a declared generic, or a variable.
+#[derive(Clone, Copy)]
+enum Said {
+    Generic(Declared),
+    Variable(Variable),
 }
 
 impl<S> Case<S>
@@ -157,7 +164,18 @@ where
     /// left, and is not said where it is not.
     #[must_use]
     pub fn then(mut self, generic: Declared, is: Variable) -> Self {
-        self.then.push((is, generic));
+        self.then.push((is, Said::Generic(generic)));
+        self
+    }
+
+    /// This, and where it is the case, `is` flows to `of`, a variable that
+    /// is no declared generic: `where T: u8 then i32: i32`, what the case
+    /// says being of what is one type whatever `T` is. Each use of the
+    /// function says it of a variable of its own, which is the error where
+    /// it does not hold.
+    #[must_use]
+    pub fn then_of(mut self, of: Variable, is: Variable) -> Self {
+        self.then.push((is, Said::Variable(of)));
         self
     }
 }
@@ -388,7 +406,13 @@ where
                 let then: Vec<(ClassId, ClassId)> = case
                     .then
                     .iter()
-                    .map(|(is, generic)| (self.id(*is), self.name(*generic).part))
+                    .map(|(is, of)| {
+                        let of = match of {
+                            Said::Generic(generic) => self.name(*generic).part,
+                            Said::Variable(variable) => self.id(*variable),
+                        };
+                        (self.id(*is), of)
+                    })
                     .collect();
                 let layer = Quotient::of_layer(self.layer(case.layer));
                 let said = if then.is_empty() {

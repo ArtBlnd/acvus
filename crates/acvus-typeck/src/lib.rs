@@ -1,7 +1,8 @@
 //! The Acvus type checker.
 //!
 //! A lowerer draws a program with [`Typing`] and reads its types from
-//! [`Types`], over a [`TypeSystem`].
+//! [`Types`], over a [`TypeSystem`]. What a program exports is a
+//! [`Signature`], which another program imports.
 //!
 //! Under it, a [`Solver`] solves a graph of variables ([`ClassId`]), the
 //! quotients and domains accumulated on them, and the four relations between
@@ -11,12 +12,14 @@
 
 mod graph;
 mod model;
+mod signature;
 mod solver;
 mod system;
 mod type_model;
 mod typing;
 
 pub use graph::ClassId;
+pub use signature::{Clause, Signature, Structure, Term, Unexported};
 pub use system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
 pub use typing::{
     Alternative, Case, Declared, Error, Generic, Layer, Reason, Type, Types, Typing, Unsolved,
