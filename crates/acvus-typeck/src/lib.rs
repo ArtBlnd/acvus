@@ -4,6 +4,9 @@
 //! [`Types`], over a [`TypeSystem`]. What a program exports is a
 //! [`Signature`], which another program imports.
 //!
+//! [`type_system`] is the type system of the language: its constructors,
+//! each defined alone, and their sum.
+//!
 //! Under it, a [`Solver`] solves a graph of variables ([`ClassId`]), the
 //! quotients and domains accumulated on them, and the four relations between
 //! them (`bound`, `gather`, `settle`, and `part`). It is polymorphic over
@@ -16,6 +19,7 @@ mod signature;
 mod solver;
 mod system;
 mod type_model;
+pub mod type_system;
 mod typing;
 
 pub use graph::ClassId;
