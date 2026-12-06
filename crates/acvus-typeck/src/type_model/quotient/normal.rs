@@ -1,0 +1,158 @@
+//! The normal form of a type among the variables: what a join leaves, made
+//! one.
+//!
+//! A join draws nothing and reads nothing: it is a function of the two
+//! types alone. So what needs a variable to be one, it leaves as it is:
+//! several variables at one place, several generics, a generic beside a
+//! type; and a generic and what it is within, two values that are one type.
+//! A normal form has none of these:
+//!
+//! 1. a generic is in it only where what it is within is the generic
+//!    itself: any other is one type with what it is within, and is that
+//!    ([`merged`]);
+//! 2. it is one generic at most, and no type is beside a generic
+//!    ([`named`]);
+//! 3. each place of its layer has one variable ([`placed`]).
+//!
+//! A generic and what it is within are both types of the semilattice, so
+//! the two being one, either stands for the other in any join, and the join
+//! is the same value: they are merged wherever they are read.
+//!
+//! It is made here and nowhere else, of what is read of the variables and
+//! what is drawn onto them: this is the one layer above the join.
+
+use super::*;
+
+/// `value` in its normal form. `read` is what a decided variable is, and
+/// nothing of one that is not decided; what the form needs a variable for is
+/// drawn.
+///
+/// The parts of a type are not decided with it. A hole and what it is bound
+/// to are a component, decided after as any is: `&1` and `&u8` joined is
+/// `&?` with `? ≥ 1` and `? ≥ u8`. A generic is so too: `T` and `u8` joined
+/// is a generic within `?`, with `? ≥ u8` and what `T` is within below `?`.
+pub fn normal<S, R, D>(value: Quotient<S>, read: &mut R, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    R: FnMut(ClassId) -> Option<Quotient<S>>,
+    D: Draw<Lift<S>>,
+{
+    let value = merged(value, read);
+    let value = named(value, read, draw);
+    placed(value, read, draw)
+}
+
+/// `value` with each generic that is one type with what it is within merged
+/// with that: a generic is in it only where its part is not decided, or is
+/// the generic itself. Nothing is drawn.
+///
+/// What a generic is within is its part, a type as the generic is. Where the
+/// part is a type, or another generic itself, the generic is that; where it
+/// is this generic itself, with no part, nothing more is said of the generic
+/// than its name.
+pub fn merged<S, R>(value: Quotient<S>, read: &mut R) -> Quotient<S>
+where
+    S: TypeSystem,
+    R: FnMut(ClassId) -> Option<Quotient<S>>,
+{
+    let names: Vec<Name> = value.names().collect();
+    if names.is_empty() {
+        return value;
+    }
+    names.into_iter().fold(value.concrete(), |merged, name| {
+        merged.join(&of_name(name, read))
+    })
+}
+
+/// What the generic `name` is: the generic, where its part is not decided
+/// or is the generic itself; another generic, where its part is that one
+/// itself; and what its part is otherwise, merged.
+fn of_name<S, R>(name: Name, read: &mut R) -> Quotient<S>
+where
+    S: TypeSystem,
+    R: FnMut(ClassId) -> Option<Quotient<S>>,
+{
+    let Some(part) = read(name.part) else {
+        return Quotient::of_name(name);
+    };
+    match part.as_generic() {
+        Some((itself, _)) if itself == name => Quotient::of_name(name),
+        Some((other, _)) => of_name(other, read),
+        None => merged(part, read),
+    }
+}
+
+/// `value` with one generic at most, and no type beside it.
+///
+/// Generics are joined as layers are, what each is within being at one
+/// place: where several met, or a generic and a type, there is one generic,
+/// of the deepest lambda of them, named by a variable made here. What each
+/// was within is below it, and the type is. So a generic nothing else is
+/// said of is within what it met, as a variable nothing is below is what it
+/// is bound below.
+///
+/// # Panics
+/// A generic that met has a part that is decided.
+fn named<S, R, D>(value: Quotient<S>, read: &mut R, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    R: FnMut(ClassId) -> Option<Quotient<S>>,
+    D: Draw<Lift<S>>,
+{
+    let names: Vec<Name> = value.names().collect();
+    let met = value.concrete();
+    let Some(level) = names.iter().map(|name| name.level).max() else {
+        return value;
+    };
+    if names.len() == 1 && met.is_never() {
+        return value;
+    }
+    let part = draw.variable();
+    for name in &names {
+        assert!(
+            read(name.part).is_none(),
+            "a generic is met after its part is decided"
+        );
+        draw.bound(name.part, part);
+    }
+    if !met.is_never() {
+        draw.below(part, met);
+    }
+    Quotient::of_name(Name { part, level })
+}
+
+/// `value` with one variable at each place of its layer: where a place has
+/// several, a hole above them, which at an invariant place is below those
+/// of them not decided too, and is one class with them.
+fn placed<S, R, D>(value: Quotient<S>, read: &mut R, draw: &mut D) -> Quotient<S>
+where
+    S: TypeSystem,
+    R: FnMut(ClassId) -> Option<Quotient<S>>,
+    D: Draw<Lift<S>>,
+{
+    let Some(layer) = value.head_layer() else {
+        return value;
+    };
+    if layer.places.values().all(|vars| vars.len() <= 1) {
+        return value;
+    }
+    let mut places = BTreeMap::new();
+    for (place, vars) in &layer.places {
+        if vars.len() <= 1 {
+            places.insert(place.clone(), vars.clone());
+            continue;
+        }
+        let uppers: Vec<ClassId> = match layer.constructor.variance(&layer.index, place) {
+            Variance::Invariant => vars.iter().filter(|part| read(*part).is_none()).collect(),
+            Variance::Covariant => Vec::new(),
+        };
+        let hole = draw.bound_between(vars.iter(), uppers);
+        places.insert(place.clone(), Vars::one(hole));
+    }
+    let closed = Layer {
+        constructor: layer.constructor.clone(),
+        index: layer.index.clone(),
+        places,
+    };
+    value.with_head_layer(closed)
+}

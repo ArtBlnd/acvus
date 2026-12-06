@@ -22,10 +22,16 @@
 //! commutative, associative and idempotent, and two joins of the same types
 //! in any order are the same value, the error as well: the normal form is
 //! one.
+//!
+//! A join reads no variable and draws none. What it leaves that needs one
+//! is made one in the layer above it, `normal`, and nowhere else: several
+//! variables at a place, several generics, and a generic that is one type
+//! with what it is within.
 
 mod broken;
 mod function;
 mod head;
+mod normal;
 mod reason;
 mod set;
 #[cfg(test)]
@@ -36,6 +42,7 @@ use std::fmt;
 pub use broken::Broken;
 pub use function::{Forall, Instance, Name};
 pub use head::Head;
+pub use normal::{merged, normal};
 pub use reason::Reason;
 pub use set::Set;
 

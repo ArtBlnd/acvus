@@ -412,10 +412,18 @@ impl Body {
         quotient.reasons().cloned().collect()
     }
 
-    /// The variables `id`, the error, was made of.
+    /// The variables `id`, the error, was made of: each by the id that names
+    /// its class.
     fn by(&mut self, id: ClassId) -> Vars {
         let quotient = self.solver.quotient(id).expect("a decided variable");
-        quotient.broken().expect("the error").by().clone()
+        let by: Vec<ClassId> = quotient.broken().expect("the error").by().iter().collect();
+        self.classes(&by)
+    }
+
+    /// The classes of `ids`: each by the id that names its class. Two
+    /// variables that are one class are one of them.
+    fn classes(&mut self, ids: &[ClassId]) -> Vars {
+        ids.iter().map(|id| self.solver.find(*id)).collect()
     }
 
     /// The types that met in `id`, the error, each as the language writes
@@ -578,6 +586,9 @@ impl Body {
     }
 
     fn show_quotient(&mut self, quotient: Quotient<Script>) -> String {
+        // A generic that is one type with what it is within is shown as
+        // that.
+        let quotient = quotient::merged(quotient, &mut |id| self.solver.quotient(id).cloned());
         if quotient.is_error() {
             return "Error".to_string();
         }
@@ -592,16 +603,8 @@ impl Body {
         if let Some(forall) = quotient.as_function() {
             return self.show_layer(&forall.layer);
         }
-        // A generic with no part, and its domain.
-        if let Some((name, domain)) = quotient.as_generic() {
-            let (name, domain) = (self.named(name), domain.clone());
-            return match self.show_domain(domain) {
-                Some(domain) => format!("{name} where {domain}"),
-                None => name,
-            };
-        }
-        // Generics, with what is joined with them, and what each is within:
-        // what its part is.
+        // Generics, each with what it is within: the domain its part, the
+        // generic itself, is of.
         let names: Vec<Name> = quotient.names().collect();
         let mut joined: Vec<String> = names.iter().map(|name| self.named(*name)).collect();
         let concrete = quotient.concrete();
@@ -610,15 +613,9 @@ impl Body {
         }
         let mut said: Vec<String> = Vec::new();
         for name in names {
-            let Some(part) = self.solver.quotient(name.part).cloned() else {
-                continue;
-            };
-            // A part that is the generic with no part says its domain alone.
-            let shown = match part.as_generic() {
-                Some((of, domain)) if of == name => self.show_domain(domain.clone()),
-                _ => Some(self.show_quotient(part)),
-            };
-            if let Some(shown) = shown
+            let part = self.solver.quotient(name.part).cloned();
+            let domain = part.and_then(|part| part.as_generic().map(|(_, domain)| domain.clone()));
+            if let Some(shown) = domain.and_then(|domain| self.show_domain(domain))
                 && !said.contains(&shown)
             {
                 said.push(shown);
@@ -1551,7 +1548,7 @@ fn an_argument_of_another_type_is_the_error_by_it_and_the_parameter_taken() {
     // No check says why: what met is in it, and what it was made of.
     assert_eq!(body.reasons(uses[0]), []);
     assert_eq!(body.met(uses[0]), ["&str", "u8"]);
-    assert_eq!(body.by(uses[0]), [a, taken[0]].into_iter().collect());
+    assert_eq!(body.by(uses[0]), body.classes(&[a, taken[0]]));
     assert_eq!(body.show(a), "&str");
     assert_eq!(body.show(taken[0]), "u8");
 }
@@ -1571,7 +1568,7 @@ fn a_call_of_what_is_not_a_function_is_the_error_by_what_is_called() {
     assert_eq!(body.show(call), "Error");
     assert_eq!(body.reasons(call), []);
     assert_eq!(body.met(call), ["fn(u8) -> !", "u8"]);
-    assert_eq!(body.by(call), Vars::one(n));
+    assert_eq!(body.by(call), body.classes(&[n]));
 }
 
 /// `let s = r + 2u8; let rr = {a: s}; let v = rr.a;` with `r: &u8`: the
@@ -1622,7 +1619,6 @@ fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
     body.finish(given);
 
     let taken = [taken_u8[0], taken_str[0]];
-    let by = |others: &[ClassId]| -> Vars { taken.iter().chain(others).copied().collect() };
     for (one, others) in [
         (t, [at_u8[0], at_str[0]].as_slice()),
         (at_u8[0], &[at_str[0]]),
@@ -1630,7 +1626,8 @@ fn what_nothing_is_said_of_is_the_error_by_the_variables_it_is_one_type_with() {
     ] {
         assert_eq!(body.reasons(one), []);
         assert_eq!(body.met(one), ["str", "u8"]);
-        assert_eq!(body.by(one), by(others));
+        let by: Vec<ClassId> = taken.iter().chain(others).copied().collect();
+        assert_eq!(body.by(one), body.classes(&by));
     }
 }
 
@@ -1775,8 +1772,8 @@ fn a_generic_is_within_the_type_it_meets_after_it_is_decided() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where u8");
-    assert_eq!(body.show(f), "fn(T0 where u8) -> ()");
+    assert_eq!(body.show(x), "u8");
+    assert_eq!(body.show(f), "fn(u8) -> ()");
 }
 
 /// `|x| x.a + 1`: the generic is within a record of the field read, whose
@@ -1794,10 +1791,10 @@ fn a_generic_a_field_is_read_of_is_within_a_record_of_the_field() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where {a: T1 where integer}");
+    assert_eq!(body.show(x), "{a: T0 where integer}");
     assert_eq!(
         body.show(f),
-        "fn(T0 where {a: T1 where integer}) -> T1 where integer"
+        "fn({a: T0 where integer}) -> T0 where integer"
     );
 }
 
@@ -1813,8 +1810,8 @@ fn two_fields_read_of_a_generic_are_one_record_it_is_within() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where {a: T1, b: T2}");
-    assert_eq!(body.show(f), "fn(T0 where {a: T1, b: T2}) -> T2");
+    assert_eq!(body.show(x), "{a: T0, b: T1}");
+    assert_eq!(body.show(f), "fn({a: T0, b: T1}) -> T1");
 }
 
 /// `|x| x(1u8)`: a generic that is called is within a function from what it
@@ -1831,8 +1828,8 @@ fn a_generic_that_is_called_is_within_a_function() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where fn(u8) -> T1");
-    assert_eq!(body.show(f), "fn(T0 where fn(u8) -> T1) -> T1");
+    assert_eq!(body.show(x), "fn(u8) -> T0");
+    assert_eq!(body.show(f), "fn(fn(u8) -> T0) -> T0");
 }
 
 /// `|x| { take_u8(x); take_str(x); () }`: two types the generic meets are
@@ -1852,7 +1849,7 @@ fn a_generic_that_meets_two_types_is_within_the_error() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where Error");
+    assert_eq!(body.show(x), "Error");
 }
 
 /// `|x| { x + 1; x.a }`: a range and a type that is not of it are the error
@@ -1870,7 +1867,7 @@ fn a_generic_that_meets_a_range_and_a_type_not_of_it_is_within_the_error() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where Error");
+    assert_eq!(body.show(x), "Error");
 }
 
 /// `|x, y| { x + y; () }`: two generics that meet are joined as layers are:
@@ -1889,7 +1886,7 @@ fn two_generics_that_meet_are_within_one_generic() {
     body.finish(f);
 
     assert_eq!(body.show(x), "T0 where integer");
-    assert_eq!(body.show(y), "T1 where T0 where integer");
+    assert_eq!(body.show(y), "T0 where integer");
 }
 
 /// `|x| { let r = &x; take(r); () }` with `take: fn(&u8)`: a generic under
@@ -1908,7 +1905,7 @@ fn a_generic_under_a_reference_is_within_what_the_referent_meets() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where u8");
+    assert_eq!(body.show(x), "u8");
 }
 
 /// `|x| x.f()` with `f(&self)` of `u8`: the receiver is a generic, which is
@@ -1924,8 +1921,8 @@ fn a_generic_a_method_is_called_on_is_within_what_self_is() {
     let g = body.bind(lambda);
     body.finish(g);
 
-    assert_eq!(body.show(x), "T0 where u8");
-    assert_eq!(body.show(g), "fn(T0 where u8) -> ()");
+    assert_eq!(body.show(x), "u8");
+    assert_eq!(body.show(g), "fn(u8) -> ()");
 }
 
 /// `|x| if c { x } else { 1u8 }`: a generic and a type in one place are a
@@ -1943,8 +1940,8 @@ fn a_generic_and_a_type_in_one_place_are_a_generic_within_the_type() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where u8");
-    assert_eq!(body.show(f), "fn(T0 where u8) -> T1 where u8");
+    assert_eq!(body.show(x), "u8");
+    assert_eq!(body.show(f), "fn(u8) -> u8");
 }
 
 /// `|x| { let g = || x + 1; () }`, `g` not called: what a generic meets in a
@@ -1990,8 +1987,8 @@ fn a_generic_of_a_deeper_lambda_is_the_error_in_what_a_shallower_one_is_within()
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where {a: Error}");
-    assert_eq!(body.show(y), "T1");
+    assert_eq!(body.show(x), "{a: Error}");
+    assert_eq!(body.show(y), "T0");
 }
 
 /// `|x| (x.a, 1u8)`: what a function binds is placed once its type is all
@@ -2010,6 +2007,6 @@ fn what_a_function_binds_is_placed_once_its_type_is_all_read() {
     let f = body.bind(lambda);
     body.finish(f);
 
-    assert_eq!(body.show(x), "T0 where {a: T1}");
-    assert_eq!(body.show(f), "fn(T0 where {a: T1}) -> (T1, u8)");
+    assert_eq!(body.show(x), "{a: T0}");
+    assert_eq!(body.show(f), "fn({a: T0}) -> (T0, u8)");
 }

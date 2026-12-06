@@ -71,7 +71,7 @@ where
         members
             .iter()
             .flat_map(|member| {
-                let placed = self.own[*member].cloned().map(Below::Is);
+                let placed = self.own[*member].clone().map(Below::Is);
                 let lowers = self.lowers[*member].iter().map(|lower| is[*lower].clone());
                 placed.into_iter().chain(lowers)
             })

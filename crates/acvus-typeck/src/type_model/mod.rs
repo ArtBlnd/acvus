@@ -35,11 +35,11 @@
 //!
 //! | File | What it has |
 //! |---|---|
-//! | `quotient/` | [`Quotient`] in its normal form, [`Forall`], [`quotient::Instance`], [`Name`], and join |
+//! | `quotient/` | [`Quotient`], [`Forall`], [`quotient::Instance`], [`Name`], the join, and above it the normal form among the variables |
 //! | `domain.rs` | [`Domain`], and meet |
 //! | `layer.rs`, `vars.rs` | [`Layer`], [`Vars`] |
 //! | `edge.rs` | [`Mapping`], [`Demand`] |
-//! | `decide/` | what a component is decided as |
+//! | `decide/` | what a component is decided as, in that normal form |
 //! | `across.rs` | what is taken across a phase |
 //! | `rules.rs` | what a rule of the type system draws |
 //! | `mod.rs` | [`Lift`] and its [`TypeModel`] |
@@ -285,6 +285,10 @@ where
 /// more onto `to`, where there is. So `to` is the generics of `level` in a
 /// type, once the type is all decided, and is nothing before.
 ///
+/// A generic is read through its part, as a layer is through its places: it
+/// is bound where its part is the generic itself, and where its part is a
+/// type, the generics in that are.
+///
 /// A function inside is gone into: its type may be of these generics.
 fn generics<S, D>(
     level: u32,
@@ -299,7 +303,20 @@ fn generics<S, D>(
     let mut found: Vec<Name> = so_far.to_vec();
     let mut parts: Vec<ClassId> = Vec::new();
     for (_, quotient) in from {
-        found.extend(quotient.names().filter(|name| name.level == level));
+        // A generic of the level is one type with what it is within: its
+        // part is read, and it is bound where that is the generic itself.
+        parts.extend(
+            quotient
+                .names()
+                .filter(|name| name.level == level)
+                .map(|name| name.part),
+        );
+        if let Some((name, _)) = quotient.as_generic()
+            && name.level == level
+            && !found.contains(&name)
+        {
+            found.push(name);
+        }
         if let Some(layer) = quotient.head_layer() {
             parts.extend(layer.places.values().flat_map(Vars::iter));
         }

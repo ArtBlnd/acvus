@@ -1,28 +1,16 @@
-//! A type that is decided, with one variable at each place of it.
+//! A tie that is decided as a type: the type in its normal form, and what
+//! is above the tie drawn above its parts.
 //!
-//! A join draws nothing: it is a function of the two types alone. So what a
-//! join needs a variable for, it leaves as it is, and it is made here, where
-//! the tie is decided and a variable can be drawn.
-//!
-//! | what a join leaves | what is drawn for it |
-//! |---|---|
-//! | several generics, or a generic and a type | one generic, named by a variable that what each was within is below, and the type too ([`named`]) |
-//! | several variables at one place | one variable above them, a hole ([`placed`]) |
-//!
-//! The parts of a type are not decided with it. The hole and what it is
-//! bound to are a component, decided after this one as any is: `&1` and
-//! `&u8` joined is `&?` with `? ≥ 1` and `? ≥ u8`. A generic is so too:
-//! `T` and `u8` joined is a generic within `?`, with `? ≥ u8` and what `T`
-//! is within below `?`.
-//!
-//! What is above a tie is of its parts too ([`of_parts`]): the level of the
-//! lambda it is declared in, above each part; and, a generic having no head
-//! to check, all that is above it, above what it is within.
+//! The normal form is the quotient's ([`quotient::normal`]): one variable at
+//! each place, one generic at most. What is above a tie is of its parts too
+//! ([`of_parts`]): the level of the lambda it is declared in, above each
+//! part; and, a generic having no head to check, all that is above it, above
+//! what it is within.
 
 use super::*;
 
-/// `value`, what a tie is, with one variable at each place of its layer;
-/// `above` is what is above the tie.
+/// `value`, what a tie is, in its normal form; `above` is what is above the
+/// tie, which is drawn above its parts.
 pub(super) fn normal<S, D>(
     value: Quotient<S>,
     above: Option<&Domain<S>>,
@@ -33,86 +21,10 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let value = named(value, prefix, draw);
-    let value = placed(value, prefix, draw);
+    let mut read = |id| prefix.quotient(id).cloned();
+    let value = quotient::normal(value, &mut read, draw);
     of_parts(&value, above, prefix, draw);
     value
-}
-
-/// `value` with one generic at most, and no type beside it.
-///
-/// Generics are joined as layers are, what each is within being at one
-/// place: where several met, or a generic and a type, there is one generic,
-/// of the deepest lambda of them, named by a variable made here. What each
-/// was within is below it, and the type is. So a generic nothing else is
-/// said of is within what it met, as a variable nothing is below is what it
-/// is bound below.
-///
-/// # Panics
-/// A generic that met has a part that is decided.
-fn named<S, D>(value: Quotient<S>, prefix: &Prefix<'_, Lift<S>>, draw: &mut D) -> Quotient<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let names: Vec<Name> = value.names().collect();
-    let met = value.concrete();
-    let Some(level) = names.iter().map(|name| name.level).max() else {
-        return value;
-    };
-    if names.len() == 1 && met.is_never() {
-        return value;
-    }
-    let part = draw.variable();
-    for name in &names {
-        assert!(
-            prefix.quotient(name.part).is_none(),
-            "a generic is met after its part is decided"
-        );
-        draw.bound(name.part, part);
-    }
-    if !met.is_never() {
-        draw.below(part, met);
-    }
-    Quotient::of_name(Name { part, level })
-}
-
-/// `value` with one variable at each place of its layer: where a place has
-/// several, a hole above them, which at an invariant place is below those
-/// of them not decided too, and is one class with them.
-fn placed<S, D>(value: Quotient<S>, prefix: &Prefix<'_, Lift<S>>, draw: &mut D) -> Quotient<S>
-where
-    S: TypeSystem,
-    D: Draw<Lift<S>>,
-{
-    let Some(layer) = value.head_layer() else {
-        return value;
-    };
-    if layer.places.values().all(|vars| vars.len() <= 1) {
-        return value;
-    }
-    let places = layer.places.iter().map(|(place, vars)| {
-        if vars.len() <= 1 {
-            return (place.clone(), vars.clone());
-        }
-        let uppers: Vec<ClassId> = match layer.constructor.variance(&layer.index, place) {
-            Variance::Invariant => vars
-                .iter()
-                .filter(|part| prefix.quotient(*part).is_none())
-                .collect(),
-            Variance::Covariant => Vec::new(),
-        };
-        (
-            place.clone(),
-            Vars::one(draw.bound_between(vars.iter(), uppers)),
-        )
-    });
-    let closed = Layer {
-        constructor: layer.constructor.clone(),
-        index: layer.index.clone(),
-        places: places.collect(),
-    };
-    value.with_head_layer(closed)
 }
 
 /// Draws what is above a tie that is of its parts too above the parts of

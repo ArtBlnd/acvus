@@ -17,8 +17,9 @@ where
     /// The variables of the partition below each.
     pub(super) lowers: Vec<Vec<usize>>,
     /// What is placed below each, with what the decided variables below it
-    /// are.
-    pub(super) own: Vec<Option<&'c Quotient<S>>>,
+    /// are: each generic in it merged with what it is within
+    /// ([`quotient::merged`]).
+    pub(super) own: Vec<Option<Quotient<S>>>,
     /// What is met above each.
     pub(super) over: Vec<Option<&'c Domain<S>>>,
 }
@@ -44,9 +45,13 @@ where
                     .collect()
             })
             .collect();
+        let mut read = |id| prefix.quotient(id).cloned();
         let own = pending
             .iter()
-            .map(|variable| prefix.joined(*variable).below.as_ref())
+            .map(|variable| {
+                let below = prefix.joined(*variable).below.clone();
+                below.map(|below| quotient::merged(below, &mut read))
+            })
             .collect();
         let over = pending
             .iter()
