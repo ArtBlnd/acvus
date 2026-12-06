@@ -66,11 +66,11 @@ impl Constructor for C {
         }
     }
 
-    fn variance(&self, index: &I, _: &P) -> Variance {
-        match (self, index) {
-            (C::Ref, I::Ref { is_mut: true }) | (C::Pair | C::Fn(_), _) => Variance::Invariant,
-            _ => Variance::Covariant,
-        }
+    fn is_invariant(&self, _: &I, upper: &I, _: &P) -> bool {
+        matches!(
+            (self, upper),
+            (C::Ref, I::Ref { is_mut: true }) | (C::Pair | C::Fn(_), _)
+        )
     }
 
     fn stacked(&self, _: &I) -> Option<P> {
@@ -371,7 +371,10 @@ fn the_join_and_the_meet_of_lift_are_semilattices() {
         reference(true, x),
         reference(false, y),
         Layer {
-            places: BTreeMap::from([(P::Referent, [x, y].into_iter().collect())]),
+            places: BTreeMap::from([(
+                P::Referent,
+                Holes::of([x, y].map(|id| (id, I::Ref { is_mut: false }))),
+            )]),
             ..reference(false, x)
         },
         record(&[("a", x)]),

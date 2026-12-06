@@ -1,6 +1,6 @@
 //! Arrays and slices: `[T; n]` and `[T]`.
 
-use crate::system::{Constructor, Variance};
+use crate::system::Constructor;
 
 /// The constructor of arrays of a length, or of slices. An array of another
 /// length is another constructor, and so is a slice: a list written `[a, b]`
@@ -25,7 +25,9 @@ impl Constructor for Sequence {
 
     fn meet(&self, (): &(), (): &()) {}
 
-    fn variance(&self, (): &(), _: &Item) -> Variance {
-        Variance::Covariant
+    /// An item is a hole of the sequence: what is there is related as the
+    /// bound between the sequences says.
+    fn is_invariant(&self, (): &(), (): &(), _: &Item) -> bool {
+        false
     }
 }

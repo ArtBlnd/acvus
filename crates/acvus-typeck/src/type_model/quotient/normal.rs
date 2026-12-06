@@ -182,9 +182,11 @@ where
     Quotient::of_name(Name { part, level })
 }
 
-/// `value` with one variable at each place of its layer: where a place has
-/// several, a hole above them, which at an invariant place is below those
-/// of them not decided too, and is one class with them.
+/// `value` with one variable at each place of its layer: a hole above the
+/// variables there, and below each of them that is not decided and that the
+/// constructor says is one type with it, by the index it came with, the
+/// lower, and the layer's, the upper. Where a place has one variable, that
+/// one is the hole.
 fn placed<S, R, D>(value: Quotient<S>, read: &mut R, draw: &mut D) -> Quotient<S>
 where
     S: TypeSystem,
@@ -198,21 +200,15 @@ where
     let Some(layer) = value.head_layer() else {
         return value;
     };
-    if layer.places.values().all(|vars| vars.len() <= 1) {
-        return value;
-    }
     let mut places = BTreeMap::new();
-    for (place, vars) in &layer.places {
-        if vars.len() <= 1 {
-            places.insert(place.clone(), vars.clone());
-            continue;
-        }
-        let uppers: Vec<ClassId> = match layer.constructor.variance(&layer.index, place) {
-            Variance::Invariant => vars.iter().filter(|part| read(*part).is_none()).collect(),
-            Variance::Covariant => Vec::new(),
-        };
-        let hole = draw.bound_between(vars.iter(), uppers);
-        places.insert(place.clone(), Vars::one(hole));
+    for (place, holes) in &layer.places {
+        let uppers = holes.each().iter().filter(|(part, lower)| {
+            let is_invariant = layer.constructor.is_invariant(lower, &layer.index, place);
+            is_invariant && read(*part).is_none()
+        });
+        let uppers: Vec<ClassId> = uppers.map(|(part, _)| *part).collect();
+        let hole = draw.bound_between(holes.iter(), uppers);
+        places.insert(place.clone(), Holes::one(hole, layer.index.clone()));
     }
     let closed = Layer {
         constructor: layer.constructor.clone(),

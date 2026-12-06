@@ -1,6 +1,6 @@
 //! The scalars: types of no part.
 
-use crate::system::{Constructor, Variance};
+use crate::system::Constructor;
 
 /// A scalar. Each is a constructor of its own: two of them are one type
 /// only where they are the same.
@@ -57,7 +57,7 @@ impl Constructor for Scalar {
 
     fn meet(&self, (): &(), (): &()) {}
 
-    fn variance(&self, (): &(), place: &Nowhere) -> Variance {
+    fn is_invariant(&self, (): &(), (): &(), place: &Nowhere) -> bool {
         match *place {}
     }
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use acvus_utils::Astr;
 
-use crate::system::{Constructor, Variance};
+use crate::system::Constructor;
 
 /// The constructor of records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,7 +34,9 @@ impl Constructor for Record {
         Fields(&a.0 & &b.0)
     }
 
-    fn variance(&self, _: &Fields, _: &Field) -> Variance {
-        Variance::Covariant
+    /// A field is a hole of the record: what is there is related as the
+    /// bound between the records says.
+    fn is_invariant(&self, _: &Fields, _: &Fields, _: &Field) -> bool {
+        false
     }
 }

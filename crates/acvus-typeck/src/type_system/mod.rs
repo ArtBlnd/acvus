@@ -48,7 +48,7 @@ pub use sequence::Sequence;
 pub use tuple::Tuple;
 
 use crate::graph::ClassId;
-use crate::system::{self, Rules, Shape, Stepped, TypeSystem, Variance};
+use crate::system::{self, Rules, Shape, Stepped, TypeSystem};
 use crate::typing::{Case, Variable};
 
 /// The type system of the language.
@@ -121,22 +121,38 @@ impl system::Constructor for Kind {
         }
     }
 
-    fn variance(&self, index: &Index, place: &Place) -> Variance {
-        match (self, index, place) {
-            (Self::Scalar(of), Index::Unit, _) => {
+    fn is_invariant(&self, lower: &Index, upper: &Index, place: &Place) -> bool {
+        match (self, lower, upper, place) {
+            (Self::Scalar(of), Index::Unit, Index::Unit, _) => {
                 panic!("{of:?} is given {place:?}, and has no place")
             }
-            (Self::Reference(of), Index::Reference(index), Place::Reference(place)) => {
-                of.variance(index, place)
+            (
+                Self::Reference(of),
+                Index::Reference(lower),
+                Index::Reference(upper),
+                Place::Reference(place),
+            ) => of.is_invariant(lower, upper, place),
+            (Self::Tuple(of), Index::Unit, Index::Unit, Place::Tuple(place)) => {
+                of.is_invariant(&(), &(), place)
             }
-            (Self::Tuple(of), Index::Unit, Place::Tuple(place)) => of.variance(&(), place),
-            (Self::Sequence(of), Index::Unit, Place::Sequence(place)) => of.variance(&(), place),
-            (Self::Record(of), Index::Record(index), Place::Record(place)) => {
-                of.variance(index, place)
+            (Self::Sequence(of), Index::Unit, Index::Unit, Place::Sequence(place)) => {
+                of.is_invariant(&(), &(), place)
             }
-            (Self::Function(of), Index::Unit, Place::Function(place)) => of.variance(&(), place),
-            (Self::Nominal(of), Index::Unit, Place::Nominal(place)) => of.variance(&(), place),
-            _ => panic!("{self:?} is given {index:?} and {place:?}, of another constructor"),
+            (
+                Self::Record(of),
+                Index::Record(lower),
+                Index::Record(upper),
+                Place::Record(place),
+            ) => of.is_invariant(lower, upper, place),
+            (Self::Function(of), Index::Unit, Index::Unit, Place::Function(place)) => {
+                of.is_invariant(&(), &(), place)
+            }
+            (Self::Nominal(of), Index::Unit, Index::Unit, Place::Nominal(place)) => {
+                of.is_invariant(&(), &(), place)
+            }
+            _ => panic!(
+                "{self:?} is given {lower:?}, {upper:?} and {place:?}, of another constructor"
+            ),
         }
     }
 

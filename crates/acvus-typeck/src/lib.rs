@@ -24,7 +24,7 @@ mod typing;
 
 pub use graph::ClassId;
 pub use signature::{Clause, Signature, Structure, Term, Unexported};
-pub use system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
+pub use system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem};
 pub use typing::{
     Alternative, Case, Declared, Error, Generic, Layer, Reason, Type, Types, Typing, Unsolved,
     Variable,

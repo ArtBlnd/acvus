@@ -76,7 +76,7 @@ fn of_parts<S, D>(
         let Some(layer) = case.as_shape() else {
             continue;
         };
-        for part in layer.places.values().flat_map(Vars::iter) {
+        for part in layer.parts() {
             if prefix.quotient(part).is_none() {
                 draw.above(part, Domain::at_level(level));
             }

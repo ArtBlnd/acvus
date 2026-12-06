@@ -20,16 +20,6 @@ use std::collections::BTreeMap;
 
 use crate::graph::ClassId;
 
-/// How a place of a type relates the parts that two types have at it, where
-/// one is below the other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Variance {
-    /// The part of the lower type is below the part of the upper type.
-    Covariant,
-    /// The two parts are one.
-    Invariant,
-}
-
 /// One constructor: the lattice of its indices, and how its places relate
 /// parts (`INITIAL_DESIGN.md` T1, T4).
 ///
@@ -69,8 +59,14 @@ where
     /// The greatest index below both.
     fn meet(&self, a: &Self::Index, b: &Self::Index) -> Self::Index;
 
-    /// How `place` of a type of this constructor at `index` relates parts.
-    fn variance(&self, index: &Self::Index, place: &Self::Place) -> Variance;
+    /// Where a type of this constructor at `lower` is below one at `upper`,
+    /// whether the parts the two have at `place` are one type. Where they are
+    /// not, the part of the lower is below the part of the upper: the
+    /// direction is the bound's, which relates the two types.
+    ///
+    /// It is said of a place both have: a place one of them has alone, as a
+    /// field of one record and not of the other, relates no part.
+    fn is_invariant(&self, lower: &Self::Index, upper: &Self::Index, place: &Self::Place) -> bool;
 
     /// Where a type of this constructor at `index` is a layer of a stack
     /// that an adjustment may take off or put on (a reference), the place the

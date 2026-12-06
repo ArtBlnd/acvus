@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::graph::Graph;
-use crate::type_model::tests::{C, Small, pair, record, reference, scalar};
+use crate::type_model::tests::{C, P, Small, pair, record, reference, scalar};
 
 type N = Quotient<Small>;
 
@@ -89,7 +89,7 @@ fn samples() -> Vec<N> {
         N::of_layer(Layer {
             places: [(
                 crate::type_model::tests::P::Referent,
-                [x, y].into_iter().collect(),
+                crate::type_model::Holes::of([x, y].map(|id| (id, reference(false, x).index))),
             )]
             .into_iter()
             .collect(),
@@ -267,13 +267,23 @@ fn what_is_one_of_several_is_joined_case_by_case() {
     );
     // A case is a type as any is: its index and places are joined as they
     // are. A reference or a record, with a record of another field: the
-    // record of both fields.
+    // record of both fields, each field with the index of the record it
+    // came with, which is no record made of both fields.
     let joined = N::either([
         N::of_layer(reference(false, x)),
         N::of_layer(record(&[("a", y)])),
     ])
     .join(&N::of_layer(record(&[("b", z)])));
-    assert_eq!(joined, N::of_layer(record(&[("a", y), ("b", z)])));
+    assert_ne!(joined, N::of_layer(record(&[("a", y), ("b", z)])));
+    let came_with = |field: &'static str, id| {
+        let index = record(&[(field, id)]).index;
+        (P::Field(field), Holes::of([(id, index)]))
+    };
+    let both = Layer {
+        places: [came_with("a", y), came_with("b", z)].into_iter().collect(),
+        ..record(&[("a", y), ("b", z)])
+    };
+    assert_eq!(joined, N::of_layer(both));
     // One case that says all that another does adds no case; `!` says
     // nothing, and what is one of it and anything is `!`.
     assert_eq!(
@@ -328,11 +338,11 @@ fn a_function_of_generics_is_kept_as_it_is_beside_what_it_met() {
         places: [
             (
                 crate::type_model::tests::P::Param(0),
-                [x, y].into_iter().collect(),
+                crate::type_model::Holes::of([x, y].map(|id| (id, function(g, x, y).layer.index))),
             ),
             (
                 crate::type_model::tests::P::Result,
-                [y, z].into_iter().collect(),
+                crate::type_model::Holes::of([y, z].map(|id| (id, function(g, x, y).layer.index))),
             ),
         ]
         .into_iter()

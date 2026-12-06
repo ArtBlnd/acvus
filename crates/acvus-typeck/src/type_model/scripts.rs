@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::ClassId;
 use crate::signature::{Signature, Term, Unexported};
-use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
+use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem};
 use crate::typing::{Case, Error, Generic, Layer, Reason, Type, Types, Typing, Variable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,11 +92,11 @@ impl Constructor for C {
         }
     }
 
-    fn variance(&self, index: &I, _: &P) -> Variance {
-        match (self, index) {
-            (C::Ref, I::Ref { is_mut: true }) | (C::Fn(_), _) => Variance::Invariant,
-            _ => Variance::Covariant,
-        }
+    fn is_invariant(&self, _: &I, upper: &I, _: &P) -> bool {
+        matches!(
+            (self, upper),
+            (C::Ref, I::Ref { is_mut: true }) | (C::Fn(_), _)
+        )
     }
 
     fn stacked(&self, _: &I) -> Option<P> {

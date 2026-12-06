@@ -1,6 +1,6 @@
 //! Tuples: `(A, B)`, and `()` of no element.
 
-use crate::system::{Constructor, Variance};
+use crate::system::Constructor;
 
 /// The constructor of tuples of this many elements: two of other lengths
 /// are two constructors.
@@ -19,7 +19,10 @@ impl Constructor for Tuple {
 
     fn meet(&self, (): &(), (): &()) {}
 
-    fn variance(&self, (): &(), _: &Element) -> Variance {
-        Variance::Covariant
+    /// An element is a hole of the tuple: what is there is related as the
+    /// bound between the tuples says. Tuples of two lengths have no element
+    /// in common to relate: they are two constructors.
+    fn is_invariant(&self, (): &(), (): &(), _: &Element) -> bool {
+        false
     }
 }

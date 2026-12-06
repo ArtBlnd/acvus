@@ -1,7 +1,7 @@
 //! Types by name: a struct, an enum, a type from outside, each with the
 //! types it is at.
 
-use crate::system::{Constructor, Variance};
+use crate::system::Constructor;
 
 /// The constructor of a type that is declared by name: `P` of `struct P<T>`,
 /// `Option`, a type from outside as `Vec`. Which declaration it is is a
@@ -28,7 +28,7 @@ impl Constructor for Nominal {
 
     /// Two of one name are one type where they are at one type each: what a
     /// declaration does with a type it is at is not read.
-    fn variance(&self, (): &(), _: &Argument) -> Variance {
-        Variance::Invariant
+    fn is_invariant(&self, (): &(), (): &(), _: &Argument) -> bool {
+        true
     }
 }

@@ -74,8 +74,8 @@ fn the_sum_is_a_lattice_at_each_constructor() {
     is_a_lattice(&Kind::Nominal(Nominal(7)), &unit);
 }
 
-/// A shared reference is above an exclusive one; what an exclusive one is
-/// to is one with what another is to, and a reference alone is a layer of
+/// A shared reference is above an exclusive one; what two references are
+/// to is one type, whichever each is; and a reference alone is a layer of
 /// the stack.
 #[test]
 fn a_reference_is_exclusive_or_shared_and_is_stacked() {
@@ -83,11 +83,11 @@ fn a_reference_is_exclusive_or_shared_and_is_stacked() {
     assert_eq!(Reference.join(&exclusive, &shared), shared);
     assert_eq!(Reference.meet(&exclusive, &shared), exclusive);
     let referent = reference::Referent;
-    assert_eq!(
-        Reference.variance(&exclusive, &referent),
-        Variance::Invariant
-    );
-    assert_eq!(Reference.variance(&shared, &referent), Variance::Covariant);
+    for lower in [shared, exclusive] {
+        for upper in [shared, exclusive] {
+            assert!(Reference.is_invariant(&lower, &upper, &referent));
+        }
+    }
 
     let of_reference = Kind::Reference(Reference);
     let index = Index::Reference(shared);

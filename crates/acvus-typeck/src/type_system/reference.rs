@@ -1,6 +1,6 @@
 //! References: `&T` and `&mut T`.
 
-use crate::system::{Constructor, Variance};
+use crate::system::Constructor;
 
 /// The constructor of references.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,13 +30,11 @@ impl Constructor for Reference {
         Exclusive(a.0 || b.0)
     }
 
-    /// What an exclusive reference is to is written through it, so two of
-    /// them are to one type; a shared one is read alone.
-    fn variance(&self, index: &Exclusive, _: &Referent) -> Variance {
-        match index.0 {
-            true => Variance::Invariant,
-            false => Variance::Covariant,
-        }
+    /// What two references are to is one type, shared or exclusive either:
+    /// which of the two a reference is, is its index, and the order of
+    /// references is that of their indices alone.
+    fn is_invariant(&self, _: &Exclusive, _: &Exclusive, _: &Referent) -> bool {
+        true
     }
 
     /// A reference is a layer of the stack an adjustment takes off or puts

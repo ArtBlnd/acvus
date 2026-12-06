@@ -23,18 +23,18 @@ where
     let mut copies: Vec<(ClassId, ClassId)> = Vec::new();
     let mut places = BTreeMap::new();
     for (place, parts) in &layer.places {
-        let mut copied = Vars::default();
-        for part in parts.iter() {
-            let copy = match copies.iter().find(|(of, _)| *of == part) {
+        let mut copied = Holes::default();
+        for (part, index) in parts.each() {
+            let copy = match copies.iter().find(|(of, _)| of == part) {
                 Some((_, copy)) => *copy,
                 None => {
                     let copy = draw.variable();
-                    relate(draw, part, copy);
-                    copies.push((part, copy));
+                    relate(draw, *part, copy);
+                    copies.push((*part, copy));
                     copy
                 }
             };
-            copied.extend(&Vars::one(copy));
+            copied.extend(&Holes::one(copy, index.clone()));
         }
         places.insert(place.clone(), copied);
     }

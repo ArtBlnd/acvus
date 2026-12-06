@@ -1,6 +1,6 @@
 //! Functions: `fn(A, B) -> R`.
 
-use crate::system::{Constructor, Variance};
+use crate::system::Constructor;
 
 /// The constructor of functions of this many parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,7 +23,7 @@ impl Constructor for Function {
 
     /// Two functions that are one type take and give one type each: what a
     /// function is used as is an instance of it, and no join of two.
-    fn variance(&self, (): &(), _: &Signature) -> Variance {
-        Variance::Invariant
+    fn is_invariant(&self, (): &(), (): &(), _: &Signature) -> bool {
+        true
     }
 }

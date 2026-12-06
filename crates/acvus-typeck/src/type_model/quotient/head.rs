@@ -183,8 +183,13 @@ where
                 }
             }
         }
-        // A case says all that another does where the two joined are it.
-        let says_all = |more: &Self, less: &Self| more.clone().join(less).as_ref() == Some(more);
+        // A case says all that another does where the two joined are it, as a
+        // type: what the join keeps of the index each variable came with says
+        // how the two were joined, not what the type is.
+        let says_all = |more: &Self, less: &Self| {
+            let joined = more.clone().join(less);
+            joined.is_some_and(|joined| joined.settled() == more.settled())
+        };
         let is_kept = |at: usize| {
             let others = each.iter().enumerate().filter(|(other, _)| *other != at);
             others
@@ -223,6 +228,27 @@ where
                 head: Box::new(head),
                 then,
             },
+        }
+    }
+
+    /// This as the type it is, each variable at a place of a layer of it as
+    /// though it came with the layer's own index.
+    fn settled(&self) -> Self {
+        match self {
+            Self::Layer(layer) => Self::Layer(layer.settled()),
+            Self::Function(forall) => Self::Function(Forall {
+                layer: forall.layer.settled(),
+                ..forall.clone()
+            }),
+            Self::Instance(instance) => Self::Instance(Instance {
+                layer: instance.layer.settled(),
+                ..instance.clone()
+            }),
+            Self::Then { head, then } => Self::Then {
+                head: Box::new(head.settled()),
+                then: then.clone(),
+            },
+            other => other.clone(),
         }
     }
 
@@ -344,7 +370,7 @@ where
     /// what a generic with no part is one of; and the parts of each case.
     pub(super) fn parts(&self, parts: &mut Vec<ClassId>) {
         let of_layer = |layer: &Layer<S>, parts: &mut Vec<ClassId>| {
-            parts.extend(layer.places.values().flat_map(Vars::iter));
+            parts.extend(layer.parts());
         };
         let of_function = |forall: &Forall<S>, parts: &mut Vec<ClassId>| {
             of_layer(&forall.layer, parts);

@@ -75,7 +75,7 @@ use across::across;
 pub use domain::Domain;
 use domain::meet_of;
 pub use edge::{Demand, Mapping};
-pub use layer::Layer;
+pub use layer::{Holes, Layer};
 use quotient::Normal;
 pub(crate) use quotient::merged;
 pub use quotient::{Forall, Name, Quotient, Reason};
@@ -85,7 +85,7 @@ pub use vars::Vars;
 use crate::graph::ClassId;
 use crate::model::{Draw, Settled, Step, TypeModel};
 use crate::solver::{Decided, Prefix, SemiLatticeJoin, SemiLatticeMeet};
-use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem, Variance};
+use crate::system::{Constructor, Rule, Rules, Shape, Stepped, TypeSystem};
 
 type ConstructorOf<S> = <S as TypeSystem>::Constructor;
 type RuleOf<S> = <S as TypeSystem>::Rule;
@@ -209,6 +209,7 @@ where
         .iter()
         .map(|(place, vars)| {
             let id = layer.at(place).unwrap_or_else(|| {
+                let vars: Vec<ClassId> = vars.iter().collect();
                 panic!("a decided layer has one variable at each place, and has {vars:?}")
             });
             (place.clone(), id)
@@ -325,7 +326,7 @@ where
     S: TypeSystem,
     D: Draw<Lift<S>>,
 {
-    let places: Vec<ClassId> = layer.places.values().flat_map(Vars::iter).collect();
+    let places: Vec<ClassId> = layer.parts().collect();
     // What is at a place is in the type of the function, and so is each
     // part of what is: a generic of the lambda that is not is no generic.
     for place in &places {
@@ -389,7 +390,7 @@ fn generalize<S, D>(
             Normal::Error | Normal::Never | Normal::Mapping(_) => {}
             Normal::Name(name) => named(name, &mut parts),
             Normal::Layer(layer) | Normal::Instance(quotient::Instance { layer, .. }) => {
-                parts.extend(layer.places.values().flat_map(Vars::iter));
+                parts.extend(layer.parts());
             }
             Normal::Function(inside) => parts.push(inside.generics),
             Normal::Generics { free: inside, .. } => {
