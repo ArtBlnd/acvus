@@ -6,6 +6,7 @@ license-file.workspace = true
 
 [dependencies]
 acvus-ast = { path = "../acvus-ast" }
+acvus-mir = { path = "../acvus-mir" }
 acvus-typeck = { path = "../acvus-typeck" }
 acvus-utils = { path = "../acvus-utils" }
 

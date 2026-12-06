@@ -2,62 +2,93 @@
 //! its result came to.
 
 use acvus_ast::{AstId, Expr, Script, Stmt, parse_script};
-use acvus_frontend::{Drawn, Error, Names, draw_script};
-use acvus_typeck::ClassId;
-use acvus_typeck::type_model::{
-    Axiom, Constructor, Exact, Exported, Indexed, Mutability, Scalar, Typing,
-};
+use acvus_frontend::{Call, Error, Names, Unit, draw_script};
+use acvus_typeck::type_system::{self, Acvus, Index, Kind, Layer, Scalar, reference};
+use acvus_typeck::{Case, Signature, Type, Types, Typing, Variable};
 use acvus_utils::{Interner, QualifiedRef};
 
 // -- What a script sees from outside ------------------------------------------------
 
-/// A function drawn by `draw` in a unit of its own, as that unit exports it.
-fn exported<F>(draw: F) -> Exported
+/// The function `draw` draws in a program of its own, as that program
+/// exports it.
+fn exported<F>(draw: F) -> Signature<Acvus>
 where
-    F: FnOnce(&mut Typing) -> ClassId,
+    F: FnOnce(&mut Typing<Acvus>) -> Variable,
 {
     let mut unit = Typing::default();
     let function = draw(&mut unit);
-    unit.solve();
-    unit.export(function, |_| None)
-        .expect("it is a function of types")
+    let types = unit.solve().expect("the function is decided");
+    types.signature(function).expect("the function is of types")
 }
 
-fn scalar(typing: &mut Typing, scalar: Scalar) -> ClassId {
-    typing.value(Exact::Scalar(scalar), Vec::new())
+fn written(typing: &mut Typing<Acvus>, layer: Layer) -> Variable {
+    let variable = typing.variable();
+    typing.bound(layer, variable);
+    variable
 }
 
-fn reference(typing: &mut Typing, mutability: Mutability, of: ClassId) -> ClassId {
-    typing.value(Indexed::Ref(mutability), vec![of])
+fn scalar(typing: &mut Typing<Acvus>, of: Scalar) -> Variable {
+    written(typing, type_system::scalar(of))
 }
 
-/// `(of, of) -> of`, what `core::add` is at `of`.
-fn add_at(of: Scalar) -> Exported {
-    exported(|unit| {
-        let ty = scalar(unit, of);
-        unit.function(&[ty, ty], ty)
-    })
-}
-
-/// `(&of, &of) -> bool`, what `core::eq` is at `of`.
-fn eq_at(of: Scalar) -> Exported {
-    exported(|unit| {
-        let ty = scalar(unit, of);
-        let operand = reference(unit, Mutability::Shared, ty);
-        let bool_ty = scalar(unit, Scalar::Bool);
-        unit.function(&[operand, operand], bool_ty)
-    })
-}
-
-/// `(parameter) -> ()`.
-fn taking<F>(parameter: F) -> Exported
+/// `fn(parameter) -> ()`, its parameter what `parameter` draws.
+fn taking<F>(parameter: F) -> Signature<Acvus>
 where
-    F: FnOnce(&mut Typing) -> ClassId,
+    F: FnOnce(&mut Typing<Acvus>) -> Variable,
 {
     exported(|unit| {
+        unit.enter();
         let taken = parameter(unit);
-        let unit_ty = scalar(unit, Scalar::Unit);
-        unit.function(&[taken], unit_ty)
+        let given = written(unit, type_system::tuple([]));
+        unit.function(type_system::function([taken], given))
+    })
+}
+
+/// `fn(T, T) -> T where T: u8 or i32`: what `core::add` is.
+fn add() -> Signature<Acvus> {
+    exported(|unit| {
+        unit.enter();
+        let t = unit.generic();
+        let cases = [Scalar::U8, Scalar::I32].map(|of| Case::of(type_system::scalar(of)));
+        unit.within(t, cases);
+        let [left, right, sum] = [(); 3].map(|()| {
+            let place = unit.variable();
+            unit.bound(t, place);
+            place
+        });
+        unit.function(type_system::function([left, right], sum))
+    })
+}
+
+/// `fn(&T, &T) -> bool where T: u8 or i32`: what `core::eq` is.
+fn eq() -> Signature<Acvus> {
+    exported(|unit| {
+        unit.enter();
+        let t = unit.generic();
+        let cases = [Scalar::U8, Scalar::I32].map(|of| Case::of(type_system::scalar(of)));
+        unit.within(t, cases);
+        let [left, right] = [(); 2].map(|()| {
+            let referent = unit.variable();
+            unit.bound(t, referent);
+            let lifetime = unit.variable();
+            written(unit, reference(false, referent, lifetime))
+        });
+        let truth = scalar(unit, Scalar::Bool);
+        unit.function(type_system::function([left, right], truth))
+    })
+}
+
+/// `fn<T>(T) -> T`.
+fn id() -> Signature<Acvus> {
+    exported(|unit| {
+        unit.enter();
+        let t = unit.generic();
+        let [taken, given] = [(); 2].map(|()| {
+            let place = unit.variable();
+            unit.bound(t, place);
+            place
+        });
+        unit.function(type_system::function([taken], given))
     })
 }
 
@@ -72,15 +103,12 @@ fn root(interner: &Interner, name: &str) -> QualifiedRef {
     QualifiedRef::root(interner.intern(name))
 }
 
-/// What every script here sees: `core::add` and `core::eq` at `u8` and at
-/// `i32`;
-/// `take_u8(u8)`, `take_ref(&u8)`, and `id<T>(T) -> T`.
+/// What every script here sees: `core::add`, `core::eq`, `take_u8(u8)`,
+/// `take_ref(&u8)`, and `id<T>(T) -> T`.
 fn names(interner: &Interner) -> Names {
     let mut names = Names::default();
-    for of in [Scalar::U8, Scalar::I32] {
-        names.add(core(interner, "add"), add_at(of));
-        names.add(core(interner, "eq"), eq_at(of));
-    }
+    names.add(core(interner, "add"), add());
+    names.add(core(interner, "eq"), eq());
     names.add(
         root(interner, "take_u8"),
         taking(|unit| scalar(unit, Scalar::U8)),
@@ -88,17 +116,12 @@ fn names(interner: &Interner) -> Names {
     names.add(
         root(interner, "take_ref"),
         taking(|unit| {
-            let u8_ty = scalar(unit, Scalar::U8);
-            reference(unit, Mutability::Shared, u8_ty)
+            let byte = scalar(unit, Scalar::U8);
+            let lifetime = unit.variable();
+            written(unit, reference(false, byte, lifetime))
         }),
     );
-    names.add(
-        root(interner, "id"),
-        exported(|unit| {
-            let t = unit.hole();
-            unit.function(&[t], t)
-        }),
-    );
+    names.add(root(interner, "id"), id());
     names
 }
 
@@ -106,18 +129,20 @@ fn names(interner: &Interner) -> Names {
 
 struct Solved {
     script: Script,
-    drawn: Drawn,
+    unit: Unit,
+    types: Types<Acvus>,
     interner: Interner,
 }
 
 fn solved(source: &str) -> Solved {
     let interner = Interner::new();
     let script = parse_script(&interner, source).expect("it parses");
-    let mut drawn = draw_script(&interner, &names(&interner), &script);
-    drawn.typing.solve();
+    let drawn = draw_script(&interner, &names(&interner), &script);
+    let types = drawn.typing.solve().expect("every variable is decided");
     Solved {
         script,
-        drawn,
+        unit: drawn.unit,
+        types,
         interner,
     }
 }
@@ -140,48 +165,50 @@ impl Solved {
     }
 
     /// The type of the binding `name`, as the language writes it.
-    fn binding(&mut self, name: &str) -> String {
+    fn binding(&self, name: &str) -> String {
         let (binder, _) = self.let_of(name);
-        let class = self.drawn.bindings[&binder];
-        show(&mut self.drawn.typing, class)
+        self.show(self.unit.bindings[&binder])
+    }
+
+    /// The call `let name = ..` makes.
+    fn call(&self, name: &str) -> &Call {
+        let (_, call) = self.let_of(name);
+        &self.unit.calls[&call.id()]
     }
 
     /// The type of what the script gives.
-    fn result(&mut self) -> String {
-        show(&mut self.drawn.typing, self.drawn.result)
+    fn result(&self) -> String {
+        self.show(self.unit.result)
     }
 
-    /// The function the call `id` applied.
-    fn applied_by(&mut self, at: ClassId) -> Option<ClassId> {
-        self.drawn
-            .typing
-            .applied(at)
-            .map(|applied| applied.function)
-    }
-}
-
-/// The type `id` is, as the language writes it, or what was refused of it.
-fn show(typing: &mut Typing, id: ClassId) -> String {
-    let Some((value, parts)) = typing.quotient(id) else {
-        return "_".into();
-    };
-    let Some(constructor) = value.constructor() else {
-        return format!("refused {:?}", value.refusals());
-    };
-    // The parts are read while the graph is asked again for each.
-    let parts = parts.to_vec();
-    let parts: Vec<String> = parts.into_iter().map(|part| show(typing, part)).collect();
-    match constructor {
-        Constructor::Exact(Exact::Scalar(Scalar::Unit)) => "()".into(),
-        Constructor::Exact(Exact::Scalar(scalar)) => format!("{scalar:?}").to_lowercase(),
-        Constructor::Exact(Exact::Tuple(_)) => format!("({})", parts.join(", ")),
-        Constructor::Indexed(Indexed::Ref(Mutability::Shared)) => format!("&{}", parts[0]),
-        Constructor::Indexed(Indexed::Ref(Mutability::Mut)) => format!("&mut {}", parts[0]),
-        Constructor::Exact(Exact::Fn(_)) => {
-            let (result, parameters) = parts.split_last().expect("a function has a result");
-            format!("fn({}) -> {result}", parameters.join(", "))
+    /// The type of `variable`, as the language writes it: a generic is `T`,
+    /// and what is no type is `Error`.
+    fn show(&self, variable: Variable) -> String {
+        match self.types.of(variable) {
+            Type::Never => "!".into(),
+            Type::Generic { .. } => "T".into(),
+            Type::Error(_) => "Error".into(),
+            Type::Layer(layer) | Type::Function { layer, .. } | Type::Instance { layer, .. } => {
+                self.layer(&layer)
+            }
         }
-        other => format!("{other:?}<{}>", parts.join(", ")),
+    }
+
+    fn layer(&self, layer: &Layer) -> String {
+        let parts: Vec<String> = layer.places.values().map(|part| self.show(*part)).collect();
+        match (&layer.constructor, &layer.index) {
+            (Kind::Scalar(of), _) => format!("{of:?}").to_lowercase(),
+            (Kind::Reference(_), Index::Reference(reference::Exclusive(true))) => {
+                format!("&mut {}", parts[0])
+            }
+            (Kind::Reference(_), _) => format!("&{}", parts[0]),
+            (Kind::Tuple(_), _) => format!("({})", parts.join(", ")),
+            (Kind::Function(_), _) => {
+                let (result, parameters) = parts.split_last().expect("a function has a result");
+                format!("fn({}) -> {result}", parameters.join(", "))
+            }
+            (other, _) => format!("{other:?}<{}>", parts.join(", ")),
+        }
     }
 }
 
@@ -189,7 +216,7 @@ fn show(typing: &mut Typing, id: ClassId) -> String {
 
 #[test]
 fn a_literal_is_the_type_it_writes() {
-    let mut solved = solved(r#"let a = 1u8; let b = "s"; let c = true; let d = 'c'; (a, b)"#);
+    let solved = solved(r#"let a = 1u8; let b = "s"; let c = true; let d = 'c'; (a, b)"#);
 
     assert_eq!(solved.binding("a"), "u8");
     assert_eq!(solved.binding("b"), "&str");
@@ -199,26 +226,24 @@ fn a_literal_is_the_type_it_writes() {
 }
 
 #[test]
-fn a_value_that_enters_a_binding_is_a_bound_on_it() {
-    // The binding is above the literal, and below the parameter it is given
-    // to.
-    let mut solved = solved("let a = 1; take_u8(a); a");
+fn a_value_that_enters_a_binding_is_below_it() {
+    let solved = solved("let a = 1; take_u8(a); a");
 
     assert_eq!(solved.binding("a"), "u8");
     assert_eq!(solved.result(), "u8");
 }
 
 #[test]
-fn a_value_assigned_to_a_binding_is_one_type_with_it() {
-    // An assignment is no call: nothing is cast, and `&` is not `&mut`.
-    let mut solved = solved("let a = 0u8; let b = 1u8; let r = &mut a; r = &b; r");
+fn a_value_assigned_to_a_binding_is_below_it_as_a_let_is() {
+    // `&mut u8` and `&u8` are both below `r`, which is the least above both.
+    let solved = solved("let a = 0u8; let b = 1u8; let r = &mut a; r = &b; r");
 
-    assert!(solved.binding("r").starts_with("refused"));
+    assert_eq!(solved.binding("r"), "&u8");
 }
 
 #[test]
-fn the_branches_of_an_if_meet_where_its_value_is() {
-    let mut solved = solved("let a = 0u8; let b = 1u8; let x = if true { &mut a } else { &b }; x");
+fn the_branches_of_an_if_are_below_its_value() {
+    let solved = solved("let a = 0u8; let b = 1u8; let x = if true { &mut a } else { &b }; x");
 
     assert_eq!(solved.binding("x"), "&u8");
     assert_eq!(solved.result(), "&u8");
@@ -226,193 +251,215 @@ fn the_branches_of_an_if_meet_where_its_value_is() {
 
 #[test]
 fn a_literal_that_meets_a_typed_value_in_an_if_is_of_that_type() {
-    let mut solved = solved("let x = if true { 1u8 } else { 0 }; x");
+    let solved = solved("let x = if true { 1u8 } else { 0 }; x");
 
     assert_eq!(solved.binding("x"), "u8");
 }
 
 #[test]
-fn a_return_and_the_tail_are_each_a_bound_on_the_result() {
-    let mut solved = solved("if true { return 1u8; } 2u8");
+fn a_return_and_the_tail_are_each_below_the_result() {
+    let solved = solved("if true { return 1u8; } 2u8");
 
     assert_eq!(solved.result(), "u8");
+}
+
+#[test]
+fn what_a_place_is_given_goes_through_each_place_it_enters() {
+    let solved = solved("let a = 1u8; let b = a; let c = b; c");
+
+    for name in ["a", "b", "c"] {
+        assert_eq!(solved.binding(name), "u8");
+    }
 }
 
 // -- Calls --------------------------------------------------------------------------------
 
 #[test]
-fn an_arithmetic_operator_is_a_call_of_its_core_function_on_its_operands() {
-    let mut solved = solved("let a = 1u8; let b = a + 2u8; b");
+fn a_call_takes_a_mutable_reference_where_its_callee_writes_a_shared_one() {
+    let solved = solved("let a = 0u8; let c = take_ref(&mut a); c");
 
-    let (_, sum) = solved.let_of("b");
-    let given = solved.drawn.calls[&sum.id()];
-    assert_eq!(show(&mut solved.drawn.typing, given), "u8");
-    let add = solved.applied_by(given).expect("an `add` was chosen");
-    assert_eq!(
-        solved.drawn.name_of(add),
-        Some(core(&solved.interner, "add"))
-    );
+    let call = solved.call("c");
+    assert_eq!(solved.show(call.arguments[0]), "&mut u8");
+    assert_eq!(solved.show(call.callee), "fn(&u8) -> ()");
+    assert_eq!(solved.binding("c"), "()");
 }
 
 #[test]
-fn a_literal_operand_is_of_the_type_the_operator_is_chosen_at() {
-    let mut solved = solved("let a = 1u8; let b = a + 2; b");
+fn a_call_of_a_function_of_generics_has_an_instance_of_its_own() {
+    let solved = solved(r#"let a = 0u8; let c = id(&mut a); let d = id("s"); c"#);
 
-    let (_, sum) = solved.let_of("b");
-    let given = solved.drawn.calls[&sum.id()];
-    assert_eq!(show(&mut solved.drawn.typing, given), "u8");
-}
-
-#[test]
-fn a_binding_is_of_what_an_operator_gives() {
-    let mut solved = solved("let a = 1u8; let b = a + 2u8; b");
-
-    assert_eq!(solved.binding("b"), "u8");
-    assert_eq!(solved.result(), "u8");
-}
-
-#[test]
-fn an_arithmetic_operand_is_taken_as_it_is() {
-    // By value: a reference is the operand it is, and `add` is at `u8`.
-    let mut solved = solved("let a = 1u8; let r = &a; let s = r + 2u8; s");
-
-    let (_, sum) = solved.let_of("s");
-    let given = solved.drawn.calls[&sum.id()];
-    assert_eq!(
-        show(&mut solved.drawn.typing, given),
-        "refused [NoCandidate]"
-    );
-}
-
-impl Solved {
-    /// What was done to the operand at `place` of the comparison that `let
-    /// name = ..` writes, to bring it to the `&T` the comparison takes.
-    fn adjusted(&mut self, name: &str, place: usize) -> (String, Vec<Axiom>) {
-        let (_, operator) = self.let_of(name);
-        let taken = self.drawn.adjustments[&(operator.id(), place)];
-        let said = self
-            .drawn
-            .typing
-            .quotient(taken)
-            .map(|(value, _)| value.by().to_vec())
-            .unwrap_or_default();
-        (show(&mut self.drawn.typing, taken), said)
-    }
-}
-
-#[test]
-fn an_operand_of_a_comparison_is_adjusted_to_the_reference_it_takes() {
-    let mut solved = solved("let a = 1u8; let r = &a; let rr = &r; let s = rr == a; s");
-
-    let (_, compared) = solved.let_of("s");
-    let given = solved.drawn.calls[&compared.id()];
-    assert_eq!(show(&mut solved.drawn.typing, given), "bool");
-    // `&&u8` has one reference too many: it is taken off.
-    let (taken, said) = solved.adjusted("s", 0);
-    assert_eq!(taken, "&u8");
-    assert_eq!(
-        said.iter()
-            .filter(|axiom| matches!(axiom, Axiom::Deref(_)))
-            .count(),
-        1
-    );
-    // `u8` has none: one is put on.
-    let (taken, said) = solved.adjusted("s", 1);
-    assert_eq!(taken, "&u8");
-    assert!(said.iter().any(|axiom| matches!(axiom, Axiom::Autoref(_))));
-}
-
-#[test]
-#[ignore = "typeck: an adjustment takes the default of a literal where it is to make the \
-            inside one with what it is adjusted to"]
-fn a_literal_operand_of_a_comparison_is_of_the_type_it_is_compared_with() {
-    let mut solved = solved("let a = 1u8; let s = a == 2; s");
-
-    let (_, compared) = solved.let_of("s");
-    let given = solved.drawn.calls[&compared.id()];
-    assert_eq!(show(&mut solved.drawn.typing, given), "bool");
-    let (taken, _) = solved.adjusted("s", 1);
-    assert_eq!(taken, "&u8");
-}
-
-#[test]
-fn an_exclusive_reference_is_no_operand_of_a_comparison() {
-    // `&mut` is invariant: what it refers to is not lent as `&` by an
-    // adjustment.
-    let mut solved = solved("let a = 1u8; let m = &mut a; let s = m == 2u8; s");
-
-    let (taken, _) = solved.adjusted("s", 0);
-    assert!(taken.starts_with("refused"), "{taken}");
-}
-
-#[test]
-fn a_call_casts_an_argument_where_its_callee_writes_a_type() {
-    // `take_ref(&u8)` is given a `&mut u8`: the casting to `&` is applied.
-    let mut solved = solved("let a = 0u8; let c = take_ref(&mut a); c");
-
-    let (_, call) = solved.let_of("c");
-    let cast = solved.drawn.castings[&(call.id(), 0)];
-    assert_eq!(solved.applied_by(cast), Some(solved.drawn.coercions.shared));
-    assert_eq!(show(&mut solved.drawn.typing, cast), "&u8");
-    assert_eq!(solved.result(), "()");
-}
-
-#[test]
-fn a_call_takes_an_argument_as_it_is_where_its_callee_writes_a_bare_hole() {
-    // `id<T>(T) -> T`: whatever it is given is `T`.
-    let mut solved = solved("let a = 0u8; let c = id(&mut a); c");
-
-    let (_, call) = solved.let_of("c");
-    assert!(!solved.drawn.castings.contains_key(&(call.id(), 0)));
     assert_eq!(solved.binding("c"), "&mut u8");
+    assert_eq!(solved.binding("d"), "&str");
+    assert!(matches!(
+        solved.types.of(solved.call("c").callee),
+        Type::Instance { .. }
+    ));
+}
+
+#[test]
+fn an_argument_of_another_type_makes_the_parameter_the_error() {
+    let solved = solved(r#"let c = take_u8("s"); c"#);
+
+    let call = solved.call("c");
+    assert_eq!(solved.show(call.arguments[0]), "&str");
+    assert_eq!(solved.show(call.parameters[0]), "Error");
 }
 
 #[test]
 fn a_lambda_is_a_function_of_its_own_used_at_what_it_is_given() {
-    let mut solved = solved(r#"let f = |x| -> x; let a = f(1u8); let b = f("s"); a"#);
+    let solved = solved(r#"let f = |x| -> x; let a = f(1u8); let b = f("s"); a"#);
+
+    assert_eq!(solved.binding("a"), "u8");
+    assert_eq!(solved.binding("b"), "&str");
+    assert_eq!(solved.binding("f"), "fn(T) -> T");
+}
+
+#[test]
+fn a_binding_in_a_lambda_is_of_each_use_of_the_lambda() {
+    let solved = solved(r#"let f = |y| -> { let z = y; z }; let a = f(1u8); let b = f("s"); a"#);
 
     assert_eq!(solved.binding("a"), "u8");
     assert_eq!(solved.binding("b"), "&str");
 }
 
-#[test]
-fn a_binding_in_a_lambda_is_of_each_use_of_the_lambda() {
-    let mut solved =
-        solved(r#"let f = |y| -> { let z = y; z }; let a = f(1u8); let b = f("s"); a"#);
+// -- Operators ----------------------------------------------------------------------------
 
-    assert_eq!(solved.binding("a"), "u8");
-    assert_eq!(solved.binding("b"), "&str");
+#[test]
+fn an_arithmetic_operator_is_a_call_of_its_core_function_on_its_operands() {
+    let solved = solved("let a = 1u8; let b = a + 2u8; b");
+
+    assert_eq!(solved.binding("b"), "u8");
+    assert_eq!(solved.show(solved.call("b").callee), "fn(u8, u8) -> u8");
+}
+
+#[test]
+fn a_literal_operand_is_of_the_type_the_operator_is_chosen_at() {
+    let solved = solved("let a = 1u8; let b = a + 2; b");
+
+    assert_eq!(solved.binding("b"), "u8");
+    assert_eq!(solved.show(solved.call("b").arguments[1]), "u8");
+}
+
+#[test]
+fn an_arithmetic_operand_is_taken_as_it_is() {
+    // By value: a reference is the operand it is, and `add` takes none.
+    let solved = solved("let a = 1u8; let r = &a; let s = r + 2u8; s");
+
+    let call = solved.call("s");
+    assert_eq!(solved.show(call.arguments[0]), "&u8");
+    assert_eq!(solved.show(call.parameters[0]), "Error");
+}
+
+#[test]
+fn an_operand_of_a_comparison_is_taken_as_a_reference_to_what_is_below_its_own() {
+    let solved = solved("let a = 1u8; let r = &a; let rr = &r; let s = rr == a; s");
+
+    assert_eq!(solved.binding("s"), "bool");
+    let call = solved.call("s");
+    assert_eq!(solved.show(call.arguments[0]), "&u8");
+    assert_eq!(solved.show(call.arguments[1]), "&u8");
+}
+
+#[test]
+fn an_exclusive_reference_is_gone_through_as_an_operand_of_a_comparison() {
+    let solved = solved("let a = 1u8; let m = &mut a; let s = m == 2u8; s");
+
+    assert_eq!(solved.binding("s"), "bool");
+    assert_eq!(solved.show(solved.call("s").arguments[0]), "&u8");
 }
 
 // -- Names --------------------------------------------------------------------------------
 
 #[test]
 fn a_use_brings_a_name_in_by_its_last_segment() {
-    let mut solved = solved("use core::add; let a = 1u8; let b = 2u8; add(a, b)");
+    let solved = solved("use core::add; let a = 1u8; let b = 2u8; add(a, b)");
 
     assert_eq!(solved.result(), "u8");
-    assert!(solved.drawn.errors.is_empty());
+    assert!(solved.unit.errors.is_empty());
 }
 
 #[test]
 fn a_name_nothing_stands_at_is_unresolved() {
-    let solved = solved("nothing(1)");
+    let interner = Interner::new();
+    let script = parse_script(&interner, "nothing(1)").expect("it parses");
+    let drawn = draw_script(&interner, &names(&interner), &script);
 
     assert!(matches!(
-        solved.drawn.errors.as_slice(),
-        [Error::Unresolved { name, .. }] if *name == root(&solved.interner, "nothing")
+        drawn.unit.errors.as_slice(),
+        [Error::Unresolved { name, .. }] if *name == root(&interner, "nothing")
     ));
 }
 
+// -- The unit as a function ---------------------------------------------------------------
+
 #[test]
 fn the_inputs_are_the_parameters_in_the_order_they_are_first_read() {
-    let solved = solved("$b; $a; $b");
+    let solved = solved("let f = |x| -> $b; $a; $b");
 
     let inputs: Vec<&str> = solved
-        .drawn
+        .unit
         .inputs
         .iter()
         .map(|(name, _)| solved.interner.resolve(*name))
         .collect();
     assert_eq!(inputs, ["b", "a"]);
+}
+
+#[test]
+fn a_script_is_a_function_of_its_inputs_and_is_exported_as_one() {
+    let solved = solved("$a + 1u8");
+
+    assert_eq!(solved.show(solved.unit.function), "fn(u8) -> u8");
+    let signature = solved
+        .types
+        .signature(solved.unit.function)
+        .expect("it is of types");
+    assert!(signature.generics.is_empty());
+}
+
+#[test]
+fn a_script_whose_input_nothing_says_is_a_function_of_a_generic() {
+    let solved = solved("id($a)");
+
+    assert_eq!(solved.show(solved.unit.function), "fn(T) -> T");
+}
+
+#[test]
+fn what_a_body_is_in_a_call_is_read_through_the_call_s_mapping() {
+    // `+` in `f` is at the generic `f` binds, and in `f(2u8)` that is `u8`.
+    let solved = solved("let f = |x| -> x + 1; f(2u8)");
+
+    let tail = solved.script.tail.as_ref().expect("it has a tail");
+    let outer = &solved.unit.calls[&tail.id()];
+    let Type::Function { bound, .. } = solved.types.of(outer.function) else {
+        panic!("what is called is a function");
+    };
+    let Type::Instance { mapping: outer, .. } = solved.types.of(outer.callee) else {
+        panic!("the call is an instance of it");
+    };
+    assert!(outer.iter().all(|(generic, _)| bound.contains(generic)));
+
+    let inner = solved
+        .unit
+        .calls
+        .values()
+        .find(|call| solved.unit.imported.contains_key(&call.function))
+        .expect("`+` is a call of what is drawn from outside");
+    assert_eq!(
+        solved.unit.imported[&inner.function],
+        core(&solved.interner, "add")
+    );
+    let Type::Instance { mapping, .. } = solved.types.of(inner.callee) else {
+        panic!("`+` is an instance of `add`");
+    };
+    for (_, variable) in mapping {
+        let Type::Generic { generic, .. } = solved.types.of(variable) else {
+            panic!("in `f`, what `add` is at is `f`'s generic");
+        };
+        let (_, here) = outer
+            .iter()
+            .find(|(of, _)| *of == generic)
+            .expect("`f` binds it");
+        assert_eq!(solved.show(*here), "u8");
+    }
 }

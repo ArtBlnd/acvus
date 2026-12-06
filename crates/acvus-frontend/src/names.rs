@@ -2,26 +2,28 @@
 
 use std::collections::HashMap;
 
-use acvus_typeck::type_model::Exported;
+use acvus_typeck::Signature;
+use acvus_typeck::type_system::Acvus;
 use acvus_utils::QualifiedRef;
 
-/// The functions that stand at each name a unit may write, as the units that
-/// declare them export them. A name is written whole, as `core::add`, or by
-/// its last segment where a `use` brings it in (programs).
+/// The function that stands at each name a unit may write, as the unit that
+/// declares it exports it. A name is written whole, as `core::add`, or by its
+/// last segment where a `use` brings it in (programs). A function that is
+/// several is one signature, whose generics are within the cases it is.
 #[derive(Debug, Clone, Default)]
 pub struct Names {
-    functions: HashMap<QualifiedRef, Vec<Exported>>,
+    functions: HashMap<QualifiedRef, Signature<Acvus>>,
 }
 
 impl Names {
-    /// Puts `function` at `name`, beside what stands there already.
-    pub fn add(&mut self, name: QualifiedRef, function: Exported) {
-        self.functions.entry(name).or_default().push(function);
+    /// Puts `function` at `name`, in place of what stood there.
+    pub fn add(&mut self, name: QualifiedRef, function: Signature<Acvus>) {
+        self.functions.insert(name, function);
     }
 
-    /// The functions at `name`: none, where nothing stands there.
-    pub fn get(&self, name: QualifiedRef) -> &[Exported] {
-        self.functions.get(&name).map_or(&[], Vec::as_slice)
+    /// The function at `name`, where one stands there.
+    pub fn get(&self, name: QualifiedRef) -> Option<&Signature<Acvus>> {
+        self.functions.get(&name)
     }
 
     /// Whether anything stands at `name`.
